@@ -527,6 +527,7 @@ export async function registerCartCheckoutRoutes(
   async function transitionOrderPayment(input: {
     orderToken: string;
     event: "paid" | "expired";
+    amountIdr?: number;
     ipSummary: string;
     actorRole: "system";
   }): Promise<{
@@ -554,6 +555,34 @@ export async function registerCartCheckoutRoutes(
       }
 
       if (input.event === "paid") {
+        // Reject tampered or underpaid amounts before mutating order/stock state.
+        if (
+          input.amountIdr !== undefined &&
+          input.amountIdr !== Number(order.total_payment_idr)
+        ) {
+          await client.query(
+            `INSERT INTO ops.audit_logs (
+               id, actor_id, actor_role, event_type, target_type, target_id, after_json, ip_summary, reason
+             ) VALUES ($1,'payment_gateway',$2,'PAYMENT_AMOUNT_MISMATCH','order',$3,$4::jsonb,$5,'Webhook amountIdr did not match order total')`,
+            [
+              `aud_${generateNonSequentialId(16)}`,
+              input.actorRole,
+              order.id,
+              JSON.stringify({
+                expectedIdr: Number(order.total_payment_idr),
+                receivedIdr: input.amountIdr,
+              }),
+              input.ipSummary,
+            ]
+          );
+          await client.query("COMMIT");
+          throw new AppError(
+            422,
+            "PAYMENT_AMOUNT_MISMATCH",
+            "Payment webhook amount does not match order total"
+          );
+        }
+
         // Already paid — idempotent no-op (zero duplicate audits/notifications/stock mutations)
         if (order.payment_status === "paid") {
           await client.query("COMMIT");
@@ -1525,6 +1554,7 @@ export async function registerCartCheckoutRoutes(
       const result = await transitionOrderPayment({
         orderToken: parsed.data.orderToken,
         event: parsed.data.event,
+        amountIdr: parsed.data.amountIdr,
         ipSummary: summarizeIp(req.ip),
         actorRole: "system",
       });

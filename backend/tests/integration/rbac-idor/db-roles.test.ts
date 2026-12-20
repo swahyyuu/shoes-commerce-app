@@ -84,6 +84,29 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
     );
   });
 
+  it("restricts aus_worker_db_role to SELECT (id, email_enc, status) on auth_customer.users (003)", async () => {
+    const allowed = await worker.query("SELECT id, email_enc, status FROM auth_customer.users LIMIT 2");
+    expect(allowed.rows.length).toBeGreaterThanOrEqual(1);
+
+    await expectPgDenied(worker, "SELECT full_name FROM auth_customer.users LIMIT 1");
+    await expectPgDenied(worker, "SELECT email_hmac FROM auth_customer.users LIMIT 1");
+    await expectPgDenied(worker, "SELECT phone_enc FROM auth_customer.users LIMIT 1");
+    await expectPgDenied(worker, "SELECT * FROM auth_customer.users LIMIT 1");
+    await expectPgDenied(worker, "SELECT * FROM auth_customer.pin_credentials LIMIT 1");
+    await expectPgDenied(worker, "SELECT * FROM auth_customer.otp_challenges LIMIT 1");
+    await expectPgDenied(worker, "SELECT * FROM auth_customer.sessions LIMIT 1");
+    await expectPgDenied(worker, "SELECT * FROM auth_customer.passkeys LIMIT 1");
+    await expectPgDenied(worker, "UPDATE auth_customer.users SET status = 'suspended'");
+    await expectPgDenied(worker, "DELETE FROM auth_customer.users WHERE id = 'nonexistent'");
+    await expectPgDenied(
+      worker,
+      `INSERT INTO auth_customer.users (
+         id, full_name, email_enc, email_hmac, email_masked,
+         phone_enc, phone_hmac, phone_masked, terms_version, terms_accepted_at
+       ) VALUES ('usr_worker_deny','X','e','h','m','p','ph','pm','v1.0',NOW())`
+    );
+  });
+
   it("keeps aus_analytics_ro_role strictly SELECT-only on reporting tables", async () => {
     const orders = await analyticsRo.query("SELECT COUNT(*)::int AS count FROM commerce.orders");
     expect(orders.rows[0]?.count).toBeGreaterThanOrEqual(30);

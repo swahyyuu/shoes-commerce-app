@@ -40,6 +40,21 @@ const ServiceTierInputSchema = z
     message: "etaMaxDays must be >= etaMinDays",
   });
 
+const SafeHttpUrlSchema = z
+  .string()
+  .url()
+  .refine(
+    (v) => {
+      try {
+        const proto = new URL(v).protocol;
+        return proto === "https:" || proto === "http:";
+      } catch {
+        return false;
+      }
+    },
+    { message: "Tracking URL template must use http:// or https://" }
+  );
+
 const CreateCourierSchema = z.object({
   courierCode: z
     .string()
@@ -50,14 +65,14 @@ const CreateCourierSchema = z.object({
     .regex(/^[A-Z0-9_-]+$/),
   courierName: z.string().trim().min(2).max(60),
   isActive: z.boolean().default(true),
-  trackingUrlTemplate: z.string().url().nullable().optional(),
+  trackingUrlTemplate: SafeHttpUrlSchema.nullable().optional(),
   serviceTiers: z.array(ServiceTierInputSchema).min(1),
 });
 
 const UpdateCourierSchema = z.object({
   courierName: z.string().trim().min(2).max(60).optional(),
   isActive: z.boolean().optional(),
-  trackingUrlTemplate: z.string().url().nullable().optional(),
+  trackingUrlTemplate: SafeHttpUrlSchema.nullable().optional(),
   serviceTiers: z.array(ServiceTierInputSchema).min(1).optional(),
 });
 

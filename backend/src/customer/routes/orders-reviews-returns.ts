@@ -5,6 +5,7 @@ import { NonSequentialIdSchema, PaymentChannelSchema } from "@aus/shared/contrac
 import {
   AppError,
   decryptPii,
+  escapeLike,
   generateLookupCode,
   generateNonSequentialId,
   summarizeIp,
@@ -277,8 +278,8 @@ export async function registerOrdersReviewsReturnsRoutes(
       conds.push(`o.payment_channel = $${params.length}`);
     }
     if (q.q && q.q.length > 0) {
-      params.push(q.q);
-      conds.push(`o.lookup_code ILIKE '%' || $${params.length} || '%'`);
+      params.push(escapeLike(q.q));
+      conds.push(`o.lookup_code ILIKE '%' || $${params.length} || '%' ESCAPE '\\'`);
     }
     if (q.dateFrom && !Number.isNaN(Date.parse(q.dateFrom))) {
       params.push(new Date(q.dateFrom).toISOString());

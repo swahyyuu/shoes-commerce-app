@@ -10,6 +10,7 @@ import { formatDateWib } from "@aus/shared/utils/format";
 import {
   AppError,
   decryptPii,
+  escapeLike,
   generateNonSequentialId,
   summarizeIp,
   type AppEnv,
@@ -149,9 +150,9 @@ export async function registerOrdersRoutes(
       where.push(`o.payment_channel = $${params.length}`);
     }
     if (query.q) {
-      params.push(`%${query.q}%`);
+      params.push(`%${escapeLike(query.q)}%`);
       where.push(
-        `(o.lookup_code ILIKE $${params.length} OR COALESCE(o.awb_tracking_number, '') ILIKE $${params.length} OR o.shipping_province ILIKE $${params.length})`
+        `(o.lookup_code ILIKE $${params.length} ESCAPE '\\' OR COALESCE(o.awb_tracking_number, '') ILIKE $${params.length} ESCAPE '\\' OR o.shipping_province ILIKE $${params.length} ESCAPE '\\')`
       );
     }
 

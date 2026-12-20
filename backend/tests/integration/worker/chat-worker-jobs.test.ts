@@ -222,6 +222,9 @@ describe("US-022: Realtime SSE, Named-Admin Chat, Notification Bell & Worker Cro
         "DELETE FROM commerce.notifications WHERE created_at >= $1",
         [createdIds.notificationsBefore.toISOString()]
       );
+      // Clear chat rate-limit keys created by the burst test so repeated runs stay deterministic
+      const chatRlKeys = await customerApp.redis.keys("rl:chat:*");
+      if (chatRlKeys.length > 0) await customerApp.redis.del(...chatRlKeys);
       // Restore seeded staff presence
       await migrator.query(
         "UPDATE auth_staff.staff_accounts SET presence_status = 'online', last_seen_at = NOW() WHERE id = ANY($1::text[])",
@@ -651,5 +654,25 @@ describe("US-022: Realtime SSE, Named-Admin Chat, Notification Bell & Worker Cro
       workerRedis.disconnect();
       await Promise.all([workerPoolA.end(), workerPoolB.end()]);
     }
+  });
+
+  it("rate-limits excessive customer chat thread creation (429 RATE_LIMITED)", async () => {
+    let hit429 = false;
+    for (let i = 0; i < 12; i++) {
+      const res = await customerApp.app.inject({
+        method: "POST",
+        url: "/api/store/chats",
+        headers: { cookie: sariCookie },
+        payload: { topic: "general_help", body: `Rate limit probe #${i}` },
+      });
+      if (res.statusCode === 201) {
+        createdIds.threads.push((res.json() as { thread: { id: string } }).thread.id);
+      } else if (res.statusCode === 429) {
+        hit429 = true;
+        expect(res.headers["retry-after"]).toBeDefined();
+        break;
+      }
+    }
+    expect(hit429).toBe(true);
   });
 });

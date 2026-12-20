@@ -4,6 +4,7 @@ import { z } from "zod";
 import { formatDateWib } from "@aus/shared/utils/format";
 import {
   AppError,
+  escapeLike,
   generateNonSequentialId,
   RealtimeChannels,
   streamSse,
@@ -65,9 +66,9 @@ export async function registerOpsChatRoutes(
       where.push(`ct.topic = $${params.length}`);
     }
     if (query.q) {
-      params.push(`%${query.q}%`);
+      params.push(`%${escapeLike(query.q)}%`);
       where.push(
-        `(u.full_name ILIKE $${params.length} OR COALESCE(ct.order_lookup_code, '') ILIKE $${params.length})`
+        `(u.full_name ILIKE $${params.length} ESCAPE '\\' OR COALESCE(ct.order_lookup_code, '') ILIKE $${params.length} ESCAPE '\\')`
       );
     }
 

@@ -12,6 +12,7 @@ import { formatDateWib } from "@aus/shared/utils/format";
 import {
   AppError,
   decryptPii,
+  escapeLike,
   generateNonSequentialId,
   sha256Hex,
   summarizeIp,
@@ -283,8 +284,10 @@ export async function registerGovernanceAndPiiRoutes(
       where.push(`presence_status = $${params.length}`);
     }
     if (query.q && query.q.length > 0) {
-      params.push(`%${query.q}%`);
-      where.push(`(full_name ILIKE $${params.length} OR email ILIKE $${params.length})`);
+      params.push(`%${escapeLike(query.q)}%`);
+      where.push(
+        `(full_name ILIKE $${params.length} ESCAPE '\\' OR email ILIKE $${params.length} ESCAPE '\\')`
+      );
     }
 
     const res = await deps.pool.query<StaffAccountRow>(
@@ -564,9 +567,9 @@ export async function registerGovernanceAndPiiRoutes(
       conditions.push(`occurred_at <= $${params.length}::timestamptz`);
     }
     if (query.q && query.q.length > 0) {
-      params.push(`%${query.q}%`);
+      params.push(`%${escapeLike(query.q)}%`);
       conditions.push(
-        `(event_type ILIKE $${params.length} OR target_id ILIKE $${params.length} OR COALESCE(reason, '') ILIKE $${params.length})`
+        `(event_type ILIKE $${params.length} ESCAPE '\\' OR target_id ILIKE $${params.length} ESCAPE '\\' OR COALESCE(reason, '') ILIKE $${params.length} ESCAPE '\\')`
       );
     }
 

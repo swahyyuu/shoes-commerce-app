@@ -177,6 +177,7 @@ export async function buildCustomerApp(
     realm,
     realtimeBroker,
     allowedOrigins,
+    rateLimiter,
   });
 
   const close = async () => {

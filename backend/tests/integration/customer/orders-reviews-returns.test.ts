@@ -657,4 +657,17 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
     expect(listA.tickets.map((t) => t.ticketCode)).toEqual([ticket.ticketCode]);
     expect(listB.tickets).toHaveLength(0);
   });
+
+  it("escapes SQL LIKE wildcards in customer order search", async () => {
+    const shopper = await createCustomerWithAddress("likeesc");
+    await placeOrder(shopper, varA1.id, { paymentChannel: "qris" });
+
+    const wildRes = await ctx.app.inject({
+      method: "GET",
+      url: "/api/store/orders?q=%25",
+      headers: { cookie: shopper.cookie },
+    });
+    expect(wildRes.statusCode).toBe(200);
+    expect((wildRes.json() as { orders: unknown[] }).orders).toHaveLength(0);
+  });
 });

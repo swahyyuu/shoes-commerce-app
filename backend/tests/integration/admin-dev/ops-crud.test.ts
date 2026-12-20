@@ -1052,4 +1052,29 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
       status: "active",
     });
   });
+
+  it("rejects non-http(s) trackingUrlTemplate URIs on courier CRUD (422)", async () => {
+    const res = await ctx.app.inject({
+      method: "POST",
+      url: "/api/ops/couriers",
+      headers: { cookie: managerCookie },
+      payload: {
+        courierCode: "BADXSS",
+        courierName: "Evil Courier",
+        isActive: true,
+        trackingUrlTemplate: "javascript:alert(1)",
+        typedConfirmationToken: "BADXSS",
+        serviceTiers: [
+          {
+            tierName: "REG",
+            pricingMode: "flat_idr",
+            baseRateIdr: 10000,
+            etaMinDays: 1,
+            etaMaxDays: 2,
+          },
+        ],
+      },
+    });
+    expect(res.statusCode).toBe(422);
+  });
 });

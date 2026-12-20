@@ -144,6 +144,118 @@ function toQueryString(params: Record<string, string | number | boolean | undefi
   return s ? `?${s}` : "";
 }
 
+export interface LiveAnalyticsOverview {
+  dateRange: {
+    startDate: string;
+    endDate: string;
+    startDateWib: string;
+    endDateWib: string;
+    days: number;
+  };
+  revenueSeries: Array<{
+    date: string;
+    labelWib: string;
+    orderCount: number;
+    paidOrderCount: number;
+    grossIdr: number;
+    netIdr: number;
+  }>;
+  revenueTotals: {
+    orderCount: number;
+    paidOrderCount: number;
+    grossIdr: number;
+    netIdr: number;
+    previousNetIdr: number;
+    deltaPercent: number | null;
+  };
+  provinces: Array<{
+    province: string;
+    orderCount: number;
+    netIdr: number;
+    grossIdr: number;
+  }>;
+  topProducts: Array<{
+    productId: string;
+    productName: string;
+    brand: string;
+    brandOrigin: string;
+    gender: string;
+    unitsSold: number;
+    netIdr: number;
+  }>;
+  originSplit: Array<{
+    origin: string;
+    unitsSold: number;
+    netIdr: number;
+    sharePercent: number;
+  }>;
+  euSizeDemand: Array<{
+    sizeEu: number;
+    unitsSold: number;
+    netIdr: number;
+  }>;
+  genderFunnel: Array<{
+    gender: string;
+    views: number;
+    addToCart: number;
+    paidOrders: number;
+    sharePercent: number;
+  }>;
+  impressionsConversion: Array<{
+    date: string;
+    labelWib: string;
+    impressions: number;
+    uniqueVisitors: number;
+    paidOrders: number;
+    conversionRatePercent: number;
+  }>;
+  paymentRails: Array<{
+    channel: string;
+    count: number;
+    totalIdr: number;
+    sharePercent: number;
+  }>;
+  orderHealth: {
+    daily: Array<{
+      date: string;
+      labelWib: string;
+      pendingPayment: number;
+      paid: number;
+      packing: number;
+      shipped: number;
+      delivered: number;
+      cancelled: number;
+      refunded: number;
+    }>;
+    returnStats: {
+      totalRequests: number;
+      refundRequests: number;
+      exchangeRequests: number;
+      approvedRequests: number;
+    };
+  };
+  couponImpact: {
+    withCoupon: {
+      orderCount: number;
+      netSalesIdr: number;
+      discountTotalIdr: number;
+      aovIdr: number;
+    };
+    withoutCoupon: {
+      orderCount: number;
+      netSalesIdr: number;
+      aovIdr: number;
+    };
+    coupons: Array<{
+      code: string;
+      usageCount: number;
+      discountTotalIdr: number;
+      netSalesIdr: number;
+      aovIdr: number;
+    }>;
+  };
+}
+
 export const opsLiveApi = {
   // Auth & Onboarding (FR-05)
   getMe: () => opsJson<{ sessionId: string; staff: LiveStaffProfile }>("/auth/me"),
@@ -289,8 +401,20 @@ export const opsLiveApi = {
     ),
 
   // Analytics & Reports (FR-17, FR-18 — Manager/Dev only)
-  getAnalyticsOverview: (startDate: string, endDate: string) =>
-    opsJson<Record<string, unknown>>(`/analytics/overview${toQueryString({ startDate, endDate })}`),
+  getAnalyticsOverview: (
+    startDate: string,
+    endDate: string,
+    filters?: {
+      gender?: string;
+      origin?: string;
+      brand?: string;
+      province?: string;
+      paymentChannel?: string;
+    }
+  ) =>
+    opsJson<LiveAnalyticsOverview>(
+      `/analytics/overview${toQueryString({ startDate, endDate, ...(filters ?? {}) })}`
+    ),
   getReportPreview: (startDate: string, endDate: string) =>
     opsJson<{
       dateRange: { startDate: string; endDate: string; startDateWib: string; endDateWib: string };

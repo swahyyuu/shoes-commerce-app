@@ -199,7 +199,7 @@ export async function registerStaffAuthRoutes(
       );
 
       const baseOrigin = deps.realm.allowedOrigins[0]!;
-      const verifyUrl = `${baseOrigin}/admin/verify-email?token=${encodeURIComponent(rawToken)}`;
+      const verifyUrl = `${baseOrigin}/admin/verify?token=${encodeURIComponent(rawToken)}`;
       await deps.notifications.sendEmail({
         to: staff.email,
         subject: "Alpha Universal Sneakers Operations — Complete 24-Hour Email Verification",

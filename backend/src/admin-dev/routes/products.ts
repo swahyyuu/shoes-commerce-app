@@ -4,6 +4,7 @@ import { z } from "zod";
 import { BrandOriginSchema, GenderSchema } from "@aus/shared/contracts/common";
 import {
   AppError,
+  escapeLike,
   generateNonSequentialId,
   generatePublicProductIdPair,
   summarizeIp,
@@ -401,9 +402,9 @@ export async function registerProductsRoutes(
       where.push(`LOWER(p.brand) = LOWER($${params.length})`);
     }
     if (query.q) {
-      params.push(`%${query.q}%`);
+      params.push(`%${escapeLike(query.q)}%`);
       where.push(
-        `(p.name ILIKE $${params.length} OR p.brand ILIKE $${params.length} OR p.sku_base_code ILIKE $${params.length})`
+        `(p.name ILIKE $${params.length} ESCAPE '\\' OR p.brand ILIKE $${params.length} ESCAPE '\\' OR p.sku_base_code ILIKE $${params.length} ESCAPE '\\')`
       );
     }
 

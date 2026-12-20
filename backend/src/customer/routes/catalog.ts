@@ -9,6 +9,7 @@ import {
 import {
   AppError,
   buildProductPath,
+  escapeLike,
   generateNonSequentialId,
   parseProductPathSlug,
   sha256Hex,
@@ -78,10 +79,6 @@ function parseBoolQuery(raw: unknown): unknown {
   if (raw === "true" || raw === "1") return true;
   if (raw === "false" || raw === "0") return false;
   return raw;
-}
-
-function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
 
 function formatVariant(v: VariantRow) {

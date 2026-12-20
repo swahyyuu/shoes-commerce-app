@@ -883,4 +883,48 @@ describe("customer-api cart, coupons, integer pricing, checkout concurrency & pa
     );
     expect(stockAfterLate.rows[0]).toEqual(stockBeforeLate.rows[0]);
   });
+
+  it("rejects signed payment webhook with mismatched amountIdr (422) and leaves order unpaid", async () => {
+    const buyer = await createCustomerWithAddress("mismatch");
+    await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/cart/items",
+      headers: { cookie: buyer.cookie },
+      payload: { variantId: localVariant.id, quantity: 1 },
+    });
+    const coRes = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/checkout",
+      headers: { cookie: buyer.cookie, "idempotency-key": `idem-mis-${generateNonSequentialId(16)}` },
+      payload: { addressId: buyer.addressId, courierServiceId: jneRegTierId, paymentChannel: "qris" },
+    });
+    expect(coRes.statusCode).toBe(201);
+    const order = coRes.json() as { orderId: string; orderToken: string; pricing: { totalPaymentIdr: number } };
+
+    const signed = signBody({
+      orderToken: order.orderToken,
+      event: "paid",
+      amountIdr: Math.max(1, order.pricing.totalPaymentIdr - 1000),
+    });
+    const res = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/pay/webhook",
+      headers: { "content-type": "application/json", "x-payment-signature": signed.signature },
+      payload: signed.raw,
+    });
+    expect(res.statusCode).toBe(422);
+    expect((res.json() as { error: string }).error).toBe("PAYMENT_AMOUNT_MISMATCH");
+
+    const check = await migrator.query<{ status: string; payment_status: string }>(
+      "SELECT status, payment_status FROM commerce.orders WHERE id = $1",
+      [order.orderId]
+    );
+    expect(check.rows[0]).toEqual({ status: "pending_payment", payment_status: "unpaid" });
+
+    const audit = await migrator.query<{ count: number }>(
+      "SELECT COUNT(*)::int AS count FROM ops.audit_logs WHERE target_id = $1 AND event_type = 'PAYMENT_AMOUNT_MISMATCH'",
+      [order.orderId]
+    );
+    expect(audit.rows[0]?.count).toBeGreaterThanOrEqual(1);
+  });
 });

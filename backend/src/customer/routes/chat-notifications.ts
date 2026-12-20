@@ -10,6 +10,7 @@ import {
   generateNonSequentialId,
   RealtimeChannels,
   streamSse,
+  type IRateLimitStoreAdapter,
   type IRealtimeBrokerAdapter,
 } from "../../common/index.js";
 import type { CustomerAuthRealm } from "../auth-realm.js";
@@ -20,6 +21,7 @@ export interface CustomerChatNotificationsDeps {
   realm: CustomerAuthRealm;
   realtimeBroker: IRealtimeBrokerAdapter;
   allowedOrigins: string[];
+  rateLimiter: IRateLimitStoreAdapter;
 }
 
 const CreateThreadSchema = z.object({
@@ -185,6 +187,11 @@ export async function registerCustomerChatAndNotificationRoutes(
 
   app.post("/api/store/chats", async (req, reply) => {
     const { user } = await deps.realm.requireCustomerSession(req);
+    const limit = await deps.rateLimiter.consume(`rl:chat:new:${user.id}`, 10, 3600);
+    if (!limit.allowed) {
+      reply.header("Retry-After", String(limit.retryAfterSeconds));
+      throw new AppError(429, "RATE_LIMITED", "Too many new chat threads created this hour");
+    }
     const body = parseOrThrow(CreateThreadSchema, req.body);
 
     const threadId = `cht_${generateNonSequentialId(16)}`;
@@ -274,6 +281,11 @@ export async function registerCustomerChatAndNotificationRoutes(
     "/api/store/chats/:threadId/messages",
     async (req, reply) => {
       const { user } = await deps.realm.requireCustomerSession(req);
+      const limit = await deps.rateLimiter.consume(`rl:chat:msg:${user.id}`, 30, 60);
+      if (!limit.allowed) {
+        reply.header("Retry-After", String(limit.retryAfterSeconds));
+        throw new AppError(429, "RATE_LIMITED", "Too many chat messages sent; please slow down");
+      }
       const body = parseOrThrow(SendMessageSchema, req.body);
 
       const threadRes = await deps.pool.query<{ id: string; user_id: string }>(

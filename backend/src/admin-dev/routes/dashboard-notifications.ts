@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { z } from "zod";
 import { formatDateWib } from "@aus/shared/utils/format";
-import { AppError } from "../../common/index.js";
+import { AppError, escapeLike } from "../../common/index.js";
 import type { StaffAuthRealm } from "../auth-realm.js";
 
 export interface DashboardNotificationsDeps {
@@ -163,8 +163,10 @@ export async function registerDashboardAndNotificationRoutes(
     }
 
     if (query.q && query.q.length > 0) {
-      params.push(`%${query.q}%`);
-      where.push(`(o.lookup_code ILIKE $${params.length} OR o.shipping_province ILIKE $${params.length})`);
+      params.push(`%${escapeLike(query.q)}%`);
+      where.push(
+        `(o.lookup_code ILIKE $${params.length} ESCAPE '\\' OR o.shipping_province ILIKE $${params.length} ESCAPE '\\')`
+      );
     }
 
     const ordersRes = await deps.pool.query<{
