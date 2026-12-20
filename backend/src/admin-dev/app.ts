@@ -19,6 +19,8 @@ import { registerDashboardAndNotificationRoutes } from "./routes/dashboard-notif
 import { registerProductsRoutes } from "./routes/products.js";
 import { registerOrdersRoutes } from "./routes/orders.js";
 import { registerOpsCatalogPromosRoutes } from "./routes/ops-catalog-promos.js";
+import { registerAnalyticsAndReportRoutes } from "./routes/analytics-reports.js";
+import { registerGovernanceAndPiiRoutes } from "./routes/governance-pii.js";
 
 export interface BuildAdminDevAppOptions {
   env: AppEnv;
@@ -27,6 +29,7 @@ export interface BuildAdminDevAppOptions {
 export interface AdminDevAppInstance {
   app: FastifyInstance;
   pool: Pool;
+  analyticsPool: Pool;
   redis: Redis;
   close: () => Promise<void>;
 }
@@ -39,6 +42,7 @@ export async function buildAdminDevApp(
   const { env } = options;
   const logger = createLogger({ service: "admin-dev-api" });
   const pool = createRolePool("ops", env);
+  const analyticsPool = createRolePool("analytics_ro", env);
   const redis = createRedisClient(env);
   const allowedOrigins = getAllowedOpsOrigins(env);
   const notifications = new MailpitAndSandboxOtpAdapter(env, pool);
@@ -147,12 +151,14 @@ export async function buildAdminDevApp(
   await registerProductsRoutes(app, { pool, realm });
   await registerOrdersRoutes(app, { env, pool, realm, shippingAdapter });
   await registerOpsCatalogPromosRoutes(app, { pool, realm, shippingAdapter });
+  await registerAnalyticsAndReportRoutes(app, { pool, analyticsPool, realm });
+  await registerGovernanceAndPiiRoutes(app, { env, pool, redis, realm, notifications });
 
   const close = async () => {
     await app.close();
     redis.disconnect();
-    await pool.end();
+    await Promise.all([pool.end(), analyticsPool.end()]);
   };
 
-  return { app, pool, redis, close };
+  return { app, pool, analyticsPool, redis, close };
 }
