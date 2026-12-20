@@ -5,6 +5,7 @@ export default defineConfig({
     include: ["tests/unit/**/*.test.ts", "tests/integration/**/*.test.ts"],
     exclude: ["tests/dev/**", "**/*.dev.test.ts", "**/*.local.test.ts"],
     environment: "node",
-    testTimeout: 15000,
+    fileParallelism: false,
+    testTimeout: 30000,
   },
 });

@@ -9,10 +9,16 @@
     "test": "vitest run --config vitest.config.ts",
     "test:dev": "vitest run --config vitest.dev.config.ts",
     "db:migrate": "node --env-file=../.env --import tsx src/common/db/run-migrations.ts",
-    "db:seed": "node --env-file=../.env --import tsx seeds/seed.ts"
+    "db:seed": "node --env-file=../.env --import tsx seeds/seed.ts",
+    "dev:customer-api": "node --env-file=../.env --import tsx src/customer/server.ts",
+    "start:customer-api": "node dist/customer/server.js"
   },
   "dependencies": {
     "@aus/shared": "workspace:*",
+    "@better-auth/passkey": "^1.7.31",
+    "@fastify/cors": "^11.4.3",
+    "better-auth": "^1.7.31",
+    "fastify": "^5.12.10",
     "ioredis": "^6.2.0",
     "pg": "^8.23.1",
     "pino": "^10.4.0",

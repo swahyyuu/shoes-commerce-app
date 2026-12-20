@@ -14,7 +14,8 @@
     "db:up": "docker compose --env-file .env -f devops/compose.local.yaml up -d --wait",
     "db:down": "docker compose --env-file .env -f devops/compose.local.yaml down",
     "db:migrate": "pnpm --filter @aus/backend db:migrate",
-    "db:seed": "pnpm --filter @aus/backend db:seed"
+    "db:seed": "pnpm --filter @aus/backend db:seed",
+    "dev:customer-api": "pnpm --filter @aus/backend dev:customer-api"
   },
   "devDependencies": {
     "@eslint/js": "^9.21.0",
