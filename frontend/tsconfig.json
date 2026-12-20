@@ -1,0 +1,18 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["node"]
+  },
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "tests/**/*.ts",
+    "vite.customer.config.ts",
+    "vite.admin-dev.config.ts",
+    "playwright.config.ts"
+  ],
+  "exclude": ["tests/dev/**", "**/*.dev.config.ts"]
+}

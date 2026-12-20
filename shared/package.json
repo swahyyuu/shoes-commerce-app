@@ -1,0 +1,26 @@
+{
+  "name": "@aus/shared",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./contracts": "./contracts/index.ts",
+    "./contracts/*": "./contracts/*.ts",
+    "./utils": "./utils/index.ts",
+    "./utils/*": "./utils/*.ts",
+    "./fixtures": "./fixtures/index.ts",
+    "./fixtures/*": "./fixtures/*.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --config vitest.config.ts"
+  },
+  "dependencies": {
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.9",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.7"
+  }
+}

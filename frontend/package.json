@@ -1,0 +1,26 @@
+{
+  "name": "@aus/frontend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev:customer": "vite --config vite.customer.config.ts",
+    "dev:admin": "vite --config vite.admin-dev.config.ts",
+    "build:customer": "vite build --config vite.customer.config.ts",
+    "build:admin": "vite build --config vite.admin-dev.config.ts",
+    "build": "pnpm run build:customer && pnpm run build:admin",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:dev": "playwright test --config playwright.dev.config.ts --grep @mock",
+    "test:prod": "playwright test --config playwright.config.ts",
+    "test:report": "playwright test --config playwright.config.ts --reporter=html,json,list"
+  },
+  "dependencies": {
+    "@aus/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.51.0",
+    "@types/node": "^22.13.9",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "alpha-universal-sneakers",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "packageManager": "pnpm@12.30.1",
+  "scripts": {
+    "typecheck": "pnpm --filter @aus/shared typecheck && pnpm --filter @aus/frontend typecheck && pnpm --filter @aus/backend typecheck",
+    "lint": "eslint .",
+    "test": "pnpm --filter @aus/shared test",
+    "test:dev": "pnpm --filter @aus/backend test:dev && pnpm --filter @aus/frontend test:dev",
+    "test:prod": "pnpm --filter @aus/shared test && pnpm --filter @aus/backend test && pnpm --filter @aus/frontend test:prod",
+    "test:report": "pnpm --filter @aus/shared test && pnpm --filter @aus/backend test && pnpm --filter @aus/frontend test:report"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.21.0",
+    "eslint": "^9.21.0",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.26.0"
+  }
+}

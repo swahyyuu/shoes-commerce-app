@@ -1,0 +1,46 @@
+# Git & Worktrees
+.git
+.gitignore
+.worktrees/
+
+# Dependencies & Build
+**/node_modules
+**/dist
+*.tsbuildinfo
+*.log
+
+# Environment & Secrets
+.env*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Security Threat Model & Docs
+docs/THREAT_MODEL.md
+docs/references/
+docs/
+
+# Tests (All test trees + local dev test patterns)
+**/tests/
+**/tests/dev/
+**/*.dev.config.ts
+**/*.dev.test.ts
+**/*.dev.spec.ts
+**/*.local.test.ts
+**/*.local.spec.ts
+**/*.test.ts
+**/*.spec.ts
+
+# Test & Report Outputs
+reports/
+playwright-report/
+test-results/
+coverage/
+
+# Knowledge Graph Output
+graphify-out/
+
+# OS / Editor Noise
+.DS_Store
+Thumbs.db
