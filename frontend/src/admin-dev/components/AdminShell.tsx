@@ -3,11 +3,13 @@ import {
   Bell,
   ChevronLeft,
   ChevronRight,
+  Clock,
   ExternalLink,
   FileSpreadsheet,
   History,
   LayoutDashboard,
   Lock,
+  LogOut,
   Menu,
   MessageSquare,
   Package,
@@ -24,67 +26,91 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useState, type ReactNode } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import type { StaffRole } from "@aus/shared/contracts/common";
 import { BrandMark } from "@common/components/BrandMark";
 import { StatusBadge } from "@common/components/States";
 import { ThemeToggle } from "@common/components/ThemeToggle";
-
-interface AdminShellProps {
-  role: StaffRole;
-  onRoleChange: (role: StaffRole) => void;
-  piiUnlocked: { active: boolean; scope: string; remaining: string };
-  onRevokePii: () => void;
-  children: ReactNode;
-}
+import { formatDateWib } from "@common/format";
+import { useOps } from "../context/OpsContext";
+import { StaffIdleWarningModal } from "./StaffIdleWarningModal";
 
 interface NavItem {
   label: string;
   to: string;
   icon: typeof LayoutDashboard;
   roles: StaffRole[];
-  section?: "ops" | "manager" | "dev";
+  allowWithPiiGrant?: boolean;
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { label: "Dashboard", to: "/admin/dashboard", icon: LayoutDashboard, roles: ["ordinary_admin", "admin_manager", "developer"], section: "ops" },
-  { label: "Orders", to: "/admin/orders", icon: ShoppingBag, roles: ["ordinary_admin", "admin_manager", "developer"], section: "ops" },
-  { label: "Products", to: "/admin/products", icon: Package, roles: ["ordinary_admin", "admin_manager", "developer"], section: "ops" },
-  { label: "Returns", to: "/admin/returns", icon: RotateCcw, roles: ["ordinary_admin", "admin_manager", "developer"], section: "ops" },
-  { label: "Coupons", to: "/admin/coupons", icon: Tag, roles: ["ordinary_admin", "admin_manager", "developer"], section: "ops" },
-  { label: "Couriers", to: "/admin/couriers", icon: Truck, roles: ["ordinary_admin", "admin_manager", "developer"], section: "ops" },
-  { label: "Chats", to: "/admin/chats", icon: MessageSquare, roles: ["ordinary_admin", "admin_manager", "developer"], section: "ops" },
-  { label: "Flash Sales", to: "/admin/flash-sales", icon: Zap, roles: ["admin_manager", "developer"], section: "manager" },
-  { label: "Analytics", to: "/admin/analytics", icon: BarChart3, roles: ["admin_manager", "developer"], section: "manager" },
-  { label: "Reports", to: "/admin/reports", icon: FileSpreadsheet, roles: ["admin_manager", "developer"], section: "manager" },
-  { label: "Staff", to: "/admin/staff", icon: Users, roles: ["admin_manager", "developer"], section: "manager" },
-  { label: "Order Audit", to: "/admin/audit/orders", icon: History, roles: ["admin_manager", "developer"], section: "manager" },
-  { label: "Product Audit", to: "/admin/audit/products", icon: History, roles: ["admin_manager", "developer"], section: "manager" },
-  { label: "Admins", to: "/dev/admins", icon: Shield, roles: ["developer"], section: "dev" },
-  { label: "Tax & Fees", to: "/dev/fees", icon: Percent, roles: ["developer"], section: "dev" },
-  { label: "PII Vault", to: "/dev/customers", icon: Lock, roles: ["developer"], section: "dev" },
-  { label: "Full Audit", to: "/dev/audit", icon: History, roles: ["developer"], section: "dev" },
+  { label: "Dashboard", to: "/admin/dashboard", icon: LayoutDashboard, roles: ["ordinary_admin", "admin_manager", "developer"] },
+  { label: "Orders", to: "/admin/orders", icon: ShoppingBag, roles: ["ordinary_admin", "admin_manager", "developer"] },
+  { label: "Products", to: "/admin/products", icon: Package, roles: ["ordinary_admin", "admin_manager", "developer"] },
+  { label: "Returns", to: "/admin/returns", icon: RotateCcw, roles: ["ordinary_admin", "admin_manager", "developer"] },
+  { label: "Coupons", to: "/admin/coupons", icon: Tag, roles: ["ordinary_admin", "admin_manager", "developer"] },
+  { label: "Couriers", to: "/admin/couriers", icon: Truck, roles: ["ordinary_admin", "admin_manager", "developer"] },
+  { label: "Chats", to: "/admin/chats", icon: MessageSquare, roles: ["ordinary_admin", "admin_manager", "developer"] },
+  { label: "Flash Sales", to: "/admin/flash-sales", icon: Zap, roles: ["admin_manager", "developer"] },
+  { label: "Analytics", to: "/admin/analytics", icon: BarChart3, roles: ["admin_manager", "developer"] },
+  { label: "Reports", to: "/admin/reports", icon: FileSpreadsheet, roles: ["admin_manager", "developer"] },
+  { label: "Staff", to: "/admin/staff", icon: Users, roles: ["admin_manager", "developer"] },
+  { label: "Order Audit", to: "/admin/audit/orders", icon: History, roles: ["admin_manager", "developer"] },
+  { label: "Product Audit", to: "/admin/audit/products", icon: History, roles: ["admin_manager", "developer"] },
+  { label: "Admins", to: "/dev/admins", icon: Shield, roles: ["developer"] },
+  { label: "Tax & Fees", to: "/dev/fees", icon: Percent, roles: ["developer"] },
+  { label: "PII Vault", to: "/dev/customers", icon: Lock, roles: ["developer"], allowWithPiiGrant: true },
+  { label: "Full Audit", to: "/dev/audit", icon: History, roles: ["developer"] },
 ];
 
-export function AdminShell({
-  role,
-  onRoleChange,
-  piiUnlocked,
-  onRevokePii,
-  children,
-}: AdminShellProps) {
+export function AdminShell({ children }: { children: ReactNode }) {
   const location = useLocation();
+  const navigate = useNavigate();
+  const {
+    role,
+    staffUser,
+    switchSimulatedRole,
+    signOut,
+    piiGrant,
+    piiRemainingLabel,
+    revokePiiAccess,
+    idleWarningOpen,
+    idleSecondsLeft,
+    idleTimeoutMinutes,
+    triggerIdleWarningNow,
+    staySignedIn,
+    expireSessionNow,
+    visibleNotifications,
+    unreadNotificationsCount,
+    markNotificationRead,
+    markAllNotificationsRead,
+  } = useOps();
+
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [bellOpen, setBellOpen] = useState(false);
+  const [quickSearch, setQuickSearch] = useState("");
   const isDevRoute = location.pathname.startsWith("/dev");
 
-  const visibleItems = NAV_ITEMS.filter((item) => item.roles.includes(role));
+  const visibleItems = NAV_ITEMS.filter(
+    (item) =>
+      item.roles.includes(role) ||
+      (item.allowWithPiiGrant && role === "admin_manager" && Boolean(piiGrant?.active))
+  );
+
   const roleLabel =
     role === "developer"
       ? "Developer"
       : role === "admin_manager"
         ? "Manager"
         : "Staff";
+
+  const initials = (staffUser?.fullName ?? "ST")
+    .split(/\s+/)
+    .map((p) => p[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
 
   const sidebarContent = (isMobile = false) => (
     <div className="flex flex-col h-full">
@@ -117,7 +143,8 @@ export function AdminShell({
         {visibleItems.map((item) => {
           const active =
             location.pathname === item.to ||
-            (item.to === "/admin/orders" && location.pathname.startsWith("/admin/orders/"));
+            (item.to === "/admin/orders" && location.pathname.startsWith("/admin/orders/")) ||
+            (item.to === "/dev/customers" && location.pathname.startsWith("/dev/customers/"));
           const Icon = item.icon;
           return (
             <Link
@@ -151,12 +178,18 @@ export function AdminShell({
           {(!collapsed || isMobile) && <span>View Storefront ↗</span>}
         </a>
         {(!collapsed || isMobile) && (
-          <Link
-            to="/admin/login"
-            className="block px-2.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          <button
+            type="button"
+            data-testid="staff-signout-btn"
+            onClick={() => {
+              signOut("manual");
+              navigate("/admin/login");
+            }}
+            className="w-full h-9 px-2.5 rounded-[var(--radius-md)] flex items-center gap-2 text-[12px] font-semibold text-[var(--status-danger-ink)] hover:bg-[var(--bg-muted)] cursor-pointer"
           >
-            Auth / TOTP Onboarding
-          </Link>
+            <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Sign Out</span>
+          </button>
         )}
       </div>
     </div>
@@ -172,28 +205,42 @@ export function AdminShell({
         />
       )}
 
-      {/* Manager Active PII Unlock Countdown Banner */}
-      {piiUnlocked.active && (role === "admin_manager" || role === "developer") && (
-        <div className="bg-[var(--brand-soft)] border-b border-[var(--brand-primary)]/40 px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[12px] z-40">
+      {/* Manager & Developer Active PII Unlock Countdown Banner (FR-24) */}
+      {piiGrant?.active && (role === "admin_manager" || role === "developer") && (
+        <div
+          data-testid="pii-active-banner"
+          className="no-print bg-[var(--brand-soft)] border-b border-[var(--brand-primary)]/40 px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[12px] z-40"
+        >
           <span className="font-semibold text-[var(--brand-link-aa)] font-mono-num">
-            PII Unlocked · {piiUnlocked.scope === "single_customer" ? "Single Customer" : "Full Directory"} · {piiUnlocked.remaining} remaining
+            PII Unlocked ·{" "}
+            {piiGrant.scope === "single_customer" ? "Single Customer" : "Full Directory"} ·{" "}
+            {piiRemainingLabel} remaining
           </span>
-          {role === "developer" && (
-            <button
-              type="button"
-              onClick={onRevokePii}
-              className="text-[11px] font-semibold underline text-[var(--brand-link-aa)] cursor-pointer"
+          <div className="flex items-center gap-3">
+            <Link
+              to="/dev/customers"
+              className="text-[11px] font-semibold underline text-[var(--brand-link-aa)]"
             >
-              Revoke Now
-            </button>
-          )}
+              Open Read-Only Vault
+            </Link>
+            {role === "developer" && (
+              <button
+                type="button"
+                data-testid="pii-banner-revoke"
+                onClick={revokePiiAccess}
+                className="text-[11px] font-semibold underline text-[var(--brand-link-aa)] cursor-pointer"
+              >
+                Revoke Now
+              </button>
+            )}
+          </div>
         </div>
       )}
 
       <div className="flex flex-1 min-h-0">
         {/* Desktop Sidebar */}
         <aside
-          className={`hidden lg:block shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-[width] duration-150 ${
+          className={`no-print hidden lg:block shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-[width] duration-150 ${
             collapsed ? "w-[72px]" : "w-[240px]"
           }`}
         >
@@ -239,23 +286,41 @@ export function AdminShell({
               >
                 <Menu className="w-4 h-4" />
               </button>
-              <div className="hidden md:flex items-center gap-2 h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] w-[260px] text-[12px] text-[var(--text-muted)]">
-                <Search className="w-3.5 h-3.5" aria-hidden="true" />
-                <span className="flex-1 truncate">Search orders, SKUs...</span>
-                <kbd className="font-mono text-[10px] px-1 rounded border border-[var(--border-subtle)]">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const term = quickSearch.trim();
+                  navigate(
+                    term
+                      ? `/admin/orders?q=${encodeURIComponent(term)}`
+                      : "/admin/orders"
+                  );
+                }}
+                className="hidden md:flex items-center gap-2 h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] w-[250px] text-[12px]"
+              >
+                <Search className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+                <input
+                  type="search"
+                  aria-label="Quick search orders"
+                  value={quickSearch}
+                  onChange={(e) => setQuickSearch(e.target.value)}
+                  placeholder="Search orders, SKUs..."
+                  className="flex-1 min-w-0 bg-transparent outline-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                />
+                <kbd className="font-mono text-[10px] px-1 rounded border border-[var(--border-subtle)] text-[var(--text-muted)]">
                   ⌘K
                 </kbd>
-              </div>
+              </form>
               {isDevRoute && (
                 <StatusBadge tone="brand">DEV GOVERNANCE</StatusBadge>
               )}
             </div>
 
             <div className="flex items-center gap-2">
-              {/* Role Simulator Dropdown for Stage 0C RBAC Inspection */}
+              {/* Mock Role Simulator + Idle Trigger for Stage 1 RBAC / Expiry E2E */}
               <select
                 value={role}
-                onChange={(e) => onRoleChange(e.target.value as StaffRole)}
+                onChange={(e) => switchSimulatedRole(e.target.value as StaffRole)}
                 aria-label="Preview staff role"
                 data-testid="role-preview-select"
                 className="h-9 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px] font-medium"
@@ -267,23 +332,92 @@ export function AdminShell({
 
               <button
                 type="button"
-                aria-label="Staff notifications"
-                className="relative w-9 h-9 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-center text-[var(--text-secondary)] cursor-pointer hidden sm:flex"
+                data-testid="simulate-idle-warning"
+                onClick={triggerIdleWarningNow}
+                title={`Simulate ${idleTimeoutMinutes}m idle warning`}
+                className="hidden sm:inline-flex items-center gap-1 h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] cursor-pointer"
               >
-                <Bell className="w-4 h-4" aria-hidden="true" />
-                <span className="absolute top-1.5 right-2 w-2 h-2 rounded-full bg-[var(--brand-primary)]" />
+                <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden xl:inline">Idle {idleTimeoutMinutes}m</span>
               </button>
+
+              <div className="relative hidden sm:block">
+                <button
+                  type="button"
+                  data-testid="ops-notification-bell"
+                  onClick={() => setBellOpen((v) => !v)}
+                  aria-label="Staff notifications"
+                  aria-expanded={bellOpen}
+                  className="relative w-9 h-9 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-center text-[var(--text-secondary)] cursor-pointer"
+                >
+                  <Bell className="w-4 h-4" aria-hidden="true" />
+                  {unreadNotificationsCount > 0 && (
+                    <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[var(--brand-primary-aa)] text-[#FFFDF9] text-[10px] font-bold flex items-center justify-center font-mono-num">
+                      {unreadNotificationsCount}
+                    </span>
+                  )}
+                </button>
+                {bellOpen && (
+                  <div
+                    role="region"
+                    aria-label="Notifications feed"
+                    className="absolute right-0 mt-2 w-[320px] rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 space-y-2 z-50"
+                    style={{ boxShadow: "var(--shadow-float)" }}
+                  >
+                    <div className="flex items-center justify-between px-1">
+                      <span className="text-[13px] font-bold">Notifications</span>
+                      <button
+                        type="button"
+                        onClick={markAllNotificationsRead}
+                        className="text-[11px] font-semibold brand-link hover:underline cursor-pointer"
+                      >
+                        Mark all read
+                      </button>
+                    </div>
+                    <div className="divide-y divide-[var(--border-subtle)] max-h-[280px] overflow-y-auto">
+                      {visibleNotifications.length === 0 ? (
+                        <p className="py-4 text-center text-[12px] text-[var(--text-muted)]">
+                          No notifications for this role.
+                        </p>
+                      ) : (
+                        visibleNotifications.map((n) => (
+                          <button
+                            key={n.id}
+                            type="button"
+                            onClick={() => {
+                              markNotificationRead(n.id);
+                              setBellOpen(false);
+                              navigate(n.href);
+                            }}
+                            className={`w-full text-left py-2.5 px-1.5 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] cursor-pointer ${
+                              n.unread ? "bg-[var(--brand-soft)]/35" : ""
+                            }`}
+                          >
+                            <p className="text-[12px] font-semibold text-[var(--text-primary)]">
+                              {n.title}
+                            </p>
+                            <p className="text-[11px] text-[var(--text-secondary)]">
+                              {n.body}
+                            </p>
+                            <p className="text-[10px] font-mono text-[var(--text-muted)] mt-0.5">
+                              {formatDateWib(n.at, true)}
+                            </p>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
 
               <ThemeToggle compact />
 
               <div className="hidden sm:flex items-center gap-2 pl-2 border-l border-[var(--border-subtle)]">
                 <span className="w-8 h-8 rounded-full bg-[var(--brand-soft)] text-[var(--brand-link-aa)] text-[12px] font-bold flex items-center justify-center">
-                  {role === "developer" ? "DP" : role === "admin_manager" ? "RP" : "BS"}
+                  {initials}
                 </span>
                 <div className="leading-tight hidden xl:block">
-                  <p className="text-[12px] font-semibold">
-                    {role === "developer" ? "Dimas Pratama" : role === "admin_manager" ? "Rina Putri" : "Budi Santoso"}
-                  </p>
+                  <p className="text-[12px] font-semibold">{staffUser?.fullName ?? "Staff"}</p>
                   <p className="text-[11px] text-[var(--text-muted)]">{roleLabel}</p>
                 </div>
               </div>
@@ -295,6 +429,18 @@ export function AdminShell({
           </main>
         </div>
       </div>
+
+      <StaffIdleWarningModal
+        open={idleWarningOpen}
+        secondsLeft={idleSecondsLeft}
+        timeoutMinutes={idleTimeoutMinutes}
+        roleLabel={roleLabel}
+        onStaySignedIn={staySignedIn}
+        onExpireNow={() => {
+          expireSessionNow();
+          navigate("/admin/login");
+        }}
+      />
     </div>
   );
 }

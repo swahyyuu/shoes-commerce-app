@@ -1,6 +1,7 @@
 import { AlertTriangle, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
+import { useDialogFocusTrap } from "./useDialogFocusTrap";
 
 interface DiffRow {
   field: string;
@@ -16,7 +17,14 @@ interface TypedConfirmCrudModalProps {
   expectedToken: string;
   risk?: "standard" | "destructive";
   diffs: DiffRow[];
-  onConfirm: () => void;
+  onConfirm: (typedToken: string) => void;
+}
+
+export function isTypedTokenMatch(
+  typed: string,
+  expectedToken: string
+): boolean {
+  return expectedToken.length > 0 && typed === expectedToken;
 }
 
 /**
@@ -34,43 +42,14 @@ export function TypedConfirmCrudModal({
   onConfirm,
 }: TypedConfirmCrudModalProps) {
   const [typed, setTyped] = useState("");
-  const matched = typed === expectedToken;
+  const matched = isTypedTokenMatch(typed, expectedToken);
   const dialogRef = useRef<HTMLDivElement>(null);
-  const lastFocusRef = useRef<HTMLElement | null>(null);
+
+  useDialogFocusTrap(open, onClose, dialogRef);
 
   useEffect(() => {
-    if (!open) {
-      setTyped("");
-      lastFocusRef.current?.focus();
-      lastFocusRef.current = null;
-      return;
-    }
-    lastFocusRef.current = document.activeElement as HTMLElement | null;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-        return;
-      }
-      if (e.key === "Tab" && dialogRef.current) {
-        const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
-        );
-        if (focusables.length === 0) return;
-        const first = focusables[0]!;
-        const last = focusables[focusables.length - 1]!;
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+    if (!open) setTyped("");
+  }, [open]);
 
   return (
     <AnimatePresence>
@@ -91,6 +70,7 @@ export function TypedConfirmCrudModal({
             role="dialog"
             aria-modal="true"
             aria-label={title}
+            data-testid="typed-confirm-modal"
             initial={{ opacity: 0, scale: 0.97, y: 6 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 6 }}
@@ -179,6 +159,7 @@ export function TypedConfirmCrudModal({
                 </label>
                 <input
                   id="typed-confirm-input"
+                  data-testid="typed-confirm-input"
                   type="text"
                   autoFocus
                   value={typed}
@@ -186,6 +167,11 @@ export function TypedConfirmCrudModal({
                   placeholder={expectedToken}
                   className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[13px]"
                 />
+                {typed.length > 0 && !matched && (
+                  <p className="text-[11px] text-[var(--status-danger-ink)] mt-1">
+                    Token does not match &ldquo;{expectedToken}&rdquo;.
+                  </p>
+                )}
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2">
@@ -198,9 +184,11 @@ export function TypedConfirmCrudModal({
                 </button>
                 <button
                   type="button"
+                  data-testid="typed-confirm-submit"
                   disabled={!matched}
                   onClick={() => {
-                    onConfirm();
+                    if (!matched) return;
+                    onConfirm(typed);
                     onClose();
                   }}
                   className={`h-9 px-4 rounded-[var(--radius-md)] text-[13px] font-semibold transition-colors ${

@@ -9,7 +9,15 @@ import {
   SEED_PROVINCIAL_SALES,
   SEED_STAFF_PERSONAS,
 } from "@aus/shared/fixtures";
-import type { OrderStatus } from "@aus/shared/contracts/common";
+import type {
+  BrandOrigin,
+  Gender,
+  OrderStatus,
+  PiiAccessScope,
+  StaffRole,
+  ThemePreference,
+} from "@aus/shared/contracts/common";
+import type { SeedStaffPersona } from "@aus/shared/fixtures/personas";
 
 export {
   SEED_ACTIVE_FLASH_SALE,
@@ -272,16 +280,46 @@ export const OPS_ORDERS: OpsOrder[] = [
   },
 ];
 
-export const OPS_RETURNS = [
+export interface OpsStaffMember extends SeedStaffPersona {
+  suspended?: boolean;
+  activeChatsCount?: number;
+}
+
+export const INITIAL_OPS_STAFF: OpsStaffMember[] = SEED_STAFF_PERSONAS.map(
+  (s) => ({
+    ...s,
+    suspended: false,
+    activeChatsCount:
+      s.role === "ordinary_admin" && s.totpEnabled
+        ? 3
+        : s.role === "admin_manager"
+          ? 1
+          : 0,
+  })
+);
+
+export interface OpsReturn {
+  id: string;
+  code: string;
+  orderCode: string;
+  customerName: string;
+  type: "size_exchange" | "refund";
+  item: string;
+  reason: string;
+  status: "pending_review" | "approved" | "rejected" | "completed";
+  createdAt: string;
+}
+
+export const OPS_RETURNS: OpsReturn[] = [
   {
     id: "ret_K9mP2xLqR7vN4wTz",
     code: "RET-5N9Q1X",
     orderCode: "AUS-3R9W5T",
     customerName: "Budi Hartono",
-    type: "size_exchange" as const,
+    type: "size_exchange",
     item: "Nike Air Force 1 '07 Triple White (EU 42 → EU 43)",
     reason: "Snug toebox with thick socks, unworn in original box.",
-    status: "pending_review" as const,
+    status: "pending_review",
     createdAt: "2026-12-19T11:20:00.000Z",
   },
   {
@@ -289,15 +327,28 @@ export const OPS_RETURNS = [
     code: "RET-8K2M4P",
     orderCode: "AUS-9L2M7Q",
     customerName: "Sari Kusuma",
-    type: "refund" as const,
+    type: "refund",
     item: "Adidas Samba OG Cloud White (EU 38)",
     reason: "Ordered duplicate colorway by mistake.",
-    status: "approved" as const,
+    status: "approved",
     createdAt: "2026-12-18T06:00:00.000Z",
   },
 ];
 
-export const AUDIT_LOGS = [
+export type AuditScope = "orders" | "products" | "accounts" | "governance";
+
+export interface AuditLogEntry {
+  id: string;
+  scope: AuditScope;
+  action: string;
+  actor: string;
+  target: string;
+  before: string;
+  after: string;
+  at: string;
+}
+
+export const AUDIT_LOGS: AuditLogEntry[] = [
   {
     id: "aud_1_K8mP2xLqR7vN",
     scope: "orders",
@@ -348,7 +399,347 @@ export const AUDIT_LOGS = [
     after: "serviceCharge: Rp 2.500 (CONFIRM-FEES)",
     at: "2026-12-18T17:30:00.000Z",
   },
+  {
+    id: "aud_6_M9kL2pRsT4vX",
+    scope: "accounts",
+    action: "ACCOUNT_CREATED",
+    actor: "Rina Putri (admin_manager)",
+    target: "staff2@aus.local",
+    before: "—",
+    after: "Created ordinary_admin (pending email verify + TOTP)",
+    at: "2026-12-19T08:00:00.000Z",
+  },
 ];
+
+export interface OpsFlashSale {
+  id: string;
+  promoSlug: string;
+  title: string;
+  bannerSubtitle: string;
+  discountType: "percentage" | "fixed_idr";
+  discountValue: number;
+  startsAt: string;
+  endsAt: string;
+  isActive: boolean;
+  targetProductIds: string[];
+}
+
+export const INITIAL_OPS_FLASH_SALES: OpsFlashSale[] = [
+  {
+    id: SEED_ACTIVE_FLASH_SALE.id,
+    promoSlug: SEED_ACTIVE_FLASH_SALE.promoSlug,
+    title: SEED_ACTIVE_FLASH_SALE.title,
+    bannerSubtitle: SEED_ACTIVE_FLASH_SALE.bannerSubtitle,
+    discountType: "percentage",
+    discountValue: SEED_ACTIVE_FLASH_SALE.discountPercent,
+    startsAt: SEED_ACTIVE_FLASH_SALE.startsAt,
+    endsAt: SEED_ACTIVE_FLASH_SALE.endsAt,
+    isActive: true,
+    targetProductIds: SEED_ACTIVE_FLASH_SALE.targetProductIds,
+  },
+  {
+    id: "fls_ny_9Q3wM7xKr2vN8tLz",
+    promoSlug: "new-year-court-drop",
+    title: "New Year Court Classic Drop — Rp 75.000 Off",
+    bannerSubtitle: "Scheduled promo on selected unisex court silhouettes",
+    discountType: "fixed_idr",
+    discountValue: 75000,
+    startsAt: "2026-12-31T17:00:00.000Z",
+    endsAt: "2027-01-05T16:59:59.000Z",
+    isActive: false,
+    targetProductIds: [SEED_PRODUCTS[1]?.id ?? ""],
+  },
+];
+
+export interface OpsChatMessage {
+  id: string;
+  senderRole: "customer" | "staff";
+  senderName: string;
+  roleLabel?: string;
+  at: string;
+  text: string;
+}
+
+export interface OpsChatThread {
+  id: string;
+  customerName: string;
+  topic: "product_inquiry" | "order_support" | "general_help";
+  subject: string;
+  status: "open" | "waiting_customer" | "resolved";
+  unreadCount: number;
+  productContext?: string;
+  orderLookupCode?: string;
+  messages: OpsChatMessage[];
+}
+
+export const INITIAL_OPS_CHAT_THREADS: OpsChatThread[] = [
+  {
+    id: "cht_1_K8mP2xLqR7vN4wTz",
+    customerName: "Budi Hartono",
+    topic: "product_inquiry",
+    subject: "Compass Gazelle Low sizing & exchange policy",
+    status: "open",
+    unreadCount: 1,
+    productContext: "Compass Gazelle Low Black White · EU 42",
+    messages: [
+      {
+        id: "cmsg_1_K8mP2xLq",
+        senderRole: "customer",
+        senderName: "Budi Hartono",
+        at: "2026-12-20T11:10:00.000Z",
+        text: "Hi, is Compass Gazelle Low EU 42 true to size for wide feet?",
+      },
+      {
+        id: "cmsg_2_B4nQ8yWr",
+        senderRole: "staff",
+        senderName: "Budi Santoso",
+        roleLabel: "Staff",
+        at: "2026-12-20T11:14:00.000Z",
+        text: "Hi Budi! It runs slightly snug in the toe box — if you wear thick socks, sizing up to EU 43 is safer.",
+      },
+      {
+        id: "cmsg_3_H7cV5jNs",
+        senderRole: "staff",
+        senderName: "Rina Putri",
+        roleLabel: "Manager",
+        at: "2026-12-20T11:19:00.000Z",
+        text: "Also confirming our 7-day size exchange window applies if the pair is unworn in its original box.",
+      },
+    ],
+  },
+  {
+    id: "cht_2_M4qL9vCxR2kP7wTz",
+    customerName: "Sari Kusuma",
+    topic: "order_support",
+    subject: "Dispatch time for SiCepat BEST",
+    status: "waiting_customer",
+    unreadCount: 0,
+    orderLookupCode: "AUS-9L2M7Q",
+    messages: [
+      {
+        id: "cmsg_4_W3zF6dRy",
+        senderRole: "customer",
+        senderName: "Sari Kusuma",
+        at: "2026-12-20T09:20:00.000Z",
+        text: "When will my Adidas Samba OG order be picked up by SiCepat?",
+      },
+      {
+        id: "cmsg_5_Q5vR9nJx",
+        senderRole: "staff",
+        senderName: "Budi Santoso",
+        roleLabel: "Staff",
+        at: "2026-12-20T09:28:00.000Z",
+        text: "It is queued at our Jakarta hub for today's 16:00 WIB pickup batch.",
+      },
+    ],
+  },
+];
+
+export interface OpsNotification {
+  id: string;
+  audience: StaffRole[];
+  title: string;
+  body: string;
+  at: string;
+  unread: boolean;
+  href: string;
+}
+
+export const INITIAL_OPS_NOTIFICATIONS: OpsNotification[] = [
+  {
+    id: "ontf_1_K8mP2xLqR7vN",
+    audience: ["ordinary_admin", "admin_manager", "developer"],
+    title: "New Paid Order · AUS-9L2M7Q",
+    body: "Adidas Samba OG (EU 38) paid via QRIS, awaiting packing.",
+    at: "2026-12-20T09:12:00.000Z",
+    unread: true,
+    href: "/admin/orders",
+  },
+  {
+    id: "ontf_2_B4nQ8yWrM3kP",
+    audience: ["ordinary_admin", "admin_manager"],
+    title: "Low-Stock Alert (≤ 5 pairs)",
+    body: "ASICS Gel-Kayano 14 and 5 other SKUs hit low-stock threshold.",
+    at: "2026-12-20T08:30:00.000Z",
+    unread: true,
+    href: "/admin/products?stockStatus=low",
+  },
+  {
+    id: "ontf_3_H7cV5jNsT2mL",
+    audience: ["ordinary_admin", "admin_manager"],
+    title: "Active Return Request · RET-5N9Q1X",
+    body: "Size exchange EU 42 → EU 43 awaits staff review.",
+    at: "2026-12-19T11:20:00.000Z",
+    unread: false,
+    href: "/admin/returns",
+  },
+  {
+    id: "ontf_4_W3zF6dRyX8hJ",
+    audience: ["developer"],
+    title: "Manager PII Access Request",
+    body: "Rina Putri requested 1h read-only access for Budi Hartono.",
+    at: "2026-12-20T12:10:00.000Z",
+    unread: true,
+    href: "/dev/customers",
+  },
+  {
+    id: "ontf_5_Q5vR9nJxP6mK",
+    audience: ["developer"],
+    title: "Fee Config Updated",
+    body: "Service charge adjusted to Rp 2.500 (CONFIRM-FEES).",
+    at: "2026-12-18T17:30:00.000Z",
+    unread: false,
+    href: "/dev/fees",
+  },
+];
+
+export interface PiiAccessRequest {
+  id: string;
+  requestedByName: string;
+  requestedByEmail: string;
+  scope: PiiAccessScope;
+  targetCustomerId?: string;
+  reason: string;
+  durationMinutes: number;
+  status: "pending" | "approved" | "revoked";
+  createdAt: string;
+}
+
+export const INITIAL_PII_REQUESTS: PiiAccessRequest[] = [
+  {
+    id: "preq_1_K8mP2xLqR7vN4wTz",
+    requestedByName: "Rina Putri",
+    requestedByEmail: "manager@aus.local",
+    scope: "single_customer",
+    targetCustomerId: SEED_CUSTOMER_PERSONAS[0]!.id,
+    reason: "Investigating duplicate delivery dispute reported on AUS-8K4P2M.",
+    durationMinutes: 60,
+    status: "pending",
+    createdAt: "2026-12-20T12:10:00.000Z",
+  },
+];
+
+export interface ActivePiiGrant {
+  grantId: string;
+  scope: PiiAccessScope;
+  targetCustomerId?: string;
+  grantedBy: string;
+  grantedAt: string;
+  expiresAtMs: number;
+  active: boolean;
+}
+
+export interface OpsCustomerPiiDetail {
+  id: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  termsVersion: string;
+  termsAcceptedAt: string;
+  themePreference: ThemePreference;
+  isDormant30Days: boolean;
+  lastActiveAt: string;
+  createdAt: string;
+  addresses: Array<{
+    label: string;
+    street: string;
+    city: string;
+    province: string;
+    postalCode: string;
+    lat: number;
+    lng: number;
+  }>;
+  devices: Array<{ label: string; city: string; lastActiveAt: string }>;
+  ordersCount: number;
+}
+
+export const OPS_CUSTOMER_PII_DETAILS: OpsCustomerPiiDetail[] =
+  SEED_CUSTOMER_PERSONAS.map((c, idx) => ({
+    id: c.id,
+    fullName: c.fullName,
+    email: c.email,
+    phone: c.phone,
+    termsVersion: c.termsVersion,
+    termsAcceptedAt: c.termsAcceptedAt,
+    themePreference: c.themePreference,
+    isDormant30Days: c.isDormant30Days,
+    lastActiveAt: c.lastActiveAt,
+    createdAt: c.createdAt,
+    addresses:
+      idx === 0
+        ? [
+            {
+              label: "Home",
+              street: "Jl. Senopati No. 48, Kebayoran Baru",
+              city: "Jakarta Selatan",
+              province: "DKI Jakarta",
+              postalCode: "12190",
+              lat: -6.2297,
+              lng: 106.8091,
+            },
+          ]
+        : [
+            {
+              label: "Home",
+              street: "Jl. Riau No. 112, Bandung Wetan",
+              city: "Bandung",
+              province: "Jawa Barat",
+              postalCode: "40115",
+              lat: -6.9059,
+              lng: 107.6191,
+            },
+          ],
+    devices: [
+      {
+        label: idx === 0 ? "Chrome on Windows 11" : "Safari on iOS",
+        city: idx === 0 ? "Jakarta" : "Bandung",
+        lastActiveAt: c.lastActiveAt,
+      },
+    ],
+    ordersCount: idx === 0 ? 4 : 2,
+  }));
+
+export interface ProductFormDraft {
+  editingProductId: string | null;
+  name: string;
+  brand: string;
+  brandOrigin: BrandOrigin;
+  gender: Gender;
+  skuBaseCode: string;
+  description: string;
+  weightGrams: string;
+  colorway: string;
+  sizeEu: string;
+  priceIdr: string;
+  stockAvailable: string;
+  lowStockThreshold: string;
+}
+
+export const EMPTY_PRODUCT_DRAFT: ProductFormDraft = {
+  editingProductId: null,
+  name: "",
+  brand: "",
+  brandOrigin: "local",
+  gender: "unisex",
+  skuBaseCode: "",
+  description: "",
+  weightGrams: "",
+  colorway: "",
+  sizeEu: "42",
+  priceIdr: "",
+  stockAvailable: "",
+  lowStockThreshold: "5",
+};
+
+export const ANALYTICS_PROV_ORIGINS = [
+  "DKI Jakarta",
+  "Jawa Barat",
+  "Jawa Timur",
+  "Banten",
+  "Bali",
+  "Jawa Tengah",
+  "DI Yogyakarta",
+] as const;
 
 // Analytics datasets for all 10 panels on /admin/analytics (DESIGN.md & PRD FR-17)
 export const ANALYTICS_PAYMENT_METHODS = [

@@ -11,8 +11,8 @@ import {
   YAxis,
 } from "recharts";
 import { useState } from "react";
-import { Link } from "react-router-dom";
-import type { StaffRole } from "@aus/shared/contracts/common";
+import { Link, useSearchParams } from "react-router-dom";
+import type { PiiAccessScope } from "@aus/shared/contracts/common";
 import { InfoTooltip } from "@common/components/InfoTooltip";
 import {
   ApiErrorBanner,
@@ -22,6 +22,7 @@ import {
   StatusBadge,
   TableSkeleton,
   UiStatePreviewBar,
+  ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { formatDateWib, formatIdr } from "@common/format";
@@ -29,10 +30,10 @@ import { useUiStateMode } from "@common/useUiStateMode";
 import {
   ANALYTICS_PAYMENT_METHODS,
   ANALYTICS_TOP_PRODUCTS,
-  OPS_ORDERS,
   SEED_ANALYTICS_30_DAYS,
-  SEED_STAFF_PERSONAS,
+  SEED_CUSTOMER_PERSONAS,
 } from "../data/mockData";
+import { useOps } from "../context/OpsContext";
 
 const CHART_COLORS = [
   "var(--chart-1)",
@@ -54,9 +55,19 @@ const BUCKET_OPTIONS = [
   { id: "cancelled", label: "Cancelled" },
 ] as const;
 
-export function DashboardPage({ role }: { role: StaffRole }) {
+export function DashboardPage() {
+  const { role, orders, products, chatThreads, staffList, submitPiiRequest } = useOps();
   const [stateMode, setStateMode] = useUiStateMode("populated");
-  const [bucket, setBucket] = useState<string>("active_all");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const bucket = searchParams.get("bucket") || "active_all";
+
+  // Manager PII break-glass request inline panel state (FR-24)
+  const [piiReqOpen, setPiiReqOpen] = useState(false);
+  const [piiScope, setPiiScope] = useState<PiiAccessScope>("single_customer");
+  const [piiTarget, setPiiTarget] = useState(SEED_CUSTOMER_PERSONAS[0]!.id);
+  const [piiReason, setPiiReason] = useState("");
+  const [piiDuration, setPiiDuration] = useState(60);
+  const [piiFeedback, setPiiFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
 
   const isManagerOrDev = role === "admin_manager" || role === "developer";
   const barData = SEED_ANALYTICS_30_DAYS.slice(-8).map((d) => ({
@@ -64,11 +75,26 @@ export function DashboardPage({ role }: { role: StaffRole }) {
     revenueM: Math.round(d.netRevenueIdr / 1_000_000),
   }));
 
-  const queueOrders = OPS_ORDERS.filter((o) => {
-    if (bucket === "active_all")
-      return o.bucket !== "delivered" && o.bucket !== "cancelled";
-    return o.bucket === bucket;
-  });
+  const countForBucket = (id: string) =>
+    orders.filter((o) =>
+      id === "active_all"
+        ? o.bucket !== "delivered" && o.bucket !== "cancelled"
+        : o.bucket === id
+    ).length;
+
+  const queueOrders = orders.filter((o) =>
+    bucket === "active_all"
+      ? o.bucket !== "delivered" && o.bucket !== "cancelled"
+      : o.bucket === bucket
+  );
+
+  const lowStockCount = products.reduce(
+    (s, p) =>
+      s + p.variants.filter((v) => v.stockAvailable <= v.lowStockThreshold).length,
+    0
+  );
+  const unprocessedCount = orders.filter((o) => o.status === "paid").length;
+  const unreadChatCount = chatThreads.reduce((s, t) => s + t.unreadCount, 0);
 
   const kpis = [
     {
@@ -81,24 +107,24 @@ export function DashboardPage({ role }: { role: StaffRole }) {
     },
     {
       title: "Unprocessed Paid Orders",
-      value: "7",
-      delta: "Needs packing",
-      positive: false,
+      value: String(unprocessedCount),
+      delta: unprocessedCount > 0 ? "Needs packing" : "All clear",
+      positive: unprocessedCount === 0,
       desc: "Paid orders awaiting packing station assignment.",
       formula: "COUNT(orders WHERE status = 'paid')",
     },
     {
       title: "Low-Stock SKUs (≤ 5)",
-      value: "6",
-      delta: "Alert active",
-      positive: false,
+      value: String(lowStockCount),
+      delta: lowStockCount > 0 ? "Alert active" : "Healthy",
+      positive: lowStockCount === 0,
       desc: "Active variants at or below the default low-stock threshold of 5 pairs.",
       formula: "COUNT(variants WHERE stock_available <= low_stock_threshold)",
     },
     {
       title: "Unread Customer Chats",
-      value: "4",
-      delta: "2 active staff",
+      value: String(unreadChatCount),
+      delta: `${staffList.filter((s) => s.presenceStatus === "online").length} active staff`,
       positive: true,
       desc: "Open shopper threads awaiting a named-admin reply.",
       formula: "COUNT(threads WHERE unread_staff_count > 0)",
@@ -114,11 +140,113 @@ export function DashboardPage({ role }: { role: StaffRole }) {
           </h1>
           <p className="text-[13px] text-[var(--text-secondary)]">
             {formatDateWib("2026-12-20T12:00:00.000Z", true)} ·{" "}
-            {isManagerOrDev ? "Manager & Developer view includes Online Staff" : "Ordinary Admin view (Online Staff hidden & 403 server-blocked)"}
+            {isManagerOrDev
+              ? "Manager & Developer view includes Online Staff"
+              : "Ordinary Admin view (Online Staff hidden & 403 server-blocked)"}
           </p>
         </div>
-        <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
+        <div className="flex flex-wrap items-center gap-2">
+          {role === "admin_manager" && (
+            <button
+              type="button"
+              data-testid="request-pii-access-btn"
+              onClick={() => {
+                setPiiReqOpen((v) => !v);
+                setPiiFeedback(null);
+              }}
+              className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px] font-semibold cursor-pointer"
+            >
+              Request PII Access
+            </button>
+          )}
+          <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
+        </div>
       </div>
+
+      {piiReqOpen && role === "admin_manager" && (
+        <section className="rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 space-y-3 text-[13px]">
+          <h2 className="text-[15px] font-bold">Request Break-Glass PII Vault Access</h2>
+          <p className="text-[12px] text-[var(--text-secondary)]">
+            Submits a logged request to Developer. Access only unlocks after Developer completes 3-step Triple Confirmation (Scope + GRANT-PII-ACCESS + TOTP).
+          </p>
+          {piiFeedback && !piiFeedback.ok && <ValidationSummary errors={[piiFeedback.msg]} />}
+          {piiFeedback && piiFeedback.ok && <StatusBadge tone="success">{piiFeedback.msg}</StatusBadge>}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <select
+              value={piiScope}
+              aria-label="PII request scope"
+              onChange={(e) => {
+                const s = e.target.value as PiiAccessScope;
+                setPiiScope(s);
+                setPiiDuration(s === "single_customer" ? 60 : 240);
+              }}
+              className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+            >
+              <option value="single_customer">Single Customer (60m default)</option>
+              <option value="full_directory">Full Directory (max 240m)</option>
+            </select>
+            {piiScope === "single_customer" && (
+              <select
+                value={piiTarget}
+                aria-label="Target customer"
+                onChange={(e) => setPiiTarget(e.target.value)}
+                className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              >
+                {SEED_CUSTOMER_PERSONAS.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.fullName} ({c.emailMasked})
+                  </option>
+                ))}
+              </select>
+            )}
+            <input
+              type="number"
+              min={15}
+              max={240}
+              aria-label="Duration minutes"
+              value={piiDuration}
+              onChange={(e) => setPiiDuration(Number(e.target.value))}
+              className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+            />
+          </div>
+          <textarea
+            rows={2}
+            value={piiReason}
+            onChange={(e) => setPiiReason(e.target.value)}
+            placeholder="Operational justification (min. 15 characters)..."
+            className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setPiiReqOpen(false)}
+              className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] cursor-pointer"
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const res = submitPiiRequest({
+                  scope: piiScope,
+                  targetCustomerId: piiScope === "single_customer" ? piiTarget : undefined,
+                  reason: piiReason,
+                  durationMinutes: piiDuration,
+                });
+                if (!res.ok) {
+                  setPiiFeedback({ ok: false, msg: res.error });
+                  return;
+                }
+                setPiiReason("");
+                setPiiFeedback({ ok: true, msg: "Request submitted to Developer & PII_ACCESS_REQUESTED logged." });
+              }}
+              className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold cursor-pointer"
+            >
+              Submit Request
+            </button>
+          </div>
+        </section>
+      )}
 
       {stateMode === "guard" ? (
         <PermissionGuardCard
@@ -131,7 +259,6 @@ export function DashboardPage({ role }: { role: StaffRole }) {
         <ApiErrorBanner onRetry={() => setStateMode("populated")} />
       ) : (
         <>
-          {/* KPI Strip w/ (i) Info Tooltips */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             {stateMode === "loading"
               ? [0, 1, 2, 3].map((i) => <KpiCardSkeleton key={i} />)
@@ -162,7 +289,6 @@ export function DashboardPage({ role }: { role: StaffRole }) {
                 ))}
           </div>
 
-          {/* Middle Row: Bar Chart + Top Products + Payment Donut */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
             <div className="xl:col-span-5">
               {stateMode === "loading" ? (
@@ -297,7 +423,6 @@ export function DashboardPage({ role }: { role: StaffRole }) {
             </div>
           </div>
 
-          {/* Bottom Row: Order Status Quick-Tracker Queue + Manager-only Online Staff Rail */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
             <section
               className={`${isManagerOrDev ? "xl:col-span-8" : "xl:col-span-12"} rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden`}
@@ -306,14 +431,18 @@ export function DashboardPage({ role }: { role: StaffRole }) {
                 <h2 className="text-[16px] font-bold">Order Status Quick-Tracker</h2>
                 <select
                   value={bucket}
-                  onChange={(e) => setBucket(e.target.value)}
+                  onChange={(e) => {
+                    const next = new URLSearchParams(searchParams);
+                    next.set("bucket", e.target.value);
+                    setSearchParams(next, { replace: true });
+                  }}
                   aria-label="Filter dashboard order status bucket"
                   data-testid="dashboard-status-dropdown"
                   className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] font-medium"
                 >
                   {BUCKET_OPTIONS.map((b) => (
                     <option key={b.id} value={b.id}>
-                      {b.label}
+                      {b.label} ({countForBucket(b.id)})
                     </option>
                   ))}
                 </select>
@@ -378,7 +507,6 @@ export function DashboardPage({ role }: { role: StaffRole }) {
               )}
             </section>
 
-            {/* Manager & Developer ONLY Online Staff Panel (Strictly Hidden for Ordinary Admin) */}
             {isManagerOrDev && (
               <aside
                 data-testid="online-staff-panel"
@@ -389,7 +517,7 @@ export function DashboardPage({ role }: { role: StaffRole }) {
                   <StatusBadge tone="success">Manager Only</StatusBadge>
                 </div>
                 <div className="divide-y divide-[var(--border-subtle)]">
-                  {SEED_STAFF_PERSONAS.map((stf) => (
+                  {staffList.map((stf) => (
                     <div key={stf.id} className="py-3 flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <p className="text-[13px] font-semibold truncate">{stf.fullName}</p>

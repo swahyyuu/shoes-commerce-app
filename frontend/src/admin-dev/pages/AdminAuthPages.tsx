@@ -1,8 +1,15 @@
 import { ShieldCheck } from "lucide-react";
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { BrandMark } from "@common/components/BrandMark";
 import { StatusBadge, ValidationSummary } from "@common/components/States";
+import { useOps } from "../context/OpsContext";
+import { sanitizeOpsNextPath } from "../components/RequireStaffRole";
+import {
+  completeStaffTotpSetupMock,
+  SANDBOX_BACKUP_CODES,
+  SANDBOX_STAFF_PASSWORD,
+} from "../services/opsApi";
 
 function SplitStaffAuth({
   title,
@@ -41,36 +48,78 @@ function SplitStaffAuth({
   );
 }
 
+const DEMO_ACCOUNTS = [
+  { email: "dev@aus.local", label: "Developer (15m idle)" },
+  { email: "manager@aus.local", label: "Manager (30m idle)" },
+  { email: "staff1@aus.local", label: "Staff (30m idle)" },
+  { email: "staff2@aus.local", label: "Pending Onboarding" },
+];
+
 export function AdminLoginPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const { signIn } = useOps();
   const [email, setEmail] = useState("manager@aus.local");
+  const [password, setPassword] = useState(SANDBOX_STAFF_PASSWORD);
   const [totp, setTotp] = useState("");
+  const [useBackup, setUseBackup] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const safeNext = sanitizeOpsNextPath(searchParams.get("next"));
 
   return (
     <SplitStaffAuth
       title="Staff Sign In"
-      subtitle="Enter your staff credentials and 6-digit Google Authenticator code."
+      subtitle="Enter your staff credentials and 6-digit Google Authenticator code (or single-use backup code)."
     >
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (!/^\d{6}$/.test(totp)) {
-            setError("Enter a valid 6-digit Google Authenticator TOTP code.");
+          const res = signIn({ email, password, totpOrBackup: totp });
+          if (!res.ok) {
+            setError(res.error);
+            if (res.code === "ONBOARDING_EMAIL_REQUIRED") {
+              navigate(`/admin/verify?email=${encodeURIComponent(email.trim().toLowerCase())}`);
+            } else if (res.code === "ONBOARDING_TOTP_REQUIRED") {
+              navigate(`/admin/totp-setup?email=${encodeURIComponent(email.trim().toLowerCase())}`);
+            }
             return;
           }
           setError(null);
-          navigate("/admin/dashboard");
+          navigate(safeNext, { replace: true });
         }}
         className="space-y-4"
       >
+        <div className="flex flex-wrap gap-1.5">
+          {DEMO_ACCOUNTS.map((acc) => (
+            <button
+              key={acc.email}
+              type="button"
+              onClick={() => {
+                setEmail(acc.email);
+                setPassword(SANDBOX_STAFF_PASSWORD);
+                setError(null);
+              }}
+              className={`px-2 py-1 rounded-full border text-[11px] font-medium cursor-pointer ${
+                email === acc.email
+                  ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)] text-[var(--brand-link-aa)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+              }`}
+            >
+              {acc.label}
+            </button>
+          ))}
+        </div>
+
         {error && <ValidationSummary errors={[error]} />}
+
         <div>
           <label htmlFor="stf-email" className="block text-[13px] font-medium mb-1">
             Staff Email
           </label>
           <input
             id="stf-email"
+            data-testid="staff-login-email"
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
@@ -83,28 +132,54 @@ export function AdminLoginPage() {
           </label>
           <input
             id="stf-pw"
+            data-testid="staff-login-password"
             type="password"
-            placeholder="••••••••••••"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Min. 12 chars (upper, lower, digit, symbol)"
             className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[14px]"
           />
         </div>
         <div>
-          <label htmlFor="stf-totp" className="block text-[13px] font-medium mb-1">
-            Google Authenticator (TOTP)
-          </label>
+          <div className="flex items-center justify-between mb-1">
+            <label htmlFor="stf-totp" className="text-[13px] font-medium">
+              {useBackup ? "Single-Use Backup Code" : "Google Authenticator (TOTP)"}
+            </label>
+            <button
+              type="button"
+              onClick={() => {
+                setUseBackup((v) => !v);
+                setTotp("");
+              }}
+              className="text-[11px] font-semibold brand-link hover:underline cursor-pointer"
+            >
+              {useBackup ? "Use 6-digit TOTP" : "Use Backup Code"}
+            </button>
+          </div>
           <input
             id="stf-totp"
+            data-testid="staff-login-totp"
             type="text"
-            inputMode="numeric"
-            maxLength={6}
+            inputMode={useBackup ? "text" : "numeric"}
+            maxLength={useBackup ? 9 : 6}
             value={totp}
-            onChange={(e) => setTotp(e.target.value.replace(/\D/g, ""))}
-            placeholder="000000"
-            className="w-full h-11 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[20px] tracking-[0.4em] text-center"
+            onChange={(e) =>
+              setTotp(
+                useBackup
+                  ? e.target.value.toUpperCase()
+                  : e.target.value.replace(/\D/g, "")
+              )
+            }
+            placeholder={useBackup ? "AUS9-2K4M" : "000000"}
+            className="w-full h-11 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[20px] tracking-[0.25em] text-center"
           />
+          <p className="text-[11px] text-[var(--text-muted)] mt-1">
+            Sandbox mode: use password <code className="font-mono">{SANDBOX_STAFF_PASSWORD}</code> and any unused 6-digit code.
+          </p>
         </div>
         <button
           type="submit"
+          data-testid="staff-login-submit"
           className="w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer"
         >
           Sign In to Operations
@@ -123,41 +198,88 @@ export function AdminLoginPage() {
 }
 
 export function AdminVerifyEmailPage() {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const { completeEmailVerify } = useOps();
+  const [email, setEmail] = useState(
+    searchParams.get("email") || "staff2@aus.local"
+  );
+  const [verified, setVerified] = useState(false);
+
   return (
     <SplitStaffAuth
       title="Verify Staff Email"
       subtitle="One-time 24-hour verification link required before setting up TOTP."
     >
       <div className="space-y-4">
-        <div className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] p-4 text-[13px] flex items-start gap-2.5">
-          <ShieldCheck className="w-5 h-5 text-[var(--status-success-ink)] shrink-0" />
-          <p>
-            Email verified for <strong>staff2@aus.local</strong>. Proceed to Google Authenticator setup to activate access.
-          </p>
+        <div>
+          <label htmlFor="verify-email" className="block text-[13px] font-medium mb-1">
+            Invited Staff Email
+          </label>
+          <input
+            id="verify-email"
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[14px]"
+          />
         </div>
-        <Link
-          to="/admin/totp-setup"
-          className="w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold flex items-center justify-center"
+        {verified && (
+          <div className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] p-4 text-[13px] flex items-start gap-2.5">
+            <ShieldCheck className="w-5 h-5 text-[var(--status-success-ink)] shrink-0" />
+            <p>
+              Email verified for <strong>{email}</strong>. Proceed to Google Authenticator setup to activate access.
+            </p>
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            completeEmailVerify(email);
+            setVerified(true);
+            navigate(`/admin/totp-setup?email=${encodeURIComponent(email.trim().toLowerCase())}`);
+          }}
+          className="w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer"
         >
-          Continue to TOTP Setup
-        </Link>
+          Confirm 24h Email Token &amp; Continue
+        </button>
       </div>
     </SplitStaffAuth>
   );
 }
 
 export function AdminTotpSetupPage() {
-  const backupCodes = [
-    "AUS9-2K4M", "PX7L-8N1Q", "W3R6-T9VB", "H5C2-J8ZD",
-    "M4Q9-K7LP", "R8N1-X3FW", "T6V2-B9SY", "D3Z7-P4GH",
-  ];
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const { completeTotpSetup } = useOps();
+  const email = searchParams.get("email") || "staff2@aus.local";
+  const [totp, setTotp] = useState("");
+  const [ack, setAck] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
   return (
     <SplitStaffAuth
       title="Google Authenticator Setup"
-      subtitle="Scan the QR code and acknowledge your 8 single-use recovery codes."
+      subtitle={`Scan the QR code for ${email} and acknowledge your 8 single-use recovery codes.`}
     >
-      <div className="space-y-4">
-        <div className="h-[150px] rounded-[var(--radius-md)] bg-[var(--bg-surface)] flex flex-col items-center justify-center gap-1">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          const res = completeStaffTotpSetupMock({
+            totpCode: totp,
+            acknowledgedBackupCodes: ack,
+          });
+          if (!res.ok) {
+            setError(res.error);
+            return;
+          }
+          completeTotpSetup(email);
+          navigate("/admin/dashboard", { replace: true });
+        }}
+        className="space-y-4"
+      >
+        {error && <ValidationSummary errors={[error]} />}
+        <div className="h-[130px] rounded-[var(--radius-md)] bg-[var(--bg-surface)] flex flex-col items-center justify-center gap-1">
           <span className="font-mono text-[12px] text-[var(--text-muted)]">
             [QR Matrix · Sandbox Preview]
           </span>
@@ -167,10 +289,10 @@ export function AdminTotpSetupPage() {
         </div>
         <div>
           <p className="text-[12px] font-semibold text-[var(--text-secondary)] mb-2">
-            8 Single-Use Backup Codes (Save securely):
+            8 Single-Use Backup Codes (Save securely — never stored in browser):
           </p>
           <div className="grid grid-cols-2 gap-1.5 font-mono text-[12px]">
-            {backupCodes.map((c) => (
+            {SANDBOX_BACKUP_CODES.map((c) => (
               <div
                 key={c}
                 className="px-2.5 py-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-center"
@@ -180,13 +302,37 @@ export function AdminTotpSetupPage() {
             ))}
           </div>
         </div>
-        <Link
-          to="/admin/dashboard"
-          className="w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold flex items-center justify-center"
+        <label className="flex items-start gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={ack}
+            onChange={(e) => setAck(e.target.checked)}
+            className="mt-0.5"
+          />
+          <span>I have saved my 8 single-use recovery backup codes in a safe place.</span>
+        </label>
+        <div>
+          <label htmlFor="setup-totp" className="block text-[12px] font-medium mb-1">
+            Verify 1st 6-Digit TOTP Code
+          </label>
+          <input
+            id="setup-totp"
+            type="text"
+            inputMode="numeric"
+            maxLength={6}
+            value={totp}
+            onChange={(e) => setTotp(e.target.value.replace(/\D/g, ""))}
+            placeholder="000000"
+            className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[18px] tracking-[0.35em] text-center"
+          />
+        </div>
+        <button
+          type="submit"
+          className="w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer"
         >
           Acknowledge &amp; Enter Dashboard
-        </Link>
-      </div>
+        </button>
+      </form>
     </SplitStaffAuth>
   );
 }

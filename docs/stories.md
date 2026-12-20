@@ -66,9 +66,9 @@
 - [x] Verify `pnpm --filter frontend typecheck`, `pnpm --filter frontend lint`, and detached unit tests in `frontend/tests/unit/customer/` pass (`0` errors).
 
 ### `US-009` — `admin-dev-web` Routing, 3-Tier Staff Zero-Flash Guards, Universal Filters & Mock Adapter (`J-07`–`J-10`)
-- [ ] Implement declarative zero-flash `RequireStaffRole(['ordinary_admin'|'admin_manager'|'developer'])` guards hiding restricted navigation and blocking direct URLs (`/admin/analytics`, `/admin/reports`, `/admin/staff`, `/admin/audit/*`, `/dev/*`) with explicit `403` cards, plus idle-timeout warning modal simulation and refresh-safe Add/Edit Product drafts.
-- [ ] Wire complete mock interactions for `FR-05`, `FR-10`–`FR-11`, `FR-13`, `FR-15`–`FR-20`, `FR-22`–`FR-24`, and `FR-26`, enforcing `TypedConfirmCrudModal` on every Admin/Manager/Developer CRUD action (verifying zero mutating calls fire until exact token matches) and the 3-step Developer PII Break-Glass modal.
-- [ ] Verify `pnpm --filter frontend typecheck`, `pnpm --filter frontend lint`, and detached unit tests in `frontend/tests/unit/admin-dev/` pass (`0` errors).
+- [x] Implement declarative zero-flash `RequireStaffRole(['ordinary_admin'|'admin_manager'|'developer'])` guards hiding restricted navigation and blocking direct URLs (`/admin/analytics`, `/admin/reports`, `/admin/staff`, `/admin/audit/*`, `/dev/*`) with explicit `403` cards, plus idle-timeout warning modal simulation and refresh-safe Add/Edit Product drafts.
+- [x] Wire complete mock interactions for `FR-05`, `FR-10`–`FR-11`, `FR-13`, `FR-15`–`FR-20`, `FR-22`–`FR-24`, and `FR-26`, enforcing `TypedConfirmCrudModal` on every Admin/Manager/Developer CRUD action (verifying zero mutating calls fire until exact token matches) and the 3-step Developer PII Break-Glass modal.
+- [x] Verify `pnpm --filter frontend typecheck`, `pnpm --filter frontend lint`, and detached unit tests in `frontend/tests/unit/admin-dev/` pass (`0` errors).
 
 ### `US-010` — Playwright POM Architecture & Fast Local Dev Verification (`test:dev`)
 - [ ] Build typed Page Object Models in `frontend/tests/pages/customer/` and `frontend/tests/pages/admin-dev/` mapped 1:1 to `J-01`–`J-10` using stable `data-testid` selectors.

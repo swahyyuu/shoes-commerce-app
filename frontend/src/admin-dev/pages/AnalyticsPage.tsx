@@ -15,7 +15,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import type { StaffRole } from "@aus/shared/contracts/common";
+import { useSearchParams } from "react-router-dom";
 import { InfoTooltip } from "@common/components/InfoTooltip";
 import {
   ApiErrorBanner,
@@ -33,6 +33,7 @@ import {
   ANALYTICS_ORDER_HEALTH,
   ANALYTICS_ORIGIN_SPLIT,
   ANALYTICS_PAYMENT_METHODS,
+  ANALYTICS_PROV_ORIGINS,
   ANALYTICS_TOP_PRODUCTS,
   SEED_ANALYTICS_30_DAYS,
   SEED_PROVINCIAL_SALES,
@@ -77,24 +78,45 @@ function ChartCard({
 
 /**
  * Dedicated Full E-Commerce Analytics Page (/admin/analytics).
- * Strictly Admin Manager & Developer (Ordinary Admin -> 403 Forbidden).
- * Contains ALL 10 chart panels from PRD FR-17 & DESIGN.md Section 1.3.
+ * Route-guarded for Admin Manager & Developer ONLY. Contains all 10 PRD FR-17 chart panels.
  */
-export function AnalyticsPage({ role }: { role: StaffRole }) {
+export function AnalyticsPage() {
   const [stateMode, setStateMode] = useUiStateMode("populated");
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  if (role === "ordinary_admin" || stateMode === "guard") {
+  const startDate = searchParams.get("startDate") || "2026-11-21";
+  const endDate = searchParams.get("endDate") || "2026-12-20";
+  const gender = searchParams.get("gender") || "";
+  const origin = searchParams.get("origin") || "";
+  const province = searchParams.get("province") || "";
+  const paymentChannel = searchParams.get("paymentChannel") || "";
+
+  const setParam = (key: string, val: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (val) next.set(key, val);
+    else next.delete(key);
+    setSearchParams(next, { replace: true });
+  };
+
+  if (stateMode === "guard") {
     return (
       <PermissionGuardCard
         asPageHeading
         code="403"
         title="Manager Analytics Restricted"
         message="Full E-Commerce Analytics (/admin/analytics) is restricted to Admin Manager and Developer roles."
-        actionLabel="Back to Dashboard"
-        onAction={() => window.history.back()}
+        actionLabel="Return to Analytics"
+        onAction={() => setStateMode("populated")}
       />
     );
   }
+
+  // Deterministic scale factor when filters narrow the preview dataset
+  const scale =
+    (gender ? 0.55 : 1) *
+    (origin ? 0.58 : 1) *
+    (province ? 0.42 : 1) *
+    (paymentChannel ? 0.45 : 1);
 
   const legendFormatter = (value: string) => (
     <span style={{ color: "var(--text-secondary)" }}>{value}</span>
@@ -102,11 +124,22 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
 
   const dailySeries = SEED_ANALYTICS_30_DAYS.map((d) => ({
     label: formatDateWib(d.dateIso).slice(0, 6),
-    grossM: Math.round(d.grossRevenueIdr / 1_000_000),
-    netM: Math.round(d.netRevenueIdr / 1_000_000),
-    impressions: d.impressionsCount,
+    grossM: Math.round((d.grossRevenueIdr * scale) / 1_000_000),
+    netM: Math.round((d.netRevenueIdr * scale) / 1_000_000),
+    impressions: Math.round(d.impressionsCount * scale),
     convPct: Number(((d.ordersCount / Math.max(d.uniqueVisitors, 1)) * 100).toFixed(2)),
   }));
+
+  const totalNet = Math.round(
+    SEED_ANALYTICS_30_DAYS.reduce((s, d) => s + d.netRevenueIdr, 0) * scale
+  );
+  const totalOrders = Math.round(
+    SEED_ANALYTICS_30_DAYS.reduce((s, d) => s + d.ordersCount, 0) * scale
+  );
+  const totalImpressions = Math.round(
+    SEED_ANALYTICS_30_DAYS.reduce((s, d) => s + d.impressionsCount, 0) * scale
+  );
+  const avgOrder = Math.round(totalNet / Math.max(totalOrders, 1));
 
   const ttStyle = {
     background: "var(--bg-elevated)",
@@ -114,6 +147,8 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
     borderRadius: 8,
     fontSize: 12,
   };
+
+  const hasFilters = Boolean(gender || origin || province || paymentChannel);
 
   return (
     <div className="space-y-6">
@@ -123,10 +158,79 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
             Full E-Commerce Analytics
           </h1>
           <p className="text-[13px] text-[var(--text-secondary)] font-mono">
-            21 Nov 2026 – 20 Dec 2026 (WIB) · Read-Only aus_analytics_ro_role
+            {formatDateWib(`${startDate}T00:00:00+07:00`)} – {formatDateWib(`${endDate}T00:00:00+07:00`)} (WIB) · Read-Only aus_analytics_ro_role
           </p>
         </div>
         <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
+      </div>
+
+      {/* URL-Synced Global Analytics Filter Bar */}
+      <div className="flex flex-wrap items-center gap-2.5">
+        <input
+          type="date"
+          aria-label="Analytics start date"
+          value={startDate}
+          onChange={(e) => setParam("startDate", e.target.value)}
+          className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono text-[12px]"
+        />
+        <input
+          type="date"
+          aria-label="Analytics end date"
+          value={endDate}
+          onChange={(e) => setParam("endDate", e.target.value)}
+          className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono text-[12px]"
+        />
+        <select aria-label="Filter gender" value={gender} onChange={(e) => setParam("gender", e.target.value)} className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px]">
+          <option value="">All Genders</option>
+          <option value="men">Men</option>
+          <option value="women">Women</option>
+          <option value="unisex">Unisex</option>
+          <option value="kids">Kids</option>
+        </select>
+        <select aria-label="Filter origin" value={origin} onChange={(e) => setParam("origin", e.target.value)} className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px]">
+          <option value="">All Origins</option>
+          <option value="local">Local Indonesian</option>
+          <option value="imported">Imported Global</option>
+        </select>
+        <select aria-label="Filter province" value={province} onChange={(e) => setParam("province", e.target.value)} className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px]">
+          <option value="">All Provinces</option>
+          {ANALYTICS_PROV_ORIGINS.map((p) => (
+            <option key={p} value={p}>{p}</option>
+          ))}
+        </select>
+        <select aria-label="Filter payment channel" value={paymentChannel} onChange={(e) => setParam("paymentChannel", e.target.value)} className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px]">
+          <option value="">All Payments</option>
+          {ANALYTICS_PAYMENT_METHODS.map((p) => (
+            <option key={p.name} value={p.name}>{p.name}</option>
+          ))}
+        </select>
+        {hasFilters && (
+          <button
+            type="button"
+            onClick={() => setSearchParams({}, { replace: true })}
+            className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] text-[12px] font-semibold cursor-pointer"
+          >
+            Reset Filters
+          </button>
+        )}
+      </div>
+
+      {/* 4-Card KPI Strip with (i) Tooltips */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        {[
+          { t: "Net Revenue", v: formatIdr(totalNet), f: "SUM(subtotal - discount)" },
+          { t: "Paid Orders", v: String(totalOrders), f: "COUNT(paid orders)" },
+          { t: "Avg Order Value", v: formatIdr(avgOrder), f: "totalNet / totalOrders" },
+          { t: "Page Impressions", v: totalImpressions.toLocaleString("id-ID"), f: "COUNT(page_impressions)" },
+        ].map((k) => (
+          <div key={k.t} className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4">
+            <div className="flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
+              <span>{k.t}</span>
+              <InfoTooltip title={k.t} description={`Filtered WIB metric for ${k.t}.`} formula={k.f} />
+            </div>
+            <p className="font-mono-num text-[20px] font-bold mt-1 truncate">{k.v}</p>
+          </div>
+        ))}
       </div>
 
       {stateMode === "error" ? (
@@ -139,7 +243,6 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {/* 1. Revenue Growth */}
           <ChartCard
             className="lg:col-span-8"
             title="1. Revenue Growth (Gross vs Net IDR Juta)"
@@ -159,7 +262,6 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
             </ResponsiveContainer>
           </ChartCard>
 
-          {/* 2. Payment Methods Donut */}
           <ChartCard
             className="lg:col-span-4"
             title="2. Payment Methods Used"
@@ -179,7 +281,6 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
             </ResponsiveContainer>
           </ChartCard>
 
-          {/* 3. Regions Shipped Horizontal Bar */}
           <ChartCard
             className="lg:col-span-6"
             title="3. Regions Shipped (Top 10 Provinces)"
@@ -187,7 +288,15 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
             formula="COUNT(orders) GROUP BY shipping_province"
           >
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={SEED_PROVINCIAL_SALES.slice(0, 7)} layout="vertical" margin={{ left: 10 }}>
+              <BarChart
+                data={
+                  province
+                    ? SEED_PROVINCIAL_SALES.filter((p) => p.province === province)
+                    : SEED_PROVINCIAL_SALES.slice(0, 7)
+                }
+                layout="vertical"
+                margin={{ left: 10 }}
+              >
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" horizontal={false} />
                 <XAxis type="number" tick={{ fill: "var(--text-muted)", fontSize: 10 }} />
                 <YAxis type="category" dataKey="province" width={104} tick={{ fill: "var(--text-secondary)", fontSize: 11 }} />
@@ -197,7 +306,6 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
             </ResponsiveContainer>
           </ChartCard>
 
-          {/* 4. Top Products Ranked Bar */}
           <ChartCard
             className="lg:col-span-6"
             title="4. Top Products (Pairs Sold)"
@@ -215,7 +323,6 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
             </ResponsiveContainer>
           </ChartCard>
 
-          {/* 5. Gender Interactions Grouped Funnel */}
           <ChartCard
             className="lg:col-span-7"
             title="5. Gender Interactions Funnel"
@@ -223,7 +330,13 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
             formula="page_impressions -> cart_adds -> paid_orders"
           >
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={ANALYTICS_GENDER_FUNNEL}>
+              <BarChart
+                data={
+                  gender
+                    ? ANALYTICS_GENDER_FUNNEL.filter((g) => g.gender.toLowerCase() === gender)
+                    : ANALYTICS_GENDER_FUNNEL
+                }
+              >
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
                 <XAxis dataKey="gender" tick={{ fill: "var(--text-muted)", fontSize: 11 }} />
                 <YAxis tick={{ fill: "var(--text-muted)", fontSize: 10 }} />
@@ -236,7 +349,6 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
             </ResponsiveContainer>
           </ChartCard>
 
-          {/* 6. Gender Share Donut */}
           <ChartCard
             className="lg:col-span-5"
             title="6. Gender Interaction Share (%)"
@@ -254,7 +366,6 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
             </ResponsiveContainer>
           </ChartCard>
 
-          {/* 7. Impressions vs Conversion Combo */}
           <ChartCard
             className="lg:col-span-7"
             title="7. Impressions vs. Conversion Rate"
@@ -275,7 +386,6 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
             </ResponsiveContainer>
           </ChartCard>
 
-          {/* 8. Local vs Imported Split */}
           <ChartCard
             className="lg:col-span-5"
             title="8. Local vs. Imported Split (%)"
@@ -294,7 +404,6 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
             </ResponsiveContainer>
           </ChartCard>
 
-          {/* 9. EU Size Demand Histogram */}
           <ChartCard
             className="lg:col-span-4"
             title="9. EU Size Demand"
@@ -312,7 +421,6 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
             </ResponsiveContainer>
           </ChartCard>
 
-          {/* 10. Order/Return Health + Coupon AOV Impact */}
           <ChartCard
             className="lg:col-span-4"
             title="10a. Order & Return Health"

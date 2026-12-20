@@ -1,11 +1,34 @@
 import { ShieldAlert, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
+import type { PiiAccessScope } from "@aus/shared/contracts/common";
+import { useDialogFocusTrap } from "./useDialogFocusTrap";
 
 interface PiiBreakGlassModalProps {
   open: boolean;
   onClose: () => void;
-  onGrant: (scope: "single_customer" | "full_directory", minutes: number) => void;
+  initialScope?: PiiAccessScope;
+  initialMinutes?: number;
+  targetCustomerId?: string;
+  requestId?: string;
+  onGrant: (params: {
+    scope: PiiAccessScope;
+    minutes: number;
+    targetCustomerId?: string;
+    typedConfirmationToken: string;
+    totpCode: string;
+    requestId?: string;
+  }) => { ok: true } | { ok: false; error: string };
+}
+
+export function isPiiStepValid(
+  step: 1 | 2 | 3,
+  token: string,
+  totp: string
+): boolean {
+  if (step === 1) return true;
+  if (step === 2) return token === "GRANT-PII-ACCESS";
+  return token === "GRANT-PII-ACCESS" && /^\d{6}$/.test(totp);
 }
 
 /**
@@ -15,51 +38,33 @@ interface PiiBreakGlassModalProps {
 export function PiiBreakGlassModal({
   open,
   onClose,
+  initialScope = "single_customer",
+  initialMinutes = 60,
+  targetCustomerId,
+  requestId,
   onGrant,
 }: PiiBreakGlassModalProps) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [scope, setScope] = useState<"single_customer" | "full_directory">("single_customer");
-  const [minutes, setMinutes] = useState(60);
+  const [scope, setScope] = useState<PiiAccessScope>(initialScope);
+  const [minutes, setMinutes] = useState(initialMinutes);
   const [token, setToken] = useState("");
   const [totp, setTotp] = useState("");
+  const [error, setError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
-  const lastFocusRef = useRef<HTMLElement | null>(null);
+
+  useDialogFocusTrap(open, onClose, dialogRef);
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
+      setScope(initialScope);
+      setMinutes(initialMinutes);
+    } else {
       setStep(1);
       setToken("");
       setTotp("");
-      lastFocusRef.current?.focus();
-      lastFocusRef.current = null;
-      return;
+      setError(null);
     }
-    lastFocusRef.current = document.activeElement as HTMLElement | null;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-        return;
-      }
-      if (e.key === "Tab" && dialogRef.current) {
-        const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
-        );
-        if (focusables.length === 0) return;
-        const first = focusables[0]!;
-        const last = focusables[focusables.length - 1]!;
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open, initialScope, initialMinutes]);
 
   return (
     <AnimatePresence>
@@ -79,6 +84,7 @@ export function PiiBreakGlassModal({
             role="dialog"
             aria-modal="true"
             aria-label="Developer PII Break-Glass Triple Confirmation"
+            data-testid="pii-break-glass-modal"
             initial={{ opacity: 0, scale: 0.97, y: 6 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 6 }}
@@ -129,6 +135,15 @@ export function PiiBreakGlassModal({
             </div>
 
             <div className="p-5 space-y-4 text-[13px]">
+              {error && (
+                <p
+                  role="alert"
+                  className="rounded-[var(--radius-md)] border border-[var(--status-danger-ink)]/30 bg-[var(--status-danger-bg)] px-3 py-2 text-[12px] text-[var(--status-danger-ink)]"
+                >
+                  {error}
+                </p>
+              )}
+
               {step === 1 && (
                 <>
                   <p className="text-[var(--text-secondary)]">
@@ -148,7 +163,7 @@ export function PiiBreakGlassModal({
                       }`}
                     >
                       <p className="font-semibold">Single Customer</p>
-                      <p className="text-[11px] text-[var(--text-muted)]">Default 1 hour</p>
+                      <p className="text-[11px] text-[var(--text-muted)]">Default 1 hour (60m)</p>
                     </button>
                     <button
                       type="button"
@@ -163,7 +178,7 @@ export function PiiBreakGlassModal({
                       }`}
                     >
                       <p className="font-semibold">Full Directory</p>
-                      <p className="text-[11px] text-[var(--text-muted)]">Max 4 hours</p>
+                      <p className="text-[11px] text-[var(--text-muted)]">Max 4 hours (240m)</p>
                     </button>
                   </div>
                   <div className="flex justify-end">
@@ -189,6 +204,7 @@ export function PiiBreakGlassModal({
                   </label>
                   <input
                     id="pii-token"
+                    data-testid="pii-token-input"
                     type="text"
                     autoFocus
                     value={token}
@@ -206,10 +222,10 @@ export function PiiBreakGlassModal({
                     </button>
                     <button
                       type="button"
-                      disabled={token !== "GRANT-PII-ACCESS"}
+                      disabled={!isPiiStepValid(2, token, totp)}
                       onClick={() => setStep(3)}
                       className={`h-9 px-4 rounded-[var(--radius-md)] font-semibold ${
-                        token === "GRANT-PII-ACCESS"
+                        isPiiStepValid(2, token, totp)
                           ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] cursor-pointer"
                           : "bg-[var(--bg-muted)] text-[var(--text-muted)] cursor-not-allowed"
                       }`}
@@ -227,6 +243,7 @@ export function PiiBreakGlassModal({
                   </label>
                   <input
                     id="pii-totp"
+                    data-testid="pii-totp-input"
                     type="text"
                     inputMode="numeric"
                     maxLength={6}
@@ -246,13 +263,25 @@ export function PiiBreakGlassModal({
                     </button>
                     <button
                       type="button"
-                      disabled={!/^\d{6}$/.test(totp)}
+                      data-testid="pii-grant-submit"
+                      disabled={!isPiiStepValid(3, token, totp)}
                       onClick={() => {
-                        onGrant(scope, minutes);
+                        const res = onGrant({
+                          scope,
+                          minutes,
+                          targetCustomerId,
+                          typedConfirmationToken: token,
+                          totpCode: totp,
+                          requestId,
+                        });
+                        if (!res.ok) {
+                          setError(res.error);
+                          return;
+                        }
                         onClose();
                       }}
                       className={`h-9 px-4 rounded-[var(--radius-md)] font-semibold ${
-                        /^\d{6}$/.test(totp)
+                        isPiiStepValid(3, token, totp)
                           ? "bg-[var(--status-danger-solid)] text-[#FFFDF9] cursor-pointer"
                           : "bg-[var(--bg-muted)] text-[var(--text-muted)] cursor-not-allowed"
                       }`}

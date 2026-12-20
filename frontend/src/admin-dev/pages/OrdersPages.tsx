@@ -1,8 +1,8 @@
 import { ArrowRight, MapPin, Printer, Search, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
-import type { StaffRole } from "@aus/shared/contracts/common";
+import { useEffect, useRef, useState } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
+import type { OrderStatus } from "@aus/shared/contracts/common";
 import { InfoTooltip } from "@common/components/InfoTooltip";
 import {
   ApiErrorBanner,
@@ -10,11 +10,14 @@ import {
   StatusBadge,
   TableSkeleton,
   UiStatePreviewBar,
+  ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { formatDateWib, formatIdr } from "@common/format";
 import { useUiStateMode } from "@common/useUiStateMode";
-import { OPS_ORDERS, type OpsOrder } from "../data/mockData";
+import type { OpsOrder } from "../data/mockData";
+import { useOps } from "../context/OpsContext";
+import { transitionOrderStatusMock } from "../services/opsApi";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 
 const ORDER_TONE = {
@@ -27,20 +30,73 @@ const ORDER_TONE = {
   refunded: "danger",
 } as const;
 
-export function AdminOrdersPage({ role }: { role: StaffRole }) {
-  const [stateMode, setStateMode] = useUiStateMode("populated");
-  const [q, setQ] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
-  const [drawerOrder, setDrawerOrder] = useState<OpsOrder | null>(OPS_ORDERS[0]!);
-  const [confirmOrder, setConfirmOrder] = useState<OpsOrder | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+const NEXT_STATUS_OPTIONS: Record<OrderStatus, OrderStatus[]> = {
+  pending_payment: ["paid", "cancelled"],
+  paid: ["packing", "cancelled"],
+  packing: ["shipped", "cancelled"],
+  shipped: ["delivered"],
+  delivered: [],
+  cancelled: ["refunded"],
+  refunded: [],
+};
 
-  const filtered = OPS_ORDERS.filter((o) => {
+export function AdminOrdersPage() {
+  const { role, staffUser, orders, replaceOrder, logOrderPiiViewed } = useOps();
+  const [stateMode, setStateMode] = useUiStateMode("populated");
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const q = searchParams.get("q") || "";
+  const statusFilter = searchParams.get("status") || "";
+  const paymentFilter = searchParams.get("payment") || "";
+  const [drawerOrderToken, setDrawerOrderToken] = useState<string | null>(
+    orders[0]?.orderToken ?? null
+  );
+  const [confirmTarget, setConfirmTarget] = useState<{
+    order: OpsOrder;
+    nextStatus: OrderStatus;
+    awb: string;
+  } | null>(null);
+  const [awbInput, setAwbInput] = useState("");
+  const [targetStatus, setTargetStatus] = useState<OrderStatus>("packing");
+  const [toast, setToast] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const loggedDrawerRef = useRef<string | null>(null);
+
+  const drawerOrder = drawerOrderToken
+    ? orders.find((o) => o.orderToken === drawerOrderToken) ?? null
+    : null;
+
+  useEffect(() => {
+    if (drawerOrder) {
+      const nextChoices = NEXT_STATUS_OPTIONS[drawerOrder.status];
+      setTargetStatus(nextChoices[0] ?? drawerOrder.status);
+      setAwbInput(drawerOrder.awb ?? "");
+      if (loggedDrawerRef.current !== drawerOrder.orderToken) {
+        loggedDrawerRef.current = drawerOrder.orderToken;
+        logOrderPiiViewed(drawerOrder.lookupCode);
+      }
+    }
+  }, [drawerOrder?.orderToken, drawerOrder?.status, logOrderPiiViewed]);
+
+  const setParam = (key: string, val: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (val) next.set(key, val);
+    else next.delete(key);
+    setSearchParams(next, { replace: true });
+  };
+
+  const resetFilters = () => setSearchParams({}, { replace: true });
+
+  const filtered = orders.filter((o) => {
     if (statusFilter && o.status !== statusFilter) return false;
+    if (paymentFilter && o.paymentChannel.toLowerCase() !== paymentFilter.toLowerCase()) {
+      return false;
+    }
     if (
       q.trim() &&
       !o.lookupCode.toLowerCase().includes(q.toLowerCase()) &&
-      !o.customerName.toLowerCase().includes(q.toLowerCase())
+      !o.customerName.toLowerCase().includes(q.toLowerCase()) &&
+      !o.productName.toLowerCase().includes(q.toLowerCase())
     ) {
       return false;
     }
@@ -48,6 +104,8 @@ export function AdminOrdersPage({ role }: { role: StaffRole }) {
   });
 
   const canExportBulk = role === "admin_manager" || role === "developer";
+  const hasFilters = Boolean(q || statusFilter || paymentFilter);
+  const paymentChannels = Array.from(new Set(orders.map((o) => o.paymentChannel)));
 
   return (
     <div className="space-y-5">
@@ -55,7 +113,7 @@ export function AdminOrdersPage({ role }: { role: StaffRole }) {
         <div>
           <h1 className="text-[26px] sm:text-[30px] font-bold">Orders Triage</h1>
           <p className="text-[13px] text-[var(--text-secondary)]">
-            Hybrid master table + 480px preview drawer. Click any row to preview; placed items are immutable.
+            Hybrid master table + 480px preview drawer. Viewing contact details logs ORDER_PII_VIEWED silently.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -71,13 +129,12 @@ export function AdminOrdersPage({ role }: { role: StaffRole }) {
         </div>
       </div>
 
-      {/* KPI Strip with (i) Info Tooltips */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {[
-          { t: "Total Orders", v: "594", f: "COUNT(orders) 30d WIB" },
-          { t: "Awaiting Packing", v: "7", f: "status = 'paid'" },
-          { t: "In Transit", v: "19", f: "status = 'shipped'" },
-          { t: "Active Returns", v: "2", f: "returns.status = 'pending_review'" },
+          { t: "Total Orders", v: String(orders.length), f: "COUNT(orders) active mock ledger" },
+          { t: "Awaiting Packing", v: String(orders.filter((o) => o.status === "paid").length), f: "status = 'paid'" },
+          { t: "In Transit", v: String(orders.filter((o) => o.status === "shipped").length), f: "status = 'shipped'" },
+          { t: "Delivered", v: String(orders.filter((o) => o.status === "delivered").length), f: "status = 'delivered'" },
         ].map((k) => (
           <div key={k.t} className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4">
             <div className="flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
@@ -89,7 +146,6 @@ export function AdminOrdersPage({ role }: { role: StaffRole }) {
         ))}
       </div>
 
-      {/* Filter Bar */}
       <div className="flex flex-wrap items-center gap-2.5">
         <div className="relative flex-1 min-w-[200px]">
           <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
@@ -97,14 +153,14 @@ export function AdminOrdersPage({ role }: { role: StaffRole }) {
             type="search"
             aria-label="Search order code or customer"
             value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="Search order code or customer..."
+            onChange={(e) => setParam("q", e.target.value)}
+            placeholder="Search order code, sneaker, or customer..."
             className="w-full h-10 pl-9 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
           />
         </div>
         <select
           value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
+          onChange={(e) => setParam("status", e.target.value)}
           aria-label="Filter order status"
           className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
         >
@@ -116,9 +172,32 @@ export function AdminOrdersPage({ role }: { role: StaffRole }) {
           <option value="delivered">Delivered</option>
           <option value="cancelled">Cancelled</option>
         </select>
+        <select
+          value={paymentFilter}
+          onChange={(e) => setParam("payment", e.target.value)}
+          aria-label="Filter payment channel"
+          className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
+        >
+          <option value="">All Payments</option>
+          {paymentChannels.map((ch) => (
+            <option key={ch} value={ch}>
+              {ch}
+            </option>
+          ))}
+        </select>
+        {hasFilters && (
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] text-[12px] font-semibold cursor-pointer"
+          >
+            Reset Filters
+          </button>
+        )}
       </div>
 
       {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
+      {errorMsg && <ValidationSummary errors={[errorMsg]} />}
 
       {stateMode === "guard" ? (
         <PermissionGuardCard
@@ -134,6 +213,17 @@ export function AdminOrdersPage({ role }: { role: StaffRole }) {
         <SneakerEmptyState
           title="No orders match filters"
           description="Clear search or status filters to inspect placed orders."
+          action={
+            hasFilters ? (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] text-[13px] font-semibold cursor-pointer"
+              >
+                Reset Filters
+              </button>
+            ) : undefined
+          }
         />
       ) : (
         <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-x-auto">
@@ -152,7 +242,8 @@ export function AdminOrdersPage({ role }: { role: StaffRole }) {
               {filtered.map((o) => (
                 <tr
                   key={o.orderToken}
-                  onClick={() => setDrawerOrder(o)}
+                  data-testid={`order-row-${o.lookupCode}`}
+                  onClick={() => setDrawerOrderToken(o.orderToken)}
                   className={`h-[56px] cursor-pointer transition-colors ${
                     drawerOrder?.orderToken === o.orderToken
                       ? "bg-[var(--brand-soft)]/50"
@@ -188,7 +279,6 @@ export function AdminOrdersPage({ role }: { role: StaffRole }) {
         </div>
       )}
 
-      {/* 480px Right Slide-Over Preview Drawer (DESIGN.md 9A) */}
       <AnimatePresence>
         {drawerOrder && stateMode === "populated" && (
           <>
@@ -198,7 +288,7 @@ export function AdminOrdersPage({ role }: { role: StaffRole }) {
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               transition={{ duration: 0.14 }}
-              onClick={() => setDrawerOrder(null)}
+              onClick={() => setDrawerOrderToken(null)}
               className="fixed inset-0 z-40 bg-[#15110F]/30 lg:hidden"
             />
             <motion.aside
@@ -227,7 +317,7 @@ export function AdminOrdersPage({ role }: { role: StaffRole }) {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setDrawerOrder(null)}
+                  onClick={() => setDrawerOrderToken(null)}
                   aria-label="Close order drawer"
                   className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer"
                 >
@@ -238,13 +328,16 @@ export function AdminOrdersPage({ role }: { role: StaffRole }) {
               <div className="flex-1 overflow-y-auto p-5 space-y-5 text-[13px]">
                 <section className="space-y-1.5 pb-4 border-b border-[var(--border-subtle)]">
                   <p className="text-[11px] uppercase tracking-wider font-semibold text-[var(--text-muted)]">
-                    Shipping Contact (Logged as ORDER_PII_VIEWED)
+                    Shipping Contact (ORDER_PII_VIEWED Logged)
                   </p>
                   <p className="font-semibold">{drawerOrder.customerName}</p>
-                  <p className="text-[var(--text-secondary)]">{drawerOrder.customerEmail} · {drawerOrder.customerPhone}</p>
+                  <p className="text-[var(--text-secondary)]">
+                    {drawerOrder.customerEmail} · {drawerOrder.customerPhone}
+                  </p>
                   <p className="text-[var(--text-secondary)]">{drawerOrder.address}</p>
                   <p className="text-[12px] font-mono text-[var(--text-muted)]">
-                    Courier: {drawerOrder.courierName} {drawerOrder.courierTier} {drawerOrder.awb ? `· AWB ${drawerOrder.awb}` : "· Pending AWB"}
+                    Courier: {drawerOrder.courierName} {drawerOrder.courierTier}{" "}
+                    {drawerOrder.awb ? `· AWB ${drawerOrder.awb}` : "· Pending AWB"}
                   </p>
                 </section>
 
@@ -264,17 +357,35 @@ export function AdminOrdersPage({ role }: { role: StaffRole }) {
                   </div>
                 </section>
 
-                <section className="space-y-1.5 pb-4 border-b border-[var(--border-subtle)]">
-                  <p className="text-[11px] uppercase tracking-wider font-semibold text-[var(--text-muted)]">
-                    Payment Summary ({drawerOrder.paymentChannel})
-                  </p>
-                  <div className="flex justify-between"><span>Subtotal</span><span className="font-mono-num">{formatIdr(drawerOrder.subtotalIdr)}</span></div>
-                  <div className="flex justify-between text-[var(--status-success-ink)]"><span>Discount</span><span className="font-mono-num">-{formatIdr(drawerOrder.discountIdr)}</span></div>
-                  <div className="flex justify-between"><span>Shipping</span><span className="font-mono-num">{formatIdr(drawerOrder.shippingFeeIdr)}</span></div>
-                  <div className="flex justify-between"><span>Service Charge</span><span className="font-mono-num">{formatIdr(drawerOrder.serviceChargeIdr)}</span></div>
-                  <div className="flex justify-between"><span>Tax (PPN)</span><span className="font-mono-num">{formatIdr(drawerOrder.taxIdr)}</span></div>
-                  <div className="flex justify-between font-bold text-[15px] pt-1"><span>Total</span><span className="font-mono-num">{formatIdr(drawerOrder.totalIdr)}</span></div>
-                </section>
+                {role !== "developer" && NEXT_STATUS_OPTIONS[drawerOrder.status].length > 0 && (
+                  <section className="space-y-2.5 pb-4 border-b border-[var(--border-subtle)]">
+                    <p className="text-[11px] uppercase tracking-wider font-semibold text-[var(--text-muted)]">
+                      Fulfillment Transition
+                    </p>
+                    <select
+                      aria-label="Target order status"
+                      value={targetStatus}
+                      onChange={(e) => setTargetStatus(e.target.value as OrderStatus)}
+                      className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
+                    >
+                      {NEXT_STATUS_OPTIONS[drawerOrder.status].map((st) => (
+                        <option key={st} value={st}>
+                          Move to: {st.replace("_", " ")}
+                        </option>
+                      ))}
+                    </select>
+                    {targetStatus === "shipped" && (
+                      <input
+                        type="text"
+                        aria-label="AWB tracking number"
+                        value={awbInput}
+                        onChange={(e) => setAwbInput(e.target.value.toUpperCase())}
+                        placeholder="e.g., JNE0084927164ID"
+                        className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[12px]"
+                      />
+                    )}
+                  </section>
+                )}
 
                 <section className="space-y-2">
                   <p className="text-[11px] uppercase tracking-wider font-semibold text-[var(--text-muted)]">
@@ -297,13 +408,24 @@ export function AdminOrdersPage({ role }: { role: StaffRole }) {
               </div>
 
               <div className="p-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => setConfirmOrder(drawerOrder)}
-                  className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] font-semibold cursor-pointer"
-                >
-                  Update Status
-                </button>
+                {role !== "developer" && NEXT_STATUS_OPTIONS[drawerOrder.status].length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setErrorMsg(null);
+                      setConfirmTarget({
+                        order: drawerOrder,
+                        nextStatus: targetStatus,
+                        awb: awbInput,
+                      });
+                    }}
+                    className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] font-semibold cursor-pointer"
+                  >
+                    Update Status
+                  </button>
+                ) : (
+                  <span className="text-[11px] text-[var(--text-muted)]">Read-only view</span>
+                )}
                 <Link
                   to={`/admin/orders/${drawerOrder.orderToken}`}
                   className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5"
@@ -317,18 +439,37 @@ export function AdminOrdersPage({ role }: { role: StaffRole }) {
         )}
       </AnimatePresence>
 
-      {confirmOrder && (
+      {confirmTarget && (
         <TypedConfirmCrudModal
           open
-          onClose={() => setConfirmOrder(null)}
-          title={`Update Status · ${confirmOrder.lookupCode}`}
+          onClose={() => setConfirmTarget(null)}
+          title={`Update Status · ${confirmTarget.order.lookupCode}`}
           description="Every order status override requires typed confirmation and logs an immutable audit entry."
-          expectedToken={confirmOrder.lookupCode}
+          expectedToken={confirmTarget.order.lookupCode}
+          risk={confirmTarget.nextStatus === "cancelled" ? "destructive" : "standard"}
           diffs={[
-            { field: "status", before: confirmOrder.status, after: "packing" },
-            { field: "updatedBy", before: "—", after: "Current Staff Session" },
+            { field: "status", before: confirmTarget.order.status, after: confirmTarget.nextStatus },
+            ...(confirmTarget.nextStatus === "shipped"
+              ? [{ field: "awb", before: confirmTarget.order.awb ?? "—", after: confirmTarget.awb || "REQUIRED" }]
+              : []),
           ]}
-          onConfirm={() => setToast(`Updated ${confirmOrder.lookupCode} via TypedConfirmCrudModal.`)}
+          onConfirm={(typedToken) => {
+            if (!staffUser) return;
+            const res = transitionOrderStatusMock({
+              order: confirmTarget.order,
+              targetStatus: confirmTarget.nextStatus,
+              trackingNumber: confirmTarget.awb,
+              typedConfirmationToken: typedToken,
+              actor: staffUser,
+            });
+            if (!res.ok) {
+              setErrorMsg(res.error);
+              return;
+            }
+            setErrorMsg(null);
+            replaceOrder(res.order, res.audit);
+            setToast(`Updated ${res.order.lookupCode} to ${res.order.status} & logged ${res.audit.action}.`);
+          }}
         />
       )}
     </div>
@@ -338,8 +479,46 @@ export function AdminOrdersPage({ role }: { role: StaffRole }) {
 /** Dedicated 2-Column Order Detail Page (68/32 layout — DESIGN.md 9A). */
 export function AdminOrderDetailPage() {
   const { orderToken } = useParams();
-  const order = OPS_ORDERS.find((o) => o.orderToken === orderToken) ?? OPS_ORDERS[0]!;
-  const [labelNotice, setLabelNotice] = useState(false);
+  const { role, staffUser, orders, replaceOrder, logOrderPiiViewed } = useOps();
+  const order = orders.find((o) => o.orderToken === orderToken);
+  const [labelOpen, setLabelOpen] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [nextStatus, setNextStatus] = useState<OrderStatus>("packing");
+  const [awb, setAwb] = useState("");
+  const [toast, setToast] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const loggedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (order) {
+      const choices = NEXT_STATUS_OPTIONS[order.status];
+      setNextStatus(choices[0] ?? order.status);
+      setAwb(order.awb ?? "");
+      if (loggedRef.current !== order.orderToken) {
+        loggedRef.current = order.orderToken;
+        logOrderPiiViewed(order.lookupCode);
+      }
+    }
+  }, [order?.orderToken, order?.status, logOrderPiiViewed]);
+
+  if (!order) {
+    return (
+      <SneakerEmptyState
+        title="Order not found (HTTP 404)"
+        description="The non-sequential order token does not match any active record."
+        action={
+          <Link
+            to="/admin/orders"
+            className="inline-flex items-center h-10 px-5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold"
+          >
+            Back to Orders
+          </Link>
+        }
+      />
+    );
+  }
+
+  const transitions = NEXT_STATUS_OPTIONS[order.status];
 
   return (
     <div className="space-y-6">
@@ -361,21 +540,48 @@ export function AdminOrderDetailPage() {
         </div>
         <button
           type="button"
-          onClick={() => {
-            setLabelNotice(true);
-            window.print();
-          }}
+          onClick={() => setLabelOpen((v) => !v)}
           className="no-print h-10 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer"
         >
           <Printer className="w-4 h-4" aria-hidden="true" />
-          Create Shipping Label
+          {labelOpen ? "Hide Shipping Label" : "Print Shipping Label"}
         </button>
       </div>
 
-      {labelNotice && (
-        <StatusBadge tone="info">
-          Printable shipping label prepared with unmasked fulfillment contact &amp; DD Mon YYYY date.
-        </StatusBadge>
+      {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
+      {errorMsg && <ValidationSummary errors={[errorMsg]} />}
+
+      {labelOpen && (
+        <section
+          data-testid="shipping-label-preview"
+          className="rounded-[var(--radius-lg)] border-2 border-dashed border-[var(--border-strong)] bg-[var(--bg-elevated)] p-6 space-y-3 text-[13px]"
+        >
+          <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2">
+            <span className="font-bold text-[15px]">AUS Shipping Label · {order.lookupCode}</span>
+            <span className="font-mono text-[12px]">{formatDateWib(order.createdAt)}</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <p className="text-[11px] uppercase text-[var(--text-muted)]">Recipient</p>
+              <p className="font-bold">{order.customerName}</p>
+              <p>{order.customerPhone} · {order.customerEmail}</p>
+              <p>{order.address}</p>
+            </div>
+            <div>
+              <p className="text-[11px] uppercase text-[var(--text-muted)]">Courier &amp; AWB</p>
+              <p className="font-bold">{order.courierName} {order.courierTier}</p>
+              <p className="font-mono font-semibold">{order.awb ?? "AWB Pending Assignment"}</p>
+              <p className="text-[12px] mt-1">{order.qty}× {order.skuBaseCode} (EU {order.sizeEu})</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="no-print h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] font-semibold cursor-pointer"
+          >
+            Trigger Browser Print
+          </button>
+        </section>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -394,6 +600,42 @@ export function AdminOrderDetailPage() {
               <span className="font-mono-num text-[16px] font-semibold">{formatIdr(order.subtotalIdr)}</span>
             </div>
           </section>
+
+          {role !== "developer" && transitions.length > 0 && (
+            <section className="no-print rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 space-y-3">
+              <h2 className="text-[16px] font-bold">Fulfillment Transition</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <select
+                  value={nextStatus}
+                  onChange={(e) => setNextStatus(e.target.value as OrderStatus)}
+                  aria-label="Next fulfillment status"
+                  className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
+                >
+                  {transitions.map((st) => (
+                    <option key={st} value={st}>
+                      {st.replace("_", " ")}
+                    </option>
+                  ))}
+                </select>
+                {nextStatus === "shipped" && (
+                  <input
+                    type="text"
+                    value={awb}
+                    onChange={(e) => setAwb(e.target.value.toUpperCase())}
+                    placeholder="AWB/Resi (e.g., SCP123456789)"
+                    className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[13px]"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => setConfirmOpen(true)}
+                  className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
+                >
+                  Apply Transition
+                </button>
+              </div>
+            </section>
+          )}
 
           <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-2.5 text-[13px]">
             <h2 className="text-[16px] font-bold mb-2">Order Summary</h2>
@@ -456,6 +698,38 @@ export function AdminOrderDetailPage() {
           </section>
         </aside>
       </div>
+
+      <TypedConfirmCrudModal
+        open={confirmOpen}
+        onClose={() => setConfirmOpen(false)}
+        title={`Transition ${order.lookupCode}`}
+        description="Confirms fulfillment transition and appends an immutable audit log record."
+        expectedToken={order.lookupCode}
+        risk={nextStatus === "cancelled" ? "destructive" : "standard"}
+        diffs={[
+          { field: "status", before: order.status, after: nextStatus },
+          ...(nextStatus === "shipped"
+            ? [{ field: "awb", before: order.awb ?? "—", after: awb || "REQUIRED" }]
+            : []),
+        ]}
+        onConfirm={(typedToken) => {
+          if (!staffUser) return;
+          const res = transitionOrderStatusMock({
+            order,
+            targetStatus: nextStatus,
+            trackingNumber: awb,
+            typedConfirmationToken: typedToken,
+            actor: staffUser,
+          });
+          if (!res.ok) {
+            setErrorMsg(res.error);
+            return;
+          }
+          setErrorMsg(null);
+          replaceOrder(res.order, res.audit);
+          setToast(`Order ${res.order.lookupCode} updated to ${res.order.status}.`);
+        }}
+      />
     </div>
   );
 }
