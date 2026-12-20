@@ -54,6 +54,7 @@
   /* Brand Crimson (WCAG AA calibrated) */
   --brand-primary: #F62440;
   --brand-primary-aa: #C41630;
+  --brand-link-aa: #C41630;
   --brand-primary-hover: #A81228;
   --brand-soft: #FDE7EA;
   --focus-ring: #C41630;

@@ -173,9 +173,9 @@ export function CartPage({
                         <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
                           {p.brand} · {p.brandOrigin === "local" ? "Local" : "Imported"}
                         </p>
-                        <h3 className="text-[15px] font-semibold text-[var(--text-primary)]">
+                        <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
                           {p.name}
-                        </h3>
+                        </h2>
                         <p className="text-[12px] text-[var(--text-secondary)]">
                           {v.colorway} · EU {v.sizeEu} ({v.sizeCm} cm)
                         </p>
@@ -186,6 +186,7 @@ export function CartPage({
                     </div>
                     <input
                       type="text"
+                      aria-label={`Order note for ${p.name}`}
                       value={item.note}
                       onChange={(e) => onUpdateNote(item.variantId, e.target.value)}
                       placeholder="Optional note (e.g., extra lace or gift wrap)..."
@@ -216,7 +217,7 @@ export function CartPage({
                       <button
                         type="button"
                         onClick={() => onRemove(item.variantId)}
-                        className="inline-flex items-center gap-1 text-[12px] text-[var(--status-danger-ink)] hover:underline cursor-pointer"
+                        className="inline-flex items-center gap-1 min-h-[26px] py-1 px-1 text-[12px] text-[var(--status-danger-ink)] hover:underline cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                         Remove
@@ -234,6 +235,7 @@ export function CartPage({
               <div className="flex gap-2">
                 <input
                   type="text"
+                  aria-label="Coupon code"
                   value={couponInput}
                   onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
                   placeholder="Coupon code (e.g., ALPHA10)"
@@ -344,7 +346,7 @@ function SwipeToConfirm({
             }
           }}
           aria-label="Drag handle to confirm order"
-          className="absolute left-1 top-1 w-[44px] h-[44px] rounded-full bg-[var(--brand-primary)] text-[#FFFDF9] flex items-center justify-center cursor-grab active:cursor-grabbing"
+          className="absolute left-1 top-1 w-[44px] h-[44px] touch-none rounded-full bg-[var(--brand-primary)] text-[#FFFDF9] flex items-center justify-center cursor-grab active:cursor-grabbing"
         >
           <ArrowRight className="w-5 h-5" aria-hidden="true" />
         </motion.button>
@@ -553,7 +555,7 @@ export function SandboxPaymentPage() {
         <p className="font-mono-num text-[32px] font-bold text-[var(--text-primary)]">
           {formatIdr(order.totalIdr)}
         </p>
-        <div className="rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-surface)] p-5 space-y-2">
+        <div className="rounded-[var(--radius-lg)] bg-[var(--bg-surface)] p-5 space-y-2">
           <p className="text-[12px] uppercase tracking-wider text-[var(--text-muted)]">
             {order.paymentLabel} · Virtual Reference
           </p>
@@ -562,7 +564,7 @@ export function SandboxPaymentPage() {
           </p>
           <p className="text-[12px] text-[var(--text-secondary)]">
             Stock hold countdown:{" "}
-            <span className="font-mono-num font-semibold text-[var(--brand-primary-aa)]">
+            <span className="font-mono-num font-semibold text-[var(--brand-link-aa)]">
               29:42
             </span>{" "}
             · Placed {formatDateWib(order.createdAt, true)}

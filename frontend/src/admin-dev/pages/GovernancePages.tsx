@@ -202,6 +202,7 @@ export function DevFeesPage({ role }: { role: StaffRole }) {
   if (role !== "developer") {
     return (
       <PermissionGuardCard
+        asPageHeading
         code="403"
         title="Developer Governance Only (/dev/fees)"
         message="Tax (PPN) and Service Charge configuration is strictly restricted to the Developer role."
@@ -216,12 +217,12 @@ export function DevFeesPage({ role }: { role: StaffRole }) {
       <div className="rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-6 space-y-4 text-[13px]">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label className="block text-[12px] font-medium mb-1">Tax (PPN) Rate %</label>
-            <input defaultValue={SEED_FEE_CONFIG.taxRatePercent} className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num" />
+            <label htmlFor="dev-ppn-rate" className="block text-[12px] font-medium mb-1">Tax (PPN) Rate %</label>
+            <input id="dev-ppn-rate" defaultValue={SEED_FEE_CONFIG.taxRatePercent} className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num" />
           </div>
           <div>
-            <label className="block text-[12px] font-medium mb-1">Service Charge (Flat Rp)</label>
-            <input value={serviceFee} onChange={(e) => setServiceFee(e.target.value)} className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num" />
+            <label htmlFor="dev-service-fee" className="block text-[12px] font-medium mb-1">Service Charge (Flat Rp)</label>
+            <input id="dev-service-fee" value={serviceFee} onChange={(e) => setServiceFee(e.target.value)} className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num" />
           </div>
         </div>
         <button
@@ -261,6 +262,7 @@ export function DevCustomersVaultPage({
   if (role !== "developer") {
     return (
       <PermissionGuardCard
+        asPageHeading
         code="403"
         title="Customer PII Vault Restricted (/dev/customers)"
         message="Read-only Customer PII Vault is strictly restricted to Developer (or Admin Manager only during an active Triple-Confirmed break-glass grant)."

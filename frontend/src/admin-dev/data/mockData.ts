@@ -362,8 +362,8 @@ export const ANALYTICS_PAYMENT_METHODS = [
 
 export const ANALYTICS_TOP_PRODUCTS = [
   { name: "Compass Gazelle Low", units: 142, revenue: 55948000 },
-  { name: "Nike Air Force 1 '07", units: 89, revenue: 137861000 },
   { name: "Ventela Public Low", units: 118, revenue: 34102000 },
+  { name: "Nike Air Force 1 '07", units: 89, revenue: 137861000 },
   { name: "Adidas Samba OG", units: 64, revenue: 140800000 },
   { name: "New Balance 550", units: 49, revenue: 102851000 },
 ];

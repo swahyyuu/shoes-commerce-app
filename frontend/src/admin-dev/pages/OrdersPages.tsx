@@ -95,6 +95,7 @@ export function AdminOrdersPage({ role }: { role: StaffRole }) {
           <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="search"
+            aria-label="Search order code or customer"
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="Search order code or customer..."

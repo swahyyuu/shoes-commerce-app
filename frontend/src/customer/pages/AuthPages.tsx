@@ -141,7 +141,7 @@ export function RegisterPage() {
                 aria-pressed={otpChannel === ch}
                 className={`h-9 rounded-[var(--radius-md)] border text-[13px] font-medium capitalize cursor-pointer ${
                   otpChannel === ch
-                    ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)] text-[var(--brand-primary-aa)]"
+                    ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)] text-[var(--brand-link-aa)]"
                     : "border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
                 }`}
               >
@@ -293,7 +293,7 @@ export function VerifyOtpPage() {
       title="Verify 6-Digit OTP"
       subtitle="Valid for 5 minutes. Check the sandbox inbox banner below."
     >
-      <div className="mb-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 flex items-center gap-2 text-[12px] text-[var(--text-secondary)]">
+      <div className="mb-4 rounded-[var(--radius-md)] bg-[var(--bg-surface)] p-3 flex items-center gap-2 text-[12px] text-[var(--text-secondary)]">
         <ShieldCheck className="w-4 h-4 text-[var(--status-info-ink)] shrink-0" />
         <span>
           <StatusBadge tone="info">Sandbox Mode</StatusBadge> Enter any 6 digits to preview verification.

@@ -129,7 +129,7 @@ export function AdminVerifyEmailPage() {
       subtitle="One-time 24-hour verification link required before setting up TOTP."
     >
       <div className="space-y-4">
-        <div className="rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 text-[13px] flex items-start gap-2.5">
+        <div className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] p-4 text-[13px] flex items-start gap-2.5">
           <ShieldCheck className="w-5 h-5 text-[var(--status-success-ink)] shrink-0" />
           <p>
             Email verified for <strong>staff2@aus.local</strong>. Proceed to Google Authenticator setup to activate access.
@@ -157,7 +157,7 @@ export function AdminTotpSetupPage() {
       subtitle="Scan the QR code and acknowledge your 8 single-use recovery codes."
     >
       <div className="space-y-4">
-        <div className="h-[150px] rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col items-center justify-center gap-1">
+        <div className="h-[150px] rounded-[var(--radius-md)] bg-[var(--bg-surface)] flex flex-col items-center justify-center gap-1">
           <span className="font-mono text-[12px] text-[var(--text-muted)]">
             [QR Matrix · Sandbox Preview]
           </span>

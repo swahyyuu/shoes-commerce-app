@@ -20,8 +20,18 @@ export function InfoTooltip({
   scope = "WIB (UTC+7) · Active filter scope",
 }: InfoTooltipProps) {
   const [open, setOpen] = useState(false);
+  const [alignRight, setAlignRight] = useState(false);
+  const openedByFocusRef = useRef(false);
   const id = useId();
   const rootRef = useRef<HTMLDivElement>(null);
+
+  const openWithClamp = () => {
+    const rect = rootRef.current?.getBoundingClientRect();
+    if (rect) {
+      setAlignRight(rect.left + 140 > window.innerWidth - 16);
+    }
+    setOpen(true);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -47,7 +57,7 @@ export function InfoTooltip({
     <div
       ref={rootRef}
       className="relative inline-flex items-center"
-      onMouseEnter={() => setOpen(true)}
+      onMouseEnter={openWithClamp}
       onMouseLeave={() => setOpen(false)}
     >
       <button
@@ -55,13 +65,24 @@ export function InfoTooltip({
         aria-label={`About ${title}`}
         aria-expanded={open}
         aria-describedby={open ? id : undefined}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setOpen(false)}
+        onFocus={() => {
+          openedByFocusRef.current = true;
+          openWithClamp();
+        }}
+        onBlur={() => {
+          openedByFocusRef.current = false;
+          setOpen(false);
+        }}
         onClick={(e) => {
           e.stopPropagation();
-          setOpen((v) => !v);
+          if (openedByFocusRef.current) {
+            openedByFocusRef.current = false;
+            return;
+          }
+          if (open) setOpen(false);
+          else openWithClamp();
         }}
-        className="w-[18px] h-[18px] inline-flex items-center justify-center rounded-full text-[var(--text-muted)] hover:text-[var(--brand-primary-aa)] hover:bg-[var(--bg-muted)] transition-colors cursor-pointer"
+        className="w-6 h-6 shrink-0 inline-flex items-center justify-center rounded-full text-[var(--text-muted)] hover:text-[var(--brand-link-aa)] hover:bg-[var(--bg-muted)] transition-colors cursor-pointer"
       >
         <Info className="w-3.5 h-3.5" aria-hidden="true" />
       </button>
@@ -75,7 +96,9 @@ export function InfoTooltip({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 4 }}
             transition={{ duration: 0.12, ease: [0.22, 1, 0.36, 1] }}
-            className="absolute z-50 left-1/2 -translate-x-1/2 top-full mt-2 w-[260px] max-w-[85vw] rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-left pointer-events-auto"
+            className={`absolute z-50 top-full mt-2 w-[260px] max-w-[85vw] rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-left pointer-events-auto ${
+              alignRight ? "right-0" : "left-1/2 -translate-x-1/2"
+            }`}
             style={{ boxShadow: "var(--shadow-float)" }}
           >
             <p className="text-[12px] font-semibold text-[var(--text-primary)] leading-snug">

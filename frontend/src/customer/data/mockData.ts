@@ -256,7 +256,7 @@ export const CUSTOMER_CHAT_MESSAGES = [
   },
   {
     id: "msg_2_B4nQ8yWrM3kP",
-    senderRole: "ordinary_admin" as const,
+    senderRole: "staff" as const,
     senderName: "Budi Santoso",
     roleLabel: "Staff",
     at: "2026-12-20T11:14:00.000Z",
@@ -264,7 +264,7 @@ export const CUSTOMER_CHAT_MESSAGES = [
   },
   {
     id: "msg_3_H7cV5jNsT2mL",
-    senderRole: "admin_manager" as const,
+    senderRole: "staff" as const,
     senderName: "Rina Putri",
     roleLabel: "Manager",
     at: "2026-12-20T11:19:00.000Z",

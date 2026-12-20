@@ -48,7 +48,9 @@ export function WishlistPage({
           }
         />
       ) : (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+        <section aria-labelledby="wishlist-grid-heading">
+          <h2 id="wishlist-grid-heading" className="sr-only">Saved Sneakers</h2>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
           {saved.map((p) => (
             <ProductCard
               key={p.id}
@@ -57,7 +59,8 @@ export function WishlistPage({
               onToggleWishlist={onToggleWishlist}
             />
           ))}
-        </div>
+          </div>
+        </section>
       )}
     </div>
   );
@@ -87,6 +90,7 @@ export function HelpPage() {
       <div className="flex flex-wrap gap-2">
         <input
           type="search"
+          aria-label="Search FAQ"
           value={q}
           onChange={(e) => setQ(e.target.value)}
           placeholder="Search FAQ..."
@@ -156,11 +160,13 @@ export function HelpPage() {
           >
             <input
               required
+              aria-label="Support ticket subject"
               placeholder="Subject (e.g., Question about size exchange AUS-8K4P2M)"
               className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
             />
             <textarea
               required
+              aria-label="Support ticket description"
               rows={3}
               placeholder="Describe how our team can help..."
               className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
@@ -209,7 +215,7 @@ export function ChatPage() {
                   className={`max-w-[80%] rounded-[var(--radius-lg)] px-4 py-2.5 text-[13px] ${
                     isMe
                       ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
-                      : "bg-[var(--bg-surface)] border border-[var(--border-subtle)]"
+                      : "bg-[var(--bg-surface)]"
                   }`}
                 >
                   {m.text}

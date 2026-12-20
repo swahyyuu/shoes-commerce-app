@@ -452,7 +452,7 @@ export function CustomerShell({
       </AnimatePresence>
 
       {/* Main Content */}
-      <main className="flex-1 pt-[76px] sm:pt-[92px]">{children}</main>
+      <main className="flex-1 pt-[76px] sm:pt-[92px] pb-16 sm:pb-0">{children}</main>
 
       {/* 4-Column Storefront Footer (DESIGN.md 10A) */}
       <footer className="no-print mt-16 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]">
@@ -468,9 +468,9 @@ export function CustomerShell({
           </div>
 
           <div>
-            <h4 className="text-[14px] font-semibold text-[var(--text-primary)] mb-3">
+            <h2 className="text-[14px] font-semibold text-[var(--text-primary)] mb-3">
               Shop Categories
-            </h4>
+            </h2>
             <ul className="space-y-2 text-[13px] text-[var(--text-secondary)]">
               <li><Link to="/catalog?origin=local" className="hover:text-[var(--text-primary)]">Local Indonesian Brands</Link></li>
               <li><Link to="/catalog?origin=imported" className="hover:text-[var(--text-primary)]">Imported Global Brands</Link></li>
@@ -483,9 +483,9 @@ export function CustomerShell({
           </div>
 
           <div>
-            <h4 className="text-[14px] font-semibold text-[var(--text-primary)] mb-3">
+            <h2 className="text-[14px] font-semibold text-[var(--text-primary)] mb-3">
               Customer Care & Legal
-            </h4>
+            </h2>
             <ul className="space-y-2 text-[13px] text-[var(--text-secondary)]">
               <li><Link to="/help" className="hover:text-[var(--text-primary)]">Help & Support (/help)</Link></li>
               <li><Link to="/help?category=sizing" className="hover:text-[var(--text-primary)]">Size Guide (EU/US/UK/CM)</Link></li>

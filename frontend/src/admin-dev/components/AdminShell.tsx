@@ -127,7 +127,7 @@ export function AdminShell({
               title={collapsed && !isMobile ? item.label : undefined}
               className={`h-9 px-2.5 rounded-[var(--radius-md)] flex items-center gap-2.5 text-[13px] font-medium transition-colors ${
                 active
-                  ? "bg-[var(--brand-soft)] text-[var(--brand-primary-aa)] dark:text-[#FF5C72]"
+                  ? "bg-[var(--brand-soft)] text-[var(--brand-link-aa)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -175,14 +175,14 @@ export function AdminShell({
       {/* Manager Active PII Unlock Countdown Banner */}
       {piiUnlocked.active && (role === "admin_manager" || role === "developer") && (
         <div className="bg-[var(--brand-soft)] border-b border-[var(--brand-primary)]/40 px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[12px] z-40">
-          <span className="font-semibold text-[var(--brand-primary-aa)] dark:text-[#FF5C72] font-mono-num">
+          <span className="font-semibold text-[var(--brand-link-aa)] font-mono-num">
             PII Unlocked · {piiUnlocked.scope === "single_customer" ? "Single Customer" : "Full Directory"} · {piiUnlocked.remaining} remaining
           </span>
           {role === "developer" && (
             <button
               type="button"
               onClick={onRevokePii}
-              className="text-[11px] font-semibold underline text-[var(--brand-primary-aa)] dark:text-[#FF5C72] cursor-pointer"
+              className="text-[11px] font-semibold underline text-[var(--brand-link-aa)] cursor-pointer"
             >
               Revoke Now
             </button>
@@ -235,7 +235,7 @@ export function AdminShell({
                 type="button"
                 onClick={() => setMobileOpen(true)}
                 aria-label="Open navigation"
-                className="lg:hidden w-9 h-9 rounded-[var(--radius-md)] border border-[var(--border-subtle)] flex items-center justify-center cursor-pointer"
+                className="lg:hidden w-9 h-9 shrink-0 rounded-[var(--radius-md)] border border-[var(--border-subtle)] flex items-center justify-center cursor-pointer"
               >
                 <Menu className="w-4 h-4" />
               </button>
@@ -277,7 +277,7 @@ export function AdminShell({
               <ThemeToggle compact />
 
               <div className="hidden sm:flex items-center gap-2 pl-2 border-l border-[var(--border-subtle)]">
-                <span className="w-8 h-8 rounded-full bg-[var(--brand-soft)] text-[var(--brand-primary-aa)] dark:text-[#FF5C72] text-[12px] font-bold flex items-center justify-center">
+                <span className="w-8 h-8 rounded-full bg-[var(--brand-soft)] text-[var(--brand-link-aa)] text-[12px] font-bold flex items-center justify-center">
                   {role === "developer" ? "DP" : role === "admin_manager" ? "RP" : "BS"}
                 </span>
                 <div className="leading-tight hidden xl:block">

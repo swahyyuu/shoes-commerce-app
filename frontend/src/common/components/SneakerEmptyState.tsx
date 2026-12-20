@@ -51,9 +51,9 @@ export function SneakerEmptyState({
         />
         <circle cx="14" cy="36" r="1.2" fill="var(--brand-primary)" />
       </svg>
-      <h3 className="text-[18px] font-semibold text-[var(--text-primary)]">
+      <h2 className="text-[18px] font-semibold text-[var(--text-primary)]">
         {title}
-      </h3>
+      </h2>
       <p className="mt-1.5 text-[14px] text-[var(--text-secondary)] max-w-md">
         {description}
       </p>

@@ -150,8 +150,8 @@ export function DashboardPage({ role }: { role: StaffRole }) {
                         formula={k.formula}
                       />
                     </div>
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="font-mono-num text-[24px] font-bold text-[var(--text-primary)]">
+                    <div className="flex items-baseline justify-between gap-1.5 min-w-0">
+                      <span className="font-mono-num text-[20px] xl:text-[19px] font-bold text-[var(--text-primary)] whitespace-nowrap">
                         {k.value}
                       </span>
                       <StatusBadge tone={k.positive ? "success" : "warning"}>
@@ -333,7 +333,7 @@ export function DashboardPage({ role }: { role: StaffRole }) {
                   <table className="w-full text-[13px]">
                     <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left">
                       <tr>
-                        <th className="py-2.5 px-4 font-medium">Order Code</th>
+                        <th className="py-2.5 px-4 font-medium whitespace-nowrap">Order Code</th>
                         <th className="py-2.5 px-4 font-medium">Footwear</th>
                         <th className="py-2.5 px-4 font-medium">Placed (WIB)</th>
                         <th className="py-2.5 px-4 font-medium text-right">Total</th>
@@ -343,7 +343,7 @@ export function DashboardPage({ role }: { role: StaffRole }) {
                     <tbody className="divide-y divide-[var(--border-subtle)]">
                       {queueOrders.map((o) => (
                         <tr key={o.orderToken} className="h-[48px] hover:bg-[var(--bg-surface)]">
-                          <td className="px-4 font-mono-num font-semibold">
+                          <td className="px-4 font-mono-num font-semibold whitespace-nowrap">
                             <Link to={`/admin/orders/${o.orderToken}`} className="brand-link hover:underline">
                               {o.lookupCode}
                             </Link>

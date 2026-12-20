@@ -79,9 +79,9 @@ export function ProductCard({
             {product.brand}
           </p>
           <Link to={path} className="block mt-0.5">
-            <h4 className="text-[14px] font-semibold leading-snug text-[var(--text-primary)] line-clamp-2 group-hover:text-[var(--brand-primary-aa)] transition-colors">
+            <h3 className="text-[14px] font-semibold leading-snug text-[var(--text-primary)] line-clamp-2 group-hover:text-[var(--brand-link-aa)] transition-colors">
               {product.name}
-            </h4>
+            </h3>
           </Link>
         </div>
 

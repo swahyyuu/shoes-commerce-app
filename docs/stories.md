@@ -51,8 +51,8 @@
 - [x] Verify in browser DevTools that Light and Warm Obsidian Dark themes initialize with zero flash-of-wrong-theme, every `Rp` value and KPI uses `tabular-nums`, and every visible date renders as `DD Mon YYYY` (never `DD/MM/YYYY` or `MM/DD/YYYY`).
 
 ### `US-007` — Stage 0C.2 Anti-Slop Critique, Accessibility Audit & Visual Freeze
-- [ ] Run two full passes of `/impeccable critique` and `/impeccable audit` across desktop (`1440×900`) and mobile (`390×844`) for both Light and Dark themes across `customer-web` and `admin-dev-web`, remediating every finding.
-- [ ] Run `/chrome-devtools` and `/a11y-debugging` confirming `0` critical/serious WCAG 2.1 AA violations (including `#C41630` / `#FF5C72` contrast checks and keyboard-operable `(i)` tooltips + Checkout confirm fallback) and `CLS < 0.05` across skeletons -> **Declare Stage 0C Visual Freeze**.
+- [x] Run two full passes of `/impeccable critique` and `/impeccable audit` across desktop (`1440×900`) and mobile (`390×844`) for both Light and Dark themes across `customer-web` and `admin-dev-web`, remediating every finding.
+- [x] Run `/chrome-devtools` and `/a11y-debugging` confirming `0` critical/serious WCAG 2.1 AA violations (including `#C41630` / `#FF5C72` contrast checks and keyboard-operable `(i)` tooltips + Checkout confirm fallback) and `CLS < 0.05` across skeletons -> **Declare Stage 0C Visual Freeze**.
 
 ---
 

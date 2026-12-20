@@ -97,32 +97,32 @@ export function AdminProductsPage() {
           <h2 className="text-[16px] font-bold">Add / Edit Product</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-[13px]">
             <div>
-              <label className="block text-[12px] font-medium mb-1">Product Name</label>
-              <input placeholder="e.g., Compass Gazelle Low Black White" className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]" />
+              <label htmlFor="prod-name" className="block text-[12px] font-medium mb-1">Product Name</label>
+              <input id="prod-name" placeholder="e.g., Compass Gazelle Low Black White" className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]" />
             </div>
             <div>
-              <label className="block text-[12px] font-medium mb-1">Brand</label>
-              <input placeholder="Select or enter brand, e.g., Compass / Nike" className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]" />
+              <label htmlFor="prod-brand" className="block text-[12px] font-medium mb-1">Brand</label>
+              <input id="prod-brand" placeholder="Select or enter brand, e.g., Compass / Nike" className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]" />
             </div>
             <div>
-              <label className="block text-[12px] font-medium mb-1">SKU Base Code</label>
-              <input value={skuCode} onChange={(e) => setSkuCode(e.target.value)} placeholder="e.g., CMP-GZL-LW-BW" className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono" />
+              <label htmlFor="prod-sku" className="block text-[12px] font-medium mb-1">SKU Base Code</label>
+              <input id="prod-sku" value={skuCode} onChange={(e) => setSkuCode(e.target.value)} placeholder="e.g., CMP-GZL-LW-BW" className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono" />
             </div>
             <div>
-              <label className="block text-[12px] font-medium mb-1">Weight (grams)</label>
-              <input placeholder="e.g., 950" className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num" />
+              <label htmlFor="prod-weight" className="block text-[12px] font-medium mb-1">Weight (grams)</label>
+              <input id="prod-weight" placeholder="e.g., 950" className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num" />
             </div>
             <div>
-              <label className="block text-[12px] font-medium mb-1">Price (IDR)</label>
-              <input placeholder="e.g., 438000" className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num" />
+              <label htmlFor="prod-price" className="block text-[12px] font-medium mb-1">Price (IDR)</label>
+              <input id="prod-price" placeholder="e.g., 438000" className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num" />
             </div>
             <div>
-              <label className="block text-[12px] font-medium mb-1">Low-Stock Threshold</label>
-              <input placeholder="e.g., 5" className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num" />
+              <label htmlFor="prod-lowstock" className="block text-[12px] font-medium mb-1">Low-Stock Threshold</label>
+              <input id="prod-lowstock" placeholder="e.g., 5" className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num" />
             </div>
             <div className="sm:col-span-2 lg:col-span-3">
-              <label className="block text-[12px] font-medium mb-1">Description</label>
-              <textarea rows={2} placeholder="Material, sole type, fit guidance, box contents..." className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]" />
+              <label htmlFor="prod-desc" className="block text-[12px] font-medium mb-1">Description</label>
+              <textarea id="prod-desc" rows={2} placeholder="Material, sole type, fit guidance, box contents..." className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]" />
             </div>
           </div>
           <div className="flex justify-end gap-2">
@@ -145,13 +145,14 @@ export function AdminProductsPage() {
           <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="search"
+            aria-label="Search SKU or product name"
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="Search SKU or product name..."
             className="w-full h-10 pl-9 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
           />
         </div>
-        <select value={origin} onChange={(e) => setOrigin(e.target.value)} className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]">
+        <select aria-label="Filter product origin" value={origin} onChange={(e) => setOrigin(e.target.value)} className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]">
           <option value="">All Origins</option>
           <option value="local">Local Indonesian</option>
           <option value="imported">Imported Global</option>

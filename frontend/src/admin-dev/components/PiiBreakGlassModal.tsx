@@ -1,6 +1,6 @@
 import { ShieldAlert, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 interface PiiBreakGlassModalProps {
   open: boolean;
@@ -22,14 +22,44 @@ export function PiiBreakGlassModal({
   const [minutes, setMinutes] = useState(60);
   const [token, setToken] = useState("");
   const [totp, setTotp] = useState("");
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const lastFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!open) {
       setStep(1);
       setToken("");
       setTotp("");
+      lastFocusRef.current?.focus();
+      lastFocusRef.current = null;
+      return;
     }
-  }, [open]);
+    lastFocusRef.current = document.activeElement as HTMLElement | null;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key === "Tab" && dialogRef.current) {
+        const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
 
   return (
     <AnimatePresence>
@@ -45,6 +75,7 @@ export function PiiBreakGlassModal({
           />
           <motion.div
             key="bg-dialog"
+            ref={dialogRef}
             role="dialog"
             aria-modal="true"
             aria-label="Developer PII Break-Glass Triple Confirmation"
@@ -83,6 +114,7 @@ export function PiiBreakGlassModal({
               ].map((s) => (
                 <span
                   key={s.n}
+                  aria-current={step === s.n ? "step" : undefined}
                   className={`px-2.5 py-1 rounded-full ${
                     step === s.n
                       ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"

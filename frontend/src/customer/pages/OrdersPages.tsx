@@ -62,6 +62,7 @@ export function OrdersPage() {
         </div>
         <input
           type="search"
+          aria-label="Search order code"
           value={q}
           onChange={(e) => setQ(e.target.value)}
           placeholder="Search order code (e.g., AUS-8K4P2M)"

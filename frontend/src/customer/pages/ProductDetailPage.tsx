@@ -242,7 +242,7 @@ export function ProductDetailPage({
                   <button
                     type="button"
                     onClick={() => setSizeGuideOpen(true)}
-                    className="inline-flex items-center gap-1 text-[12px] font-semibold brand-link hover:underline cursor-pointer"
+                    className="inline-flex items-center gap-1 min-h-[26px] py-1 text-[12px] font-semibold brand-link hover:underline cursor-pointer"
                   >
                     <Ruler className="w-3.5 h-3.5" aria-hidden="true" />
                     Size Guide (EU/US/UK/CM)
@@ -265,7 +265,7 @@ export function ProductDetailPage({
                         aria-pressed={selected}
                         className={`h-11 rounded-[var(--radius-md)] border text-[13px] font-mono-num font-medium transition-colors cursor-pointer ${
                           selected
-                            ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)] text-[var(--brand-primary-aa)] font-semibold"
+                            ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)] text-[var(--brand-link-aa)] font-semibold"
                             : oos
                               ? "border-dashed border-[var(--border-strong)] text-[var(--text-muted)] bg-[var(--bg-canvas)]"
                               : "border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"

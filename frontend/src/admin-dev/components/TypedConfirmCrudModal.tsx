@@ -1,6 +1,6 @@
 import { AlertTriangle, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 interface DiffRow {
   field: string;
@@ -35,10 +35,42 @@ export function TypedConfirmCrudModal({
 }: TypedConfirmCrudModalProps) {
   const [typed, setTyped] = useState("");
   const matched = typed === expectedToken;
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const lastFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    if (!open) setTyped("");
-  }, [open]);
+    if (!open) {
+      setTyped("");
+      lastFocusRef.current?.focus();
+      lastFocusRef.current = null;
+      return;
+    }
+    lastFocusRef.current = document.activeElement as HTMLElement | null;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key === "Tab" && dialogRef.current) {
+        const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
 
   return (
     <AnimatePresence>
@@ -55,6 +87,7 @@ export function TypedConfirmCrudModal({
           />
           <motion.div
             key="tc-dialog"
+            ref={dialogRef}
             role="dialog"
             aria-modal="true"
             aria-label={title}

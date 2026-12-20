@@ -257,7 +257,9 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
           }
         />
       ) : (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+        <section aria-labelledby="catalog-grid-heading">
+          <h2 id="catalog-grid-heading" className="sr-only">Matching Footwear</h2>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
           {filtered.map((p) => (
             <ProductCard
               key={p.id}
@@ -266,7 +268,8 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
               onToggleWishlist={onToggleWishlist}
             />
           ))}
-        </div>
+          </div>
+        </section>
       )}
     </div>
   );

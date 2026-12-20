@@ -25,7 +25,7 @@ export function StatusBadge({
     danger: "text-[var(--status-danger-ink)] bg-[var(--status-danger-bg)]",
     neutral:
       "text-[var(--status-neutral-ink)] bg-[var(--status-neutral-bg)]",
-    brand: "text-[var(--brand-primary-aa)] bg-[var(--brand-soft)] dark:text-[#FF5C72]",
+    brand: "text-[var(--brand-link-aa)] bg-[var(--brand-soft)]",
   };
   return (
     <span
@@ -184,13 +184,16 @@ export function PermissionGuardCard({
   message = "Your current role does not have permission to view this resource.",
   actionLabel = "Go Back",
   onAction,
+  asPageHeading = false,
 }: {
   code?: string;
   title?: string;
   message?: string;
   actionLabel?: string;
   onAction?: () => void;
+  asPageHeading?: boolean;
 }) {
+  const HeadingTag = asPageHeading ? "h1" : "h2";
   return (
     <div
       role="alert"
@@ -202,12 +205,12 @@ export function PermissionGuardCard({
           aria-hidden="true"
         />
       </div>
-      <span className="font-mono-num text-[12px] font-semibold text-[var(--brand-primary-aa)] uppercase tracking-wider">
+      <span className="font-mono-num text-[12px] font-semibold text-[var(--brand-link-aa)] uppercase tracking-wider">
         HTTP {code}
       </span>
-      <h2 className="mt-2 text-[22px] font-bold text-[var(--text-primary)]">
+      <HeadingTag className="mt-2 text-[22px] font-bold text-[var(--text-primary)]">
         {title}
-      </h2>
+      </HeadingTag>
       <p className="mt-2 text-[14px] text-[var(--text-secondary)]">{message}</p>
       {onAction && (
         <button
@@ -253,7 +256,7 @@ export function UiStatePreviewBar({
           type="button"
           onClick={() => onChange(s.id)}
           aria-pressed={value === s.id}
-          className={`px-2 py-0.5 rounded-full font-medium transition-colors cursor-pointer ${
+          className={`min-h-[26px] px-2.5 py-1 rounded-full font-medium transition-colors cursor-pointer ${
             value === s.id
               ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"

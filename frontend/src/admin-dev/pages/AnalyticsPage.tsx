@@ -86,6 +86,7 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
   if (role === "ordinary_admin" || stateMode === "guard") {
     return (
       <PermissionGuardCard
+        asPageHeading
         code="403"
         title="Manager Analytics Restricted"
         message="Full E-Commerce Analytics (/admin/analytics) is restricted to Admin Manager and Developer roles."
@@ -94,6 +95,10 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
       />
     );
   }
+
+  const legendFormatter = (value: string) => (
+    <span style={{ color: "var(--text-secondary)" }}>{value}</span>
+  );
 
   const dailySeries = SEED_ANALYTICS_30_DAYS.map((d) => ({
     label: formatDateWib(d.dateIso).slice(0, 6),
@@ -147,7 +152,7 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
                 <XAxis dataKey="label" tick={{ fill: "var(--text-muted)", fontSize: 10 }} minTickGap={18} />
                 <YAxis tick={{ fill: "var(--text-muted)", fontSize: 10 }} width={34} />
                 <Tooltip contentStyle={ttStyle} />
-                <Legend wrapperStyle={{ fontSize: 11 }} />
+                <Legend wrapperStyle={{ fontSize: 11 }} formatter={legendFormatter} />
                 <Area type="monotone" dataKey="grossM" name="Gross (M)" stroke="var(--chart-2)" fill="var(--chart-2)" fillOpacity={0.14} isAnimationActive={false} />
                 <Area type="monotone" dataKey="netM" name="Net (M)" stroke="var(--chart-1)" fill="var(--chart-1)" fillOpacity={0.22} isAnimationActive={false} />
               </AreaChart>
@@ -169,7 +174,7 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
                   ))}
                 </Pie>
                 <Tooltip contentStyle={ttStyle} />
-                <Legend wrapperStyle={{ fontSize: 11 }} />
+                <Legend wrapperStyle={{ fontSize: 11 }} formatter={legendFormatter} />
               </PieChart>
             </ResponsiveContainer>
           </ChartCard>
@@ -223,7 +228,7 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
                 <XAxis dataKey="gender" tick={{ fill: "var(--text-muted)", fontSize: 11 }} />
                 <YAxis tick={{ fill: "var(--text-muted)", fontSize: 10 }} />
                 <Tooltip contentStyle={ttStyle} />
-                <Legend wrapperStyle={{ fontSize: 11 }} />
+                <Legend wrapperStyle={{ fontSize: 11 }} formatter={legendFormatter} />
                 <Bar dataKey="views" name="Views" fill="var(--chart-5)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                 <Bar dataKey="cart" name="Add to Cart" fill="var(--chart-3)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                 <Bar dataKey="paid" name="Paid Orders" fill="var(--chart-1)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
@@ -244,7 +249,7 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
                   {ANALYTICS_GENDER_SHARE.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
                 </Pie>
                 <Tooltip contentStyle={ttStyle} />
-                <Legend wrapperStyle={{ fontSize: 11 }} />
+                <Legend wrapperStyle={{ fontSize: 11 }} formatter={legendFormatter} />
               </PieChart>
             </ResponsiveContainer>
           </ChartCard>
@@ -263,7 +268,7 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
                 <YAxis yAxisId="left" tick={{ fill: "var(--text-muted)", fontSize: 10 }} width={40} />
                 <YAxis yAxisId="right" orientation="right" tick={{ fill: "var(--text-muted)", fontSize: 10 }} width={34} />
                 <Tooltip contentStyle={ttStyle} />
-                <Legend wrapperStyle={{ fontSize: 11 }} />
+                <Legend wrapperStyle={{ fontSize: 11 }} formatter={legendFormatter} />
                 <Bar yAxisId="left" dataKey="impressions" name="Impressions" fill="var(--chart-2)" fillOpacity={0.55} isAnimationActive={false} />
                 <Line yAxisId="right" type="monotone" dataKey="convPct" name="Conv %" stroke="var(--chart-1)" strokeWidth={2} isAnimationActive={false} />
               </ComposedChart>
@@ -284,7 +289,7 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
                   <Cell fill="var(--chart-4)" />
                 </Pie>
                 <Tooltip contentStyle={ttStyle} />
-                <Legend wrapperStyle={{ fontSize: 11 }} />
+                <Legend wrapperStyle={{ fontSize: 11 }} formatter={legendFormatter} />
               </PieChart>
             </ResponsiveContainer>
           </ChartCard>
@@ -320,7 +325,7 @@ export function AnalyticsPage({ role }: { role: StaffRole }) {
                 <XAxis dataKey="week" tick={{ fill: "var(--text-muted)", fontSize: 11 }} />
                 <YAxis tick={{ fill: "var(--text-muted)", fontSize: 10 }} width={30} />
                 <Tooltip contentStyle={ttStyle} />
-                <Legend wrapperStyle={{ fontSize: 10 }} />
+                <Legend wrapperStyle={{ fontSize: 10 }} formatter={legendFormatter} />
                 <Bar dataKey="delivered" stackId="a" fill="var(--chart-4)" isAnimationActive={false} />
                 <Bar dataKey="active" stackId="a" fill="var(--chart-5)" isAnimationActive={false} />
                 <Bar dataKey="returned" stackId="a" fill="var(--chart-3)" isAnimationActive={false} />
