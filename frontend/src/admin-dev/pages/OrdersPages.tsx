@@ -13,11 +13,15 @@ import {
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
-import { formatDateWib, formatIdr } from "@common/format";
+import {
+  formatDateWib,
+  formatIdr,
+} from "@common/format";
 import { useUiStateMode } from "@common/useUiStateMode";
 import type { OpsOrder } from "../data/mockData";
 import { useOps } from "../context/OpsContext";
 import { transitionOrderStatusMock } from "../services/opsApi";
+import { opsLiveApi } from "../services/liveClient";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 
 const ORDER_TONE = {
@@ -41,7 +45,7 @@ const NEXT_STATUS_OPTIONS: Record<OrderStatus, OrderStatus[]> = {
 };
 
 export function AdminOrdersPage() {
-  const { role, staffUser, orders, replaceOrder, logOrderPiiViewed } = useOps();
+  const { liveMode, role, staffUser, orders, replaceOrder, logOrderPiiViewed, refreshOrders } = useOps();
   const [stateMode, setStateMode] = useUiStateMode("populated");
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -455,7 +459,22 @@ export function AdminOrdersPage() {
               ? [{ field: "awb", before: confirmTarget.order.awb ?? "—", after: confirmTarget.awb || "REQUIRED" }]
               : []),
           ]}
-          onConfirm={(typedToken) => {
+          onConfirm={async (typedToken) => {
+            if (liveMode) {
+              try {
+                await opsLiveApi.transitionOrderStatus(confirmTarget.order.orderToken, {
+                  targetStatus: confirmTarget.nextStatus,
+                  trackingNumber: confirmTarget.nextStatus === "shipped" ? confirmTarget.awb : undefined,
+                  typedConfirmationToken: typedToken,
+                });
+                await refreshOrders();
+                setErrorMsg(null);
+                setToast(`Updated ${confirmTarget.order.lookupCode} to ${confirmTarget.nextStatus}.`);
+              } catch (err) {
+                setErrorMsg(err instanceof Error ? err.message : "Order update failed.");
+              }
+              return;
+            }
             if (!staffUser) return;
             const res = transitionOrderStatusMock({
               order: confirmTarget.order,
@@ -481,7 +500,7 @@ export function AdminOrdersPage() {
 /** Dedicated 2-Column Order Detail Page (68/32 layout — DESIGN.md 9A). */
 export function AdminOrderDetailPage() {
   const { orderToken } = useParams();
-  const { role, staffUser, orders, replaceOrder, logOrderPiiViewed } = useOps();
+  const { liveMode, role, staffUser, orders, replaceOrder, logOrderPiiViewed, refreshOrders } = useOps();
   const order = orders.find((o) => o.orderToken === orderToken);
   const [labelOpen, setLabelOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -714,7 +733,22 @@ export function AdminOrderDetailPage() {
             ? [{ field: "awb", before: order.awb ?? "—", after: awb || "REQUIRED" }]
             : []),
         ]}
-        onConfirm={(typedToken) => {
+        onConfirm={async (typedToken) => {
+          if (liveMode) {
+            try {
+              await opsLiveApi.transitionOrderStatus(order.orderToken, {
+                targetStatus: nextStatus,
+                trackingNumber: nextStatus === "shipped" ? awb : undefined,
+                typedConfirmationToken: typedToken,
+              });
+              await refreshOrders();
+              setErrorMsg(null);
+              setToast(`Order ${order.lookupCode} updated to ${nextStatus}.`);
+            } catch (err) {
+              setErrorMsg(err instanceof Error ? err.message : "Order update failed.");
+            }
+            return;
+          }
           if (!staffUser) return;
           const res = transitionOrderStatusMock({
             order,

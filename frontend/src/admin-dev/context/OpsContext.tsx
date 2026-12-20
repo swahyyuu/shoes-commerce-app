@@ -52,11 +52,93 @@ import {
   isOpsMockMode,
   validatePiiBreakGlassRequest,
 } from "../services/opsApi";
-import { openOpsEventStream, opsLiveApi } from "../services/liveClient";
+import { openOpsEventStream, opsLiveApi, type LivePiiGrant, type LiveStaffProfile } from "../services/liveClient";
+
+function mapLiveStaff(staff: LiveStaffProfile): OpsStaffMember {
+  return {
+    id: staff.id,
+    fullName: staff.fullName,
+    email: staff.email,
+    role: staff.role,
+    status: staff.status === "pending_verification" ? "pending_verification" : "active",
+    emailVerified: staff.emailVerified,
+    totpEnabled: staff.totpEnabled,
+    themePreference: staff.themePreference,
+    idleTimeoutMinutes: staff.idleTimeoutMinutes === 15 ? 15 : 30,
+    suspended: staff.status === "suspended",
+    presenceStatus: staff.presenceStatus,
+    lastSeenAt: staff.lastSeenAt ?? new Date().toISOString(),
+    activeChatsCount: 0,
+  };
+}
+
+function mapOrderBucket(status: string): OpsOrder["bucket"] {
+  if (status === "pending_payment") return "pending_payment";
+  if (status === "paid") return "not_processed";
+  if (status === "packing") return "packing";
+  if (status === "shipped") return "shipping";
+  if (status === "delivered") return "delivered";
+  return "cancelled";
+}
+
+function mapLiveOrderRow(o: Record<string, unknown>): OpsOrder {
+  const status = String(o.status ?? "pending_payment") as OpsOrder["status"];
+  const total = Number(o.totalPaymentIdr ?? 0);
+  const firstItem = Array.isArray(o.items) ? (o.items[0] as Record<string, unknown> | undefined) : undefined;
+  return {
+    orderToken: String(o.orderToken ?? ""),
+    lookupCode: String(o.lookupCode ?? ""),
+    customerName: String(o.customerName ?? "Customer"),
+    customerEmail: String(o.customerEmail ?? "Protected"),
+    customerPhone: String(o.customerPhone ?? "Protected"),
+    province: String(o.shippingProvince ?? "DKI Jakarta"),
+    address: String(o.streetAddress ?? o.shippingProvince ?? "View detail for shipping address"),
+    coordinates: {
+      lat: Number(o.latitude ?? -6.2297),
+      lng: Number(o.longitude ?? 106.8091),
+    },
+    productName: String(firstItem?.productName ?? firstItem?.name ?? "Sneaker Order"),
+    skuBaseCode: String(firstItem?.sku ?? "AUS-ORDER"),
+    colorway: String(firstItem?.colorway ?? "—"),
+    sizeEu: Number(firstItem?.sizeEu ?? 42),
+    qty: Number(firstItem?.quantity ?? firstItem?.qty ?? 1),
+    image: "/images/shoes/compass-gazelle-low.svg",
+    courierName: String(o.courierName ?? "JNE"),
+    courierTier: String(o.courierTier ?? "REG"),
+    awb: typeof o.awb === "string" ? o.awb : null,
+    paymentChannel: String(o.paymentChannel ?? "qris"),
+    status,
+    bucket: mapOrderBucket(status),
+    subtotalIdr: Number(o.subtotalIdr ?? total),
+    discountIdr: Number(o.discountIdr ?? 0),
+    shippingFeeIdr: Number(o.shippingFeeIdr ?? 0),
+    serviceChargeIdr: Number(o.serviceChargeIdr ?? 0),
+    taxIdr: Number(o.taxIdr ?? 0),
+    totalIdr: total,
+    createdAt: String(o.createdAt ?? new Date().toISOString()),
+    notes: String(o.notes ?? ""),
+    timeline: [],
+  };
+}
+
+function mapLiveGrantToRequest(g: LivePiiGrant): PiiAccessRequest {
+  return {
+    id: g.id,
+    requestedByName: g.requestedByManagerId,
+    requestedByEmail: "",
+    scope: g.scope,
+    targetCustomerId: g.targetCustomerId ?? undefined,
+    reason: g.reason,
+    durationMinutes: g.durationMinutes,
+    status: g.status === "active" ? "approved" : g.status === "pending" ? "pending" : "revoked",
+    createdAt: g.createdAt,
+  };
+}
 
 export type StaffAuthStatus = "checking" | "authenticated" | "unauthenticated";
 
 interface OpsContextValue {
+  liveMode: boolean;
   authStatus: StaffAuthStatus;
   staffUser: OpsStaffMember | null;
   role: StaffRole;
@@ -67,6 +149,16 @@ interface OpsContextValue {
     password: string;
     totpOrBackup: string;
   }) => ReturnType<typeof authenticateStaffMock>;
+  hydrateLiveStaff: (staff: LiveStaffProfile) => void;
+  refreshOrders: () => Promise<void>;
+  refreshProducts: () => Promise<void>;
+  refreshReturns: () => Promise<void>;
+  refreshCoupons: () => Promise<void>;
+  refreshCouriers: () => Promise<void>;
+  refreshFlashSales: () => Promise<void>;
+  refreshStaffList: (devMode?: boolean) => Promise<void>;
+  refreshPiiGrants: () => Promise<void>;
+  refreshFeeConfig: () => Promise<void>;
   switchSimulatedRole: (role: StaffRole) => void;
   signOut: (reason?: "manual" | "idle_timeout") => void;
   completeEmailVerify: (email: string) => void;
@@ -163,7 +255,9 @@ function formatCountdown(totalSeconds: number): string {
 
 export function OpsProvider({ children }: { children: ReactNode }) {
   const liveMode = !isOpsMockMode();
-  const [staffList, setStaffList] = useState<OpsStaffMember[]>(INITIAL_OPS_STAFF);
+  const [staffList, setStaffList] = useState<OpsStaffMember[]>(
+    liveMode ? [] : INITIAL_OPS_STAFF
+  );
   const [staffUserId, setStaffUserId] = useState<string | null>(() =>
     isOpsMockMode() ? readMockStaffPersonaId() : null
   );
@@ -187,24 +281,26 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   const role: StaffRole = staffUser?.role ?? "ordinary_admin";
   const idleCfg = getIdleTimeoutConfig(role);
 
-  const [orders, setOrders] = useState<OpsOrder[]>(OPS_ORDERS);
-  const [products, setProducts] = useState<Product[]>(SEED_PRODUCTS);
-  const [returns, setReturns] = useState<OpsReturn[]>(OPS_RETURNS);
-  const [coupons, setCoupons] = useState<Coupon[]>(SEED_COUPONS);
-  const [couriers, setCouriers] = useState<Courier[]>(SEED_COURIERS);
+  const [orders, setOrders] = useState<OpsOrder[]>(liveMode ? [] : OPS_ORDERS);
+  const [products, setProducts] = useState<Product[]>(liveMode ? [] : SEED_PRODUCTS);
+  const [returns, setReturns] = useState<OpsReturn[]>(liveMode ? [] : OPS_RETURNS);
+  const [coupons, setCoupons] = useState<Coupon[]>(liveMode ? [] : SEED_COUPONS);
+  const [couriers, setCouriers] = useState<Courier[]>(liveMode ? [] : SEED_COURIERS);
   const [flashSales, setFlashSales] = useState<OpsFlashSale[]>(
-    INITIAL_OPS_FLASH_SALES
+    liveMode ? [] : INITIAL_OPS_FLASH_SALES
   );
   const [chatThreads, setChatThreads] = useState<OpsChatThread[]>(
-    INITIAL_OPS_CHAT_THREADS
+    liveMode ? [] : INITIAL_OPS_CHAT_THREADS
   );
   const [feeConfig, setFeeConfig] = useState<FeeConfig>(SEED_FEE_CONFIG);
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(AUDIT_LOGS);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(
+    liveMode ? [] : AUDIT_LOGS
+  );
   const [notifications, setNotifications] = useState<OpsNotification[]>(
-    INITIAL_OPS_NOTIFICATIONS
+    liveMode ? [] : INITIAL_OPS_NOTIFICATIONS
   );
   const [piiRequests, setPiiRequests] = useState<PiiAccessRequest[]>(
-    INITIAL_PII_REQUESTS
+    liveMode ? [] : INITIAL_PII_REQUESTS
   );
   const [piiGrant, setPiiGrant] = useState<ActivePiiGrant | null>(null);
   const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
@@ -263,6 +359,123 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     return formatCountdown(secs);
   }, [piiGrant, nowTickMs]);
 
+  const hydrateLiveStaff = useCallback((staff: LiveStaffProfile) => {
+    const mapped = mapLiveStaff(staff);
+    setStaffList((prev) =>
+      prev.some((s) => s.id === staff.id)
+        ? prev.map((s) => (s.id === staff.id ? { ...s, ...mapped } : s))
+        : [mapped, ...prev]
+    );
+    setStaffUserId(staff.id);
+    setLiveAuthResolved(true);
+  }, []);
+
+  const refreshOrders = useCallback(async () => {
+    if (!liveMode) return;
+    const res = await opsLiveApi.listOrders();
+    setOrders(res.orders.map(mapLiveOrderRow));
+  }, [liveMode]);
+
+  const refreshProducts = useCallback(async () => {
+    if (!liveMode) return;
+    const res = await opsLiveApi.listProducts();
+    setProducts(res.products as unknown as Product[]);
+  }, [liveMode]);
+
+  const refreshReturns = useCallback(async () => {
+    if (!liveMode) return;
+    const res = await opsLiveApi.listReturns();
+    setReturns(
+      res.returns.map((r) => ({
+        id: String(r.id ?? ""),
+        code: String(r.requestCode ?? ""),
+        orderCode: String(r.orderLookupCode ?? ""),
+        customerName: String(r.customerName ?? "Customer"),
+        type: r.requestType === "refund" ? "refund" : "size_exchange",
+        item: String(r.itemName ?? r.orderItemId ?? "Order Item"),
+        reason: String(r.reason ?? ""),
+        status: (r.status === "approved" || r.status === "rejected" || r.status === "completed"
+          ? r.status
+          : "pending_review") as OpsReturn["status"],
+        createdAt: String(r.createdAt ?? new Date().toISOString()),
+      }))
+    );
+  }, [liveMode]);
+
+  const refreshCoupons = useCallback(async () => {
+    if (!liveMode) return;
+    const res = await opsLiveApi.listCoupons();
+    setCoupons(res.coupons as unknown as Coupon[]);
+  }, [liveMode]);
+
+  const refreshCouriers = useCallback(async () => {
+    if (!liveMode) return;
+    const res = await opsLiveApi.listCouriers();
+    setCouriers(res.couriers as unknown as Courier[]);
+  }, [liveMode]);
+
+  const refreshFlashSales = useCallback(async () => {
+    if (!liveMode) return;
+    const res = await opsLiveApi.listFlashSales();
+    setFlashSales(
+      res.flashSales.map((f) => ({
+        id: String(f.id ?? ""),
+        promoSlug: String(f.promoSlug ?? ""),
+        title: String(f.title ?? ""),
+        bannerSubtitle: String(f.bannerSubtitle ?? ""),
+        discountType: "percentage",
+        discountValue: Number(f.discountPercent ?? 0),
+        startsAt: String(f.startsAt ?? new Date().toISOString()),
+        endsAt: String(f.endsAt ?? new Date().toISOString()),
+        isActive: f.status === "active" || Boolean(f.isActive),
+        targetProductIds: Array.isArray(f.targetProductIds) ? (f.targetProductIds as string[]) : [],
+      }))
+    );
+  }, [liveMode]);
+
+  const refreshStaffList = useCallback(
+    async (devMode = false) => {
+      if (!liveMode) return;
+      const res = await opsLiveApi.listStaff(devMode);
+      const mapped = res.staff.map(mapLiveStaff);
+      setStaffList((prev) => {
+        const current = prev.find((s) => s.id === staffUserId);
+        const byId = new Map(mapped.map((m) => [m.id, m]));
+        if (current && !byId.has(current.id)) byId.set(current.id, current);
+        return [...byId.values()];
+      });
+    },
+    [liveMode, staffUserId]
+  );
+
+  const refreshPiiGrants = useCallback(async () => {
+    if (!liveMode || !staffUser || staffUser.role === "ordinary_admin") return;
+    const res = await opsLiveApi.listPiiGrants(staffUser.role === "developer");
+    setPiiRequests(res.grants.map(mapLiveGrantToRequest));
+    const active = res.grants.find(
+      (g) => g.status === "active" && g.expiresAt && Date.parse(g.expiresAt) > Date.now()
+    );
+    if (active && active.expiresAt) {
+      setPiiGrant({
+        active: true,
+        grantId: active.id,
+        scope: active.scope,
+        targetCustomerId: active.targetCustomerId ?? undefined,
+        grantedBy: active.approvedByDeveloperId ?? "Developer",
+        grantedAt: active.grantedAt ?? active.createdAt,
+        expiresAtMs: Date.parse(active.expiresAt),
+      });
+    } else {
+      setPiiGrant(null);
+    }
+  }, [liveMode, staffUser]);
+
+  const refreshFeeConfig = useCallback(async () => {
+    if (!liveMode || !staffUser || staffUser.role !== "developer") return;
+    const res = await opsLiveApi.getFeeConfig();
+    setFeeConfig(res.feeConfig);
+  }, [liveMode, staffUser]);
+
   // Live mode: hydrate staff session from HttpOnly SameSite=Strict aus_staff cookie
   useEffect(() => {
     if (!liveMode) return;
@@ -271,28 +484,7 @@ export function OpsProvider({ children }: { children: ReactNode }) {
       .getMe()
       .then(({ staff }) => {
         if (!active) return;
-        setStaffList((prev) => {
-          const exists = prev.some((s) => s.id === staff.id);
-          const mapped: OpsStaffMember = {
-            id: staff.id,
-            fullName: staff.fullName,
-            email: staff.email,
-            role: staff.role,
-            status: staff.status === "pending_verification" ? "pending_verification" : "active",
-            emailVerified: staff.emailVerified,
-            totpEnabled: staff.totpEnabled,
-            themePreference: staff.themePreference,
-            idleTimeoutMinutes: staff.idleTimeoutMinutes === 15 ? 15 : 30,
-            suspended: staff.status === "suspended",
-            presenceStatus: staff.presenceStatus,
-            lastSeenAt: staff.lastSeenAt ?? new Date().toISOString(),
-            activeChatsCount: 0,
-          };
-          return exists
-            ? prev.map((s) => (s.id === staff.id ? { ...s, ...mapped } : s))
-            : [mapped, ...prev];
-        });
-        setStaffUserId(staff.id);
+        hydrateLiveStaff(staff);
       })
       .catch(() => {
         if (!active) return;
@@ -304,7 +496,38 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, [liveMode]);
+  }, [liveMode, hydrateLiveStaff]);
+
+  // Live mode: hydrate role-scoped operational data (zero spurious 403s for ordinary_admin!)
+  useEffect(() => {
+    if (!liveMode || !staffUser) return;
+    void refreshOrders().catch(() => undefined);
+    void refreshProducts().catch(() => undefined);
+    void refreshReturns().catch(() => undefined);
+    void refreshCoupons().catch(() => undefined);
+    void refreshCouriers().catch(() => undefined);
+    if (staffUser.role === "admin_manager" || staffUser.role === "developer") {
+      void refreshFlashSales().catch(() => undefined);
+      void refreshStaffList(staffUser.role === "developer").catch(() => undefined);
+      void refreshPiiGrants().catch(() => undefined);
+    }
+    if (staffUser.role === "developer") {
+      void refreshFeeConfig().catch(() => undefined);
+    }
+  }, [
+    liveMode,
+    staffUser?.id,
+    staffUser?.role,
+    refreshOrders,
+    refreshProducts,
+    refreshReturns,
+    refreshCoupons,
+    refreshCouriers,
+    refreshFlashSales,
+    refreshStaffList,
+    refreshPiiGrants,
+    refreshFeeConfig,
+  ]);
 
   // Live mode: 60s online-presence heartbeat + notifications/chats SSE stream
   useEffect(() => {
@@ -962,12 +1185,23 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   }, [liveMode, role]);
 
   const value: OpsContextValue = {
+    liveMode,
     authStatus,
     staffUser,
     role,
     usedTotpCodes,
     usedBackupCodes,
     signIn,
+    hydrateLiveStaff,
+    refreshOrders,
+    refreshProducts,
+    refreshReturns,
+    refreshCoupons,
+    refreshCouriers,
+    refreshFlashSales,
+    refreshStaffList,
+    refreshPiiGrants,
+    refreshFeeConfig,
     switchSimulatedRole,
     signOut,
     completeEmailVerify,

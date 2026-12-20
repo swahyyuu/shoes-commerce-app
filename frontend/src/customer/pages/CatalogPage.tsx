@@ -1,6 +1,7 @@
 import { RotateCcw, Search } from "lucide-react";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import type { Product } from "@aus/shared/contracts/catalog";
 import {
   ApiErrorBanner,
   PermissionGuardCard,
@@ -12,6 +13,8 @@ import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { useUiStateMode } from "@common/useUiStateMode";
 import { filterCatalogProducts } from "../data/catalogHelpers";
 import { SEED_PRODUCTS } from "../data/mockData";
+import { useCustomer } from "../context/CustomerContext";
+import { customerLiveApi } from "../services/liveClient";
 import { ProductCard } from "../components/ProductCard";
 
 interface CatalogPageProps {
@@ -23,8 +26,12 @@ const EU_SIZES = [36, 38, 40, 41, 42, 43, 44];
 const ALL_BRANDS = Array.from(new Set(SEED_PRODUCTS.map((p) => p.brand))).sort();
 
 export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
+  const { liveMode, products: ctxProducts } = useCustomer();
   const [params, setParams] = useSearchParams();
   const [stateMode, setStateMode] = useUiStateMode("populated");
+  const [liveItems, setLiveItems] = useState<Product[]>([]);
+  const [liveLoading, setLiveLoading] = useState(liveMode);
+  const [liveError, setLiveError] = useState<string | null>(null);
 
   const q = params.get("q") ?? "";
   const origin = params.get("origin") ?? "";
@@ -51,9 +58,13 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
     setParams(next, { replace: true });
   };
 
-  const { items: filtered, validationErrors } = useMemo(
-    () =>
-      filterCatalogProducts(SEED_PRODUCTS, {
+  useEffect(() => {
+    if (!liveMode) return;
+    let active = true;
+    setLiveLoading(true);
+    setLiveError(null);
+    customerLiveApi
+      .getCatalog({
         q,
         origin,
         gender,
@@ -62,12 +73,43 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
         priceMin,
         priceMax,
         minRating,
-        inStockOnly,
-        onSaleOnly,
+        inStockOnly: inStockOnly ? "true" : undefined,
+        onSaleOnly: onSaleOnly ? "true" : undefined,
         sort,
-      }),
-    [q, origin, gender, brand, sizeEu, priceMin, priceMax, minRating, inStockOnly, onSaleOnly, sort]
-  );
+        pageSize: 48,
+      })
+      .then((res) => {
+        if (active) setLiveItems(res.items);
+      })
+      .catch((err) => {
+        if (active) setLiveError(err instanceof Error ? err.message : "Failed to load catalog.");
+      })
+      .finally(() => {
+        if (active) setLiveLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [liveMode, q, origin, gender, brand, sizeEu, priceMin, priceMax, minRating, inStockOnly, onSaleOnly, sort]);
+
+  const { items: filtered, validationErrors } = useMemo(() => {
+    if (liveMode) {
+      return { items: liveItems, validationErrors: liveError ? [] : [] };
+    }
+    return filterCatalogProducts(ctxProducts.length > 0 ? ctxProducts : SEED_PRODUCTS, {
+      q,
+      origin,
+      gender,
+      brand,
+      sizeEu,
+      priceMin,
+      priceMax,
+      minRating,
+      inStockOnly,
+      onSaleOnly,
+      sort,
+    });
+  }, [liveMode, liveItems, liveError, ctxProducts, q, origin, gender, brand, sizeEu, priceMin, priceMax, minRating, inStockOnly, onSaleOnly, sort]);
 
   const activeChips: Array<{ label: string; clear: () => void }> = [];
   if (q) activeChips.push({ label: `Search: "${q}"`, clear: () => updateParam("q", "") });
@@ -258,12 +300,15 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
           actionLabel="Return to Catalog"
           onAction={() => setStateMode("populated")}
         />
-      ) : stateMode === "error" ? (
+      ) : stateMode === "error" || (liveMode && liveError) ? (
         <ApiErrorBanner
-          title="Unable to fetch sneaker catalog"
-          onRetry={() => setStateMode("populated")}
+          title={liveError ?? "Unable to fetch sneaker catalog"}
+          onRetry={() => {
+            setLiveError(null);
+            setStateMode("populated");
+          }}
         />
-      ) : stateMode === "loading" ? (
+      ) : stateMode === "loading" || (liveMode && liveLoading) ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
           {Array.from({ length: 8 }).map((_, i) => <ProductCardSkeleton key={i} />)}
         </div>

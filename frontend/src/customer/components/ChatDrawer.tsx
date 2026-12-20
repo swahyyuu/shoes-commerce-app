@@ -18,7 +18,9 @@ export function ChatDrawer({
   const location = useLocation();
   const navigate = useNavigate();
   const {
+    liveMode,
     authStatus,
+    activeResponders,
     chatMessages,
     chatDraft,
     setChatDraft,
@@ -102,7 +104,12 @@ export function ChatDrawer({
                       className="w-2 h-2 rounded-full bg-[#16A34A]"
                       aria-hidden="true"
                     />
-                    Active: Budi Santoso, Rina Putri
+                    Active:{" "}
+                    {liveMode
+                      ? activeResponders.length > 0
+                        ? activeResponders.map((r) => `${r.displayName} (${r.roleLabel})`).join(", ")
+                        : "Support team online"
+                      : "Budi Santoso, Rina Putri"}
                   </p>
                 </div>
                 <button

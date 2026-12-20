@@ -27,6 +27,7 @@ import {
   saveFlashSaleMock,
   upsertProductMock,
 } from "../services/opsApi";
+import { opsLiveApi } from "../services/liveClient";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 
 const SAMPLE_VALID_CSV = `${CSV_TEMPLATE_HEADER}
@@ -46,6 +47,8 @@ export function AdminProductsPage() {
     productDraft,
     updateProductDraft,
     resetProductDraft,
+    liveMode,
+    refreshProducts,
   } = useOps();
   const [stateMode, setStateMode] = useUiStateMode("populated");
   const [searchParams, setSearchParams] = useSearchParams();
@@ -442,7 +445,42 @@ export function AdminProductsPage() {
           { field: "skuBaseCode", before: activeEditingProduct?.skuBaseCode ?? "—", after: productDraft.skuBaseCode.trim().toUpperCase() },
           { field: "name", before: activeEditingProduct?.name ?? "—", after: productDraft.name || "—" },
         ]}
-        onConfirm={(typedToken) => {
+        onConfirm={async (typedToken) => {
+          if (liveMode) {
+            try {
+              const payload = {
+                skuBaseCode: productDraft.skuBaseCode.trim().toUpperCase(),
+                name: productDraft.name.trim(),
+                brand: productDraft.brand.trim(),
+                brandOrigin: productDraft.brandOrigin,
+                gender: productDraft.gender,
+                description: productDraft.description.trim(),
+                weightGrams: Number(productDraft.weightGrams) || 700,
+                variants: [
+                  {
+                    colorway: productDraft.colorway.trim() || "Default",
+                    sizeEu: 42,
+                    priceIdr: Number(productDraft.priceIdr) || 499000,
+                    stockAvailable: Number(productDraft.stockAvailable) || 10,
+                    lowStockThreshold: 5,
+                  },
+                ],
+              };
+              if (activeEditingProduct) {
+                await opsLiveApi.updateProduct(activeEditingProduct.id, payload, typedToken);
+              } else {
+                await opsLiveApi.createProduct(payload, typedToken);
+              }
+              await refreshProducts();
+              setErrorMsg(null);
+              resetProductDraft();
+              setShowForm(false);
+              setToast(`Saved ${payload.skuBaseCode}.`);
+            } catch (err) {
+              setErrorMsg(err instanceof Error ? err.message : "Product save failed.");
+            }
+            return;
+          }
           if (!staffUser) return;
           const res = upsertProductMock({
             draft: productDraft,
@@ -477,7 +515,21 @@ export function AdminProductsPage() {
               after: confirmMode.product.archivedAt ? "active" : "soft-deleted",
             },
           ]}
-          onConfirm={(typedToken) => {
+          onConfirm={async (typedToken) => {
+            if (liveMode) {
+              try {
+                await opsLiveApi.archiveProduct(
+                  confirmMode.product.id,
+                  typedToken,
+                  Boolean(confirmMode.product.archivedAt)
+                );
+                await refreshProducts();
+                setToast(`Updated ${confirmMode.product.skuBaseCode}.`);
+              } catch (err) {
+                setErrorMsg(err instanceof Error ? err.message : "Archive action failed.");
+              }
+              return;
+            }
             if (!staffUser) return;
             const res = archiveProductMock({
               product: confirmMode.product,
@@ -504,7 +556,19 @@ export function AdminProductsPage() {
           { field: "validRows", before: "0", after: `${csvPreview.validRows.length} row(s)` },
           { field: "auditEvent", before: "—", after: "CSV_IMPORT_COMMITTED" },
         ]}
-        onConfirm={(typedToken) => {
+        onConfirm={async (typedToken) => {
+          if (liveMode) {
+            try {
+              await opsLiveApi.bulkCsvCommit(csvText, typedToken);
+              await refreshProducts();
+              setErrorMsg(null);
+              setCsvOpen(false);
+              setToast("Bulk CSV committed cleanly.");
+            } catch (err) {
+              setErrorMsg(err instanceof Error ? err.message : "CSV import failed.");
+            }
+            return;
+          }
           if (!staffUser) return;
           const res = commitBulkCsvMock({
             csvText,
@@ -527,7 +591,7 @@ export function AdminProductsPage() {
 }
 
 export function AdminReturnsPage() {
-  const { role, staffUser, returns, updateReturn } = useOps();
+  const { liveMode, role, staffUser, returns, updateReturn, refreshReturns } = useOps();
   const [searchParams, setSearchParams] = useSearchParams();
   const q = searchParams.get("q") || "";
   const statusFilter = searchParams.get("status") || "";
@@ -657,7 +721,21 @@ export function AdminReturnsPage() {
           expectedToken={confirmItem.req.code}
           risk={confirmItem.nextStatus === "rejected" ? "destructive" : "standard"}
           diffs={[{ field: "status", before: confirmItem.req.status, after: confirmItem.nextStatus }]}
-          onConfirm={(typedToken) => {
+          onConfirm={async (typedToken) => {
+            if (liveMode) {
+              try {
+                await opsLiveApi.decideReturn(
+                  confirmItem.req.id,
+                  confirmItem.nextStatus,
+                  typedToken
+                );
+                await refreshReturns();
+                setToast(`${confirmItem.req.code} marked ${confirmItem.nextStatus}.`);
+              } catch (err) {
+                setToast(err instanceof Error ? err.message : "Return decision failed.");
+              }
+              return;
+            }
             if (!staffUser) return;
             const res = decideReturnRequestMock({
               request: confirmItem.req,
@@ -677,7 +755,7 @@ export function AdminReturnsPage() {
 }
 
 export function AdminCouponsPage() {
-  const { role, staffUser, coupons, saveCoupon } = useOps();
+  const { liveMode, role, staffUser, coupons, saveCoupon, refreshCoupons } = useOps();
   const [editing, setEditing] = useState<Coupon | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -735,7 +813,21 @@ export function AdminCouponsPage() {
           description="Every coupon mutation requires exact Coupon Code confirmation."
           expectedToken={editing.code}
           diffs={[{ field: "isActive", before: String(editing.isActive), after: String(!editing.isActive) }]}
-          onConfirm={(typedToken) => {
+          onConfirm={async (typedToken) => {
+            if (liveMode) {
+              try {
+                await opsLiveApi.updateCoupon(
+                  editing.id,
+                  { isActive: !editing.isActive },
+                  typedToken
+                );
+                await refreshCoupons();
+                setToast(`Coupon ${editing.code} toggled.`);
+              } catch (err) {
+                setToast(err instanceof Error ? err.message : "Coupon update failed.");
+              }
+              return;
+            }
             if (!staffUser) return;
             const res = saveCouponMock({
               coupon: { ...editing, isActive: !editing.isActive },
@@ -754,7 +846,7 @@ export function AdminCouponsPage() {
 }
 
 export function AdminCouriersPage() {
-  const { role, staffUser, couriers, saveCourier } = useOps();
+  const { liveMode, role, staffUser, couriers, saveCourier, refreshCouriers } = useOps();
   const [editing, setEditing] = useState<{ courier: Courier; tierId: string; rate: number } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -809,7 +901,25 @@ export function AdminCouriersPage() {
               after: formatIdr(editing.rate),
             },
           ]}
-          onConfirm={(typedToken) => {
+          onConfirm={async (typedToken) => {
+            if (liveMode) {
+              try {
+                await opsLiveApi.updateCourier(
+                  editing.courier.id,
+                  {
+                    serviceTiers: editing.courier.serviceTiers.map((t) =>
+                      t.id === editing.tierId ? { ...t, baseRateIdr: editing.rate } : t
+                    ),
+                  },
+                  typedToken
+                );
+                await refreshCouriers();
+                setToast(`Updated ${editing.courier.courierCode} tier rate.`);
+              } catch (err) {
+                setToast(err instanceof Error ? err.message : "Courier update failed.");
+              }
+              return;
+            }
             if (!staffUser) return;
             const nextCourier: Courier = {
               ...editing.courier,
@@ -944,7 +1054,7 @@ export function AdminChatsPage() {
 }
 
 export function AdminFlashSalesPage() {
-  const { role, staffUser, flashSales, saveFlashSale } = useOps();
+  const { liveMode, role, staffUser, flashSales, saveFlashSale, refreshFlashSales } = useOps();
   const [confirmTarget, setConfirmTarget] = useState<OpsFlashSale | null>(null);
   const [newTitle, setNewTitle] = useState("");
   const [newSlug, setNewSlug] = useState("");
@@ -1038,7 +1148,30 @@ export function AdminFlashSalesPage() {
             { field: "title", before: "—", after: confirmTarget.title },
             { field: "isActive", before: "—", after: String(confirmTarget.isActive) },
           ]}
-          onConfirm={(typedToken) => {
+          onConfirm={async (typedToken) => {
+            if (liveMode) {
+              try {
+                await opsLiveApi.saveFlashSale(
+                  {
+                    promoSlug: confirmTarget.promoSlug,
+                    title: confirmTarget.title,
+                    bannerSubtitle: confirmTarget.bannerSubtitle,
+                    discountPercent: confirmTarget.discountValue,
+                    startsAt: confirmTarget.startsAt,
+                    endsAt: confirmTarget.endsAt,
+                    status: confirmTarget.isActive ? "active" : "scheduled",
+                  },
+                  typedToken
+                );
+                await refreshFlashSales();
+                setNewTitle("");
+                setNewSlug("");
+                setToast(`Flash Sale "${confirmTarget.promoSlug}" saved.`);
+              } catch (err) {
+                setErrorMsg(err instanceof Error ? err.message : "Flash sale save failed.");
+              }
+              return;
+            }
             if (!staffUser) return;
             const res = saveFlashSaleMock({
               promo: confirmTarget,

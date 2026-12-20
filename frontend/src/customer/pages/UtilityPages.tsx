@@ -1,5 +1,5 @@
 import { ChevronDown, Download, MapPin, Send, ShieldAlert, Trash2 } from "lucide-react";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import type { PaymentChannel } from "@aus/shared/contracts/common";
 import {
@@ -23,6 +23,7 @@ import {
   checkDeletionEligibility,
   createSupportTicketMock,
 } from "../services/customerApi";
+import { customerLiveApi } from "../services/liveClient";
 
 const LeafletAddressMap = lazy(() =>
   import("../components/LeafletAddressMap").then((m) => ({
@@ -37,11 +38,12 @@ export function WishlistPage({
   wishlist: string[];
   onToggleWishlist: (id: string) => void;
 }) {
-  const { stockAlerts, toggleStockAlert, addToCart } = useCustomer();
+  const { liveMode, products, stockAlerts, toggleStockAlert, addToCart } = useCustomer();
   const [stateMode, setStateMode] = useUiStateMode("populated");
-  const saved = SEED_PRODUCTS.filter((p) => wishlist.includes(p.id));
+  const sourceProducts = liveMode ? products : SEED_PRODUCTS;
+  const saved = sourceProducts.filter((p) => wishlist.includes(p.id));
 
-  const alertItems = SEED_PRODUCTS.flatMap((p) =>
+  const alertItems = sourceProducts.flatMap((p) =>
     p.variants
       .filter((v) => stockAlerts.includes(v.id))
       .map((v) => ({ product: p, variant: v }))
@@ -121,17 +123,34 @@ export function WishlistPage({
 }
 
 export function HelpPage() {
-  const { authStatus, supportTickets, addSupportTicket } = useCustomer();
+  const { liveMode, authStatus, supportTickets, addSupportTicket } = useCustomer();
   const [params, setParams] = useSearchParams();
   const category = params.get("category") ?? "all";
   const q = params.get("q") ?? "";
-  const [openFaq, setOpenFaq] = useState<string | null>(HELP_FAQS[0]!.id);
+  const [liveFaqs, setLiveFaqs] = useState<Array<{ id: string; category: string; question: string; answer: string }>>([]);
+  const [openFaq, setOpenFaq] = useState<string | null>(liveMode ? null : HELP_FAQS[0]!.id);
   const [ticketCategory, setTicketCategory] = useState("orders_shipping");
   const [ticketOrderCode, setTicketOrderCode] = useState("");
   const [ticketSubject, setTicketSubject] = useState("");
   const [ticketMessage, setTicketMessage] = useState("");
   const [ticketError, setTicketError] = useState<string | null>(null);
   const [ticketSuccess, setTicketSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!liveMode) return;
+    let active = true;
+    customerLiveApi
+      .getFaqs({ category, q })
+      .then((res) => {
+        if (!active) return;
+        setLiveFaqs(res.faqs);
+        setOpenFaq((prev) => prev ?? res.faqs[0]?.id ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [liveMode, category, q]);
 
   const updateParam = (key: string, val: string) => {
     const next = new URLSearchParams(params);
@@ -140,20 +159,50 @@ export function HelpPage() {
     setParams(next, { replace: true });
   };
 
-  const visibleFaqs = HELP_FAQS.filter((f) => {
-    if (category !== "all" && f.category !== category) return false;
-    if (
-      q.trim() &&
-      !f.question.toLowerCase().includes(q.toLowerCase()) &&
-      !f.answer.toLowerCase().includes(q.toLowerCase())
-    ) {
-      return false;
-    }
-    return true;
-  });
+  const visibleFaqs = liveMode
+    ? liveFaqs
+    : HELP_FAQS.filter((f) => {
+        if (category !== "all" && f.category !== category) return false;
+        if (
+          q.trim() &&
+          !f.question.toLowerCase().includes(q.toLowerCase()) &&
+          !f.answer.toLowerCase().includes(q.toLowerCase())
+        ) {
+          return false;
+        }
+        return true;
+      });
 
-  const onSubmitTicket = (e: React.FormEvent) => {
+  const onSubmitTicket = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (liveMode) {
+      try {
+        const res = await customerLiveApi.createTicket({
+          category: ticketCategory,
+          orderLookupCode: ticketOrderCode.trim() || undefined,
+          subject: ticketSubject.trim(),
+          message: ticketMessage.trim(),
+        });
+        addSupportTicket({
+          id: res.id,
+          lookupCode: res.ticketCode,
+          category: res.category,
+          orderLookupCode: res.orderLookupCode ?? undefined,
+          subject: res.subject,
+          message: res.message,
+          status: "open",
+          createdAt: res.createdAt,
+        });
+        setTicketError(null);
+        setTicketSuccess(res.ticketCode);
+        setTicketSubject("");
+        setTicketMessage("");
+        setTicketOrderCode("");
+      } catch (err) {
+        setTicketError(err instanceof Error ? err.message : "Failed to submit ticket.");
+      }
+      return;
+    }
     const res = createSupportTicketMock({
       category: ticketCategory,
       orderLookupCode: ticketOrderCode,
@@ -416,6 +465,7 @@ export function SettingsPage() {
   const navigate = useNavigate();
   const activeTab = location.pathname;
   const {
+    liveMode,
     user,
     updateProfileName,
     togglePasskey,
@@ -488,7 +538,32 @@ export function SettingsPage() {
     setAddrStreet("");
   };
 
-  const handleExport = (fmt: "json" | "csv") => {
+  const handleExport = async (fmt: "json" | "csv") => {
+    if (liveMode) {
+      try {
+        const data = await customerLiveApi.exportData();
+        const content =
+          fmt === "json"
+            ? JSON.stringify(data, null, 2)
+            : Object.entries(data)
+                .map(([k, v]) => `"${k}","${String(JSON.stringify(v)).replace(/"/g, '""')}"`)
+                .join("\n");
+        const blob = new Blob([content], {
+          type: fmt === "json" ? "application/json" : "text/csv",
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `aus-personal-data.${fmt}`;
+        a.click();
+        URL.revokeObjectURL(url);
+        recordDataExport();
+        setExportNotice(`Downloaded ${fmt.toUpperCase()} export for ${user.emailMasked}.`);
+      } catch (err) {
+        setExportNotice(err instanceof Error ? err.message : "Export failed.");
+      }
+      return;
+    }
     if (exportCooldownActive) {
       setExportNotice("Rate limit active: 1 personal data export per 24 hours.");
       return;
@@ -499,7 +574,21 @@ export function SettingsPage() {
     );
   };
 
-  const handleDelete = () => {
+  const handleDelete = async () => {
+    if (liveMode) {
+      if (deleteConfirmText !== "DELETE-MY-ACCOUNT") {
+        setDeleteError("Type DELETE-MY-ACCOUNT exactly to confirm anonymizing deletion.");
+        return;
+      }
+      try {
+        await customerLiveApi.deleteAccount();
+        anonymizeAndDeleteAccount();
+        navigate("/");
+      } catch (err) {
+        setDeleteError(err instanceof Error ? err.message : "Account deletion blocked.");
+      }
+      return;
+    }
     if (!deletionCheck.eligible) {
       setDeleteError(
         `Deletion blocked (HTTP 409): active order/return ${deletionCheck.blockingCodes.join(", ")} must finish first.`
@@ -632,7 +721,7 @@ export function SettingsPage() {
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => handleExport("json")}
+                onClick={() => void handleExport("json")}
                 className="h-10 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
@@ -640,7 +729,7 @@ export function SettingsPage() {
               </button>
               <button
                 type="button"
-                onClick={() => handleExport("csv")}
+                onClick={() => void handleExport("csv")}
                 className="h-10 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
@@ -671,7 +760,7 @@ export function SettingsPage() {
                 />
                 <button
                   type="button"
-                  onClick={handleDelete}
+                  onClick={() => void handleDelete()}
                   className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--status-danger-solid)] text-[#FFFDF9] text-[13px] font-semibold cursor-pointer"
                 >
                   Delete Account
@@ -714,7 +803,7 @@ export function SettingsPage() {
                   ) : (
                     <button
                       type="button"
-                      onClick={() => revokeDevice(d.id)}
+                      onClick={() => void revokeDevice(d.id)}
                       className="text-[12px] font-semibold text-[var(--status-danger-ink)] hover:underline cursor-pointer"
                     >
                       Revoke Device

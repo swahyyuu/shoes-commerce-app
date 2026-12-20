@@ -15,6 +15,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { InfoTooltip } from "@common/components/InfoTooltip";
 import {
@@ -25,6 +26,8 @@ import {
 } from "@common/components/States";
 import { formatDateWib, formatIdr } from "@common/format";
 import { useUiStateMode } from "@common/useUiStateMode";
+import { useOps } from "../context/OpsContext";
+import { opsLiveApi } from "../services/liveClient";
 import {
   ANALYTICS_COUPON_IMPACT,
   ANALYTICS_EU_SIZE_DEMAND,
@@ -81,8 +84,11 @@ function ChartCard({
  * Route-guarded for Admin Manager & Developer ONLY. Contains all 10 PRD FR-17 chart panels.
  */
 export function AnalyticsPage() {
+  const { liveMode } = useOps();
   const [stateMode, setStateMode] = useUiStateMode("populated");
   const [searchParams, setSearchParams] = useSearchParams();
+  const [liveData, setLiveData] = useState<Record<string, unknown> | null>(null);
+  const [liveError, setLiveError] = useState<string | null>(null);
 
   const startDate = searchParams.get("startDate") || "2026-11-21";
   const endDate = searchParams.get("endDate") || "2026-12-20";
@@ -90,6 +96,25 @@ export function AnalyticsPage() {
   const origin = searchParams.get("origin") || "";
   const province = searchParams.get("province") || "";
   const paymentChannel = searchParams.get("paymentChannel") || "";
+
+  useEffect(() => {
+    if (!liveMode) return;
+    let active = true;
+    opsLiveApi
+      .getAnalyticsOverview(startDate, endDate)
+      .then((res) => {
+        if (!active) return;
+        setLiveData(res);
+        setLiveError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setLiveError(err instanceof Error ? err.message : "Failed to load live analytics.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [liveMode, startDate, endDate]);
 
   const setParam = (key: string, val: string) => {
     const next = new URLSearchParams(searchParams);
@@ -130,16 +155,20 @@ export function AnalyticsPage() {
     convPct: Number(((d.ordersCount / Math.max(d.uniqueVisitors, 1)) * 100).toFixed(2)),
   }));
 
-  const totalNet = Math.round(
-    SEED_ANALYTICS_30_DAYS.reduce((s, d) => s + d.netRevenueIdr, 0) * scale
-  );
-  const totalOrders = Math.round(
-    SEED_ANALYTICS_30_DAYS.reduce((s, d) => s + d.ordersCount, 0) * scale
-  );
-  const totalImpressions = Math.round(
-    SEED_ANALYTICS_30_DAYS.reduce((s, d) => s + d.impressionsCount, 0) * scale
-  );
+  const liveRevenue = liveData?.summary as
+    | { netRevenueIdr?: number; orderCount?: number; totalImpressions?: number }
+    | undefined;
+  const totalNet = liveMode
+    ? Number(liveRevenue?.netRevenueIdr ?? 0)
+    : Math.round(SEED_ANALYTICS_30_DAYS.reduce((s, d) => s + d.netRevenueIdr, 0) * scale);
+  const totalOrders = liveMode
+    ? Number(liveRevenue?.orderCount ?? 0)
+    : Math.round(SEED_ANALYTICS_30_DAYS.reduce((s, d) => s + d.ordersCount, 0) * scale);
+  const totalImpressions = liveMode
+    ? Number(liveRevenue?.totalImpressions ?? 0)
+    : Math.round(SEED_ANALYTICS_30_DAYS.reduce((s, d) => s + d.impressionsCount, 0) * scale);
   const avgOrder = Math.round(totalNet / Math.max(totalOrders, 1));
+  void liveError;
 
   const ttStyle = {
     background: "var(--bg-elevated)",

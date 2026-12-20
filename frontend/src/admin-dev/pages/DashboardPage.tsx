@@ -34,6 +34,7 @@ import {
   SEED_CUSTOMER_PERSONAS,
 } from "../data/mockData";
 import { useOps } from "../context/OpsContext";
+import { opsLiveApi } from "../services/liveClient";
 
 const CHART_COLORS = [
   "var(--chart-1)",
@@ -56,7 +57,7 @@ const BUCKET_OPTIONS = [
 ] as const;
 
 export function DashboardPage() {
-  const { role, orders, products, chatThreads, staffList, submitPiiRequest } = useOps();
+  const { liveMode, role, orders, products, chatThreads, staffList, submitPiiRequest, refreshPiiGrants } = useOps();
   const [stateMode, setStateMode] = useUiStateMode("populated");
   const [searchParams, setSearchParams] = useSearchParams();
   const bucket = searchParams.get("bucket") || "active_all";
@@ -226,7 +227,23 @@ export function DashboardPage() {
             </button>
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
+                if (liveMode) {
+                  try {
+                    await opsLiveApi.requestPiiAccess({
+                      scope: piiScope,
+                      targetCustomerId: piiScope === "single_customer" ? piiTarget : undefined,
+                      reason: piiReason,
+                      durationMinutes: piiDuration,
+                    });
+                    await refreshPiiGrants();
+                    setPiiReason("");
+                    setPiiFeedback({ ok: true, msg: "Request submitted to Developer & PII_ACCESS_REQUESTED logged." });
+                  } catch (err) {
+                    setPiiFeedback({ ok: false, msg: err instanceof Error ? err.message : "PII request failed." });
+                  }
+                  return;
+                }
                 const res = submitPiiRequest({
                   scope: piiScope,
                   targetCustomerId: piiScope === "single_customer" ? piiTarget : undefined,

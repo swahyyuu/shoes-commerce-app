@@ -18,7 +18,10 @@ interface PiiBreakGlassModalProps {
     typedConfirmationToken: string;
     totpCode: string;
     requestId?: string;
-  }) => { ok: true } | { ok: false; error: string };
+  }) =>
+    | { ok: true }
+    | { ok: false; error: string }
+    | Promise<{ ok: true } | { ok: false; error: string }>;
 }
 
 export function isPiiStepValid(
@@ -265,8 +268,8 @@ export function PiiBreakGlassModal({
                       type="button"
                       data-testid="pii-grant-submit"
                       disabled={!isPiiStepValid(3, token, totp)}
-                      onClick={() => {
-                        const res = onGrant({
+                      onClick={async () => {
+                        const res = await onGrant({
                           scope,
                           minutes,
                           targetCustomerId,

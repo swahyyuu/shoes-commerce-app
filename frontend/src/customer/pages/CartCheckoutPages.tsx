@@ -25,6 +25,7 @@ import {
   type CartItem,
 } from "../data/pricing";
 import { useCustomer } from "../context/CustomerContext";
+import { customerLiveApi } from "../services/liveClient";
 
 export type { CartItem };
 
@@ -65,7 +66,11 @@ export function computePricing(
 
 export function CartPage() {
   const {
+    liveMode,
     cart,
+    liveCartItems,
+    liveCartPricing,
+    couriers,
     updateCartQty,
     removeFromCart,
     updateCartNote,
@@ -77,22 +82,62 @@ export function CartPage() {
     checkoutDraft.couponCode ?? ""
   );
   const [couponErr, setCouponErr] = useState<string | null>(null);
+  const [liveDiscountIdr, setLiveDiscountIdr] = useState(0);
 
+  const effectiveCouriers = liveMode ? couriers : SEED_COURIERS;
   const activeTier =
-    SEED_COURIERS.flatMap((c) => c.serviceTiers).find(
-      (t) => t.id === checkoutDraft.courierTierId
-    ) ?? SEED_COURIERS[0]!.serviceTiers[0]!;
-  const pricing = computePricing(
+    effectiveCouriers
+      .flatMap((c) => c.serviceTiers)
+      .find((t) => t.id === checkoutDraft.courierTierId) ??
+    effectiveCouriers[0]?.serviceTiers[0] ?? {
+      id: "",
+      tierName: "REG",
+      baseRateIdr: 0,
+      etaMinDays: 2,
+      etaMaxDays: 4,
+    };
+
+  const mockPricing = computePricing(
     cart,
     activeTier.baseRateIdr,
     checkoutDraft.couponCode
   );
+  const pricing = liveMode && liveCartPricing
+    ? {
+        subtotal: liveCartPricing.merchandiseSubtotalIdr,
+        discount: liveDiscountIdr,
+        shippingFee: activeTier.baseRateIdr,
+        serviceCharge: liveCartPricing.serviceChargeAmountIdr,
+        tax: liveCartPricing.taxAmountIdr,
+        total:
+          Math.max(0, liveCartPricing.merchandiseSubtotalIdr - liveDiscountIdr) +
+          activeTier.baseRateIdr +
+          liveCartPricing.serviceChargeAmountIdr +
+          liveCartPricing.taxAmountIdr,
+        appliedCoupon: checkoutDraft.couponCode,
+        couponError: null as string | null,
+      }
+    : mockPricing;
 
-  const applyCoupon = (raw?: string) => {
+  const applyCoupon = async (raw?: string) => {
     const code = (raw ?? couponInput).trim().toUpperCase();
     if (!code) {
       setCouponErr(null);
+      setLiveDiscountIdr(0);
       updateCheckoutDraft({ couponCode: null });
+      return;
+    }
+    if (liveMode) {
+      try {
+        const res = await customerLiveApi.validateCoupon(code);
+        setCouponErr(null);
+        setLiveDiscountIdr(res.discountAmountIdr);
+        setCouponInput(res.couponCode);
+        updateCheckoutDraft({ couponCode: res.couponCode });
+      } catch (err) {
+        setLiveDiscountIdr(0);
+        setCouponErr(err instanceof Error ? err.message : `Coupon "${code}" cannot be applied.`);
+      }
       return;
     }
     const check = validateCoupon(code, cart, SEED_PRODUCTS, SEED_COUPONS);
@@ -123,7 +168,7 @@ export function CartPage() {
         />
       ) : stateMode === "error" ? (
         <ApiErrorBanner onRetry={() => setStateMode("populated")} />
-      ) : stateMode === "empty" || cart.length === 0 ? (
+      ) : stateMode === "empty" || (liveMode ? liveCartItems.length === 0 : cart.length === 0) ? (
         <SneakerEmptyState
           title="Your bag is empty"
           description="Explore local Indonesian and imported sneakers to add your first pair."
@@ -144,81 +189,152 @@ export function CartPage() {
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-8 space-y-3">
-            {cart.map((item) => {
-              const p = SEED_PRODUCTS.find((x) => x.id === item.productId);
-              const v = p?.variants.find((x) => x.id === item.variantId);
-              if (!p || !v) return null;
-              return (
-                <div
-                  key={item.variantId}
-                  className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 flex flex-col sm:flex-row gap-4"
-                >
-                  <img
-                    src={p.images[0]}
-                    alt={p.name}
-                    className="w-24 h-24 rounded-[var(--radius-md)] bg-[var(--bg-surface)] object-contain p-2 shrink-0"
-                  />
-                  <div className="flex-1 space-y-2 min-w-0">
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                          {p.brand} · {p.brandOrigin === "local" ? "Local" : "Imported"}
-                        </p>
-                        <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
-                          {p.name}
-                        </h2>
-                        <p className="text-[12px] text-[var(--text-secondary)]">
-                          {v.colorway} · EU {v.sizeEu} ({v.sizeCm} cm) · {v.stockAvailable} available
-                        </p>
-                      </div>
-                      <span className="font-mono-num text-[15px] font-semibold shrink-0">
-                        {formatIdr((v.salePriceIdr ?? v.priceIdr) * item.qty)}
-                      </span>
-                    </div>
-                    <input
-                      type="text"
-                      aria-label={`Order note for ${p.name}`}
-                      value={item.note}
-                      maxLength={200}
-                      onChange={(e) => updateCartNote(item.variantId, e.target.value)}
-                      placeholder="Optional note (e.g., extra lace or gift wrap)..."
-                      className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]"
+            {liveMode
+              ? liveCartItems.map((it) => (
+                  <div
+                    key={it.variantId}
+                    className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 flex flex-col sm:flex-row gap-4"
+                  >
+                    <img
+                      src={it.image ?? "/images/shoes/compass-gazelle-low.svg"}
+                      alt={it.productName}
+                      className="w-24 h-24 rounded-[var(--radius-md)] bg-[var(--bg-surface)] object-contain p-2 shrink-0"
                     />
-                    <div className="flex items-center justify-between pt-1">
-                      <div className="inline-flex items-center rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]">
-                        <button
-                          type="button"
-                          onClick={() => updateCartQty(item.variantId, -1)}
-                          aria-label="Decrease quantity"
-                          className="w-8 h-8 flex items-center justify-center cursor-pointer"
-                        >
-                          <Minus className="w-3.5 h-3.5" />
-                        </button>
-                        <span className="w-8 text-center font-mono-num text-[13px] font-semibold">
-                          {item.qty}
+                    <div className="flex-1 space-y-2 min-w-0">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                            {it.brand} · {it.brandOrigin === "local" ? "Local" : "Imported"}
+                          </p>
+                          <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
+                            {it.productName}
+                          </h2>
+                          <p className="text-[12px] text-[var(--text-secondary)]">
+                            {it.colorway} · EU {it.sizeEu} · {it.stockAvailable} available
+                          </p>
+                        </div>
+                        <span className="font-mono-num text-[15px] font-semibold shrink-0">
+                          {formatIdr(it.lineTotalIdr)}
                         </span>
+                      </div>
+                      <input
+                        type="text"
+                        aria-label={`Order note for ${it.productName}`}
+                        value={it.itemNote}
+                        maxLength={200}
+                        onChange={(e) => updateCartNote(it.variantId, e.target.value)}
+                        placeholder="Optional note (e.g., extra lace or gift wrap)..."
+                        className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]"
+                      />
+                      <div className="flex items-center justify-between pt-1">
+                        <div className="inline-flex items-center rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]">
+                          <button
+                            type="button"
+                            onClick={() => updateCartQty(it.variantId, -1)}
+                            aria-label="Decrease quantity"
+                            className="w-8 h-8 flex items-center justify-center cursor-pointer"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="w-8 text-center font-mono-num text-[13px] font-semibold">
+                            {it.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => updateCartQty(it.variantId, 1)}
+                            aria-label="Increase quantity"
+                            className="w-8 h-8 flex items-center justify-center cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => updateCartQty(item.variantId, 1)}
-                          aria-label="Increase quantity"
-                          className="w-8 h-8 flex items-center justify-center cursor-pointer"
+                          onClick={() => removeFromCart(it.variantId)}
+                          className="inline-flex items-center gap-1 min-h-[26px] py-1 px-1 text-[12px] text-[var(--status-danger-ink)] hover:underline cursor-pointer"
                         >
-                          <Plus className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          Remove
                         </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => removeFromCart(item.variantId)}
-                        className="inline-flex items-center gap-1 min-h-[26px] py-1 px-1 text-[12px] text-[var(--status-danger-ink)] hover:underline cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        Remove
-                      </button>
                     </div>
                   </div>
-                </div>
-              );
-            })}
+                ))
+              : cart.map((item) => {
+                  const p = SEED_PRODUCTS.find((x) => x.id === item.productId);
+                  const v = p?.variants.find((x) => x.id === item.variantId);
+                  if (!p || !v) return null;
+                  return (
+                    <div
+                      key={item.variantId}
+                      className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 flex flex-col sm:flex-row gap-4"
+                    >
+                      <img
+                        src={p.images[0]}
+                        alt={p.name}
+                        className="w-24 h-24 rounded-[var(--radius-md)] bg-[var(--bg-surface)] object-contain p-2 shrink-0"
+                      />
+                      <div className="flex-1 space-y-2 min-w-0">
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                              {p.brand} · {p.brandOrigin === "local" ? "Local" : "Imported"}
+                            </p>
+                            <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
+                              {p.name}
+                            </h2>
+                            <p className="text-[12px] text-[var(--text-secondary)]">
+                              {v.colorway} · EU {v.sizeEu} ({v.sizeCm} cm) · {v.stockAvailable} available
+                            </p>
+                          </div>
+                          <span className="font-mono-num text-[15px] font-semibold shrink-0">
+                            {formatIdr((v.salePriceIdr ?? v.priceIdr) * item.qty)}
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          aria-label={`Order note for ${p.name}`}
+                          value={item.note}
+                          maxLength={200}
+                          onChange={(e) => updateCartNote(item.variantId, e.target.value)}
+                          placeholder="Optional note (e.g., extra lace or gift wrap)..."
+                          className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]"
+                        />
+                        <div className="flex items-center justify-between pt-1">
+                          <div className="inline-flex items-center rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]">
+                            <button
+                              type="button"
+                              onClick={() => updateCartQty(item.variantId, -1)}
+                              aria-label="Decrease quantity"
+                              className="w-8 h-8 flex items-center justify-center cursor-pointer"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="w-8 text-center font-mono-num text-[13px] font-semibold">
+                              {item.qty}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => updateCartQty(item.variantId, 1)}
+                              aria-label="Increase quantity"
+                              className="w-8 h-8 flex items-center justify-center cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => removeFromCart(item.variantId)}
+                            className="inline-flex items-center gap-1 min-h-[26px] py-1 px-1 text-[12px] text-[var(--status-danger-ink)] hover:underline cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
           </div>
 
           <aside className="lg:col-span-4 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-4">
@@ -235,7 +351,7 @@ export function CartPage() {
                 />
                 <button
                   type="button"
-                  onClick={() => applyCoupon()}
+                  onClick={() => void applyCoupon()}
                   className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[12px] font-semibold hover:bg-[var(--bg-muted)] cursor-pointer"
                 >
                   Apply
@@ -246,7 +362,7 @@ export function CartPage() {
                   <button
                     key={c.code}
                     type="button"
-                    onClick={() => applyCoupon(c.code)}
+                    onClick={() => void applyCoupon(c.code)}
                     title={c.termsSummary}
                     className={`px-2 py-0.5 rounded-full border text-[11px] font-mono cursor-pointer ${
                       pricing.appliedCoupon === c.code
@@ -400,11 +516,18 @@ function SwipeToConfirm({
 export function CheckoutPage() {
   const navigate = useNavigate();
   const {
+    liveMode,
     cart,
+    liveCartItems,
+    liveCartPricing,
+    couriers,
     addresses,
     checkoutDraft,
     updateCheckoutDraft,
     createOrderFromCheckout,
+    refreshCart,
+    refreshOrders,
+    refreshAddresses,
   } = useCustomer();
   const [stateMode, setStateMode] = useUiStateMode("populated");
   const [submitErrors, setSubmitErrors] = useState<string[]>([]);
@@ -424,17 +547,80 @@ export function CheckoutPage() {
     }
   }, [activeAddress?.id]);
 
+  const effectiveCouriers = liveMode ? couriers : SEED_COURIERS;
   const activeTier =
-    SEED_COURIERS.flatMap((c) => c.serviceTiers).find(
-      (t) => t.id === checkoutDraft.courierTierId
-    ) ?? SEED_COURIERS[0]!.serviceTiers[0]!;
-  const pricing = computePricing(
+    effectiveCouriers
+      .flatMap((c) => c.serviceTiers)
+      .find((t) => t.id === checkoutDraft.courierTierId) ??
+    effectiveCouriers[0]?.serviceTiers[0] ?? {
+      id: "",
+      tierName: "REG",
+      baseRateIdr: 0,
+      etaMinDays: 2,
+      etaMaxDays: 4,
+    };
+  const mockPricing = computePricing(
     cart,
     activeTier.baseRateIdr,
     checkoutDraft.couponCode
   );
+  const pricing = liveMode && liveCartPricing
+    ? {
+        subtotal: liveCartPricing.merchandiseSubtotalIdr,
+        discount: liveCartPricing.discountAmountIdr,
+        shippingFee: activeTier.baseRateIdr,
+        serviceCharge: liveCartPricing.serviceChargeAmountIdr,
+        tax: liveCartPricing.taxAmountIdr,
+        total:
+          liveCartPricing.merchandiseSubtotalIdr +
+          activeTier.baseRateIdr +
+          liveCartPricing.serviceChargeAmountIdr +
+          liveCartPricing.taxAmountIdr,
+        appliedCoupon: checkoutDraft.couponCode,
+        couponError: null as string | null,
+      }
+    : mockPricing;
 
-  const handleConfirm = () => {
+  const handleConfirm = async () => {
+    if (liveMode) {
+      if (!activeAddress) {
+        setSubmitErrors(["Select or add a delivery address before confirming."]);
+        return;
+      }
+      if (!activeTier.id) {
+        setSubmitErrors(["Select a valid Indonesian courier tier."]);
+        return;
+      }
+      try {
+        // Persist moved Leaflet pinCoords into encrypted customer address before checkout snapshots it
+        if (
+          Math.abs(pinCoords.lat - activeAddress.latitude) > 0.0001 ||
+          Math.abs(pinCoords.lng - activeAddress.longitude) > 0.0001
+        ) {
+          await customerLiveApi.patchAddress(activeAddress.id, {
+            latitude: pinCoords.lat,
+            longitude: pinCoords.lng,
+          });
+          await refreshAddresses();
+        }
+        const idemKey = `aus_chk_${crypto.randomUUID().replace(/-/g, "")}`;
+        const res = await customerLiveApi.submitCheckout(
+          {
+            addressId: activeAddress.id,
+            courierServiceId: activeTier.id,
+            paymentChannel: checkoutDraft.paymentChannel,
+            couponCode: checkoutDraft.couponCode || undefined,
+          },
+          idemKey
+        );
+        setSubmitErrors([]);
+        await Promise.all([refreshCart(), refreshOrders()]);
+        navigate(`/pay/${res.orderToken}`);
+      } catch (err) {
+        setSubmitErrors([err instanceof Error ? err.message : "Checkout failed."]);
+      }
+      return;
+    }
     const res = createOrderFromCheckout(pinCoords);
     if (!res.ok) {
       setSubmitErrors(res.errors);
@@ -471,7 +657,7 @@ export function CheckoutPage() {
           message="Another shopper reserved the final EU 42 pair. Refresh availability or pick another size."
           onRetry={() => setStateMode("populated")}
         />
-      ) : cart.length === 0 ? (
+      ) : (liveMode ? liveCartItems.length === 0 : cart.length === 0) ? (
         <SneakerEmptyState
           title="Nothing to check out"
           description="Your bag is currently empty. Add sneakers before confirming an order."
@@ -554,7 +740,7 @@ export function CheckoutPage() {
             <section className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
               <h2 className="text-[18px] font-bold">2. Indonesian Courier</h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {SEED_COURIERS.flatMap((c) =>
+                {effectiveCouriers.flatMap((c) =>
                   c.serviceTiers.map((t) => {
                     const active = t.id === checkoutDraft.courierTierId;
                     return (
@@ -630,7 +816,7 @@ export function CheckoutPage() {
               )}
               <SwipeToConfirm
                 totalLabel={formatIdr(pricing.total)}
-                onConfirm={handleConfirm}
+                onConfirm={() => void handleConfirm()}
               />
             </section>
           </div>
@@ -658,10 +844,78 @@ export function CheckoutPage() {
 export function SandboxPaymentPage() {
   const { orderToken } = useParams();
   const navigate = useNavigate();
-  const { orders, markOrderPaid, cancelUnpaidOrder } = useCustomer();
-  const order = orders.find((o) => o.orderToken === orderToken);
+  const { liveMode, orders, markOrderPaid, cancelUnpaidOrder, refreshOrders } = useCustomer();
+  const mockOrder = orders.find((o) => o.orderToken === orderToken);
+  const [livePay, setLivePay] = useState<{
+    orderToken: string;
+    lookupCode: string;
+    status: string;
+    paymentStatus: string;
+    channel: PaymentChannel;
+    referenceCode: string;
+    amountIdr: number;
+    expiresAt: string;
+  } | null>(null);
+  const [liveLoading, setLiveLoading] = useState(liveMode);
   const [secondsLeft, setSecondsLeft] = useState(29 * 60 + 54);
   const [paidNow, setPaidNow] = useState(false);
+
+  useEffect(() => {
+    if (!liveMode || !orderToken) return;
+    let active = true;
+    setLiveLoading(true);
+    customerLiveApi
+      .getPaymentInfo(orderToken)
+      .then((res) => {
+        if (!active) return;
+        setLivePay({
+          orderToken: res.orderToken,
+          lookupCode: res.lookupCode,
+          status: res.status,
+          paymentStatus: res.paymentStatus,
+          channel: res.payment.channel,
+          referenceCode: res.payment.referenceCode,
+          amountIdr: res.payment.amountIdr,
+          expiresAt: res.payment.expiresAt,
+        });
+        const rem = Math.max(0, Math.floor((Date.parse(res.payment.expiresAt) - Date.now()) / 1000));
+        setSecondsLeft(rem);
+      })
+      .catch(() => {
+        if (active) setLivePay(null);
+      })
+      .finally(() => {
+        if (active) setLiveLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [liveMode, orderToken]);
+
+  const order = liveMode
+    ? livePay
+      ? {
+          orderToken: livePay.orderToken,
+          lookupCode: livePay.lookupCode,
+          status: livePay.status,
+          paymentChannel: livePay.channel,
+          paymentLabel: livePay.channel.toUpperCase().replace("_", " "),
+          totalIdr: livePay.amountIdr,
+          createdAt: livePay.expiresAt,
+          referenceCode: livePay.referenceCode,
+        }
+      : undefined
+    : mockOrder
+      ? {
+          ...mockOrder,
+          referenceCode:
+            mockOrder.paymentChannel === "qris"
+              ? "QRIS-ID-8808-7721"
+              : mockOrder.paymentChannel === "alfamart" || mockOrder.paymentChannel === "indomaret"
+                ? `OTC-${mockOrder.lookupCode.replace("AUS-", "")}-88`
+                : "8808 1234 9041 7721",
+        }
+      : undefined;
 
   useEffect(() => {
     if (!order || order.status !== "pending_payment") return;
@@ -671,6 +925,14 @@ export function SandboxPaymentPage() {
     );
     return () => window.clearInterval(id);
   }, [order?.status]);
+
+  if (liveMode && liveLoading) {
+    return (
+      <div className="mx-auto max-w-[600px] px-4 sm:px-6 py-10">
+        <div className="h-[340px] rounded-[var(--radius-xl)] skeleton-pulse" />
+      </div>
+    );
+  }
 
   if (!order) {
     return (
@@ -713,11 +975,7 @@ export function SandboxPaymentPage() {
             {order.paymentLabel} · Virtual Reference
           </p>
           <p className="font-mono-num text-[22px] font-semibold tracking-wider">
-            {order.paymentChannel === "qris"
-              ? "QRIS-ID-8808-7721"
-              : order.paymentChannel === "alfamart" || order.paymentChannel === "indomaret"
-                ? `OTC-${order.lookupCode.replace("AUS-", "")}-88`
-                : "8808 1234 9041 7721"}
+            {order.referenceCode}
           </p>
           <p className="text-[12px] text-[var(--text-secondary)]">
             Stock hold countdown:{" "}
@@ -731,7 +989,14 @@ export function SandboxPaymentPage() {
           <div className="space-y-2.5">
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
+                if (liveMode) {
+                  await customerLiveApi.simulatePay(order.orderToken);
+                  await refreshOrders();
+                  setPaidNow(true);
+                  navigate(`/orders/${order.orderToken}`);
+                  return;
+                }
                 setPaidNow(true);
                 markOrderPaid(order.orderToken);
                 setTimeout(() => navigate(`/orders/${order.orderToken}`), 400);
@@ -742,7 +1007,13 @@ export function SandboxPaymentPage() {
             </button>
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
+                if (liveMode) {
+                  await customerLiveApi.cancelOrder(order.orderToken);
+                  await refreshOrders();
+                  navigate(`/orders/${order.orderToken}`);
+                  return;
+                }
                 cancelUnpaidOrder(order.orderToken);
                 navigate(`/orders/${order.orderToken}`);
               }}

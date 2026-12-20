@@ -10,6 +10,7 @@
     "test": "pnpm --filter @aus/shared test",
     "test:dev": "pnpm --filter @aus/backend test:dev && pnpm --filter @aus/frontend test:dev",
     "test:prod": "pnpm --filter @aus/shared test && pnpm --filter @aus/backend test && pnpm --filter @aus/frontend test:prod",
+    "test:live": "pnpm --filter @aus/frontend test:live",
     "test:report": "pnpm --filter @aus/shared test && pnpm --filter @aus/backend test && pnpm --filter @aus/frontend test:report",
     "db:up": "docker compose --env-file .env -f devops/compose.local.yaml up -d --wait",
     "db:down": "docker compose --env-file .env -f devops/compose.local.yaml down",

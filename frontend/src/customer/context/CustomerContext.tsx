@@ -7,6 +7,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import type { Product } from "@aus/shared/contracts/catalog";
+import type { Courier } from "@aus/shared/contracts/checkout";
 import type { PaymentChannel } from "@aus/shared/contracts/common";
 import { generateNonSequentialId } from "@aus/shared/utils/ids";
 import {
@@ -46,8 +48,13 @@ import {
   submitCheckoutMock,
 } from "../services/customerApi";
 import {
+  CustomerApiError,
   customerLiveApi,
   openCustomerEventStream,
+  type LiveCartItem,
+  type LiveCustomerProfile,
+  type LiveOrderSummary,
+  type LivePricingBreakdown,
 } from "../services/liveClient";
 
 export type CustomerAuthStatus = "checking" | "authenticated" | "unauthenticated";
@@ -81,18 +88,87 @@ const DEFAULT_CHECKOUT_DRAFT: CheckoutDraft = {
   couponCode: "ALPHA10",
 };
 
+const EMPTY_CHECKOUT_DRAFT: CheckoutDraft = {
+  addressId: "",
+  courierTierId: "",
+  paymentChannel: "gopay",
+  couponCode: null,
+};
+
 const DEFAULT_WISHLIST: string[] = [
   SEED_PRODUCTS[0]!.id,
   SEED_PRODUCTS[8]!.id,
 ];
 
+function mapLiveProfile(me: LiveCustomerProfile): SafeCustomerProfile {
+  return {
+    id: me.id,
+    fullName: me.fullName,
+    email: me.emailMasked,
+    emailMasked: me.emailMasked,
+    phoneMasked: me.phoneMasked,
+    termsVersion: me.termsVersion,
+    termsAcceptedAt: me.lastActiveAt,
+    passkeyEnabled: false,
+    lastActiveAt: me.lastActiveAt,
+    isDormant30Days: false,
+  };
+}
+
+function mapLiveOrderSummary(o: LiveOrderSummary): CustomerOrder {
+  return {
+    orderToken: o.orderToken,
+    lookupCode: o.lookupCode,
+    status: o.status,
+    bucket: o.bucket,
+    createdAt: o.createdAt,
+    deliveredAt: o.deliveredAt ?? undefined,
+    courierName: o.courierName,
+    courierTier: o.courierTier,
+    awb: o.awbTrackingNumber,
+    paymentChannel: o.paymentChannel,
+    paymentLabel: PAYMENT_RAIL_LABELS[o.paymentChannel] ?? o.paymentChannel,
+    subtotalIdr: o.totalPaymentIdr,
+    discountIdr: 0,
+    shippingFeeIdr: 0,
+    serviceChargeIdr: 0,
+    taxIdr: 0,
+    totalIdr: o.totalPaymentIdr,
+    couponCode: null,
+    items: o.items.map((it) => ({
+      productId: it.productId,
+      name: it.productName,
+      brand: it.brand,
+      colorway: it.colorway,
+      sizeEu: it.sizeEu,
+      qty: it.quantity,
+      unitPriceIdr: it.unitPriceIdr,
+      image: "/images/shoes/compass-gazelle-low.svg",
+    })),
+    timeline: [],
+  };
+}
+
 interface CustomerContextValue {
+  liveMode: boolean;
   authStatus: CustomerAuthStatus;
   user: SafeCustomerProfile | null;
   signInAsPersona: (profile: SafeCustomerProfile) => void;
+  hydrateLiveUser: (me: LiveCustomerProfile) => void;
   signOut: () => void;
   updateProfileName: (fullName: string) => void;
   togglePasskey: () => void;
+
+  products: Product[];
+  couriers: Courier[];
+  liveCartItems: LiveCartItem[];
+  liveCartPricing: LivePricingBreakdown | null;
+  activeResponders: Array<{ displayName: string; roleLabel: "Staff" | "Manager" }>;
+  refreshCart: () => Promise<void>;
+  refreshOrders: () => Promise<void>;
+  refreshAddresses: () => Promise<void>;
+  refreshSessions: () => Promise<void>;
+  refreshTickets: () => Promise<void>;
 
   wishlist: string[];
   toggleWishlist: (productId: string) => void;
@@ -119,7 +195,7 @@ interface CustomerContextValue {
   unlinkPaymentRef: (id: string) => void;
 
   devices: ActiveDevice[];
-  revokeDevice: (id: string) => void;
+  revokeDevice: (id: string) => Promise<{ ok: true } | { ok: false; error: string; status?: number }>;
   revokeOtherDevices: () => void;
 
   orders: CustomerOrder[];
@@ -166,6 +242,16 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   const [liveAuthResolved, setLiveAuthResolved] = useState(!liveMode);
   const [activeChatThreadId, setActiveChatThreadId] = useState<string | null>(null);
 
+  const [products, setProducts] = useState<Product[]>(liveMode ? [] : SEED_PRODUCTS);
+  const [couriers, setCouriers] = useState<Courier[]>(liveMode ? [] : SEED_COURIERS);
+  const [liveCartItems, setLiveCartItems] = useState<LiveCartItem[]>([]);
+  const [liveCartPricing, setLiveCartPricing] = useState<LivePricingBreakdown | null>(null);
+  const [wishlistIdByProduct, setWishlistIdByProduct] = useState<Record<string, string>>({});
+  const [alertIdByVariant, setAlertIdByVariant] = useState<Record<string, string>>({});
+  const [activeResponders, setActiveResponders] = useState<
+    Array<{ displayName: string; roleLabel: "Staff" | "Manager" }>
+  >([]);
+
   const authStatus: CustomerAuthStatus = !liveAuthResolved
     ? "checking"
     : user
@@ -173,57 +259,62 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       : "unauthenticated";
 
   const [wishlist, setWishlist] = useState<string[]>(() =>
-    readDraft<string[]>("wishlist", DEFAULT_WISHLIST)
+    liveMode ? [] : readDraft<string[]>("wishlist", DEFAULT_WISHLIST)
   );
   const [stockAlerts, setStockAlerts] = useState<string[]>(() =>
-    readDraft<string[]>("stockAlerts", [])
+    liveMode ? [] : readDraft<string[]>("stockAlerts", [])
   );
   const [cart, setCart] = useState<CartItem[]>(() =>
-    readDraft<CartItem[]>("cart", DEFAULT_CART)
+    liveMode ? [] : readDraft<CartItem[]>("cart", DEFAULT_CART)
   );
   const [checkoutDraft, setCheckoutDraft] = useState<CheckoutDraft>(() =>
-    readDraft<CheckoutDraft>("checkout", DEFAULT_CHECKOUT_DRAFT)
+    readDraft<CheckoutDraft>(
+      "checkout",
+      liveMode ? EMPTY_CHECKOUT_DRAFT : DEFAULT_CHECKOUT_DRAFT
+    )
   );
   const [chatDraft, setChatDraft] = useState<string>(() =>
     readDraft<string>("chatDraft", "")
   );
 
   const [addresses, setAddresses] = useState<SavedAddress[]>(
-    INITIAL_SAVED_ADDRESSES
+    liveMode ? [] : INITIAL_SAVED_ADDRESSES
   );
-  const [attachedPayments, setAttachedPayments] = useState<
-    AttachedPaymentRef[]
-  >(INITIAL_ATTACHED_PAYMENTS);
+  const [attachedPayments, setAttachedPayments] = useState<AttachedPaymentRef[]>(
+    liveMode ? [] : INITIAL_ATTACHED_PAYMENTS
+  );
   const [devices, setDevices] = useState<ActiveDevice[]>(
-    INITIAL_ACTIVE_DEVICES
+    liveMode ? [] : INITIAL_ACTIVE_DEVICES
   );
-  const [orders, setOrders] = useState<CustomerOrder[]>(CUSTOMER_ORDERS);
-  const [reviews, setReviews] = useState<VerifiedReview[]>(CUSTOMER_REVIEWS);
-  const [returnRequests, setReturnRequests] = useState<ReturnExchangeRequest[]>(
-    []
+  const [orders, setOrders] = useState<CustomerOrder[]>(
+    liveMode ? [] : CUSTOMER_ORDERS
   );
+  const [reviews, setReviews] = useState<VerifiedReview[]>(
+    liveMode ? [] : CUSTOMER_REVIEWS
+  );
+  const [returnRequests, setReturnRequests] = useState<ReturnExchangeRequest[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>(
-    CUSTOMER_CHAT_MESSAGES
+    liveMode ? [] : CUSTOMER_CHAT_MESSAGES
   );
   const [notifications, setNotifications] = useState<CustomerNotification[]>(
-    CUSTOMER_NOTIFICATIONS
+    liveMode ? [] : CUSTOMER_NOTIFICATIONS
   );
   const [supportTickets, setSupportTickets] = useState<SupportTicket[]>(
-    INITIAL_SUPPORT_TICKETS
+    liveMode ? [] : INITIAL_SUPPORT_TICKETS
   );
   const [lastExportAtMs, setLastExportAtMs] = useState<number | null>(null);
 
   useEffect(() => {
-    writeDraft("wishlist", wishlist);
-  }, [wishlist]);
+    if (!liveMode) writeDraft("wishlist", wishlist);
+  }, [liveMode, wishlist]);
 
   useEffect(() => {
-    writeDraft("stockAlerts", stockAlerts);
-  }, [stockAlerts]);
+    if (!liveMode) writeDraft("stockAlerts", stockAlerts);
+  }, [liveMode, stockAlerts]);
 
   useEffect(() => {
-    writeDraft("cart", cart);
-  }, [cart]);
+    if (!liveMode) writeDraft("cart", cart);
+  }, [liveMode, cart]);
 
   useEffect(() => {
     writeDraft("checkout", checkoutDraft);
@@ -233,6 +324,37 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     writeDraft("chatDraft", chatDraft);
   }, [chatDraft]);
 
+  // Live mode: hydrate public catalog & Indonesian couriers
+  useEffect(() => {
+    if (!liveMode) return;
+    let active = true;
+    customerLiveApi
+      .getCatalog({ pageSize: 48 })
+      .then((res) => {
+        if (active) setProducts(res.items);
+      })
+      .catch(() => undefined);
+    customerLiveApi
+      .getCouriers()
+      .then((res) => {
+        if (!active) return;
+        setCouriers(res.couriers);
+        const firstTierId = res.couriers[0]?.serviceTiers[0]?.id;
+        if (firstTierId) {
+          setCheckoutDraft((prev) =>
+            prev.courierTierId &&
+            res.couriers.some((c) => c.serviceTiers.some((t) => t.id === prev.courierTierId))
+              ? prev
+              : { ...prev, courierTierId: firstTierId }
+          );
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [liveMode]);
+
   // Live mode: hydrate session from HttpOnly aus_cust cookie (zero flash, zero mock fallback)
   useEffect(() => {
     if (!liveMode) return;
@@ -241,18 +363,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       .getMe()
       .then((me) => {
         if (!active) return;
-        setUser({
-          id: me.id,
-          fullName: me.fullName,
-          email: me.emailMasked,
-          emailMasked: me.emailMasked,
-          phoneMasked: me.phoneMasked,
-          termsVersion: me.termsVersion,
-          termsAcceptedAt: me.lastActiveAt,
-          passkeyEnabled: false,
-          lastActiveAt: me.lastActiveAt,
-          isDormant30Days: false,
-        });
+        setUser(mapLiveProfile(me));
       })
       .catch(() => {
         if (!active) return;
@@ -266,7 +377,73 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     };
   }, [liveMode]);
 
-  // Live mode: hydrate notifications + chat threads and subscribe to authenticated SSE stream
+  const refreshCart = useCallback(async () => {
+    if (!liveMode) return;
+    const res = await customerLiveApi.getCart();
+    setLiveCartItems(res.items);
+    setLiveCartPricing(res.pricing);
+    setCart(
+      res.items.map((it) => ({
+        productId: it.productId,
+        variantId: it.variantId,
+        qty: it.quantity,
+        note: it.itemNote,
+      }))
+    );
+  }, [liveMode]);
+
+  const refreshOrders = useCallback(async () => {
+    if (!liveMode) return;
+    const res = await customerLiveApi.listOrders();
+    setOrders(res.orders.map(mapLiveOrderSummary));
+  }, [liveMode]);
+
+  const refreshAddresses = useCallback(async () => {
+    if (!liveMode) return;
+    const res = await customerLiveApi.listAddresses();
+    setAddresses(res.addresses);
+    const preferred = res.addresses.find((a) => a.isDefault) ?? res.addresses[0];
+    if (preferred) {
+      setCheckoutDraft((prev) =>
+        prev.addressId && res.addresses.some((a) => a.id === prev.addressId)
+          ? prev
+          : { ...prev, addressId: preferred.id }
+      );
+    }
+  }, [liveMode]);
+
+  const refreshSessions = useCallback(async () => {
+    if (!liveMode) return;
+    const res = await customerLiveApi.listSessions();
+    setDevices(
+      res.sessions.map((s) => ({
+        id: s.id,
+        deviceLabel: s.deviceLabel,
+        city: s.ipSummary,
+        lastActiveAt: s.lastActiveAt,
+        isCurrent: s.isCurrent,
+      }))
+    );
+  }, [liveMode]);
+
+  const refreshTickets = useCallback(async () => {
+    if (!liveMode) return;
+    const res = await customerLiveApi.listTickets();
+    setSupportTickets(
+      res.tickets.map((t) => ({
+        id: t.id,
+        lookupCode: t.ticketCode,
+        category: t.category,
+        orderLookupCode: t.orderLookupCode ?? undefined,
+        subject: t.subject,
+        message: t.message,
+        status: t.status === "answered" ? "answered" : t.status === "closed" ? "resolved" : "open",
+        createdAt: t.createdAt,
+      }))
+    );
+  }, [liveMode]);
+
+  // Live mode: hydrate customer-owned resources + SSE stream after auth
   useEffect(() => {
     if (!liveMode || !user) return;
     let cancelled = false;
@@ -295,11 +472,16 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
         .listChats()
         .then((res) => {
           if (cancelled) return;
+          setActiveResponders(res.activeResponders);
           const first = res.threads[0];
-          if (!first) return;
+          if (!first) {
+            setChatMessages([]);
+            return;
+          }
           setActiveChatThreadId(first.id);
           return customerLiveApi.getChatThread(first.id).then((detail) => {
             if (cancelled) return;
+            setActiveResponders(detail.activeResponders);
             setChatMessages(
               detail.messages.map((m) => ({
                 id: m.id,
@@ -314,6 +496,50 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
         })
         .catch(() => undefined);
     };
+
+    void refreshCart().catch(() => undefined);
+    void refreshOrders().catch(() => undefined);
+    void refreshAddresses().catch(() => undefined);
+    void refreshSessions().catch(() => undefined);
+    void refreshTickets().catch(() => undefined);
+    customerLiveApi
+      .listWishlist()
+      .then((res) => {
+        if (cancelled) return;
+        setWishlist(res.items.map((w) => w.productId));
+        setWishlistIdByProduct(
+          Object.fromEntries(res.items.map((w) => [w.productId, w.id]))
+        );
+      })
+      .catch(() => undefined);
+    customerLiveApi
+      .listStockAlerts()
+      .then((res) => {
+        if (cancelled) return;
+        setStockAlerts(res.alerts.map((a) => a.variantId));
+        setAlertIdByVariant(
+          Object.fromEntries(res.alerts.map((a) => [a.variantId, a.id]))
+        );
+      })
+      .catch(() => undefined);
+    customerLiveApi
+      .listReturns()
+      .then((res) => {
+        if (cancelled) return;
+        setReturnRequests(
+          res.returns.map((r) => ({
+            id: r.id,
+            requestCode: r.requestCode,
+            orderToken: r.orderToken,
+            orderLookupCode: r.orderLookupCode,
+            requestType: r.requestType,
+            reason: r.reason,
+            status: "submitted",
+            createdAt: r.createdAt,
+          }))
+        );
+      })
+      .catch(() => undefined);
 
     refreshNotifications();
     refreshChat();
@@ -357,18 +583,37 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       closeStream();
     };
-  }, [liveMode, user]);
+  }, [liveMode, user, refreshCart, refreshOrders, refreshAddresses, refreshSessions, refreshTickets]);
 
-  const signInAsPersona = useCallback((profile: SafeCustomerProfile) => {
-    setUser(profile);
-    if (!liveMode) {
-      writeMockSessionId(profile.id);
-    }
-  }, [liveMode]);
+  const signInAsPersona = useCallback(
+    (profile: SafeCustomerProfile) => {
+      setUser(profile);
+      if (!liveMode) {
+        writeMockSessionId(profile.id);
+      }
+    },
+    [liveMode]
+  );
+
+  const hydrateLiveUser = useCallback((me: LiveCustomerProfile) => {
+    setUser(mapLiveProfile(me));
+    setLiveAuthResolved(true);
+  }, []);
 
   const signOut = useCallback(() => {
     if (liveMode) {
       void customerLiveApi.logout().catch(() => undefined);
+      setCart([]);
+      setLiveCartItems([]);
+      setLiveCartPricing(null);
+      setWishlist([]);
+      setStockAlerts([]);
+      setAddresses([]);
+      setOrders([]);
+      setDevices([]);
+      setNotifications([]);
+      setChatMessages([]);
+      setSupportTickets([]);
     }
     setUser(null);
     setActiveChatThreadId(null);
@@ -379,114 +624,265 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     setChatDraft("");
   }, [liveMode]);
 
-  const updateProfileName = useCallback((fullName: string) => {
-    const trimmed = fullName.trim();
-    if (trimmed.length < 2) return;
-    setUser((prev) => (prev ? { ...prev, fullName: trimmed } : prev));
-  }, []);
+  const updateProfileName = useCallback(
+    (fullName: string) => {
+      const trimmed = fullName.trim();
+      if (trimmed.length < 2) return;
+      if (liveMode) {
+        void customerLiveApi
+          .updateMe({ fullName: trimmed })
+          .then((me) => setUser(mapLiveProfile(me)))
+          .catch(() => undefined);
+        return;
+      }
+      setUser((prev) => (prev ? { ...prev, fullName: trimmed } : prev));
+    },
+    [liveMode]
+  );
 
   const togglePasskey = useCallback(() => {
+    if (liveMode) return;
     setUser((prev) =>
       prev ? { ...prev, passkeyEnabled: !prev.passkeyEnabled } : prev
     );
-  }, []);
+  }, [liveMode]);
 
-  const toggleWishlist = useCallback((productId: string) => {
-    setWishlist((prev) =>
-      prev.includes(productId)
-        ? prev.filter((id) => id !== productId)
-        : [...prev, productId]
-    );
-  }, []);
-
-  const toggleStockAlert = useCallback((variantId: string) => {
-    setStockAlerts((prev) =>
-      prev.includes(variantId)
-        ? prev.filter((id) => id !== variantId)
-        : [...prev, variantId]
-    );
-  }, []);
-
-  const addToCart = useCallback((productId: string, variantId: string) => {
-    const product = SEED_PRODUCTS.find((p) => p.id === productId);
-    const variant = product?.variants.find((v) => v.id === variantId);
-    if (!variant || variant.stockAvailable <= 0) return;
-    setCart((prev) => {
-      const existing = prev.find((i) => i.variantId === variantId);
-      if (existing) {
-        return prev.map((i) =>
-          i.variantId === variantId
-            ? { ...i, qty: clampCartQty(i.qty + 1, variant.stockAvailable) }
-            : i
-        );
+  const toggleWishlist = useCallback(
+    (productId: string) => {
+      if (liveMode) {
+        const existingId = wishlistIdByProduct[productId];
+        if (existingId) {
+          void customerLiveApi
+            .removeWishlist(existingId)
+            .then(() => {
+              setWishlist((prev) => prev.filter((id) => id !== productId));
+              setWishlistIdByProduct((prev) => {
+                const next = { ...prev };
+                delete next[productId];
+                return next;
+              });
+            })
+            .catch(() => undefined);
+        } else {
+          void customerLiveApi
+            .addWishlist(productId)
+            .then((res) => {
+              setWishlist((prev) =>
+                prev.includes(productId) ? prev : [...prev, productId]
+              );
+              setWishlistIdByProduct((prev) => ({ ...prev, [productId]: res.id }));
+            })
+            .catch(() => undefined);
+        }
+        return;
       }
-      return [...prev, { productId, variantId, qty: 1, note: "" }];
-    });
-  }, []);
+      setWishlist((prev) =>
+        prev.includes(productId)
+          ? prev.filter((id) => id !== productId)
+          : [...prev, productId]
+      );
+    },
+    [liveMode, wishlistIdByProduct]
+  );
 
-  const updateCartQty = useCallback((variantId: string, delta: number) => {
-    setCart((prev) =>
-      prev
-        .map((i) => {
-          const p = SEED_PRODUCTS.find((x) => x.id === i.productId);
-          const v = p?.variants.find((x) => x.id === i.variantId);
-          if (i.variantId !== variantId) return i;
-          const nextQty = i.qty + delta;
-          if (nextQty <= 0) return { ...i, qty: 0 };
-          return {
-            ...i,
-            qty: clampCartQty(nextQty, v?.stockAvailable ?? 10),
-          };
-        })
-        .filter((i) => i.qty > 0)
-    );
-  }, []);
+  const toggleStockAlert = useCallback(
+    (variantId: string) => {
+      if (liveMode) {
+        const existingId = alertIdByVariant[variantId];
+        if (existingId) {
+          void customerLiveApi
+            .removeStockAlert(existingId)
+            .then(() => {
+              setStockAlerts((prev) => prev.filter((id) => id !== variantId));
+              setAlertIdByVariant((prev) => {
+                const next = { ...prev };
+                delete next[variantId];
+                return next;
+              });
+            })
+            .catch(() => undefined);
+        } else {
+          void customerLiveApi
+            .addStockAlert(variantId)
+            .then((res) => {
+              setStockAlerts((prev) =>
+                prev.includes(variantId) ? prev : [...prev, variantId]
+              );
+              setAlertIdByVariant((prev) => ({ ...prev, [variantId]: res.id }));
+            })
+            .catch(() => undefined);
+        }
+        return;
+      }
+      setStockAlerts((prev) =>
+        prev.includes(variantId)
+          ? prev.filter((id) => id !== variantId)
+          : [...prev, variantId]
+      );
+    },
+    [liveMode, alertIdByVariant]
+  );
 
-  const removeFromCart = useCallback((variantId: string) => {
-    setCart((prev) => prev.filter((i) => i.variantId !== variantId));
-  }, []);
+  const addToCart = useCallback(
+    (productId: string, variantId: string) => {
+      if (liveMode) {
+        void customerLiveApi
+          .addCartItem(variantId, 1, "")
+          .then(() => refreshCart())
+          .catch(() => undefined);
+        return;
+      }
+      const product = SEED_PRODUCTS.find((p) => p.id === productId);
+      const variant = product?.variants.find((v) => v.id === variantId);
+      if (!variant || variant.stockAvailable <= 0) return;
+      setCart((prev) => {
+        const existing = prev.find((i) => i.variantId === variantId);
+        if (existing) {
+          return prev.map((i) =>
+            i.variantId === variantId
+              ? { ...i, qty: clampCartQty(i.qty + 1, variant.stockAvailable) }
+              : i
+          );
+        }
+        return [...prev, { productId, variantId, qty: 1, note: "" }];
+      });
+    },
+    [liveMode, refreshCart]
+  );
 
-  const updateCartNote = useCallback((variantId: string, note: string) => {
-    setCart((prev) =>
-      prev.map((i) =>
-        i.variantId === variantId ? { ...i, note: note.slice(0, 200) } : i
-      )
-    );
-  }, []);
+  const updateCartQty = useCallback(
+    (variantId: string, delta: number) => {
+      if (liveMode) {
+        const current = liveCartItems.find((i) => i.variantId === variantId);
+        if (!current) return;
+        const nextQty = current.quantity + delta;
+        const req =
+          nextQty <= 0
+            ? customerLiveApi.deleteCartItem(variantId)
+            : customerLiveApi.patchCartItem(variantId, { quantity: Math.min(nextQty, 10) });
+        void req.then(() => refreshCart()).catch(() => undefined);
+        return;
+      }
+      setCart((prev) =>
+        prev
+          .map((i) => {
+            const p = SEED_PRODUCTS.find((x) => x.id === i.productId);
+            const v = p?.variants.find((x) => x.id === i.variantId);
+            if (i.variantId !== variantId) return i;
+            const nextQty = i.qty + delta;
+            if (nextQty <= 0) return { ...i, qty: 0 };
+            return {
+              ...i,
+              qty: clampCartQty(nextQty, v?.stockAvailable ?? 10),
+            };
+          })
+          .filter((i) => i.qty > 0)
+      );
+    },
+    [liveMode, liveCartItems, refreshCart]
+  );
+
+  const removeFromCart = useCallback(
+    (variantId: string) => {
+      if (liveMode) {
+        void customerLiveApi
+          .deleteCartItem(variantId)
+          .then(() => refreshCart())
+          .catch(() => undefined);
+        return;
+      }
+      setCart((prev) => prev.filter((i) => i.variantId !== variantId));
+    },
+    [liveMode, refreshCart]
+  );
+
+  const updateCartNote = useCallback(
+    (variantId: string, note: string) => {
+      const sliced = note.slice(0, 200);
+      setCart((prev) =>
+        prev.map((i) => (i.variantId === variantId ? { ...i, note: sliced } : i))
+      );
+      setLiveCartItems((prev) =>
+        prev.map((i) => (i.variantId === variantId ? { ...i, itemNote: sliced } : i))
+      );
+      if (liveMode) {
+        void customerLiveApi
+          .patchCartItem(variantId, { itemNote: sliced })
+          .catch(() => undefined);
+      }
+    },
+    [liveMode]
+  );
 
   const updateCheckoutDraft = useCallback((patch: Partial<CheckoutDraft>) => {
     setCheckoutDraft((prev) => ({ ...prev, ...patch }));
   }, []);
 
-  const addAddress = useCallback((addr: Omit<SavedAddress, "id">) => {
-    const id = `adr_${generateNonSequentialId(16)}`;
-    setAddresses((prev) => {
-      const base = addr.isDefault
-        ? prev.map((a) => ({ ...a, isDefault: false }))
-        : prev;
-      return [{ ...addr, id }, ...base];
-    });
-    if (addr.isDefault) {
-      setCheckoutDraft((prev) => ({ ...prev, addressId: id }));
-    }
-  }, []);
-
-  const setDefaultAddress = useCallback((id: string) => {
-    setAddresses((prev) =>
-      prev.map((a) => ({ ...a, isDefault: a.id === id }))
-    );
-    setCheckoutDraft((prev) => ({ ...prev, addressId: id }));
-  }, []);
-
-  const removeAddress = useCallback((id: string) => {
-    setAddresses((prev) => {
-      const next = prev.filter((a) => a.id !== id);
-      if (next.length > 0 && !next.some((a) => a.isDefault)) {
-        next[0] = { ...next[0]!, isDefault: true };
+  const addAddress = useCallback(
+    (addr: Omit<SavedAddress, "id">) => {
+      if (liveMode) {
+        void customerLiveApi
+          .createAddress(addr)
+          .then((created) => {
+            void refreshAddresses();
+            if (created.isDefault) {
+              setCheckoutDraft((prev) => ({ ...prev, addressId: created.id }));
+            }
+          })
+          .catch(() => undefined);
+        return;
       }
-      return next;
-    });
-  }, []);
+      const id = `adr_${generateNonSequentialId(16)}`;
+      setAddresses((prev) => {
+        const base = addr.isDefault
+          ? prev.map((a) => ({ ...a, isDefault: false }))
+          : prev;
+        return [{ ...addr, id }, ...base];
+      });
+      if (addr.isDefault) {
+        setCheckoutDraft((prev) => ({ ...prev, addressId: id }));
+      }
+    },
+    [liveMode, refreshAddresses]
+  );
+
+  const setDefaultAddress = useCallback(
+    (id: string) => {
+      if (liveMode) {
+        void customerLiveApi
+          .patchAddress(id, { isDefault: true })
+          .then(() => {
+            void refreshAddresses();
+            setCheckoutDraft((prev) => ({ ...prev, addressId: id }));
+          })
+          .catch(() => undefined);
+        return;
+      }
+      setAddresses((prev) => prev.map((a) => ({ ...a, isDefault: a.id === id })));
+      setCheckoutDraft((prev) => ({ ...prev, addressId: id }));
+    },
+    [liveMode, refreshAddresses]
+  );
+
+  const removeAddress = useCallback(
+    (id: string) => {
+      if (liveMode) {
+        void customerLiveApi
+          .deleteAddress(id)
+          .then(() => refreshAddresses())
+          .catch(() => undefined);
+        return;
+      }
+      setAddresses((prev) => {
+        const next = prev.filter((a) => a.id !== id);
+        if (next.length > 0 && !next.some((a) => a.isDefault)) {
+          next[0] = { ...next[0]!, isDefault: true };
+        }
+        return next;
+      });
+    },
+    [liveMode, refreshAddresses]
+  );
 
   const linkPaymentRef = useCallback(
     (channel: PaymentChannel, aliasSuffix: string) => {
@@ -509,92 +905,148 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     setAttachedPayments((prev) => prev.filter((p) => p.id !== id));
   }, []);
 
-  const revokeDevice = useCallback((id: string) => {
-    setDevices((prev) => prev.filter((d) => d.id !== id || d.isCurrent));
-  }, []);
+  const revokeDevice = useCallback(
+    async (id: string) => {
+      if (liveMode) {
+        try {
+          await customerLiveApi.revokeSession(id);
+          setDevices((prev) => prev.filter((d) => d.id !== id));
+          return { ok: true as const };
+        } catch (err) {
+          return {
+            ok: false as const,
+            error: err instanceof Error ? err.message : "Unable to revoke device.",
+            status: err instanceof CustomerApiError ? err.status : undefined,
+          };
+        }
+      }
+      setDevices((prev) => prev.filter((d) => d.id !== id || d.isCurrent));
+      return { ok: true as const };
+    },
+    [liveMode]
+  );
 
   const revokeOtherDevices = useCallback(() => {
-    setDevices((prev) => prev.filter((d) => d.isCurrent));
-  }, []);
-
-  const createOrderFromCheckout = useCallback((pinCoords?: { lat: number; lng: number }) => {
-    const result = submitCheckoutMock({
-      addressId: checkoutDraft.addressId,
-      courierServiceId: checkoutDraft.courierTierId,
-      paymentChannel: checkoutDraft.paymentChannel,
-      couponCode: checkoutDraft.couponCode,
-      cart,
-      savedAddresses: addresses,
-      pinCoords,
-    });
-    if (!result.ok) {
-      return { ok: false as const, errors: result.errors };
+    if (liveMode) {
+      void customerLiveApi
+        .logoutAllSessions()
+        .then(() => {
+          setUser(null);
+          clearAllCustomerDrafts();
+        })
+        .catch(() => undefined);
+      return;
     }
-    setOrders((prev) => [result.order, ...prev]);
-    setNotifications((prev) => [
-      {
-        id: `ntf_${generateNonSequentialId(16)}`,
-        title: `Order ${result.order.lookupCode} Placed`,
-        body: `30-minute stock hold active. Complete ${result.order.paymentLabel} payment.`,
-        at: result.order.createdAt,
-        unread: true,
-        href: `/pay/${result.order.orderToken}`,
-      },
-      ...prev,
-    ]);
-    setCart([]);
-    return { ok: true as const, order: result.order };
-  }, [addresses, cart, checkoutDraft]);
+    setDevices((prev) => prev.filter((d) => d.isCurrent));
+  }, [liveMode]);
 
-  const markOrderPaid = useCallback((orderToken: string) => {
-    const nowIso = new Date().toISOString();
-    setOrders((prev) =>
-      prev.map((o) => {
-        if (o.orderToken !== orderToken || o.status !== "pending_payment") {
-          return o;
-        }
+  const createOrderFromCheckout = useCallback(
+    (pinCoords?: { lat: number; lng: number }) => {
+      if (liveMode) {
         return {
-          ...o,
-          status: "paid",
-          bucket: "ongoing",
-          timeline: [
-            ...o.timeline.map((t) => ({ ...t, done: true })),
-            {
-              label: "Payment Confirmed",
-              detail: `${o.paymentLabel} sandbox payment verified`,
-              at: nowIso,
-              done: true,
-            },
-          ],
+          ok: false as const,
+          errors: ["Use async live checkout handler in live mode."],
         };
-      })
-    );
-  }, []);
+      }
+      const result = submitCheckoutMock({
+        addressId: checkoutDraft.addressId,
+        courierServiceId: checkoutDraft.courierTierId,
+        paymentChannel: checkoutDraft.paymentChannel,
+        couponCode: checkoutDraft.couponCode,
+        cart,
+        savedAddresses: addresses,
+        pinCoords,
+      });
+      if (!result.ok) {
+        return { ok: false as const, errors: result.errors };
+      }
+      setOrders((prev) => [result.order, ...prev]);
+      setNotifications((prev) => [
+        {
+          id: `ntf_${generateNonSequentialId(16)}`,
+          title: `Order ${result.order.lookupCode} Placed`,
+          body: `30-minute stock hold active. Complete ${result.order.paymentLabel} payment.`,
+          at: result.order.createdAt,
+          unread: true,
+          href: `/pay/${result.order.orderToken}`,
+        },
+        ...prev,
+      ]);
+      setCart([]);
+      return { ok: true as const, order: result.order };
+    },
+    [liveMode, addresses, cart, checkoutDraft]
+  );
 
-  const cancelUnpaidOrder = useCallback((orderToken: string) => {
-    const nowIso = new Date().toISOString();
-    setOrders((prev) =>
-      prev.map((o) => {
-        if (o.orderToken !== orderToken || o.status !== "pending_payment") {
-          return o;
-        }
-        return {
-          ...o,
-          status: "cancelled",
-          bucket: "cancelled",
-          timeline: [
-            ...o.timeline,
-            {
-              label: "Cancelled",
-              detail: "Cancelled by customer before payment; stock & coupon restored",
-              at: nowIso,
-              done: true,
-            },
-          ],
-        };
-      })
-    );
-  }, []);
+  const markOrderPaid = useCallback(
+    (orderToken: string) => {
+      if (liveMode) {
+        void customerLiveApi
+          .simulatePay(orderToken)
+          .then(() => refreshOrders())
+          .catch(() => undefined);
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      setOrders((prev) =>
+        prev.map((o) => {
+          if (o.orderToken !== orderToken || o.status !== "pending_payment") {
+            return o;
+          }
+          return {
+            ...o,
+            status: "paid",
+            bucket: "ongoing",
+            timeline: [
+              ...o.timeline.map((t) => ({ ...t, done: true })),
+              {
+                label: "Payment Confirmed",
+                detail: `${o.paymentLabel} sandbox payment verified`,
+                at: nowIso,
+                done: true,
+              },
+            ],
+          };
+        })
+      );
+    },
+    [liveMode, refreshOrders]
+  );
+
+  const cancelUnpaidOrder = useCallback(
+    (orderToken: string) => {
+      if (liveMode) {
+        void customerLiveApi
+          .cancelOrder(orderToken)
+          .then(() => refreshOrders())
+          .catch(() => undefined);
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      setOrders((prev) =>
+        prev.map((o) => {
+          if (o.orderToken !== orderToken || o.status !== "pending_payment") {
+            return o;
+          }
+          return {
+            ...o,
+            status: "cancelled",
+            bucket: "cancelled",
+            timeline: [
+              ...o.timeline,
+              {
+                label: "Cancelled",
+                detail: "Cancelled by customer before payment; stock & coupon restored",
+                at: nowIso,
+                done: true,
+              },
+            ],
+          };
+        })
+      );
+    },
+    [liveMode, refreshOrders]
+  );
 
   const addReview = useCallback((review: VerifiedReview) => {
     setReviews((prev) => [review, ...prev]);
@@ -696,19 +1148,26 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
 
   const anonymizeAndDeleteAccount = useCallback(() => {
     setUser(null);
-    writeMockSessionId(null);
+    if (!liveMode) {
+      writeMockSessionId(null);
+    }
     clearAllCustomerDrafts();
     setCart([]);
+    setLiveCartItems([]);
+    setLiveCartPricing(null);
     setWishlist([]);
     setStockAlerts([]);
     setAddresses([]);
     setAttachedPayments([]);
     setChatDraft("");
-  }, []);
+  }, [liveMode]);
 
   const cartCount = useMemo(
-    () => cart.reduce((sum, i) => sum + i.qty, 0),
-    [cart]
+    () =>
+      liveMode
+        ? liveCartItems.reduce((sum, i) => sum + i.quantity, 0)
+        : cart.reduce((sum, i) => sum + i.qty, 0),
+    [liveMode, liveCartItems, cart]
   );
   const unreadNotificationCount = useMemo(
     () => notifications.filter((n) => n.unread).length,
@@ -716,12 +1175,24 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   );
 
   const value: CustomerContextValue = {
+    liveMode,
     authStatus,
     user,
     signInAsPersona,
+    hydrateLiveUser,
     signOut,
     updateProfileName,
     togglePasskey,
+    products,
+    couriers,
+    liveCartItems,
+    liveCartPricing,
+    activeResponders,
+    refreshCart,
+    refreshOrders,
+    refreshAddresses,
+    refreshSessions,
+    refreshTickets,
     wishlist,
     toggleWishlist,
     stockAlerts,

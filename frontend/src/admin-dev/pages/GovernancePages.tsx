@@ -21,16 +21,45 @@ import {
   mutateStaffAccountMock,
   updateFeeConfigMock,
 } from "../services/opsApi";
+import { opsLiveApi, type LiveAuditEntry } from "../services/liveClient";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 import { PiiBreakGlassModal } from "../components/PiiBreakGlassModal";
 
 export function AdminReportsPage() {
-  const { role, staffUser, orders, feeConfig, appendAudit } = useOps();
+  const { liveMode, role, staffUser, orders, feeConfig, appendAudit } = useOps();
   const [searchParams, setSearchParams] = useSearchParams();
   const startDate = searchParams.get("startDate") || "2026-12-01";
   const endDate = searchParams.get("endDate") || "2026-12-20";
   const [exported, setExported] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [livePreview, setLivePreview] = useState<{
+    orderCount: number;
+    gross: number;
+    net: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!liveMode || role === "ordinary_admin") return;
+    let active = true;
+    opsLiveApi
+      .getReportPreview(startDate, endDate)
+      .then((res) => {
+        if (!active) return;
+        setLivePreview({
+          orderCount: res.summary.orderCount,
+          gross: res.summary.merchandiseSubtotalIdr,
+          net: res.summary.netMerchandiseIdr,
+        });
+        setErrorMsg(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setErrorMsg(err instanceof Error ? err.message : "Failed to load report preview.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [liveMode, role, startDate, endDate]);
 
   if (role === "ordinary_admin") {
     return (
@@ -56,10 +85,31 @@ export function AdminReportsPage() {
     const endMs = Date.parse(`${endDate}T23:59:59+07:00`);
     return ms >= startMs && ms <= endMs;
   });
-  const gross = previewOrders.reduce((s, o) => s + o.subtotalIdr, 0);
-  const net = previewOrders.reduce((s, o) => s + (o.subtotalIdr - o.discountIdr), 0);
+  const orderCount = liveMode ? (livePreview?.orderCount ?? 0) : previewOrders.length;
+  const gross = liveMode
+    ? (livePreview?.gross ?? 0)
+    : previewOrders.reduce((s, o) => s + o.subtotalIdr, 0);
+  const net = liveMode
+    ? (livePreview?.net ?? 0)
+    : previewOrders.reduce((s, o) => s + (o.subtotalIdr - o.discountIdr), 0);
 
-  const handleExport = (format: "csv" | "pdf") => {
+  const handleExport = async (format: "csv" | "pdf") => {
+    if (liveMode) {
+      try {
+        const { blob, filename } = await opsLiveApi.exportReportBinary(startDate, endDate, format);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        a.click();
+        URL.revokeObjectURL(url);
+        setErrorMsg(null);
+        setExported(`${format.toUpperCase()} report downloaded (${filename}) & REPORT_GENERATED logged.`);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Report export failed.");
+      }
+      return;
+    }
     if (!staffUser) return;
     const res = generateSalesReportMock({
       actor: staffUser,
@@ -100,7 +150,8 @@ export function AdminReportsPage() {
           <input type="date" aria-label="Report end date" value={endDate} onChange={(e) => setParam("endDate", e.target.value)} className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono text-[12px]" />
           <button
             type="button"
-            onClick={() => handleExport("csv")}
+            data-testid="export-report-csv"
+            onClick={() => void handleExport("csv")}
             className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Download className="w-4 h-4" />
@@ -108,7 +159,8 @@ export function AdminReportsPage() {
           </button>
           <button
             type="button"
-            onClick={() => handleExport("pdf")}
+            data-testid="export-report-pdf"
+            onClick={() => void handleExport("pdf")}
             className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Download className="w-4 h-4" />
@@ -123,7 +175,7 @@ export function AdminReportsPage() {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5">
           <p className="text-[12px] text-[var(--text-muted)]">Reconciled Orders</p>
-          <p className="font-mono-num text-[26px] font-bold mt-1">{previewOrders.length}</p>
+          <p className="font-mono-num text-[26px] font-bold mt-1">{orderCount}</p>
         </div>
         <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5">
           <p className="text-[12px] text-[var(--text-muted)]">Gross Merchandise</p>
@@ -139,7 +191,7 @@ export function AdminReportsPage() {
 }
 
 export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
-  const { role, staffUser, staffList, applyStaffMutation } = useOps();
+  const { liveMode, role, staffUser, staffList, applyStaffMutation, refreshStaffList } = useOps();
   const [searchParams, setSearchParams] = useSearchParams();
   const q = searchParams.get("q") || "";
   const [newName, setNewName] = useState("");
@@ -316,7 +368,45 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
             { field: "targetEmail", before: confirmTarget.targetEmail, after: confirmTarget.targetEmail },
             { field: "action", before: "active", after: confirmTarget.action.toUpperCase() },
           ]}
-          onConfirm={(typedToken) => {
+          onConfirm={async (typedToken) => {
+            if (liveMode) {
+              try {
+                if (confirmTarget.action === "create") {
+                  await opsLiveApi.createStaff(
+                    {
+                      fullName: confirmTarget.fullName || "New Staff",
+                      email: confirmTarget.targetEmail,
+                      role: devMode ? confirmTarget.targetRole : "ordinary_admin",
+                      typedConfirmationToken: typedToken,
+                    },
+                    devMode
+                  );
+                } else {
+                  const target = staffList.find(
+                    (s) => s.email.toLowerCase() === confirmTarget.targetEmail.toLowerCase()
+                  );
+                  if (!target) throw new Error("Target staff account not found.");
+                  await opsLiveApi.mutateStaff(
+                    target.id,
+                    confirmTarget.action === "suspend"
+                      ? { action: "suspend" }
+                      : confirmTarget.action === "reactivate"
+                        ? { action: "reactivate" }
+                        : { action: "reset_totp" },
+                    typedToken,
+                    devMode
+                  );
+                }
+                await refreshStaffList(devMode);
+                setErrorMsg(null);
+                setNewName("");
+                setNewEmail("");
+                setToast(`Executed ${confirmTarget.action} for ${confirmTarget.targetEmail}.`);
+              } catch (err) {
+                setErrorMsg(err instanceof Error ? err.message : "Staff mutation failed.");
+              }
+              return;
+            }
             if (!staffUser) return;
             const res = mutateStaffAccountMock({
               actor: staffUser,
@@ -354,10 +444,26 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
 }
 
 export function AuditLogPage({ scope }: { scope: "orders" | "products" | "all" }) {
-  const { role, auditLogs } = useOps();
+  const { liveMode, role, auditLogs } = useOps();
   const [searchParams, setSearchParams] = useSearchParams();
   const q = searchParams.get("q") || "";
   const scopeFilter = searchParams.get("scope") || "";
+  const [liveRows, setLiveRows] = useState<LiveAuditEntry[]>([]);
+
+  useEffect(() => {
+    if (!liveMode) return;
+    if (scope === "all" ? role !== "developer" : role === "ordinary_admin") return;
+    let active = true;
+    opsLiveApi
+      .getAuditLogs(scope, { q })
+      .then((res) => {
+        if (active) setLiveRows(res.logs);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [liveMode, role, scope, q]);
 
   if (scope === "all" ? role !== "developer" : role === "ordinary_admin") {
     return (
@@ -370,19 +476,29 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "all" }
     );
   }
 
-  const rows = auditLogs.filter((a) => {
-    if (scope !== "all" && a.scope !== scope) return false;
-    if (scope === "all" && scopeFilter && a.scope !== scopeFilter) return false;
-    if (
-      q.trim() &&
-      !a.action.toLowerCase().includes(q.toLowerCase()) &&
-      !a.actor.toLowerCase().includes(q.toLowerCase()) &&
-      !a.target.toLowerCase().includes(q.toLowerCase())
-    ) {
-      return false;
-    }
-    return true;
-  });
+  const rows = liveMode
+    ? liveRows.map((a) => ({
+        id: a.id,
+        action: a.eventType,
+        actor: `${a.actorId} (${a.actorRole})`,
+        target: `${a.targetType}:${a.targetId}`,
+        before: a.beforeJson ? JSON.stringify(a.beforeJson) : "—",
+        after: a.afterJson ? JSON.stringify(a.afterJson) : a.reason ?? "—",
+        at: a.createdAt,
+      }))
+    : auditLogs.filter((a) => {
+        if (scope !== "all" && a.scope !== scope) return false;
+        if (scope === "all" && scopeFilter && a.scope !== scopeFilter) return false;
+        if (
+          q.trim() &&
+          !a.action.toLowerCase().includes(q.toLowerCase()) &&
+          !a.actor.toLowerCase().includes(q.toLowerCase()) &&
+          !a.target.toLowerCase().includes(q.toLowerCase())
+        ) {
+          return false;
+        }
+        return true;
+      });
 
   const setParam = (key: string, val: string) => {
     const next = new URLSearchParams(searchParams);
@@ -451,12 +567,16 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "all" }
 }
 
 export function DevFeesPage() {
-  const { role, staffUser, feeConfig, setFeeConfigWithAudit } = useOps();
+  const { liveMode, role, staffUser, feeConfig, setFeeConfigWithAudit, refreshFeeConfig } = useOps();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [draft, setDraft] = useState(feeConfig);
   const [changeReason, setChangeReason] = useState("Annual statutory fee review");
   const [toast, setToast] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraft(feeConfig);
+  }, [feeConfig]);
 
   if (role !== "developer") {
     return (
@@ -523,7 +643,22 @@ export function DevFeesPage() {
           { field: "taxRatePercent", before: `${feeConfig.taxRatePercent}%`, after: `${draft.taxRatePercent}%` },
           { field: "serviceChargeValue", before: formatIdr(feeConfig.serviceChargeValue), after: formatIdr(draft.serviceChargeValue) },
         ]}
-        onConfirm={(typedToken) => {
+        onConfirm={async (typedToken) => {
+          if (liveMode) {
+            try {
+              await opsLiveApi.updateFeeConfig({
+                ...draft,
+                changeReason,
+                typedConfirmationToken: typedToken as "CONFIRM-FEES",
+              });
+              await refreshFeeConfig();
+              setErrorMsg(null);
+              setToast("Fee config updated & FEE_CONFIG_UPDATED logged.");
+            } catch (err) {
+              setErrorMsg(err instanceof Error ? err.message : "Fee config update failed.");
+            }
+            return;
+          }
           if (!staffUser) return;
           const res = updateFeeConfigMock({
             actor: staffUser,
@@ -567,23 +702,61 @@ export function filterVisiblePiiCustomers(
 export function DevCustomersVaultPage() {
   const { customerId } = useParams();
   const {
+    liveMode,
     role,
     piiRequests,
     piiGrant,
     grantPiiAccess,
     revokePiiAccess,
     logPiiRecordViewed,
+    refreshPiiGrants,
   } = useOps();
   const [modalOpen, setModalOpen] = useState(false);
   const [activeReqId, setActiveReqId] = useState<string | undefined>(undefined);
   const [selectedId, setSelectedId] = useState<string | null>(customerId ?? null);
+  const [liveCustomers, setLiveCustomers] = useState<OpsCustomerPiiDetail[]>([]);
+  const [vaultError, setVaultError] = useState<string | null>(null);
   const loggedIdsRef = useRef<Set<string>>(new Set());
 
-  const visibleCustomers = filterVisiblePiiCustomers(
-    OPS_CUSTOMER_PII_DETAILS,
-    role,
-    piiGrant
-  );
+  useEffect(() => {
+    if (!liveMode) return;
+    let active = true;
+    opsLiveApi
+      .listCustomersVault()
+      .then((res) => {
+        if (!active) return;
+        setVaultError(null);
+        setLiveCustomers(
+          res.customers.map((c) => ({
+            id: c.id,
+            fullName: c.fullName,
+            email: c.email,
+            phone: c.phone,
+            termsVersion: c.termsVersion,
+            termsAcceptedAt: c.termsAcceptedAt,
+            themePreference: "system",
+            isDormant30Days: c.isDormant30Days,
+            lastActiveAt: c.lastActiveAt,
+            createdAt: c.termsAcceptedAt,
+            ordersCount: 0,
+            addresses: [],
+            devices: [],
+          }))
+        );
+      })
+      .catch((err) => {
+        if (!active) return;
+        setLiveCustomers([]);
+        setVaultError(err instanceof Error ? err.message : "Access restricted.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [liveMode, piiGrant?.grantId, piiGrant?.active]);
+
+  const visibleCustomers = liveMode
+    ? liveCustomers
+    : filterVisiblePiiCustomers(OPS_CUSTOMER_PII_DETAILS, role, piiGrant);
   const selected = selectedId
     ? visibleCustomers.find((c) => c.id === selectedId) ?? null
     : null;
@@ -617,7 +790,19 @@ export function DevCustomersVaultPage() {
             {piiGrant?.active && (
               <button
                 type="button"
-                onClick={revokePiiAccess}
+                data-testid="revoke-pii-grant"
+                onClick={async () => {
+                  if (liveMode && piiGrant.grantId) {
+                    try {
+                      await opsLiveApi.revokePiiGrant(piiGrant.grantId);
+                      await refreshPiiGrants();
+                    } catch (err) {
+                      setVaultError(err instanceof Error ? err.message : "Failed to revoke grant.");
+                    }
+                    return;
+                  }
+                  revokePiiAccess();
+                }}
                 className="h-10 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] font-semibold cursor-pointer"
               >
                 Revoke Active Grant
@@ -638,6 +823,8 @@ export function DevCustomersVaultPage() {
           </div>
         )}
       </div>
+
+      {vaultError && <ValidationSummary errors={[vaultError]} />}
 
       {isDev && piiRequests.some((r) => r.status === "pending") && (
         <section className="rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-4 space-y-2.5 text-[13px]">
@@ -750,8 +937,26 @@ export function DevCustomersVaultPage() {
         targetCustomerId={
           activeReq?.targetCustomerId ?? selectedId ?? OPS_CUSTOMER_PII_DETAILS[0]?.id
         }
-        onGrant={(params) =>
-          grantPiiAccess({
+        onGrant={async (params) => {
+          if (liveMode) {
+            if (!params.requestId) {
+              return { ok: false as const, error: "Select a pending Manager break-glass request first." };
+            }
+            try {
+              await opsLiveApi.grantPiiAccess({
+                grantId: params.requestId,
+                scope: params.scope,
+                durationMinutes: params.minutes,
+                typedConfirmationToken: params.typedConfirmationToken as "GRANT-PII-ACCESS",
+                totpCode: params.totpCode,
+              });
+              await refreshPiiGrants();
+              return { ok: true as const };
+            } catch (err) {
+              return { ok: false as const, error: err instanceof Error ? err.message : "Break-glass grant failed." };
+            }
+          }
+          return grantPiiAccess({
             scope: params.scope,
             durationMinutes: params.minutes,
             targetCustomerId:
@@ -759,8 +964,8 @@ export function DevCustomersVaultPage() {
             typedConfirmationToken: params.typedConfirmationToken,
             totpCode: params.totpCode,
             requestId: params.requestId,
-          })
-        }
+          });
+        }}
       />
     </div>
   );

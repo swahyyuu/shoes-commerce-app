@@ -1,6 +1,6 @@
 import { CheckCircle2, Clock, Printer, RotateCcw, Star, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ApiErrorBanner,
@@ -19,6 +19,10 @@ import {
   createVerifiedReviewMock,
   isReturnWindowEligible,
 } from "../services/customerApi";
+import {
+  customerLiveApi,
+  type LiveOrderDetail,
+} from "../services/liveClient";
 
 const STATUS_TONE = {
   pending_payment: "warning",
@@ -181,6 +185,7 @@ export function OrdersPage() {
 export function OrderDetailPage() {
   const { orderToken } = useParams();
   const {
+    liveMode,
     orders,
     user,
     reviews,
@@ -188,9 +193,13 @@ export function OrderDetailPage() {
     cancelUnpaidOrder,
     addReview,
     addReturnRequest,
+    refreshOrders,
   } = useCustomer();
 
-  const order = orders.find((o) => o.orderToken === orderToken);
+  const [liveDetail, setLiveDetail] = useState<LiveOrderDetail | null>(null);
+  const [liveLoading, setLiveLoading] = useState(liveMode);
+
+  const mockOrder = orders.find((o) => o.orderToken === orderToken);
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
   const [rating, setRating] = useState(5);
   const [reviewComment, setReviewComment] = useState("");
@@ -201,6 +210,65 @@ export function OrderDetailPage() {
   const [requestedSizeEu, setRequestedSizeEu] = useState(43);
   const [returnReason, setReturnReason] = useState("");
   const [returnError, setReturnError] = useState<string | null>(null);
+
+  const loadLiveOrder = () => {
+    if (!liveMode || !orderToken) return;
+    setLiveLoading(true);
+    customerLiveApi
+      .getOrderDetail(orderToken)
+      .then((d) => setLiveDetail(d))
+      .catch(() => setLiveDetail(null))
+      .finally(() => setLiveLoading(false));
+  };
+
+  useEffect(() => {
+    loadLiveOrder();
+  }, [liveMode, orderToken]);
+
+  const order = liveMode
+    ? liveDetail
+      ? {
+          orderToken: liveDetail.orderToken,
+          lookupCode: liveDetail.lookupCode,
+          status: liveDetail.status,
+          bucket: liveDetail.bucket,
+          createdAt: liveDetail.createdAt,
+          deliveredAt: liveDetail.deliveredAt ?? undefined,
+          courierName: liveDetail.courier.name,
+          courierTier: liveDetail.courier.tier,
+          awb: liveDetail.courier.awbTrackingNumber,
+          paymentChannel: liveDetail.paymentChannel,
+          paymentLabel: liveDetail.paymentChannel.toUpperCase().replace("_", " "),
+          subtotalIdr: liveDetail.pricing.merchandiseSubtotalIdr,
+          discountIdr: liveDetail.pricing.discountAmountIdr,
+          shippingFeeIdr: liveDetail.pricing.shippingFeeIdr,
+          serviceChargeIdr: liveDetail.pricing.serviceChargeAmountIdr,
+          taxIdr: liveDetail.pricing.taxAmountIdr,
+          totalIdr: liveDetail.pricing.totalPaymentIdr,
+          couponCode: liveDetail.pricing.couponCode,
+          shippingCoordinates: liveDetail.shippingCoordinates ?? undefined,
+          items: liveDetail.items.map((it) => ({
+            productId: it.productId,
+            name: it.productName,
+            brand: it.brand,
+            colorway: it.colorway,
+            sizeEu: it.sizeEu,
+            qty: it.quantity,
+            unitPriceIdr: it.unitPriceIdr,
+            image: "/images/shoes/compass-gazelle-low.svg",
+          })),
+          timeline: liveDetail.timeline,
+        }
+      : undefined
+    : mockOrder;
+
+  if (liveMode && liveLoading) {
+    return (
+      <div className="mx-auto max-w-[1100px] px-4 sm:px-6 py-10">
+        <div className="h-[360px] rounded-[var(--radius-xl)] skeleton-pulse" />
+      </div>
+    );
+  }
 
   if (!order) {
     return (
@@ -222,11 +290,41 @@ export function OrderDetailPage() {
   }
 
   const existingReview = reviews.find((r) => r.orderToken === order.orderToken);
-  const existingReturn = returnRequests.find((r) => r.orderToken === order.orderToken);
+  const existingReturn =
+    liveMode && liveDetail?.returns[0]
+      ? { requestCode: liveDetail.returns[0].requestCode }
+      : returnRequests.find((r) => r.orderToken === order.orderToken);
   const returnEligible = isReturnWindowEligible(order.deliveredAt);
 
-  const submitReview = (e: React.FormEvent) => {
+  const submitReview = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (liveMode && liveDetail) {
+      try {
+        const res = await customerLiveApi.createReview({
+          orderId: liveDetail.orderId,
+          productId: liveDetail.items[0]!.productId,
+          rating,
+          comment: reviewComment.trim(),
+        });
+        addReview({
+          id: res.id,
+          productId: res.productId,
+          orderToken: liveDetail.orderToken,
+          author: user?.fullName ?? "Verified Buyer",
+          city: liveDetail.shippingProvince,
+          rating: res.rating,
+          dateIso: res.createdAt,
+          verified: true,
+          sizeBought: `EU ${liveDetail.items[0]!.sizeEu}`,
+          comment: res.comment,
+        });
+        setReviewError(null);
+        setReviewModalOpen(false);
+      } catch (err) {
+        setReviewError(err instanceof Error ? err.message : "Failed to submit review.");
+      }
+      return;
+    }
     const res = createVerifiedReviewMock({
       order,
       productId: order.items[0]!.productId,
@@ -244,8 +342,37 @@ export function OrderDetailPage() {
     setReviewModalOpen(false);
   };
 
-  const submitReturn = (e: React.FormEvent) => {
+  const submitReturn = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (liveMode && liveDetail) {
+      try {
+        const item = liveDetail.items[0]!;
+        const res = await customerLiveApi.createReturn({
+          orderId: liveDetail.orderId,
+          orderItemId: item.id,
+          requestType: returnType,
+          requestedVariantId: returnType === "size_exchange" ? item.variantId : undefined,
+          reason: returnReason.trim(),
+        });
+        addReturnRequest({
+          id: res.id,
+          requestCode: res.requestCode,
+          orderToken: liveDetail.orderToken,
+          orderLookupCode: liveDetail.lookupCode,
+          requestType: res.requestType,
+          requestedSizeEu: returnType === "size_exchange" ? requestedSizeEu : undefined,
+          reason: returnReason.trim(),
+          status: "submitted",
+          createdAt: res.createdAt,
+        });
+        setReturnError(null);
+        setReturnModalOpen(false);
+        loadLiveOrder();
+      } catch (err) {
+        setReturnError(err instanceof Error ? err.message : "Failed to submit return request.");
+      }
+      return;
+    }
     const res = createReturnRequestMock({
       order,
       requestType: returnType,
@@ -290,7 +417,15 @@ export function OrderDetailPage() {
               </Link>
               <button
                 type="button"
-                onClick={() => cancelUnpaidOrder(order.orderToken)}
+                onClick={async () => {
+                  if (liveMode) {
+                    await customerLiveApi.cancelOrder(order.orderToken);
+                    await refreshOrders();
+                    loadLiveOrder();
+                    return;
+                  }
+                  cancelUnpaidOrder(order.orderToken);
+                }}
                 className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] font-medium text-[var(--status-danger-ink)] cursor-pointer"
               >
                 Cancel Order

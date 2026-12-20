@@ -13,6 +13,7 @@
     "test:unit": "vitest run --config vitest.config.ts",
     "test:dev": "playwright test --config playwright.dev.config.ts --grep @mock",
     "test:prod": "playwright test --config playwright.config.ts",
+    "test:live": "playwright test --config playwright.live.config.ts",
     "test:report": "playwright test --config playwright.config.ts --reporter=html,json,list"
   },
   "dependencies": {

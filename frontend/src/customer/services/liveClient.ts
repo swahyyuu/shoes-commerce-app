@@ -1,5 +1,9 @@
+import type { Product } from "@aus/shared/contracts/catalog";
+import type { Courier } from "@aus/shared/contracts/checkout";
+import type { OrderStatus, PaymentChannel } from "@aus/shared/contracts/common";
+
 /**
- * Minimal live HTTP + SSE client for customer-api (/api/store/*).
+ * Live HTTP + SSE client for customer-api (/api/store/*).
  * Activated when VITE_USE_MOCKS=false. Always sends HttpOnly aus_cust cookies via credentials: "include".
  */
 const DEFAULT_BASE = "/api/store";
@@ -9,7 +13,29 @@ export function getCustomerApiBase(): string {
   return (configured && configured.trim().length > 0 ? configured : DEFAULT_BASE).replace(/\/$/, "");
 }
 
+export class CustomerApiError extends Error {
+  status: number;
+  code?: string;
+  details?: Record<string, unknown>;
+
+  constructor(message: string, status: number, code?: string, details?: Record<string, unknown>) {
+    super(message);
+    this.name = "CustomerApiError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
 async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const { data } = await apiJsonWithStatus<T>(path, init);
+  return data;
+}
+
+async function apiJsonWithStatus<T>(
+  path: string,
+  init?: RequestInit
+): Promise<{ status: number; data: T }> {
   const res = await fetch(`${getCustomerApiBase()}${path}`, {
     ...init,
     credentials: "include",
@@ -18,17 +44,21 @@ async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
   });
+  const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!res.ok) {
-    const errBody = (await res.json().catch(() => null)) as { message?: string; error?: string } | null;
-    const error = new Error(errBody?.message ?? `Request failed (${res.status})`) as Error & {
-      status?: number;
-      code?: string;
-    };
-    error.status = res.status;
-    error.code = errBody?.error;
-    throw error;
+    const msg =
+      (typeof body?.message === "string" && body.message) ||
+      `Request failed (${res.status})`;
+    throw new CustomerApiError(
+      msg,
+      res.status,
+      typeof body?.error === "string" ? body.error : undefined,
+      body?.details && typeof body.details === "object"
+        ? (body.details as Record<string, unknown>)
+        : undefined
+    );
   }
-  return (await res.json()) as T;
+  return { status: res.status, data: (body ?? {}) as T };
 }
 
 export interface LiveCustomerProfile {
@@ -75,17 +105,533 @@ export interface LiveCustomerChatThread {
   lastMessageAtWib: string;
 }
 
+export interface LiveProduct extends Product {
+  path?: string;
+  minPriceIdr?: number;
+  maxPriceIdr?: number;
+  unavailable?: boolean;
+  reviews?: Array<{
+    id: string;
+    rating: number;
+    comment: string;
+    photos: string[];
+    authorName: string;
+    verified: boolean;
+    createdAt: string;
+  }>;
+}
+
+export interface LiveCartItem {
+  id: string;
+  productId: string;
+  variantId: string;
+  productName: string;
+  brand: string;
+  brandOrigin: "local" | "imported";
+  gender: "men" | "women" | "unisex" | "kids";
+  colorway: string;
+  sizeEu: number;
+  priceIdr: number;
+  salePriceIdr: number | null;
+  effectiveUnitPriceIdr: number;
+  stockAvailable: number;
+  archived: boolean;
+  image: string | null;
+  quantity: number;
+  itemNote: string;
+  lineTotalIdr: number;
+}
+
+export interface LivePricingBreakdown {
+  merchandiseSubtotalIdr: number;
+  discountAmountIdr: number;
+  netMerchandiseIdr: number;
+  shippingFeeIdr: number;
+  serviceChargeType: string;
+  serviceChargeValue: number;
+  serviceChargeAmountIdr: number;
+  taxMode: "exclusive" | "inclusive";
+  taxRatePercent: number;
+  taxAmountIdr: number;
+  totalPaymentIdr: number;
+}
+
+export interface LiveOrderSummary {
+  orderId: string;
+  orderToken: string;
+  lookupCode: string;
+  status: OrderStatus;
+  paymentStatus: "unpaid" | "paid" | "expired" | "refunded";
+  paymentChannel: PaymentChannel;
+  bucket: "ongoing" | "succeed" | "cancelled";
+  courierName: string;
+  courierTier: string;
+  awbTrackingNumber: string | null;
+  totalPaymentIdr: number;
+  itemCount: number;
+  items: Array<{
+    id: string;
+    productId: string;
+    variantId: string;
+    productName: string;
+    brand: string;
+    colorway: string;
+    sizeEu: number;
+    unitPriceIdr: number;
+    quantity: number;
+    itemNote: string;
+  }>;
+  deliveredAt: string | null;
+  createdAt: string;
+}
+
+export interface LiveOrderDetail {
+  orderId: string;
+  orderToken: string;
+  lookupCode: string;
+  status: OrderStatus;
+  paymentStatus: "unpaid" | "paid" | "expired" | "refunded";
+  paymentChannel: PaymentChannel;
+  paymentReferenceCode: string;
+  paymentExpiresAt: string;
+  bucket: "ongoing" | "succeed" | "cancelled";
+  pricing: LivePricingBreakdown & { couponCode: string | null };
+  courier: {
+    name: string;
+    tier: string;
+    awbTrackingNumber: string | null;
+    trackingUrlTemplate: string | null;
+  };
+  shippingProvince: string;
+  shippingCoordinates: { lat: number; lng: number } | null;
+  shippingAddress: {
+    label?: string;
+    name?: string;
+    phone?: string;
+    address?: string;
+    district?: string;
+    city?: string;
+    province?: string;
+    postalCode?: string;
+  } | null;
+  cancelReason: string | null;
+  items: Array<{
+    id: string;
+    productId: string;
+    variantId: string;
+    productName: string;
+    brand: string;
+    brandOrigin: "local" | "imported";
+    gender: "men" | "women" | "unisex" | "kids";
+    colorway: string;
+    sizeEu: number;
+    unitPriceIdr: number;
+    quantity: number;
+    itemNote: string;
+  }>;
+  returns: Array<{
+    id: string;
+    requestCode: string;
+    orderItemId: string;
+    requestType: "refund" | "size_exchange";
+    requestedVariantId: string | null;
+    reason: string;
+    proofPhotos: string[];
+    status: string;
+    customerReturnAwb: string | null;
+    replacementAwb: string | null;
+    createdAt: string;
+  }>;
+  timeline: Array<{ label: string; detail: string; at: string; done: boolean }>;
+  paidAt: string | null;
+  deliveredAt: string | null;
+  createdAt: string;
+}
+
+export interface LiveAddress {
+  id: string;
+  label: string;
+  recipientName: string;
+  recipientPhone: string;
+  province: string;
+  city: string;
+  district: string;
+  postalCode: string;
+  streetAddress: string;
+  latitude: number;
+  longitude: number;
+  isDefault: boolean;
+}
+
+export interface LiveSession {
+  id: string;
+  deviceLabel: string;
+  ipSummary: string;
+  lastActiveAt: string;
+  expiresAt: string;
+  createdAt: string;
+  isCurrent: boolean;
+}
+
+export interface LiveProofPhoto {
+  filename: string;
+  mimeType?: string;
+  dataBase64: string;
+}
+
+function toQueryString(params: Record<string, string | number | boolean | undefined | null>): string {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && String(v).length > 0) {
+      qs.set(k, String(v));
+    }
+  }
+  const s = qs.toString();
+  return s ? `?${s}` : "";
+}
+
 export const customerLiveApi = {
-  getMe: () => apiJson<LiveCustomerProfile>("/me"),
+  // Auth (FR-03, FR-04)
+  register: (input: {
+    fullName: string;
+    email: string;
+    phone: string;
+    otpChannel: "email" | "sms" | "whatsapp";
+    acceptedTerms: boolean;
+  }) =>
+    apiJson<{
+      userId: string;
+      challengeId: string;
+      channel: string;
+      emailMasked: string;
+      phoneMasked: string;
+      termsVersion: string;
+      termsAcceptedAt: string;
+      expiresAt: string;
+    }>("/auth/register", { method: "POST", body: JSON.stringify(input) }),
+  verifyOtp: (challengeId: string, code: string) =>
+    apiJson<{ verified: boolean; user: LiveCustomerProfile }>("/auth/otp/verify", {
+      method: "POST",
+      body: JSON.stringify({ challengeId, code }),
+    }),
+  resendOtp: (input: {
+    email: string;
+    channel: "email" | "sms" | "whatsapp";
+    purpose: "signup" | "dormant_verify" | "pin_reset" | "step_up";
+  }) =>
+    apiJson<{ sent: boolean; challengeId?: string; expiresAt?: string }>("/auth/otp/resend", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  setupPin: (pin: string) =>
+    apiJson<{ pinConfigured: boolean }>("/auth/pin/setup", {
+      method: "POST",
+      body: JSON.stringify({ pin }),
+    }),
   loginWithPin: (email: string, pin: string) =>
-    apiJson<{ user?: LiveCustomerProfile; status?: string; challengeId?: string; emailMasked?: string }>(
-      "/auth/pin/login",
-      {
-        method: "POST",
-        body: JSON.stringify({ email, pin }),
-      }
-    ),
+    apiJsonWithStatus<{
+      user?: LiveCustomerProfile;
+      status?: string;
+      challengeId?: string;
+      emailMasked?: string;
+      expiresAt?: string;
+    }>("/auth/pin/login", {
+      method: "POST",
+      body: JSON.stringify({ email, pin }),
+    }),
+  verifyDormantOtp: (challengeId: string, code: string) =>
+    apiJson<{ verified: boolean; user: LiveCustomerProfile }>("/auth/dormant/verify", {
+      method: "POST",
+      body: JSON.stringify({ challengeId, code }),
+    }),
+  requestPinReset: (email: string, channel: "email" | "sms" | "whatsapp" = "email") =>
+    apiJson<{ sent: boolean; challengeId?: string; expiresAt?: string }>("/auth/pin/reset-request", {
+      method: "POST",
+      body: JSON.stringify({ email, channel }),
+    }),
+  confirmPinReset: (challengeId: string, code: string, newPin: string) =>
+    apiJson<{ pinReset: boolean }>("/auth/pin/reset-confirm", {
+      method: "POST",
+      body: JSON.stringify({ challengeId, code, newPin }),
+    }),
+  stepUp: (pin: string) =>
+    apiJson<{ stepUpVerified: boolean }>("/auth/step-up", {
+      method: "POST",
+      body: JSON.stringify({ pin }),
+    }),
   logout: () => apiJson<{ loggedOut: boolean }>("/auth/logout", { method: "POST" }),
+
+  // Catalog, PDP & Search (FR-01, FR-02)
+  getCatalog: (params: Record<string, string | number | boolean | undefined>) =>
+    apiJson<{
+      items: LiveProduct[];
+      pagination: { page: number; pageSize: number; total: number; totalPages: number };
+    }>(`/catalog${toQueryString(params)}`),
+  getProduct: (origin: string, slugWithIds: string) =>
+    apiJson<LiveProduct>(
+      `/products/${encodeURIComponent(origin)}/${encodeURIComponent(slugWithIds)}`
+    ),
+  searchSuggest: (q: string) =>
+    apiJson<{
+      products: Array<{
+        id: string;
+        name: string;
+        brand: string;
+        brandOrigin: "local" | "imported";
+        gender: "men" | "women" | "unisex" | "kids";
+        minPriceIdr: number;
+        image: string | null;
+        path: string;
+      }>;
+      brands: string[];
+      shortcuts: Array<{ origin: string; gender: string; href: string }>;
+    }>(`/search/suggest${toQueryString({ q })}`),
+  getCouriers: () => apiJson<{ couriers: Courier[] }>("/couriers"),
+
+  // Wishlist & Back-in-stock (FR-21)
+  listWishlist: () =>
+    apiJson<{
+      items: Array<{
+        id: string;
+        productId: string;
+        name: string;
+        brand: string;
+        brandOrigin: "local" | "imported";
+        gender: "men" | "women" | "unisex" | "kids";
+        minPriceIdr: number;
+        image: string | null;
+        path: string;
+        createdAt: string;
+      }>;
+    }>("/wishlist"),
+  addWishlist: (productId: string) =>
+    apiJson<{ id: string; productId: string; createdAt: string }>("/wishlist", {
+      method: "POST",
+      body: JSON.stringify({ productId }),
+    }),
+  removeWishlist: (wishlistId: string) =>
+    apiJson<{ deleted: boolean }>(`/wishlist/${encodeURIComponent(wishlistId)}`, {
+      method: "DELETE",
+    }),
+  listStockAlerts: () =>
+    apiJson<{
+      alerts: Array<{
+        id: string;
+        variantId: string;
+        productName: string;
+        colorway: string;
+        sizeEu: number;
+        notifiedAt: string | null;
+        createdAt: string;
+      }>;
+    }>("/alerts/back-in-stock"),
+  addStockAlert: (variantId: string) =>
+    apiJson<{ id: string; variantId: string; createdAt: string }>("/alerts/back-in-stock", {
+      method: "POST",
+      body: JSON.stringify({ variantId }),
+    }),
+  removeStockAlert: (alertId: string) =>
+    apiJson<{ deleted: boolean }>(`/alerts/back-in-stock/${encodeURIComponent(alertId)}`, {
+      method: "DELETE",
+    }),
+
+  // Cart, Coupon, Checkout & Sandbox Pay (FR-08, FR-09)
+  getCart: () => apiJson<{ items: LiveCartItem[]; pricing: LivePricingBreakdown }>("/cart"),
+  addCartItem: (variantId: string, quantity = 1, itemNote = "") =>
+    apiJson<{ id: string; variantId: string; quantity: number; itemNote: string }>("/cart/items", {
+      method: "POST",
+      body: JSON.stringify({ variantId, quantity, itemNote }),
+    }),
+  patchCartItem: (variantId: string, patch: { quantity?: number; itemNote?: string }) =>
+    apiJson<{ id: string; variantId: string; quantity: number; itemNote: string }>(
+      `/cart/items/${encodeURIComponent(variantId)}`,
+      { method: "PATCH", body: JSON.stringify(patch) }
+    ),
+  deleteCartItem: (variantId: string) =>
+    apiJson<{ deleted: boolean }>(`/cart/items/${encodeURIComponent(variantId)}`, {
+      method: "DELETE",
+    }),
+  validateCoupon: (couponCode: string) =>
+    apiJson<{
+      valid: boolean;
+      couponCode: string;
+      termsSummary: string;
+      discountAmountIdr: number;
+    }>("/coupons/validate", {
+      method: "POST",
+      body: JSON.stringify({ couponCode }),
+    }),
+  submitCheckout: (
+    payload: {
+      addressId: string;
+      courierServiceId: string;
+      paymentChannel: PaymentChannel;
+      couponCode?: string;
+      itemNotes?: Record<string, string>;
+    },
+    idempotencyKey: string
+  ) =>
+    apiJson<{
+      orderId: string;
+      orderToken: string;
+      lookupCode: string;
+      status: OrderStatus;
+      paymentStatus: string;
+      pricing: LivePricingBreakdown;
+      payment: { referenceCode: string; expiresAt: string; channel: PaymentChannel };
+      shippingCoordinates: { lat: number; lng: number } | null;
+    }>("/checkout", {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify(payload),
+    }),
+  getPaymentInfo: (orderToken: string) =>
+    apiJson<{
+      orderId: string;
+      orderToken: string;
+      lookupCode: string;
+      status: OrderStatus;
+      paymentStatus: string;
+      payment: {
+        channel: PaymentChannel;
+        referenceCode: string;
+        amountIdr: number;
+        expiresAt: string;
+      };
+    }>(`/pay/${encodeURIComponent(orderToken)}`),
+  simulatePay: (orderToken: string) =>
+    apiJson<{
+      orderToken: string;
+      lookupCode: string;
+      status: OrderStatus;
+      paymentStatus: string;
+    }>(`/pay/${encodeURIComponent(orderToken)}/simulate`, { method: "POST" }),
+
+  // Orders, Reviews, Returns & Help (FR-10, FR-12–FR-14)
+  listOrders: (params?: { tab?: string; paymentChannel?: string; q?: string }) =>
+    apiJson<{ orders: LiveOrderSummary[] }>(`/orders${toQueryString(params ?? {})}`),
+  getOrderDetail: (orderToken: string) =>
+    apiJson<LiveOrderDetail>(`/orders/${encodeURIComponent(orderToken)}`),
+  cancelOrder: (orderToken: string, reason?: string) =>
+    apiJson<{ orderId: string; orderToken: string; lookupCode: string; status: OrderStatus }>(
+      `/orders/${encodeURIComponent(orderToken)}/cancel`,
+      { method: "POST", body: JSON.stringify({ reason }) }
+    ),
+  createReview: (input: {
+    orderId: string;
+    productId: string;
+    rating: number;
+    comment: string;
+    photos?: LiveProofPhoto[];
+  }) =>
+    apiJson<{
+      id: string;
+      orderId: string;
+      productId: string;
+      rating: number;
+      comment: string;
+      createdAt: string;
+    }>("/reviews", { method: "POST", body: JSON.stringify(input) }),
+  listReturns: () =>
+    apiJson<{
+      returns: Array<{
+        id: string;
+        requestCode: string;
+        orderId: string;
+        orderToken: string;
+        orderLookupCode: string;
+        orderItemId: string;
+        requestType: "refund" | "size_exchange";
+        requestedVariantId: string | null;
+        reason: string;
+        proofPhotos: string[];
+        status: string;
+        createdAt: string;
+      }>;
+    }>("/returns"),
+  createReturn: (input: {
+    orderId: string;
+    orderItemId: string;
+    requestType: "refund" | "size_exchange";
+    requestedVariantId?: string;
+    reason: string;
+    proofPhotos?: LiveProofPhoto[];
+  }) =>
+    apiJson<{
+      id: string;
+      requestCode: string;
+      orderId: string;
+      requestType: "refund" | "size_exchange";
+      status: string;
+      createdAt: string;
+    }>("/returns", { method: "POST", body: JSON.stringify(input) }),
+  getFaqs: (params?: { category?: string; q?: string }) =>
+    apiJson<{
+      faqs: Array<{ id: string; category: string; question: string; answer: string }>;
+      supportHoursWib: string;
+    }>(`/help/faqs${toQueryString(params ?? {})}`),
+  listTickets: () =>
+    apiJson<{
+      tickets: Array<{
+        id: string;
+        ticketCode: string;
+        category: string;
+        orderLookupCode: string | null;
+        subject: string;
+        message: string;
+        status: string;
+        createdAt: string;
+        updatedAt: string;
+      }>;
+    }>("/help/tickets"),
+  createTicket: (input: {
+    category: string;
+    orderLookupCode?: string;
+    subject: string;
+    message: string;
+  }) =>
+    apiJson<{
+      id: string;
+      ticketCode: string;
+      category: string;
+      orderLookupCode: string | null;
+      subject: string;
+      message: string;
+      status: string;
+      createdAt: string;
+    }>("/help/tickets", { method: "POST", body: JSON.stringify(input) }),
+
+  // Profile, Addresses, Sessions & Privacy (FR-07, FR-25)
+  getMe: () => apiJson<LiveCustomerProfile>("/me"),
+  updateMe: (patch: { fullName?: string; themePreference?: "light" | "dark" | "system" }) =>
+    apiJson<LiveCustomerProfile>("/me", { method: "PATCH", body: JSON.stringify(patch) }),
+  listAddresses: () => apiJson<{ addresses: LiveAddress[] }>("/addresses"),
+  createAddress: (input: Omit<LiveAddress, "id">) =>
+    apiJson<LiveAddress>("/addresses", { method: "POST", body: JSON.stringify(input) }),
+  patchAddress: (addressId: string, patch: Partial<Omit<LiveAddress, "id">>) =>
+    apiJson<LiveAddress>(`/addresses/${encodeURIComponent(addressId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  deleteAddress: (addressId: string) =>
+    apiJson<{ deleted: boolean }>(`/addresses/${encodeURIComponent(addressId)}`, {
+      method: "DELETE",
+    }),
+  listSessions: () => apiJson<{ sessions: LiveSession[] }>("/sessions"),
+  revokeSession: (sessionId: string) =>
+    apiJson<{ revoked: boolean; id: string }>(`/sessions/${encodeURIComponent(sessionId)}`, {
+      method: "DELETE",
+    }),
+  logoutAllSessions: () =>
+    apiJson<{ revokedCount: number }>("/sessions/logout-all", { method: "POST" }),
+  exportData: () => apiJson<Record<string, unknown>>("/privacy/export", { method: "POST" }),
+  deleteAccount: () =>
+    apiJson<{ deleted: boolean; anonymized: boolean }>("/privacy/delete", {
+      method: "POST",
+      body: JSON.stringify({ confirmPhrase: "DELETE-MY-ACCOUNT" }),
+    }),
+
+  // Notifications & Named-Admin Chat (FR-15, FR-26)
   getNotifications: () =>
     apiJson<{ unreadCount: number; notifications: LiveCustomerNotification[] }>("/notifications"),
   markNotificationRead: (notificationId: string) =>

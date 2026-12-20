@@ -16,6 +16,7 @@ import {
   registerCustomerMock,
   verifyOtpMock,
 } from "../services/customerApi";
+import { CustomerApiError, customerLiveApi } from "../services/liveClient";
 
 function SplitAuthCard({
   title,
@@ -74,7 +75,7 @@ function SplitAuthCard({
 export function RegisterPage() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const { authStatus } = useCustomer();
+  const { authStatus, liveMode } = useCustomer();
   const nextPath = sanitizeNextPath(params.get("next"));
 
   const [fullName, setFullName] = useState("");
@@ -85,13 +86,41 @@ export function RegisterPage() {
   );
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
+  const [submitting, setSubmitting] = useState(false);
 
   if (authStatus === "authenticated") {
     return <Navigate to={nextPath} replace />;
   }
 
-  const onSubmit = (e: React.FormEvent) => {
+  const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (liveMode) {
+      if (!acceptedTerms) {
+        setErrors(["You must accept Terms & Conditions (v1.0) to register."]);
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const res = await customerLiveApi.register({
+          fullName: fullName.trim(),
+          email: email.trim().toLowerCase(),
+          phone: phone.trim(),
+          otpChannel,
+          acceptedTerms,
+        });
+        setErrors([]);
+        navigate(
+          `/verify-otp?reason=register&channel=${otpChannel}&email=${encodeURIComponent(
+            email.trim().toLowerCase()
+          )}&challengeId=${encodeURIComponent(res.challengeId)}&next=${encodeURIComponent(nextPath)}`
+        );
+      } catch (err) {
+        setErrors([err instanceof Error ? err.message : "Registration failed."]);
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
     const res = registerCustomerMock({
       fullName,
       email,
@@ -192,9 +221,10 @@ export function RegisterPage() {
         </label>
         <button
           type="submit"
-          className="w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer"
+          disabled={submitting}
+          className="w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer disabled:opacity-60"
         >
-          Send 6-Digit OTP
+          {submitting ? "Sending OTP..." : "Send 6-Digit OTP"}
         </button>
         <p className="text-[13px] text-center text-[var(--text-secondary)]">
           Already have an account?{" "}
@@ -213,16 +243,17 @@ export function RegisterPage() {
 export function LoginPage() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const { authStatus, signInAsPersona } = useCustomer();
+  const { authStatus, liveMode, signInAsPersona, hydrateLiveUser } = useCustomer();
   const nextPath = sanitizeNextPath(params.get("next"));
 
-  const [email, setEmail] = useState("budi@aus.local");
+  const [email, setEmail] = useState(liveMode ? "" : "budi@aus.local");
   const [pin, setPin] = useState("");
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [lockedUntilMs, setLockedUntilMs] = useState<number | null>(null);
   const [lockSecsLeft, setLockSecsLeft] = useState(0);
   const [dormantDemo, setDormantDemo] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (!lockedUntilMs) {
@@ -246,8 +277,55 @@ export function LoginPage() {
     return <Navigate to={nextPath} replace />;
   }
 
-  const onSubmit = (e: React.FormEvent) => {
+  const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (liveMode) {
+      const cleanEmail = email.trim().toLowerCase();
+      if (!cleanEmail || !/^\d{6}$/.test(pin)) {
+        setErrors(["Enter your email address and 6-digit numeric PIN."]);
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const res = await customerLiveApi.loginWithPin(cleanEmail, pin);
+        if (res.status === 202 && res.data.challengeId) {
+          setErrors([]);
+          navigate(
+            `/verify-otp?reason=dormant30d&channel=email&email=${encodeURIComponent(
+              cleanEmail
+            )}&challengeId=${encodeURIComponent(res.data.challengeId)}&next=${encodeURIComponent(nextPath)}`
+          );
+          return;
+        }
+        if (res.data.user) {
+          setErrors([]);
+          setFailedAttempts(0);
+          hydrateLiveUser(res.data.user);
+          navigate(nextPath, { replace: true });
+          return;
+        }
+        setErrors(["Unexpected authentication response. Please try again."]);
+      } catch (err) {
+        if (err instanceof CustomerApiError) {
+          if (err.status === 423) {
+            const remSecs =
+              typeof err.details?.remainingSeconds === "number"
+                ? err.details.remainingSeconds
+                : 15 * 60;
+            setLockedUntilMs(Date.now() + remSecs * 1000);
+          } else if (err.status === 401 && typeof err.details?.attemptsRemaining === "number") {
+            setFailedAttempts(Math.max(0, 5 - err.details.attemptsRemaining));
+          }
+          setErrors([err.message]);
+        } else {
+          setErrors([err instanceof Error ? err.message : "Sign-in failed."]);
+        }
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     const res = loginWithPinMock({
       email,
       pin,
@@ -290,6 +368,16 @@ export function LoginPage() {
   };
 
   const handlePasskey = () => {
+    if (liveMode) {
+      if (typeof window === "undefined" || !("PublicKeyCredential" in window)) {
+        setErrors(["Passkeys are not supported in this browser. Sign in with your 6-digit PIN."]);
+        return;
+      }
+      setErrors([
+        "Passkey sign-in requires a registered biometric credential on this device. Use your 6-digit PIN to sign in.",
+      ]);
+      return;
+    }
     const res = loginWithPasskeyMock(email, dormantDemo);
     if (res.ok) {
       signInAsPersona(res.profile);
@@ -308,15 +396,17 @@ export function LoginPage() {
       title="Welcome Back"
       subtitle="Sign in with your 6-digit PIN or browser Passkey."
     >
-      <div className="mb-4 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-[12px] text-[var(--text-secondary)] space-y-1">
-        <p className="flex items-center gap-2">
-          <StatusBadge tone="info">Sandbox Mode</StatusBadge>
-          Demo PIN: <strong className="font-mono-num">{SANDBOX_DEMO_PIN}</strong>
-        </p>
-        <p className="text-[11px] text-[var(--text-muted)]">
-          Use <code>budi@aus.local</code> (active) or <code>sari@aus.local</code> (30-day dormant Email OTP challenge).
-        </p>
-      </div>
+      {!liveMode && (
+        <div className="mb-4 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-[12px] text-[var(--text-secondary)] space-y-1">
+          <p className="flex items-center gap-2">
+            <StatusBadge tone="info">Sandbox Mode</StatusBadge>
+            Demo PIN: <strong className="font-mono-num">{SANDBOX_DEMO_PIN}</strong>
+          </p>
+          <p className="text-[11px] text-[var(--text-muted)]">
+            Use <code>budi@aus.local</code> (active) or <code>sari@aus.local</code> (30-day dormant Email OTP challenge).
+          </p>
+        </div>
+      )}
 
       <form onSubmit={onSubmit} className="space-y-4" noValidate>
         <ValidationSummary errors={errors} />
@@ -354,14 +444,16 @@ export function LoginPage() {
           </p>
         </div>
 
-        <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
-          <input
-            type="checkbox"
-            checked={dormantDemo}
-            onChange={(e) => setDormantDemo(e.target.checked)}
-          />
-          Simulate 30-day dormant account (triggers Email OTP double check)
-        </label>
+        {!liveMode && (
+          <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={dormantDemo}
+              onChange={(e) => setDormantDemo(e.target.checked)}
+            />
+            Simulate 30-day dormant account (triggers Email OTP double check)
+          </label>
+        )}
 
         {lockSecsLeft > 0 && (
           <Link
@@ -374,10 +466,10 @@ export function LoginPage() {
 
         <button
           type="submit"
-          disabled={lockSecsLeft > 0}
+          disabled={lockSecsLeft > 0 || submitting}
           className="w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer disabled:opacity-50"
         >
-          Sign In with PIN
+          {submitting ? "Signing In..." : "Sign In with PIN"}
         </button>
 
         <button
@@ -406,16 +498,21 @@ export function LoginPage() {
 export function VerifyOtpPage() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const { signInAsPersona } = useCustomer();
+  const { liveMode, signInAsPersona, hydrateLiveUser } = useCustomer();
 
   const reason = params.get("reason") ?? "register";
-  const channel = params.get("channel") ?? "email";
-  const email = params.get("email") ?? "budi@aus.local";
+  const channel = (params.get("channel") ?? "email") as "email" | "sms" | "whatsapp";
+  const email = params.get("email") ?? (liveMode ? "" : "budi@aus.local");
+  const initialChallengeId = params.get("challengeId") ?? "";
   const nextPath = sanitizeNextPath(params.get("next"));
 
+  const [challengeId, setChallengeId] = useState(initialChallengeId);
   const [otp, setOtp] = useState("");
+  const [newPin, setNewPin] = useState("");
   const [cooldown, setCooldown] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -423,8 +520,67 @@ export function VerifyOtpPage() {
     return () => window.clearTimeout(t);
   }, [cooldown]);
 
-  const onSubmit = (e: React.FormEvent) => {
+  const onResend = async () => {
+    if (!liveMode) {
+      setCooldown(60);
+      return;
+    }
+    try {
+      const res =
+        reason === "pin_recovery"
+          ? await customerLiveApi.requestPinReset(email, channel)
+          : await customerLiveApi.resendOtp({
+              email,
+              channel,
+              purpose: reason === "dormant30d" ? "dormant_verify" : "signup",
+            });
+      if (res.challengeId) setChallengeId(res.challengeId);
+      setCooldown(60);
+      setError(null);
+      setNotice("A new 6-digit verification code has been dispatched.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to resend OTP.");
+    }
+  };
+
+  const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (liveMode) {
+      if (!/^\d{6}$/.test(otp)) {
+        setError("Enter the 6-digit numeric OTP code.");
+        return;
+      }
+      if (!challengeId) {
+        setError("Verification challenge missing. Request a new OTP code.");
+        return;
+      }
+      setSubmitting(true);
+      try {
+        if (reason === "pin_recovery") {
+          if (!/^\d{6}$/.test(newPin)) {
+            setError("Enter a valid 6-digit new PIN.");
+            setSubmitting(false);
+            return;
+          }
+          await customerLiveApi.confirmPinReset(challengeId, otp, newPin);
+          setError(null);
+          navigate("/login", { replace: true });
+          return;
+        }
+        const res =
+          reason === "dormant30d"
+            ? await customerLiveApi.verifyDormantOtp(challengeId, otp)
+            : await customerLiveApi.verifyOtp(challengeId, otp);
+        setError(null);
+        hydrateLiveUser(res.user);
+        navigate(nextPath, { replace: true });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "OTP verification failed.");
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
     const res = verifyOtpMock(otp);
     if (!res.ok) {
       setError(res.error ?? "Enter the 6-digit numeric OTP code.");
@@ -456,10 +612,17 @@ export function VerifyOtpPage() {
       <div className="mb-4 rounded-[var(--radius-md)] bg-[var(--bg-surface)] p-3 flex items-center gap-2 text-[12px] text-[var(--text-secondary)]">
         <ShieldCheck className="w-4 h-4 text-[var(--status-info-ink)] shrink-0" />
         <span>
-          <StatusBadge tone="info">Sandbox Mode</StatusBadge> Enter any 6 digits to preview verification.
+          {liveMode ? (
+            "Enter the 6-digit code sent to your inbox (Mailpit in local sandbox)."
+          ) : (
+            <>
+              <StatusBadge tone="info">Sandbox Mode</StatusBadge> Enter any 6 digits to preview verification.
+            </>
+          )}
         </span>
       </div>
       <form onSubmit={onSubmit} className="space-y-4">
+        {notice && <StatusBadge tone="success">{notice}</StatusBadge>}
         {error && <ValidationSummary errors={[error]} />}
         <input
           type="text"
@@ -471,17 +634,30 @@ export function VerifyOtpPage() {
           aria-label="6-digit OTP code"
           className="w-full h-12 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[22px] tracking-[0.5em] text-center font-mono-num"
         />
+        {liveMode && reason === "pin_recovery" && (
+          <input
+            type="password"
+            inputMode="numeric"
+            maxLength={6}
+            value={newPin}
+            onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ""))}
+            placeholder="New 6-digit PIN"
+            aria-label="New 6-digit PIN"
+            className="w-full h-11 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[18px] tracking-[0.4em] text-center font-mono-num"
+          />
+        )}
         <button
           type="submit"
-          className="w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer"
+          disabled={submitting}
+          className="w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer disabled:opacity-60"
         >
-          Verify &amp; Continue
+          {submitting ? "Verifying..." : "Verify & Continue"}
         </button>
         <div className="text-center">
           <button
             type="button"
             disabled={cooldown > 0}
-            onClick={() => setCooldown(60)}
+            onClick={() => void onResend()}
             className="text-[12px] font-semibold brand-link hover:underline disabled:opacity-50 cursor-pointer"
           >
             {cooldown > 0 ? `Resend OTP in ${cooldown}s` : "Resend 6-digit OTP"}

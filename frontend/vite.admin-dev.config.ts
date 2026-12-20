@@ -25,6 +25,7 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 4174,
     strictPort: true,
+    allowedHosts: ["ops.localhost", "localhost"],
   },
   build: {
     outDir: path.resolve(__dirname, "dist/admin-dev"),

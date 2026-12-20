@@ -18,6 +18,7 @@ import { buildProductPath, formatDateWib, formatIdr } from "@common/format";
 import { getQuickSearchSuggestions } from "../data/catalogHelpers";
 import { SEED_PRODUCTS } from "../data/mockData";
 import { useCustomer } from "../context/CustomerContext";
+import { customerLiveApi } from "../services/liveClient";
 import { ChatDrawer } from "./ChatDrawer";
 
 interface CustomerShellProps {
@@ -43,6 +44,7 @@ export function CustomerShell({
   chatContextProduct,
 }: CustomerShellProps) {
   const {
+    liveMode,
     authStatus,
     user,
     signOut,
@@ -111,10 +113,67 @@ export function CustomerShell({
     return () => window.clearTimeout(timer);
   }, [searchQuery]);
 
-  const suggestionBundle = useMemo(
-    () => getQuickSearchSuggestions(SEED_PRODUCTS, debouncedQuery),
-    [debouncedQuery]
-  );
+  const [liveSuggestions, setLiveSuggestions] = useState<{
+    products: Array<{
+      id: string;
+      name: string;
+      brand: string;
+      brandOrigin: "local" | "imported";
+      gender: "men" | "women" | "unisex" | "kids";
+      minPriceIdr: number;
+      image: string | null;
+      path: string;
+    }>;
+    brands: string[];
+    shortcuts: Array<{ label: string; href: string }>;
+  }>({ products: [], brands: [], shortcuts: [] });
+
+  useEffect(() => {
+    if (!liveMode) return;
+    if (debouncedQuery.trim().length < 2) {
+      setLiveSuggestions({ products: [], brands: [], shortcuts: [] });
+      return;
+    }
+    let active = true;
+    customerLiveApi
+      .searchSuggest(debouncedQuery.trim())
+      .then((res) => {
+        if (!active) return;
+        setLiveSuggestions({
+          products: res.products,
+          brands: res.brands,
+          shortcuts: res.shortcuts.map((s) => ({
+            label: `${s.origin === "local" ? "Local" : "Imported"} ${s.gender}`,
+            href: s.href,
+          })),
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [liveMode, debouncedQuery]);
+
+  const suggestionBundle = useMemo(() => {
+    if (liveMode) {
+      return liveSuggestions;
+    }
+    const mock = getQuickSearchSuggestions(SEED_PRODUCTS, debouncedQuery);
+    return {
+      products: mock.products.map((p) => ({
+        id: p.id,
+        name: p.name,
+        brand: p.brand,
+        brandOrigin: p.brandOrigin,
+        gender: p.gender,
+        minPriceIdr: p.variants[0]?.salePriceIdr ?? p.variants[0]?.priceIdr ?? 0,
+        image: p.images[0] ?? null,
+        path: buildProductPath(p.brandOrigin, p.seoSlug, p.publicIds.idA, p.publicIds.idB),
+      })),
+      brands: mock.brands,
+      shortcuts: mock.shortcuts,
+    };
+  }, [liveMode, liveSuggestions, debouncedQuery]);
   const suggestions = suggestionBundle.products;
   const unreadCount = authStatus === "authenticated" ? unreadNotificationCount : 0;
 
@@ -219,14 +278,7 @@ export function CustomerShell({
                           e.preventDefault();
                           const picked = suggestions[activeIdx];
                           if (picked) {
-                            navigate(
-                              buildProductPath(
-                                picked.brandOrigin,
-                                picked.seoSlug,
-                                picked.publicIds.idA,
-                                picked.publicIds.idB
-                              )
-                            );
+                            navigate(picked.path);
                             setSearchOpen(false);
                           } else {
                             submitSearch(searchQuery);
@@ -269,12 +321,7 @@ export function CustomerShell({
                           suggestions.map((p, idx) => (
                             <Link
                               key={p.id}
-                              to={buildProductPath(
-                                p.brandOrigin,
-                                p.seoSlug,
-                                p.publicIds.idA,
-                                p.publicIds.idB
-                              )}
+                              to={p.path}
                               className={`flex items-center gap-3 p-2 rounded-[var(--radius-md)] transition-colors ${
                                 idx === activeIdx
                                   ? "bg-[var(--bg-muted)]"
@@ -282,7 +329,7 @@ export function CustomerShell({
                               }`}
                             >
                               <img
-                                src={p.images[0]}
+                                src={p.image ?? "/images/shoes/compass-gazelle-low.svg"}
                                 alt=""
                                 className="w-10 h-10 rounded-[var(--radius-sm)] bg-[var(--bg-surface)] object-contain p-1 shrink-0"
                               />
@@ -295,7 +342,7 @@ export function CustomerShell({
                                 </p>
                               </div>
                               <span className="font-mono-num text-[12px] font-semibold text-[var(--text-primary)] shrink-0">
-                                {formatIdr(p.variants[0]?.salePriceIdr ?? p.variants[0]?.priceIdr ?? 0)}
+                                {formatIdr(p.minPriceIdr)}
                               </span>
                             </Link>
                           ))

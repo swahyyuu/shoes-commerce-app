@@ -1,6 +1,6 @@
 import { Bell, Heart, MessageCircle, Ruler, Star, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   ApiErrorBanner,
@@ -15,6 +15,7 @@ import { useUiStateMode } from "@common/useUiStateMode";
 import { resolveProductByRouteParams } from "../data/catalogHelpers";
 import { SEED_PRODUCTS, SIZE_GUIDE_ROWS } from "../data/mockData";
 import { useCustomer } from "../context/CustomerContext";
+import { customerLiveApi, type LiveProduct } from "../services/liveClient";
 import { buildLoginRedirectPath } from "../components/RequireCustomerAuth";
 
 interface ProductDetailPageProps {
@@ -40,21 +41,63 @@ export function ProductDetailPage({
   const { origin, slugWithIds } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const { authStatus, stockAlerts, toggleStockAlert, reviews } = useCustomer();
+  const { liveMode, authStatus, stockAlerts, toggleStockAlert, reviews } = useCustomer();
   const [stateMode, setStateMode] = useUiStateMode("populated");
   const [angleIdx, setAngleIdx] = useState(0);
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
   const [sizeGuideOpen, setSizeGuideOpen] = useState(false);
   const [sizeError, setSizeError] = useState<string | null>(null);
   const [addedToast, setAddedToast] = useState(false);
+  const [liveProduct, setLiveProduct] = useState<LiveProduct | null>(null);
+  const [liveLoading, setLiveLoading] = useState(liveMode);
+  const [liveNotFound, setLiveNotFound] = useState(false);
 
-  const product = resolveProductByRouteParams(
-    origin,
-    slugWithIds,
-    SEED_PRODUCTS
-  );
+  useEffect(() => {
+    if (!liveMode) return;
+    if (!origin || !slugWithIds) {
+      setLiveProduct(null);
+      setLiveNotFound(true);
+      setLiveLoading(false);
+      return;
+    }
+    let active = true;
+    setLiveLoading(true);
+    setLiveNotFound(false);
+    customerLiveApi
+      .getProduct(origin, slugWithIds)
+      .then((p) => {
+        if (!active) return;
+        setLiveProduct(p);
+      })
+      .catch(() => {
+        if (!active) return;
+        setLiveProduct(null);
+        setLiveNotFound(true);
+      })
+      .finally(() => {
+        if (active) setLiveLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [liveMode, origin, slugWithIds]);
 
-  if (!product) {
+  const product = liveMode
+    ? liveProduct
+    : resolveProductByRouteParams(origin, slugWithIds, SEED_PRODUCTS);
+
+  if (liveMode && liveLoading) {
+    return (
+      <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-8">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+          <div className="lg:col-span-7 h-[460px] rounded-[var(--radius-xl)] skeleton-pulse" />
+          <div className="lg:col-span-5 h-[460px] rounded-[var(--radius-xl)] skeleton-pulse" />
+        </div>
+      </div>
+    );
+  }
+
+  if (!product || (liveMode && liveNotFound)) {
     return (
       <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-12" data-testid="product-not-found">
         <SneakerEmptyState
@@ -92,9 +135,21 @@ export function ProductDetailPage({
     );
   }
 
-  const productReviews = reviews.filter(
-    (r) => !r.productId || r.productId === product.id
-  );
+  const productReviews =
+    liveMode && liveProduct?.reviews
+      ? liveProduct.reviews.map((r) => ({
+          id: r.id,
+          productId: product.id,
+          orderToken: "",
+          author: r.authorName,
+          city: "Indonesia",
+          rating: r.rating,
+          dateIso: r.createdAt,
+          verified: r.verified,
+          sizeBought: "Verified",
+          comment: r.comment,
+        }))
+      : reviews.filter((r) => !r.productId || r.productId === product.id);
   const activeVariant =
     product.variants.find((v) => v.id === selectedVariantId) ?? null;
   const alertSaved = activeVariant ? stockAlerts.includes(activeVariant.id) : false;
