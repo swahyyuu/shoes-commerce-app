@@ -4,7 +4,13 @@
     "noEmit": true,
     "jsx": "react-jsx",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "types": ["node"]
+    "types": ["node"],
+    "baseUrl": ".",
+    "paths": {
+      "@common/*": ["src/common/*"],
+      "@customer/*": ["src/customer/*"],
+      "@admin-dev/*": ["src/admin-dev/*"]
+    }
   },
   "include": [
     "src/**/*.ts",
