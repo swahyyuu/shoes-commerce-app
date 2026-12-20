@@ -1,162 +1,225 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
+import { ProductCardSkeleton } from "@common/components/States";
 import { CustomerShell } from "./components/CustomerShell";
-import { HomePage } from "./pages/HomePage";
-import { CatalogPage } from "./pages/CatalogPage";
-import { ProductDetailPage } from "./pages/ProductDetailPage";
-import { LoginPage, RegisterPage, VerifyOtpPage } from "./pages/AuthPages";
-import {
-  CartPage,
-  CheckoutPage,
-  SandboxPaymentPage,
-  type CartItem,
-} from "./pages/CartCheckoutPages";
-import { OrderDetailPage, OrdersPage } from "./pages/OrdersPages";
-import {
-  ChatPage,
-  HelpPage,
-  SettingsPage,
-  WishlistPage,
-} from "./pages/UtilityPages";
-import { SEED_PRODUCTS } from "./data/mockData";
+import { RequireCustomerAuth } from "./components/RequireCustomerAuth";
+import { CustomerProvider, useCustomer } from "./context/CustomerContext";
 
-export function App() {
-  const [wishlist, setWishlist] = useState<string[]>([
-    SEED_PRODUCTS[0]!.id,
-    SEED_PRODUCTS[8]!.id,
-  ]);
-  const [cart, setCart] = useState<CartItem[]>([
-    {
-      productId: SEED_PRODUCTS[0]!.id,
-      variantId: SEED_PRODUCTS[0]!.variants[3]!.id,
-      qty: 1,
-      note: "",
-    },
-    {
-      productId: SEED_PRODUCTS[1]!.id,
-      variantId: SEED_PRODUCTS[1]!.variants[1]!.id,
-      qty: 1,
-      note: "Double box please",
-    },
-  ]);
+const HomePage = lazy(() =>
+  import("./pages/HomePage").then((m) => ({ default: m.HomePage }))
+);
+const CatalogPage = lazy(() =>
+  import("./pages/CatalogPage").then((m) => ({ default: m.CatalogPage }))
+);
+const ProductDetailPage = lazy(() =>
+  import("./pages/ProductDetailPage").then((m) => ({
+    default: m.ProductDetailPage,
+  }))
+);
+const RegisterPage = lazy(() =>
+  import("./pages/AuthPages").then((m) => ({ default: m.RegisterPage }))
+);
+const LoginPage = lazy(() =>
+  import("./pages/AuthPages").then((m) => ({ default: m.LoginPage }))
+);
+const VerifyOtpPage = lazy(() =>
+  import("./pages/AuthPages").then((m) => ({ default: m.VerifyOtpPage }))
+);
+const CartPage = lazy(() =>
+  import("./pages/CartCheckoutPages").then((m) => ({ default: m.CartPage }))
+);
+const CheckoutPage = lazy(() =>
+  import("./pages/CartCheckoutPages").then((m) => ({ default: m.CheckoutPage }))
+);
+const SandboxPaymentPage = lazy(() =>
+  import("./pages/CartCheckoutPages").then((m) => ({
+    default: m.SandboxPaymentPage,
+  }))
+);
+const OrdersPage = lazy(() =>
+  import("./pages/OrdersPages").then((m) => ({ default: m.OrdersPage }))
+);
+const OrderDetailPage = lazy(() =>
+  import("./pages/OrdersPages").then((m) => ({ default: m.OrderDetailPage }))
+);
+const HelpPage = lazy(() =>
+  import("./pages/UtilityPages").then((m) => ({ default: m.HelpPage }))
+);
+const ChatPage = lazy(() =>
+  import("./pages/UtilityPages").then((m) => ({ default: m.ChatPage }))
+);
+const WishlistPage = lazy(() =>
+  import("./pages/UtilityPages").then((m) => ({ default: m.WishlistPage }))
+);
+const SettingsPage = lazy(() =>
+  import("./pages/UtilityPages").then((m) => ({ default: m.SettingsPage }))
+);
+
+function RouteSkeleton() {
+  return (
+    <div
+      className="mx-auto max-w-[1320px] px-4 sm:px-6 py-6 space-y-6"
+      aria-busy="true"
+      aria-label="Loading page"
+    >
+      <div className="h-9 w-64 rounded-[var(--radius-md)] skeleton-pulse" />
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+        {[0, 1, 2, 3].map((i) => (
+          <ProductCardSkeleton key={i} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function CustomerRoutes() {
+  const { wishlist, toggleWishlist, addToCart } = useCustomer();
   const [chatOpen, setChatOpen] = useState(false);
-  const [chatContextProduct, setChatContextProduct] = useState<string | null>(null);
-
-  const toggleWishlist = (productId: string) => {
-    setWishlist((prev) =>
-      prev.includes(productId)
-        ? prev.filter((id) => id !== productId)
-        : [...prev, productId]
-    );
-  };
-
-  const addToCart = (productId: string, variantId: string) => {
-    setCart((prev) => {
-      const existing = prev.find((i) => i.variantId === variantId);
-      if (existing) {
-        return prev.map((i) =>
-          i.variantId === variantId ? { ...i, qty: i.qty + 1 } : i
-        );
-      }
-      return [...prev, { productId, variantId, qty: 1, note: "" }];
-    });
-  };
-
-  const updateQty = (variantId: string, delta: number) => {
-    setCart((prev) =>
-      prev
-        .map((i) =>
-          i.variantId === variantId ? { ...i, qty: Math.max(0, i.qty + delta) } : i
-        )
-        .filter((i) => i.qty > 0)
-    );
-  };
-
-  const removeFromCart = (variantId: string) => {
-    setCart((prev) => prev.filter((i) => i.variantId !== variantId));
-  };
-
-  const updateNote = (variantId: string, note: string) => {
-    setCart((prev) =>
-      prev.map((i) => (i.variantId === variantId ? { ...i, note } : i))
-    );
-  };
-
-  const cartCount = cart.reduce((sum, i) => sum + i.qty, 0);
+  const [chatContextProduct, setChatContextProduct] = useState<string | null>(
+    null
+  );
 
   return (
     <CustomerShell
-      cartCount={cartCount}
-      wishlistCount={wishlist.length}
       chatOpen={chatOpen}
       onChatOpenChange={setChatOpen}
       chatContextProduct={chatContextProduct}
     >
-      <Routes>
-        <Route
-          path="/"
-          element={
-            <HomePage wishlist={wishlist} onToggleWishlist={toggleWishlist} />
-          }
-        />
-        <Route
-          path="/catalog"
-          element={
-            <CatalogPage wishlist={wishlist} onToggleWishlist={toggleWishlist} />
-          }
-        />
-        <Route
-          path="/search"
-          element={
-            <CatalogPage wishlist={wishlist} onToggleWishlist={toggleWishlist} />
-          }
-        />
-        <Route
-          path="/:origin/:slugWithIds"
-          element={
-            <ProductDetailPage
-              wishlist={wishlist}
-              onToggleWishlist={toggleWishlist}
-              onAddToCart={addToCart}
-              onAskStaff={(name) => {
-                setChatContextProduct(name);
-                setChatOpen(true);
-              }}
-            />
-          }
-        />
-        <Route path="/register" element={<RegisterPage />} />
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="/verify-otp" element={<VerifyOtpPage />} />
-        <Route
-          path="/cart"
-          element={
-            <CartPage
-              cart={cart}
-              onUpdateQty={updateQty}
-              onRemove={removeFromCart}
-              onUpdateNote={updateNote}
-            />
-          }
-        />
-        <Route path="/checkout" element={<CheckoutPage cart={cart} />} />
-        <Route path="/pay/:orderToken" element={<SandboxPaymentPage />} />
-        <Route path="/orders" element={<OrdersPage />} />
-        <Route path="/orders/:orderToken" element={<OrderDetailPage />} />
-        <Route path="/settings/*" element={<SettingsPage />} />
-        <Route path="/help" element={<HelpPage />} />
-        <Route path="/chat" element={<ChatPage />} />
-        <Route
-          path="/wishlist"
-          element={
-            <WishlistPage
-              wishlist={wishlist}
-              onToggleWishlist={toggleWishlist}
-            />
-          }
-        />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      <Suspense fallback={<RouteSkeleton />}>
+        <Routes>
+          <Route
+            path="/"
+            element={
+              <HomePage
+                wishlist={wishlist}
+                onToggleWishlist={toggleWishlist}
+              />
+            }
+          />
+          <Route
+            path="/catalog"
+            element={
+              <CatalogPage
+                wishlist={wishlist}
+                onToggleWishlist={toggleWishlist}
+              />
+            }
+          />
+          <Route
+            path="/search"
+            element={
+              <CatalogPage
+                wishlist={wishlist}
+                onToggleWishlist={toggleWishlist}
+              />
+            }
+          />
+          <Route
+            path="/:origin/:slugWithIds"
+            element={
+              <ProductDetailPage
+                wishlist={wishlist}
+                onToggleWishlist={toggleWishlist}
+                onAddToCart={addToCart}
+                onAskStaff={(name) => {
+                  setChatContextProduct(name);
+                  setChatOpen(true);
+                }}
+              />
+            }
+          />
+          <Route path="/register" element={<RegisterPage />} />
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/verify-otp" element={<VerifyOtpPage />} />
+          <Route path="/help" element={<HelpPage />} />
+
+          {/* Protected Customer Routes (Zero-Flash RequireCustomerAuth) */}
+          <Route
+            path="/cart"
+            element={
+              <RequireCustomerAuth>
+                <CartPage />
+              </RequireCustomerAuth>
+            }
+          />
+          <Route
+            path="/checkout"
+            element={
+              <RequireCustomerAuth>
+                <CheckoutPage />
+              </RequireCustomerAuth>
+            }
+          />
+          <Route
+            path="/pay/:orderToken"
+            element={
+              <RequireCustomerAuth>
+                <SandboxPaymentPage />
+              </RequireCustomerAuth>
+            }
+          />
+          <Route
+            path="/orders"
+            element={
+              <RequireCustomerAuth>
+                <OrdersPage />
+              </RequireCustomerAuth>
+            }
+          />
+          <Route
+            path="/orders/:orderToken"
+            element={
+              <RequireCustomerAuth>
+                <OrderDetailPage />
+              </RequireCustomerAuth>
+            }
+          />
+          <Route
+            path="/settings"
+            element={
+              <RequireCustomerAuth>
+                <Navigate to="/settings/profile" replace />
+              </RequireCustomerAuth>
+            }
+          />
+          <Route
+            path="/settings/*"
+            element={
+              <RequireCustomerAuth>
+                <SettingsPage />
+              </RequireCustomerAuth>
+            }
+          />
+          <Route
+            path="/chat"
+            element={
+              <RequireCustomerAuth>
+                <ChatPage />
+              </RequireCustomerAuth>
+            }
+          />
+          <Route
+            path="/wishlist"
+            element={
+              <RequireCustomerAuth>
+                <WishlistPage
+                  wishlist={wishlist}
+                  onToggleWishlist={toggleWishlist}
+                />
+              </RequireCustomerAuth>
+            }
+          />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </Suspense>
     </CustomerShell>
+  );
+}
+
+export function App() {
+  return (
+    <CustomerProvider>
+      <CustomerRoutes />
+    </CustomerProvider>
   );
 }

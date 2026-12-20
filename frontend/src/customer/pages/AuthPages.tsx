@@ -1,11 +1,21 @@
 import { CheckCircle2, Fingerprint, ShieldCheck } from "lucide-react";
-import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import {
-  StatusBadge,
-  ValidationSummary,
-} from "@common/components/States";
+import { useEffect, useState } from "react";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { StatusBadge, ValidationSummary } from "@common/components/States";
 import { BrandMark } from "@common/components/BrandMark";
+import { useCustomer } from "../context/CustomerContext";
+import { sanitizeNextPath } from "../components/RequireCustomerAuth";
+import {
+  CUSTOMER_MOCK_PERSONAS,
+  type SafeCustomerProfile,
+} from "../data/mockData";
+import {
+  SANDBOX_DEMO_PIN,
+  loginWithPasskeyMock,
+  loginWithPinMock,
+  registerCustomerMock,
+  verifyOtpMock,
+} from "../services/customerApi";
 
 function SplitAuthCard({
   title,
@@ -63,23 +73,42 @@ function SplitAuthCard({
 
 export function RegisterPage() {
   const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const { authStatus } = useCustomer();
+  const nextPath = sanitizeNextPath(params.get("next"));
+
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
-  const [otpChannel, setOtpChannel] = useState<"email" | "sms" | "whatsapp">("email");
+  const [otpChannel, setOtpChannel] = useState<"email" | "sms" | "whatsapp">(
+    "email"
+  );
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
 
+  if (authStatus === "authenticated") {
+    return <Navigate to={nextPath} replace />;
+  }
+
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const errs: string[] = [];
-    if (fullName.trim().length < 2) errs.push("Enter your full name.");
-    if (!email.includes("@")) errs.push("Enter a valid email address.");
-    if (!/^(\+628|08)\d{8,13}$/.test(phone.trim()))
-      errs.push("Use an Indonesian mobile number (+628... or 08...).");
-    if (!acceptedTerms) errs.push("You must accept Terms & Conditions (v1.0).");
-    setErrors(errs);
-    if (errs.length === 0) navigate(`/verify-otp?channel=${otpChannel}`);
+    const res = registerCustomerMock({
+      fullName,
+      email,
+      phone,
+      otpChannel,
+      acceptedTerms,
+    });
+    if (!res.ok) {
+      setErrors(res.errors);
+      return;
+    }
+    setErrors([]);
+    navigate(
+      `/verify-otp?reason=register&channel=${otpChannel}&email=${encodeURIComponent(
+        res.data.email
+      )}&next=${encodeURIComponent(nextPath)}`
+    );
   };
 
   return (
@@ -169,7 +198,10 @@ export function RegisterPage() {
         </button>
         <p className="text-[13px] text-center text-[var(--text-secondary)]">
           Already have an account?{" "}
-          <Link to="/login" className="brand-link font-semibold hover:underline">
+          <Link
+            to={`/login${nextPath !== "/" ? `?next=${encodeURIComponent(nextPath)}` : ""}`}
+            className="brand-link font-semibold hover:underline"
+          >
             Sign In
           </Link>
         </p>
@@ -180,22 +212,94 @@ export function RegisterPage() {
 
 export function LoginPage() {
   const navigate = useNavigate();
-  const [pin, setPin] = useState("");
+  const [params] = useSearchParams();
+  const { authStatus, signInAsPersona } = useCustomer();
+  const nextPath = sanitizeNextPath(params.get("next"));
+
   const [email, setEmail] = useState("budi@aus.local");
+  const [pin, setPin] = useState("");
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  const [lockedUntilMs, setLockedUntilMs] = useState<number | null>(null);
+  const [lockSecsLeft, setLockSecsLeft] = useState(0);
   const [dormantDemo, setDormantDemo] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
 
-  const onSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!/^\d{6}$/.test(pin) || ["000000", "123456", "654321"].includes(pin)) {
-      setErrors(["Enter a valid non-trivial 6-digit PIN."]);
+  useEffect(() => {
+    if (!lockedUntilMs) {
+      setLockSecsLeft(0);
       return;
     }
-    setErrors([]);
-    if (dormantDemo) {
-      navigate("/verify-otp?reason=dormant30d&channel=email");
+    const tick = () => {
+      const rem = Math.max(0, Math.ceil((lockedUntilMs - Date.now()) / 1000));
+      setLockSecsLeft(rem);
+      if (rem === 0) {
+        setLockedUntilMs(null);
+        setFailedAttempts(0);
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [lockedUntilMs]);
+
+  if (authStatus === "authenticated") {
+    return <Navigate to={nextPath} replace />;
+  }
+
+  const onSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = loginWithPinMock({
+      email,
+      pin,
+      failedAttempts,
+      lockedUntilMs,
+      forceDormant: dormantDemo,
+    });
+
+    if (res.ok) {
+      setErrors([]);
+      setFailedAttempts(0);
+      signInAsPersona(res.profile);
+      navigate(nextPath, { replace: true });
+      return;
+    }
+
+    if (res.status === 202) {
+      setErrors([]);
+      navigate(
+        `/verify-otp?reason=dormant30d&channel=email&email=${encodeURIComponent(
+          res.profile.email
+        )}&next=${encodeURIComponent(nextPath)}`
+      );
+      return;
+    }
+
+    if (res.status === 423) {
+      setLockedUntilMs(res.lockedUntilMs);
+      setErrors([res.error]);
+      return;
+    }
+
+    if (res.status === 401) {
+      setFailedAttempts(res.failedAttempts);
+      setErrors([res.error]);
+      return;
+    }
+
+    setErrors([res.error]);
+  };
+
+  const handlePasskey = () => {
+    const res = loginWithPasskeyMock(email, dormantDemo);
+    if (res.ok) {
+      signInAsPersona(res.profile);
+      navigate(nextPath, { replace: true });
     } else {
-      navigate("/");
+      navigate(
+        `/verify-otp?reason=dormant30d&channel=email&email=${encodeURIComponent(
+          res.profile.email
+        )}&next=${encodeURIComponent(nextPath)}`
+      );
     }
   };
 
@@ -204,6 +308,16 @@ export function LoginPage() {
       title="Welcome Back"
       subtitle="Sign in with your 6-digit PIN or browser Passkey."
     >
+      <div className="mb-4 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-[12px] text-[var(--text-secondary)] space-y-1">
+        <p className="flex items-center gap-2">
+          <StatusBadge tone="info">Sandbox Mode</StatusBadge>
+          Demo PIN: <strong className="font-mono-num">{SANDBOX_DEMO_PIN}</strong>
+        </p>
+        <p className="text-[11px] text-[var(--text-muted)]">
+          Use <code>budi@aus.local</code> (active) or <code>sari@aus.local</code> (30-day dormant Email OTP challenge).
+        </p>
+      </div>
+
       <form onSubmit={onSubmit} className="space-y-4" noValidate>
         <ValidationSummary errors={errors} />
         <div>
@@ -228,12 +342,15 @@ export function LoginPage() {
             inputMode="numeric"
             maxLength={6}
             value={pin}
+            disabled={lockSecsLeft > 0}
             onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
             placeholder="••••••"
-            className="w-full h-11 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[18px] tracking-[0.4em] text-center font-mono-num"
+            className="w-full h-11 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[18px] tracking-[0.4em] text-center font-mono-num disabled:opacity-60"
           />
           <p className="text-[11px] text-[var(--text-muted)] mt-1">
-            5 failed attempts trigger a 15-minute lockout with OTP recovery.
+            {lockSecsLeft > 0
+              ? `Locked (HTTP 423): ${Math.floor(lockSecsLeft / 60)}:${String(lockSecsLeft % 60).padStart(2, "0")} remaining.`
+              : `5 failed attempts trigger a 15-minute lockout (${failedAttempts}/5 used).`}
           </p>
         </div>
 
@@ -246,16 +363,26 @@ export function LoginPage() {
           Simulate 30-day dormant account (triggers Email OTP double check)
         </label>
 
+        {lockSecsLeft > 0 && (
+          <Link
+            to={`/verify-otp?reason=pin_recovery&channel=email&email=${encodeURIComponent(email)}&next=${encodeURIComponent(nextPath)}`}
+            className="block w-full text-center text-[12px] font-semibold brand-link hover:underline"
+          >
+            Recover locked PIN via 6-digit OTP →
+          </Link>
+        )}
+
         <button
           type="submit"
-          className="w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer"
+          disabled={lockSecsLeft > 0}
+          className="w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer disabled:opacity-50"
         >
           Sign In with PIN
         </button>
 
         <button
           type="button"
-          onClick={() => navigate("/")}
+          onClick={handlePasskey}
           className="w-full h-10 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-muted)] text-[13px] font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-2 cursor-pointer"
         >
           <Fingerprint className="w-4 h-4 text-[var(--brand-primary)]" aria-hidden="true" />
@@ -264,7 +391,10 @@ export function LoginPage() {
 
         <p className="text-[13px] text-center text-[var(--text-secondary)]">
           New shopper?{" "}
-          <Link to="/register" className="brand-link font-semibold hover:underline">
+          <Link
+            to={`/register${nextPath !== "/" ? `?next=${encodeURIComponent(nextPath)}` : ""}`}
+            className="brand-link font-semibold hover:underline"
+          >
             Create Account
           </Link>
         </p>
@@ -275,23 +405,53 @@ export function LoginPage() {
 
 export function VerifyOtpPage() {
   const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const { signInAsPersona } = useCustomer();
+
+  const reason = params.get("reason") ?? "register";
+  const channel = params.get("channel") ?? "email";
+  const email = params.get("email") ?? "budi@aus.local";
+  const nextPath = sanitizeNextPath(params.get("next"));
+
   const [otp, setOtp] = useState("");
+  const [cooldown, setCooldown] = useState(0);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = window.setTimeout(() => setCooldown((c) => c - 1), 1000);
+    return () => window.clearTimeout(t);
+  }, [cooldown]);
 
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!/^\d{6}$/.test(otp)) {
-      setError("Enter the 6-digit numeric OTP code.");
+    const res = verifyOtpMock(otp);
+    if (!res.ok) {
+      setError(res.error ?? "Enter the 6-digit numeric OTP code.");
       return;
     }
     setError(null);
-    navigate("/");
+    const matched: SafeCustomerProfile =
+      CUSTOMER_MOCK_PERSONAS.find((p) => p.email === email.toLowerCase()) ??
+      CUSTOMER_MOCK_PERSONAS[0]!;
+    signInAsPersona({ ...matched, isDormant30Days: false });
+    navigate(nextPath, { replace: true });
   };
 
   return (
     <SplitAuthCard
-      title="Verify 6-Digit OTP"
-      subtitle="Valid for 5 minutes. Check the sandbox inbox banner below."
+      title={
+        reason === "dormant30d"
+          ? "30-Day Security Verification"
+          : reason === "pin_recovery"
+            ? "Recover PIN via OTP"
+            : "Verify 6-Digit OTP"
+      }
+      subtitle={
+        reason === "dormant30d"
+          ? `Your account has been inactive for 30+ days. Enter the Email OTP sent to ${email}.`
+          : `Sent via ${channel.toUpperCase()} to ${email}. Valid for 5 minutes.`
+      }
     >
       <div className="mb-4 rounded-[var(--radius-md)] bg-[var(--bg-surface)] p-3 flex items-center gap-2 text-[12px] text-[var(--text-secondary)]">
         <ShieldCheck className="w-4 h-4 text-[var(--status-info-ink)] shrink-0" />
@@ -317,6 +477,16 @@ export function VerifyOtpPage() {
         >
           Verify &amp; Continue
         </button>
+        <div className="text-center">
+          <button
+            type="button"
+            disabled={cooldown > 0}
+            onClick={() => setCooldown(60)}
+            className="text-[12px] font-semibold brand-link hover:underline disabled:opacity-50 cursor-pointer"
+          >
+            {cooldown > 0 ? `Resend OTP in ${cooldown}s` : "Resend 6-digit OTP"}
+          </button>
+        </div>
       </form>
     </SplitAuthCard>
   );

@@ -26,7 +26,7 @@ export const PaymentChannelSchema = z.enum([
   "alfamart",
   "indomaret",
 ]);
-export const StaffRoleSchema = z.enum([
+export const StaffRoleSchema = /* @__PURE__ */ z.enum([
   "ordinary_admin",
   "admin_manager",
   "developer",
@@ -42,7 +42,7 @@ export const OrderStatusSchema = z.enum([
   "refunded",
 ]);
 export const DiscountTypeSchema = z.enum(["percentage", "fixed_idr"]);
-export const PiiAccessScopeSchema = z.enum(["single_customer", "full_directory"]);
+export const PiiAccessScopeSchema = /* @__PURE__ */ z.enum(["single_customer", "full_directory"]);
 
 export type Gender = z.infer<typeof GenderSchema>;
 export type BrandOrigin = z.infer<typeof BrandOriginSchema>;

@@ -16,8 +16,10 @@
     "src/**/*.ts",
     "src/**/*.tsx",
     "tests/**/*.ts",
+    "tests/**/*.tsx",
     "vite.customer.config.ts",
     "vite.admin-dev.config.ts",
+    "vitest.config.ts",
     "playwright.config.ts"
   ],
   "exclude": ["tests/dev/**", "**/*.dev.config.ts"]

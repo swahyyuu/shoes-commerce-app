@@ -1,4 +1,5 @@
-import { CheckCircle2, Clock, Printer, RotateCcw, Star } from "lucide-react";
+import { CheckCircle2, Clock, Printer, RotateCcw, Star, X } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
@@ -7,11 +8,17 @@ import {
   StatusBadge,
   TableSkeleton,
   UiStatePreviewBar,
+  ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { formatDateWib, formatIdr } from "@common/format";
 import { useUiStateMode } from "@common/useUiStateMode";
-import { CUSTOMER_ORDERS } from "../data/mockData";
+import { useCustomer } from "../context/CustomerContext";
+import {
+  createReturnRequestMock,
+  createVerifiedReviewMock,
+  isReturnWindowEligible,
+} from "../services/customerApi";
 
 const STATUS_TONE = {
   pending_payment: "warning",
@@ -24,12 +31,15 @@ const STATUS_TONE = {
 } as const;
 
 export function OrdersPage() {
+  const { orders } = useCustomer();
   const [stateMode, setStateMode] = useUiStateMode("populated");
   const [tab, setTab] = useState<"all" | "ongoing" | "succeed" | "cancelled">("all");
+  const [paymentFilter, setPaymentFilter] = useState("");
   const [q, setQ] = useState("");
 
-  const filtered = CUSTOMER_ORDERS.filter((o) => {
+  const filtered = orders.filter((o) => {
     if (tab !== "all" && o.bucket !== tab) return false;
+    if (paymentFilter && o.paymentChannel !== paymentFilter) return false;
     if (q.trim() && !o.lookupCode.toLowerCase().includes(q.toLowerCase())) return false;
     return true;
   });
@@ -60,14 +70,31 @@ export function OrdersPage() {
             </button>
           ))}
         </div>
-        <input
-          type="search"
-          aria-label="Search order code"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Search order code (e.g., AUS-8K4P2M)"
-          className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] w-full sm:w-[260px]"
-        />
+        <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+          <select
+            value={paymentFilter}
+            onChange={(e) => setPaymentFilter(e.target.value)}
+            aria-label="Filter by payment method"
+            className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
+          >
+            <option value="">All Payments</option>
+            <option value="gopay">GoPay</option>
+            <option value="ovo">OVO</option>
+            <option value="dana">DANA</option>
+            <option value="qris">QRIS</option>
+            <option value="va_bca">BCA VA</option>
+            <option value="alfamart">Alfamart</option>
+            <option value="indomaret">Indomaret</option>
+          </select>
+          <input
+            type="search"
+            aria-label="Search order code"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Search order code (e.g., AUS-8K4P2M)"
+            className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] flex-1 sm:w-[240px]"
+          />
+        </div>
       </div>
 
       {stateMode === "guard" ? (
@@ -90,6 +117,7 @@ export function OrdersPage() {
               type="button"
               onClick={() => {
                 setTab("all");
+                setPaymentFilter("");
                 setQ("");
                 setStateMode("populated");
               }}
@@ -152,9 +180,86 @@ export function OrdersPage() {
 
 export function OrderDetailPage() {
   const { orderToken } = useParams();
-  const order = CUSTOMER_ORDERS.find((o) => o.orderToken === orderToken) ?? CUSTOMER_ORDERS[0]!;
-  const [reviewSubmitted, setReviewSubmitted] = useState(false);
-  const [returnSubmitted, setReturnSubmitted] = useState(false);
+  const {
+    orders,
+    user,
+    reviews,
+    returnRequests,
+    cancelUnpaidOrder,
+    addReview,
+    addReturnRequest,
+  } = useCustomer();
+
+  const order = orders.find((o) => o.orderToken === orderToken);
+  const [reviewModalOpen, setReviewModalOpen] = useState(false);
+  const [rating, setRating] = useState(5);
+  const [reviewComment, setReviewComment] = useState("");
+  const [reviewError, setReviewError] = useState<string | null>(null);
+
+  const [returnModalOpen, setReturnModalOpen] = useState(false);
+  const [returnType, setReturnType] = useState<"size_exchange" | "refund">("size_exchange");
+  const [requestedSizeEu, setRequestedSizeEu] = useState(43);
+  const [returnReason, setReturnReason] = useState("");
+  const [returnError, setReturnError] = useState<string | null>(null);
+
+  if (!order) {
+    return (
+      <div className="mx-auto max-w-[900px] px-4 sm:px-6 py-10">
+        <SneakerEmptyState
+          title="Order not found (HTTP 404)"
+          description="Orders are strictly protected by non-sequential tokens and ownership checks."
+          action={
+            <Link
+              to="/orders"
+              className="inline-flex items-center h-10 px-5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold"
+            >
+              Back to My Orders
+            </Link>
+          }
+        />
+      </div>
+    );
+  }
+
+  const existingReview = reviews.find((r) => r.orderToken === order.orderToken);
+  const existingReturn = returnRequests.find((r) => r.orderToken === order.orderToken);
+  const returnEligible = isReturnWindowEligible(order.deliveredAt);
+
+  const submitReview = (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = createVerifiedReviewMock({
+      order,
+      productId: order.items[0]!.productId,
+      rating,
+      comment: reviewComment,
+      authorName: user?.fullName ?? "Verified Buyer",
+      city: "Jakarta Selatan",
+    });
+    if (!res.ok) {
+      setReviewError(res.error);
+      return;
+    }
+    addReview(res.review);
+    setReviewError(null);
+    setReviewModalOpen(false);
+  };
+
+  const submitReturn = (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = createReturnRequestMock({
+      order,
+      requestType: returnType,
+      requestedSizeEu: returnType === "size_exchange" ? requestedSizeEu : undefined,
+      reason: returnReason,
+    });
+    if (!res.ok) {
+      setReturnError(res.error);
+      return;
+    }
+    addReturnRequest(res.request);
+    setReturnError(null);
+    setReturnModalOpen(false);
+  };
 
   return (
     <div className="mx-auto max-w-[1100px] px-4 sm:px-6 space-y-6 pb-12">
@@ -171,16 +276,36 @@ export function OrderDetailPage() {
           </div>
           <p className="text-[12px] font-mono text-[var(--text-muted)]">
             Placed {formatDateWib(order.createdAt, true)}
+            {order.awb ? ` · AWB ${order.awb}` : ""}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => window.print()}
-          className="no-print h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
-        >
-          <Printer className="w-4 h-4" aria-hidden="true" />
-          Print Receipt
-        </button>
+        <div className="no-print flex flex-wrap gap-2">
+          {order.status === "pending_payment" && (
+            <>
+              <Link
+                to={`/pay/${order.orderToken}`}
+                className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center"
+              >
+                Complete Payment
+              </Link>
+              <button
+                type="button"
+                onClick={() => cancelUnpaidOrder(order.orderToken)}
+                className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] font-medium text-[var(--status-danger-ink)] cursor-pointer"
+              >
+                Cancel Order
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Printer className="w-4 h-4" aria-hidden="true" />
+            Print Receipt
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -210,23 +335,36 @@ export function OrderDetailPage() {
           </section>
 
           {order.status === "delivered" && (
-            <section className="no-print rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 flex flex-wrap gap-3">
-              <button
-                type="button"
-                onClick={() => setReviewSubmitted(true)}
-                className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Star className="w-4 h-4" />
-                {reviewSubmitted ? "5-Star Review Posted ✓" : "Write Verified Review"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setReturnSubmitted(true)}
-                className="h-10 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <RotateCcw className="w-4 h-4" />
-                {returnSubmitted ? "Size Exchange Requested ✓" : "Request 7-Day Return / Exchange"}
-              </button>
+            <section className="no-print rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  disabled={Boolean(existingReview)}
+                  onClick={() => setReviewModalOpen(true)}
+                  className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Star className="w-4 h-4" />
+                  {existingReview
+                    ? `${existingReview.rating}-Star Review Posted ✓`
+                    : "Write Verified Review"}
+                </button>
+                <button
+                  type="button"
+                  disabled={!returnEligible || Boolean(existingReturn)}
+                  onClick={() => setReturnModalOpen(true)}
+                  className="h-10 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  {existingReturn
+                    ? `Return ${existingReturn.requestCode} Submitted`
+                    : "Request 7-Day Return / Exchange"}
+                </button>
+              </div>
+              {!returnEligible && !existingReturn && (
+                <p className="text-[12px] text-[var(--text-muted)]">
+                  The 7-day return &amp; size-exchange window from delivery has closed.
+                </p>
+              )}
             </section>
           )}
         </div>
@@ -239,10 +377,149 @@ export function OrderDetailPage() {
             <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Shipping ({order.courierName} {order.courierTier})</dt><dd className="font-mono-num">{formatIdr(order.shippingFeeIdr)}</dd></div>
             <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Service Charge</dt><dd className="font-mono-num">{formatIdr(order.serviceChargeIdr)}</dd></div>
             <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Tax (PPN)</dt><dd className="font-mono-num">{formatIdr(order.taxIdr)}</dd></div>
-            <div className="flex justify-between border-t border-[var(--border-strong)] pt-3 text-[15px] font-bold"><dt>Total Paid</dt><dd className="font-mono-num">{formatIdr(order.totalIdr)}</dd></div>
+            <div className="flex justify-between border-t border-[var(--border-strong)] pt-3 text-[15px] font-bold"><dt>Total {order.status === "pending_payment" ? "Due" : "Paid"}</dt><dd className="font-mono-num">{formatIdr(order.totalIdr)}</dd></div>
           </dl>
         </aside>
       </div>
+
+      {/* Verified Review Modal (FR-12) */}
+      <AnimatePresence>
+        {reviewModalOpen && (
+          <>
+            <motion.div
+              key="rev-bg"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setReviewModalOpen(false)}
+              className="fixed inset-0 z-50 bg-[#15110F]/45"
+            />
+            <motion.div
+              key="rev-dlg"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Write verified review"
+              initial={{ opacity: 0, scale: 0.97, y: 6 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.97, y: 6 }}
+              className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 w-[92vw] max-w-[440px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-6 space-y-4"
+              style={{ boxShadow: "var(--shadow-modal)" }}
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-[18px] font-bold">Write Verified Review</h3>
+                <button type="button" onClick={() => setReviewModalOpen(false)} aria-label="Close review modal" className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <form onSubmit={submitReview} className="space-y-4">
+                {reviewError && <ValidationSummary errors={[reviewError]} />}
+                <div className="flex items-center gap-1.5" role="group" aria-label="Star rating">
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setRating(n)}
+                      aria-label={`${n} stars`}
+                      aria-pressed={n <= rating}
+                      className="p-1 cursor-pointer"
+                    >
+                      <Star className="w-6 h-6 text-[#C98212]" fill={n <= rating ? "#C98212" : "none"} />
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  rows={4}
+                  value={reviewComment}
+                  onChange={(e) => setReviewComment(e.target.value)}
+                  placeholder="Share fit, comfort, and box condition..."
+                  className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
+                />
+                <button type="submit" className="w-full h-10 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer">
+                  Submit Review
+                </button>
+              </form>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+
+      {/* 7-Day Return / Size Exchange Modal (FR-13) */}
+      <AnimatePresence>
+        {returnModalOpen && (
+          <>
+            <motion.div
+              key="ret-bg"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setReturnModalOpen(false)}
+              className="fixed inset-0 z-50 bg-[#15110F]/45"
+            />
+            <motion.div
+              key="ret-dlg"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Request return or size exchange"
+              initial={{ opacity: 0, scale: 0.97, y: 6 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.97, y: 6 }}
+              className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 w-[92vw] max-w-[440px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-6 space-y-4"
+              style={{ boxShadow: "var(--shadow-modal)" }}
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-[18px] font-bold">7-Day Return / Exchange</h3>
+                <button type="button" onClick={() => setReturnModalOpen(false)} aria-label="Close return modal" className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <form onSubmit={submitReturn} className="space-y-4">
+                {returnError && <ValidationSummary errors={[returnError]} />}
+                <div className="grid grid-cols-2 gap-2">
+                  {(["size_exchange", "refund"] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setReturnType(t)}
+                      aria-pressed={returnType === t}
+                      className={`h-9 rounded-[var(--radius-md)] border text-[13px] font-medium cursor-pointer ${
+                        returnType === t
+                          ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)] text-[var(--brand-link-aa)]"
+                          : "border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                      }`}
+                    >
+                      {t === "size_exchange" ? "Size Exchange" : "Refund"}
+                    </button>
+                  ))}
+                </div>
+                {returnType === "size_exchange" && (
+                  <label className="block text-[13px]">
+                    <span className="font-medium block mb-1">Requested EU Size</span>
+                    <select
+                      value={requestedSizeEu}
+                      onChange={(e) => setRequestedSizeEu(Number(e.target.value))}
+                      className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                    >
+                      {[38, 39, 40, 41, 42, 43, 44].map((s) => (
+                        <option key={s} value={s}>EU {s}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <textarea
+                  rows={3}
+                  value={returnReason}
+                  onChange={(e) => setReturnReason(e.target.value)}
+                  placeholder="Describe why you are requesting a return or size exchange (min 10 chars)..."
+                  className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
+                />
+                <button type="submit" className="w-full h-10 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer">
+                  Submit Request
+                </button>
+              </form>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

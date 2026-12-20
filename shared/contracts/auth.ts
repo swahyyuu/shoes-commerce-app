@@ -25,12 +25,14 @@ export const CustomerPinSchema = z
 
 export const OtpCodeSchema = z.string().regex(/^\d{6}$/, "OTP must be 6 digits");
 
-export const StaffPasswordSchema = z
-  .string()
-  .min(12)
-  .regex(/[a-z]/, "Must include lowercase letter")
-  .regex(/[A-Z]/, "Must include uppercase letter")
-  .regex(/\d/, "Must include digit")
-  .regex(/[^A-Za-z0-9]/, "Must include symbol");
+export const StaffPasswordSchema = /* @__PURE__ */ (() =>
+  z
+    .string()
+    .min(12)
+    .regex(/[a-z]/, "Must include lowercase letter")
+    .regex(/[A-Z]/, "Must include uppercase letter")
+    .regex(/\d/, "Must include digit")
+    .regex(/[^A-Za-z0-9]/, "Must include symbol"))();
 
-export const TotpCodeSchema = z.string().regex(/^\d{6}$/, "TOTP must be 6 digits");
+export const TotpCodeSchema = /* @__PURE__ */ (() =>
+  z.string().regex(/^\d{6}$/, "TOTP must be 6 digits"))();

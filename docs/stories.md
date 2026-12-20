@@ -61,9 +61,9 @@
 **Active AntiGravity Skills:** `/ponytail full`, `/executing-plans`, `/subagent-driven-development`, `/playwright-core`, `/playwright-pom`, `/playwright-frontend`, `/a11y-debugging`, `/debug-optimize-lcp`, `/memory-leak-debugging`, `/ponytail-review`, `/verification-before-completion`
 
 ### `US-008` — `customer-web` Routing, Zero-Flash Guards, Refresh-Safe Drafts & Mock Adapter (`J-01`–`J-06`)
-- [ ] Implement declarative zero-flash `RequireCustomerAuth` guards, `VITE_USE_MOCKS=true` client adapter backed by `shared/fixtures/`, and refresh-safe non-sensitive draft persistence (cart, item notes, checkout address/courier/coupon, search/filter URL query params, chat composer draft — never storing PIN/OTP/tokens).
-- [ ] Wire complete mock interactions for `FR-01`–`FR-04`, `FR-06`–`FR-15`, `FR-21`, `FR-25`, and `FR-26` (including Leaflet OpenStreetMap pinpointing, swipe-to-confirm + button fallback, named-admin chat bubbles, Help & Support FAQ/tickets, Wishlist/Back-in-Stock, and Data Export/Deletion UI).
-- [ ] Verify `pnpm --filter frontend typecheck`, `pnpm --filter frontend lint`, and detached unit tests in `frontend/tests/unit/customer/` pass (`0` errors).
+- [x] Implement declarative zero-flash `RequireCustomerAuth` guards, `VITE_USE_MOCKS=true` client adapter backed by `shared/fixtures/`, and refresh-safe non-sensitive draft persistence (cart, item notes, checkout address/courier/coupon, search/filter URL query params, chat composer draft — never storing PIN/OTP/tokens).
+- [x] Wire complete mock interactions for `FR-01`–`FR-04`, `FR-06`–`FR-15`, `FR-21`, `FR-25`, and `FR-26` (including Leaflet OpenStreetMap pinpointing, swipe-to-confirm + button fallback, named-admin chat bubbles, Help & Support FAQ/tickets, Wishlist/Back-in-Stock, and Data Export/Deletion UI).
+- [x] Verify `pnpm --filter frontend typecheck`, `pnpm --filter frontend lint`, and detached unit tests in `frontend/tests/unit/customer/` pass (`0` errors).
 
 ### `US-009` — `admin-dev-web` Routing, 3-Tier Staff Zero-Flash Guards, Universal Filters & Mock Adapter (`J-07`–`J-10`)
 - [ ] Implement declarative zero-flash `RequireStaffRole(['ordinary_admin'|'admin_manager'|'developer'])` guards hiding restricted navigation and blocking direct URLs (`/admin/analytics`, `/admin/reports`, `/admin/staff`, `/admin/audit/*`, `/dev/*`) with explicit `403` cards, plus idle-timeout warning modal simulation and refresh-safe Add/Edit Product drafts.

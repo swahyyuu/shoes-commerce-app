@@ -15,14 +15,223 @@ export {
   SEED_PRODUCTS,
 };
 
-export const CUSTOMER_PERSONAS_SAFE = {
-  id: "cst_act_M8pK4tYqL2xN7wRz",
-  fullName: "Budi Hartono",
-  emailMasked: "b***@aus.local",
-  phoneMasked: "+628****4821",
-  termsVersion: "v1.0",
-  termsAcceptedAt: "2026-09-10T04:15:00.000Z",
-};
+export interface SafeCustomerProfile {
+  id: string;
+  fullName: string;
+  email: string;
+  emailMasked: string;
+  phoneMasked: string;
+  termsVersion: string;
+  termsAcceptedAt: string;
+  isDormant30Days: boolean;
+  lastActiveAt: string;
+  passkeyEnabled: boolean;
+}
+
+export const CUSTOMER_MOCK_PERSONAS: SafeCustomerProfile[] = [
+  {
+    id: "cst_act_M8pK4tYqL2xN7wRz",
+    fullName: "Budi Hartono",
+    email: "budi@aus.local",
+    emailMasked: "b***@aus.local",
+    phoneMasked: "+628****4821",
+    termsVersion: "v1.0",
+    termsAcceptedAt: "2026-09-10T04:15:00.000Z",
+    isDormant30Days: false,
+    lastActiveAt: "2026-12-20T11:30:00.000Z",
+    passkeyEnabled: true,
+  },
+  {
+    id: "cst_drm_Q5vR9nJxP6mK3wHt",
+    fullName: "Sari Kusuma",
+    email: "sari@aus.local",
+    emailMasked: "s***@aus.local",
+    phoneMasked: "+628****7732",
+    termsVersion: "v1.0",
+    termsAcceptedAt: "2026-08-01T07:20:00.000Z",
+    isDormant30Days: true,
+    lastActiveAt: "2026-11-05T09:00:00.000Z",
+    passkeyEnabled: false,
+  },
+];
+
+export const CUSTOMER_PERSONAS_SAFE = CUSTOMER_MOCK_PERSONAS[0]!;
+
+export interface SavedAddress {
+  id: string;
+  label: string;
+  recipientName: string;
+  recipientPhone: string;
+  province: string;
+  city: string;
+  district: string;
+  postalCode: string;
+  streetAddress: string;
+  latitude: number;
+  longitude: number;
+  isDefault: boolean;
+}
+
+export const INITIAL_SAVED_ADDRESSES: SavedAddress[] = [
+  {
+    id: "adr_jkt_K8mP2xLqR7vN4wTz",
+    label: "Home",
+    recipientName: "Budi Hartono",
+    recipientPhone: "+6281234564821",
+    province: "DKI Jakarta",
+    city: "Jakarta Selatan",
+    district: "Kebayoran Baru",
+    postalCode: "12190",
+    streetAddress: "Jl. Senopati No. 48",
+    latitude: -6.2297,
+    longitude: 106.8091,
+    isDefault: true,
+  },
+  {
+    id: "adr_bdg_B4nQ8yWrM3kP6vCx",
+    label: "Office",
+    recipientName: "Budi Hartono",
+    recipientPhone: "+6281234564821",
+    province: "Jawa Barat",
+    city: "Bandung",
+    district: "Coblong",
+    postalCode: "40132",
+    streetAddress: "Jl. Ir. H. Juanda No. 112",
+    latitude: -6.8851,
+    longitude: 107.6138,
+    isDefault: false,
+  },
+];
+
+export interface AttachedPaymentRef {
+  id: string;
+  channel: PaymentChannel;
+  label: string;
+  maskedRef: string;
+  linkedAt: string;
+}
+
+export const INITIAL_ATTACHED_PAYMENTS: AttachedPaymentRef[] = [
+  {
+    id: "pay_ref_K8mP2xLqR7vN4wTz",
+    channel: "gopay",
+    label: "GoPay",
+    maskedRef: "GoPay •••• 4821",
+    linkedAt: "2026-10-02T05:10:00.000Z",
+  },
+  {
+    id: "pay_ref_B4nQ8yWrM3kP6vCx",
+    channel: "va_bca",
+    label: "BCA VA Alias",
+    maskedRef: "BCA VA •••• 7721",
+    linkedAt: "2026-11-11T09:30:00.000Z",
+  },
+];
+
+export interface ActiveDevice {
+  id: string;
+  deviceLabel: string;
+  city: string;
+  lastActiveAt: string;
+  isCurrent: boolean;
+}
+
+export const INITIAL_ACTIVE_DEVICES: ActiveDevice[] = [
+  {
+    id: "dev_cur_K8mP2xLqR7vN4wTz",
+    deviceLabel: "Chrome on Windows 11",
+    city: "Jakarta",
+    lastActiveAt: "2026-12-20T11:30:00.000Z",
+    isCurrent: true,
+  },
+  {
+    id: "dev_mob_B4nQ8yWrM3kP6vCx",
+    deviceLabel: "Safari on iPhone",
+    city: "Bandung",
+    lastActiveAt: "2026-12-18T14:20:00.000Z",
+    isCurrent: false,
+  },
+];
+
+export interface SupportTicket {
+  id: string;
+  lookupCode: string;
+  category: string;
+  orderLookupCode?: string;
+  subject: string;
+  message: string;
+  status: "open" | "answered" | "resolved";
+  createdAt: string;
+}
+
+export const INITIAL_SUPPORT_TICKETS: SupportTicket[] = [
+  {
+    id: "tkt_1_K8mP2xLqR7vN4wTz",
+    lookupCode: "TKT-4M9K2P",
+    category: "orders_shipping",
+    orderLookupCode: "AUS-8K4P2M",
+    subject: "Delivery ETA confirmation for Jakarta Selatan",
+    message: "Checking whether JNE REG delivers on Saturday afternoon.",
+    status: "answered",
+    createdAt: "2026-12-19T05:12:00.000Z",
+  },
+];
+
+export interface VerifiedReview {
+  id: string;
+  productId?: string;
+  orderToken?: string;
+  author: string;
+  city: string;
+  rating: number;
+  dateIso: string;
+  verified: boolean;
+  sizeBought: string;
+  comment: string;
+}
+
+export interface ReturnExchangeRequest {
+  id: string;
+  requestCode: string;
+  orderToken: string;
+  orderLookupCode: string;
+  requestType: "refund" | "size_exchange";
+  requestedSizeEu?: number;
+  reason: string;
+  status: "submitted";
+  createdAt: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  senderRole: "customer" | "staff";
+  senderName: string;
+  roleLabel?: string;
+  at: string;
+  text: string;
+  productContext?: string;
+}
+
+export interface CustomerNotification {
+  id: string;
+  title: string;
+  body: string;
+  at: string;
+  unread: boolean;
+  href: string;
+}
+
+export interface CustomerOrderItem {
+  productId: string;
+  variantId?: string;
+  name: string;
+  brand: string;
+  colorway: string;
+  sizeEu: number;
+  qty: number;
+  unitPriceIdr: number;
+  image: string;
+}
 
 export interface CustomerOrder {
   orderToken: string;
@@ -43,6 +252,7 @@ export interface CustomerOrder {
   taxIdr: number;
   totalIdr: number;
   couponCode: string | null;
+  shippingCoordinates?: { lat: number; lng: number };
   items: Array<{
     productId: string;
     name: string;

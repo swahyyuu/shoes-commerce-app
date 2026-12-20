@@ -1,9 +1,8 @@
 import { MessageCircle, Send, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useState } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { formatDateWib } from "@common/format";
-import { CUSTOMER_CHAT_MESSAGES } from "../data/mockData";
+import { useCustomer } from "../context/CustomerContext";
 
 interface ChatDrawerProps {
   open: boolean;
@@ -17,35 +16,41 @@ export function ChatDrawer({
   contextProductName,
 }: ChatDrawerProps) {
   const location = useLocation();
-  const [draft, setDraft] = useState("");
-  const [messages, setMessages] = useState(CUSTOMER_CHAT_MESSAGES);
+  const navigate = useNavigate();
+  const {
+    authStatus,
+    chatMessages,
+    chatDraft,
+    setChatDraft,
+    sendChatMessage,
+  } = useCustomer();
 
   const isHiddenRoute =
     location.pathname.startsWith("/checkout") ||
     location.pathname.startsWith("/pay/");
 
-  const handleSend = () => {
-    const trimmed = draft.trim();
-    if (!trimmed) return;
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `msg_local_${Date.now()}`,
-        senderRole: "customer",
-        senderName: "Budi Hartono",
-        at: new Date().toISOString(),
-        text: trimmed,
-      },
-    ]);
-    setDraft("");
+  const handleOpen = () => {
+    if (authStatus !== "authenticated") {
+      navigate("/login?next=%2Fchat");
+      return;
+    }
+    onOpenChange(true);
   };
+
+  const handleSend = () => {
+    const trimmed = chatDraft.trim();
+    if (!trimmed) return;
+    sendChatMessage(trimmed, contextProductName ?? undefined);
+  };
+
+  const visibleMessages = authStatus === "authenticated" ? chatMessages : [];
 
   return (
     <>
       {!isHiddenRoute && !open && (
         <button
           type="button"
-          onClick={() => onOpenChange(true)}
+          onClick={handleOpen}
           data-testid="chat-staff-pill"
           className="no-print fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 h-11 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-[13px] font-semibold hover:bg-[var(--bg-muted)] transition-colors cursor-pointer"
           style={{ boxShadow: "var(--shadow-float)" }}
@@ -55,14 +60,16 @@ export function ChatDrawer({
             aria-hidden="true"
           />
           Chat Staff
-          <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[11px] font-mono-num">
-            2
-          </span>
+          {authStatus === "authenticated" && (
+            <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[11px] font-mono-num">
+              {visibleMessages.filter((m) => m.senderRole === "staff").length}
+            </span>
+          )}
         </button>
       )}
 
       <AnimatePresence>
-        {open && (
+        {open && authStatus === "authenticated" && (
           <>
             <motion.div
               key="chat-backdrop"
@@ -118,7 +125,7 @@ export function ChatDrawer({
               )}
 
               <div className="flex-1 overflow-y-auto p-4 space-y-3">
-                {messages.map((m) => {
+                {visibleMessages.map((m) => {
                   const isMe = m.senderRole === "customer";
                   return (
                     <div
@@ -128,7 +135,7 @@ export function ChatDrawer({
                       <span className="text-[11px] text-[var(--text-muted)] mb-1">
                         {isMe
                           ? `You · ${formatDateWib(m.at, true)}`
-                          : `${m.senderName} · ${m.roleLabel} · ${formatDateWib(m.at, true)}`}
+                          : `${m.senderName} · ${m.roleLabel ?? "Staff"} · ${formatDateWib(m.at, true)}`}
                       </span>
                       <div
                         className={`max-w-[85%] rounded-[var(--radius-lg)] px-3.5 py-2.5 text-[13px] leading-relaxed ${
@@ -147,12 +154,13 @@ export function ChatDrawer({
               <div className="p-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center gap-2">
                 <input
                   type="text"
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
+                  value={chatDraft}
+                  onChange={(e) => setChatDraft(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") handleSend();
                   }}
                   placeholder="Ask about sizing, stock, or shipping..."
+                  aria-label="Chat message draft"
                   className="flex-1 h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                 />
                 <button

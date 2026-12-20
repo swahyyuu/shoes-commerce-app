@@ -1,7 +1,8 @@
-import { ArrowRight, MapPin, Minus, Plus, Trash2 } from "lucide-react";
+import { ArrowRight, MapPin, Minus, Plus, Trash2, X } from "lucide-react";
 import { motion, useMotionValue, useTransform } from "motion/react";
-import { useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import type { PaymentChannel } from "@aus/shared/contracts/common";
 import {
   ApiErrorBanner,
   PermissionGuardCard,
@@ -13,21 +14,27 @@ import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { formatDateWib, formatIdr } from "@common/format";
 import { useUiStateMode } from "@common/useUiStateMode";
 import {
-  CUSTOMER_ORDERS,
   SEED_COUPONS,
   SEED_COURIERS,
   SEED_FEE_CONFIG,
   SEED_PRODUCTS,
 } from "../data/mockData";
+import {
+  computeCheckoutPricing,
+  validateCoupon,
+  type CartItem,
+} from "../data/pricing";
+import { useCustomer } from "../context/CustomerContext";
 
-export interface CartItem {
-  productId: string;
-  variantId: string;
-  qty: number;
-  note: string;
-}
+export type { CartItem };
 
-const PAYMENT_RAILS = [
+const LeafletAddressMap = lazy(() =>
+  import("../components/LeafletAddressMap").then((m) => ({
+    default: m.LeafletAddressMap,
+  }))
+);
+
+const PAYMENT_RAILS: Array<{ id: PaymentChannel; label: string; group: string }> = [
   { id: "gopay", label: "GoPay", group: "E-Wallet" },
   { id: "ovo", label: "OVO", group: "E-Wallet" },
   { id: "dana", label: "DANA", group: "E-Wallet" },
@@ -36,6 +43,7 @@ const PAYMENT_RAILS = [
   { id: "va_bni", label: "BNI Virtual Account", group: "Bank VA" },
   { id: "va_bri", label: "BRI Virtual Account", group: "Bank VA" },
   { id: "va_mandiri", label: "Mandiri Virtual Account", group: "Bank VA" },
+  { id: "va_permata", label: "Permata Virtual Account", group: "Bank VA" },
   { id: "alfamart", label: "Alfamart", group: "Minimarket" },
   { id: "indomaret", label: "Indomaret", group: "Minimarket" },
 ];
@@ -45,73 +53,56 @@ export function computePricing(
   shippingFee: number,
   appliedCouponCode: string | null
 ) {
-  let subtotal = 0;
-  for (const item of items) {
-    const product = SEED_PRODUCTS.find((p) => p.id === item.productId);
-    const variant = product?.variants.find((v) => v.id === item.variantId);
-    subtotal += (variant?.salePriceIdr ?? variant?.priceIdr ?? 0) * item.qty;
-  }
-
-  let discount = 0;
-  const coupon = SEED_COUPONS.find((c) => c.code === appliedCouponCode);
-  if (coupon && subtotal >= coupon.minOrderIdr) {
-    discount =
-      coupon.discountType === "fixed_idr"
-        ? coupon.discountValue
-        : Math.min(
-            Math.round((subtotal * coupon.discountValue) / 100),
-            coupon.maxDiscountIdr ?? Number.MAX_SAFE_INTEGER
-          );
-  }
-  discount = Math.min(discount, subtotal);
-  const net = subtotal - discount;
-  const serviceCharge = SEED_FEE_CONFIG.serviceChargeEnabled
-    ? SEED_FEE_CONFIG.serviceChargeValue
-    : 0;
-  const taxableBase =
-    net + (SEED_FEE_CONFIG.serviceChargeTaxable ? serviceCharge : 0);
-  const tax = SEED_FEE_CONFIG.taxEnabled
-    ? Math.round((taxableBase * SEED_FEE_CONFIG.taxRatePercent) / 100)
-    : 0;
-  const total =
-    net +
-    shippingFee +
-    serviceCharge +
-    (SEED_FEE_CONFIG.taxMode === "exclusive" ? tax : 0);
-  return { subtotal, discount, net, shippingFee, serviceCharge, tax, total };
+  return computeCheckoutPricing(
+    items,
+    shippingFee,
+    appliedCouponCode,
+    SEED_PRODUCTS,
+    SEED_COUPONS,
+    SEED_FEE_CONFIG
+  );
 }
 
-export function CartPage({
-  cart,
-  onUpdateQty,
-  onRemove,
-  onUpdateNote,
-}: {
-  cart: CartItem[];
-  onUpdateQty: (variantId: string, delta: number) => void;
-  onRemove: (variantId: string) => void;
-  onUpdateNote: (variantId: string, note: string) => void;
-}) {
+export function CartPage() {
+  const {
+    cart,
+    updateCartQty,
+    removeFromCart,
+    updateCartNote,
+    checkoutDraft,
+    updateCheckoutDraft,
+  } = useCustomer();
   const [stateMode, setStateMode] = useUiStateMode("populated");
-  const [couponInput, setCouponInput] = useState("ALPHA10");
-  const [appliedCoupon, setAppliedCoupon] = useState<string | null>("ALPHA10");
+  const [couponInput, setCouponInput] = useState(
+    checkoutDraft.couponCode ?? ""
+  );
   const [couponErr, setCouponErr] = useState<string | null>(null);
 
-  const pricing = computePricing(cart, 15000, appliedCoupon);
+  const activeTier =
+    SEED_COURIERS.flatMap((c) => c.serviceTiers).find(
+      (t) => t.id === checkoutDraft.courierTierId
+    ) ?? SEED_COURIERS[0]!.serviceTiers[0]!;
+  const pricing = computePricing(
+    cart,
+    activeTier.baseRateIdr,
+    checkoutDraft.couponCode
+  );
 
-  const applyCoupon = () => {
-    const code = couponInput.trim().toUpperCase();
-    const found = SEED_COUPONS.find((c) => c.code === code);
-    if (!found) {
-      setCouponErr(`Coupon "${code}" not found.`);
+  const applyCoupon = (raw?: string) => {
+    const code = (raw ?? couponInput).trim().toUpperCase();
+    if (!code) {
+      setCouponErr(null);
+      updateCheckoutDraft({ couponCode: null });
       return;
     }
-    if (pricing.subtotal < found.minOrderIdr) {
-      setCouponErr(`Requires minimum order of ${formatIdr(found.minOrderIdr)}.`);
+    const check = validateCoupon(code, cart, SEED_PRODUCTS, SEED_COUPONS);
+    if (!check.valid) {
+      setCouponErr(check.error ?? `Coupon "${code}" cannot be applied.`);
       return;
     }
     setCouponErr(null);
-    setAppliedCoupon(found.code);
+    setCouponInput(check.coupon!.code);
+    updateCheckoutDraft({ couponCode: check.coupon!.code });
   };
 
   return (
@@ -177,7 +168,7 @@ export function CartPage({
                           {p.name}
                         </h2>
                         <p className="text-[12px] text-[var(--text-secondary)]">
-                          {v.colorway} · EU {v.sizeEu} ({v.sizeCm} cm)
+                          {v.colorway} · EU {v.sizeEu} ({v.sizeCm} cm) · {v.stockAvailable} available
                         </p>
                       </div>
                       <span className="font-mono-num text-[15px] font-semibold shrink-0">
@@ -188,7 +179,8 @@ export function CartPage({
                       type="text"
                       aria-label={`Order note for ${p.name}`}
                       value={item.note}
-                      onChange={(e) => onUpdateNote(item.variantId, e.target.value)}
+                      maxLength={200}
+                      onChange={(e) => updateCartNote(item.variantId, e.target.value)}
                       placeholder="Optional note (e.g., extra lace or gift wrap)..."
                       className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]"
                     />
@@ -196,7 +188,7 @@ export function CartPage({
                       <div className="inline-flex items-center rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]">
                         <button
                           type="button"
-                          onClick={() => onUpdateQty(item.variantId, -1)}
+                          onClick={() => updateCartQty(item.variantId, -1)}
                           aria-label="Decrease quantity"
                           className="w-8 h-8 flex items-center justify-center cursor-pointer"
                         >
@@ -207,7 +199,7 @@ export function CartPage({
                         </span>
                         <button
                           type="button"
-                          onClick={() => onUpdateQty(item.variantId, 1)}
+                          onClick={() => updateCartQty(item.variantId, 1)}
                           aria-label="Increase quantity"
                           className="w-8 h-8 flex items-center justify-center cursor-pointer"
                         >
@@ -216,7 +208,7 @@ export function CartPage({
                       </div>
                       <button
                         type="button"
-                        onClick={() => onRemove(item.variantId)}
+                        onClick={() => removeFromCart(item.variantId)}
                         className="inline-flex items-center gap-1 min-h-[26px] py-1 px-1 text-[12px] text-[var(--status-danger-ink)] hover:underline cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -231,7 +223,7 @@ export function CartPage({
 
           <aside className="lg:col-span-4 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-4">
             <h2 className="text-[18px] font-bold">Order Summary</h2>
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <div className="flex gap-2">
                 <input
                   type="text"
@@ -243,21 +235,58 @@ export function CartPage({
                 />
                 <button
                   type="button"
-                  onClick={applyCoupon}
+                  onClick={() => applyCoupon()}
                   className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[12px] font-semibold hover:bg-[var(--bg-muted)] cursor-pointer"
                 >
                   Apply
                 </button>
               </div>
-              {(couponErr || stateMode === "validation") && (
+              <div className="flex flex-wrap gap-1.5">
+                {SEED_COUPONS.map((c) => (
+                  <button
+                    key={c.code}
+                    type="button"
+                    onClick={() => applyCoupon(c.code)}
+                    title={c.termsSummary}
+                    className={`px-2 py-0.5 rounded-full border text-[11px] font-mono cursor-pointer ${
+                      pricing.appliedCoupon === c.code
+                        ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)] text-[var(--brand-link-aa)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
+                    }`}
+                  >
+                    {c.code}
+                  </button>
+                ))}
+              </div>
+              {(couponErr || stateMode === "validation" || pricing.couponError) && (
                 <ValidationSummary
-                  errors={[couponErr ?? "Coupon ALPHA10 requires min. Rp 500.000."]}
+                  errors={[
+                    couponErr ??
+                      pricing.couponError ??
+                      "Coupon ALPHA10 requires min. Rp 500.000.",
+                  ]}
                 />
               )}
-              {appliedCoupon && (
-                <p className="text-[12px] text-[var(--status-success-ink)]">
-                  Applied 1 coupon: <strong className="font-mono">{appliedCoupon}</strong> (non-stackable)
-                </p>
+              {pricing.appliedCoupon && (
+                <div className="flex items-center justify-between text-[12px] text-[var(--status-success-ink)]">
+                  <span>
+                    Applied 1 coupon:{" "}
+                    <strong className="font-mono">{pricing.appliedCoupon}</strong>{" "}
+                    (non-stackable)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCouponInput("");
+                      setCouponErr(null);
+                      updateCheckoutDraft({ couponCode: null });
+                    }}
+                    aria-label="Remove applied coupon"
+                    className="p-0.5 hover:underline cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               )}
             </div>
 
@@ -271,7 +300,7 @@ export function CartPage({
                 <dd className="font-mono-num">-{formatIdr(pricing.discount)}</dd>
               </div>
               <div className="flex justify-between">
-                <dt className="text-[var(--text-secondary)]">Estimated Shipping (JNE REG)</dt>
+                <dt className="text-[var(--text-secondary)]">Estimated Shipping ({activeTier.tierName})</dt>
                 <dd className="font-mono-num">{formatIdr(pricing.shippingFee)}</dd>
               </div>
               <div className="flex justify-between">
@@ -279,7 +308,7 @@ export function CartPage({
                 <dd className="font-mono-num">{formatIdr(pricing.serviceCharge)}</dd>
               </div>
               <div className="flex justify-between">
-                <dt className="text-[var(--text-secondary)]">Tax (PPN 11%)</dt>
+                <dt className="text-[var(--text-secondary)]">Tax (PPN {SEED_FEE_CONFIG.taxRatePercent}%)</dt>
                 <dd className="font-mono-num">{formatIdr(pricing.tax)}</dd>
               </div>
               <div className="flex justify-between border-t border-[var(--border-strong)] pt-3 text-[16px] font-bold">
@@ -368,16 +397,52 @@ function SwipeToConfirm({
   );
 }
 
-export function CheckoutPage({ cart }: { cart: CartItem[] }) {
+export function CheckoutPage() {
   const navigate = useNavigate();
-  const [courierTierId, setCourierTierId] = useState(SEED_COURIERS[0]!.serviceTiers[0]!.id);
-  const [paymentRail, setPaymentRail] = useState("gopay");
+  const {
+    cart,
+    addresses,
+    checkoutDraft,
+    updateCheckoutDraft,
+    createOrderFromCheckout,
+  } = useCustomer();
   const [stateMode, setStateMode] = useUiStateMode("populated");
+  const [submitErrors, setSubmitErrors] = useState<string[]>([]);
+  const activeAddress =
+    addresses.find((a) => a.id === checkoutDraft.addressId) ?? addresses[0];
+  const [pinCoords, setPinCoords] = useState<{ lat: number; lng: number }>({
+    lat: activeAddress?.latitude ?? -6.2297,
+    lng: activeAddress?.longitude ?? 106.8091,
+  });
+
+  useEffect(() => {
+    if (activeAddress) {
+      setPinCoords({
+        lat: activeAddress.latitude,
+        lng: activeAddress.longitude,
+      });
+    }
+  }, [activeAddress?.id]);
 
   const activeTier =
-    SEED_COURIERS.flatMap((c) => c.serviceTiers).find((t) => t.id === courierTierId) ??
-    SEED_COURIERS[0]!.serviceTiers[0]!;
-  const pricing = computePricing(cart, activeTier.baseRateIdr, "ALPHA10");
+    SEED_COURIERS.flatMap((c) => c.serviceTiers).find(
+      (t) => t.id === checkoutDraft.courierTierId
+    ) ?? SEED_COURIERS[0]!.serviceTiers[0]!;
+  const pricing = computePricing(
+    cart,
+    activeTier.baseRateIdr,
+    checkoutDraft.couponCode
+  );
+
+  const handleConfirm = () => {
+    const res = createOrderFromCheckout(pinCoords);
+    if (!res.ok) {
+      setSubmitErrors(res.errors);
+      return;
+    }
+    setSubmitErrors([]);
+    navigate(`/pay/${res.order.orderToken}`);
+  };
 
   return (
     <div className="mx-auto max-w-[1320px] px-4 sm:px-6 space-y-6 pb-12">
@@ -387,7 +452,7 @@ export function CheckoutPage({ cart }: { cart: CartItem[] }) {
             Checkout
           </h1>
           <p className="text-[13px] text-[var(--text-secondary)]">
-            Note: Floating Chat Staff pill is intentionally hidden on Checkout &amp; Payment routes.
+            Floating Chat Staff pill is intentionally hidden on Checkout &amp; Payment routes.
           </p>
         </div>
         <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
@@ -406,37 +471,83 @@ export function CheckoutPage({ cart }: { cart: CartItem[] }) {
           message="Another shopper reserved the final EU 42 pair. Refresh availability or pick another size."
           onRetry={() => setStateMode("populated")}
         />
+      ) : cart.length === 0 ? (
+        <SneakerEmptyState
+          title="Nothing to check out"
+          description="Your bag is currently empty. Add sneakers before confirming an order."
+          action={
+            <Link
+              to="/catalog"
+              className="inline-flex items-center h-10 px-5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold"
+            >
+              Browse Catalog
+            </Link>
+          }
+        />
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-8 space-y-6">
-            {/* Delivery Address + Interactive Map Pinpoint Frame (DESIGN.md 18A) */}
+            {/* Delivery Address + Interactive Leaflet OpenStreetMap Pinpoint (FR-07, FR-09) */}
             <section className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-[18px] font-bold">1. Delivery Address &amp; Pinpoint</h2>
-                <StatusBadge tone="success">Default</StatusBadge>
+                <Link
+                  to="/settings/addresses"
+                  className="text-[12px] font-semibold brand-link hover:underline"
+                >
+                  Manage Saved Addresses
+                </Link>
               </div>
-              <div className="text-[13px] text-[var(--text-secondary)]">
-                <p className="font-semibold text-[var(--text-primary)]">
-                  Budi Hartono · +6281234564821
+              {addresses.length === 0 ? (
+                <p className="text-[13px] text-[var(--text-muted)]">
+                  No saved addresses yet. Add one in Settings before ordering.
                 </p>
-                <p>Jl. Senopati No. 48, Kebayoran Baru, Jakarta Selatan, DKI Jakarta 12190</p>
-              </div>
-              <div className="rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-surface)] h-[240px] relative overflow-hidden flex items-center justify-center">
-                <div
-                  className="absolute inset-0 opacity-30"
-                  style={{
-                    backgroundImage:
-                      "linear-gradient(to right, var(--border-strong) 1px, transparent 1px), linear-gradient(to bottom, var(--border-strong) 1px, transparent 1px)",
-                    backgroundSize: "32px 32px",
-                  }}
-                />
-                <div className="relative z-10 flex flex-col items-center">
-                  <MapPin className="w-9 h-9 text-[var(--brand-primary)] drop-shadow" aria-hidden="true" />
-                  <span className="mt-1 px-2.5 py-0.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] font-mono-num">
-                    -6.2297, 106.8091 · Jakarta Selatan
-                  </span>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {addresses.map((addr) => {
+                    const selected = addr.id === activeAddress?.id;
+                    return (
+                      <button
+                        key={addr.id}
+                        type="button"
+                        onClick={() => updateCheckoutDraft({ addressId: addr.id })}
+                        aria-pressed={selected}
+                        className={`p-3.5 rounded-[var(--radius-md)] border text-left cursor-pointer space-y-1 ${
+                          selected
+                            ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)]"
+                            : "border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)]"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold">
+                            <MapPin className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+                            {addr.label}
+                          </span>
+                          {addr.isDefault && <StatusBadge tone="success">Default</StatusBadge>}
+                        </div>
+                        <p className="text-[12px] text-[var(--text-primary)]">
+                          {addr.recipientName} · {addr.recipientPhone}
+                        </p>
+                        <p className="text-[12px] text-[var(--text-secondary)]">
+                          {addr.streetAddress}, {addr.district}, {addr.city}, {addr.province} {addr.postalCode}
+                        </p>
+                      </button>
+                    );
+                  })}
                 </div>
-              </div>
+              )}
+
+              <Suspense
+                fallback={
+                  <div className="h-[260px] md:h-[320px] rounded-[var(--radius-lg)] skeleton-pulse" />
+                }
+              >
+                <LeafletAddressMap
+                  latitude={pinCoords.lat}
+                  longitude={pinCoords.lng}
+                  onChange={(lat, lng) => setPinCoords({ lat, lng })}
+                />
+              </Suspense>
             </section>
 
             {/* Indonesian Couriers */}
@@ -445,12 +556,14 @@ export function CheckoutPage({ cart }: { cart: CartItem[] }) {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {SEED_COURIERS.flatMap((c) =>
                   c.serviceTiers.map((t) => {
-                    const active = t.id === courierTierId;
+                    const active = t.id === checkoutDraft.courierTierId;
                     return (
                       <button
                         key={t.id}
                         type="button"
-                        onClick={() => setCourierTierId(t.id)}
+                        onClick={() =>
+                          updateCheckoutDraft({ courierTierId: t.id })
+                        }
                         aria-pressed={active}
                         className={`p-3.5 rounded-[var(--radius-md)] border text-left flex items-center justify-between cursor-pointer ${
                           active
@@ -487,10 +600,10 @@ export function CheckoutPage({ cart }: { cart: CartItem[] }) {
                   <button
                     key={r.id}
                     type="button"
-                    onClick={() => setPaymentRail(r.id)}
-                    aria-pressed={paymentRail === r.id}
+                    onClick={() => updateCheckoutDraft({ paymentChannel: r.id })}
+                    aria-pressed={checkoutDraft.paymentChannel === r.id}
                     className={`p-3 rounded-[var(--radius-md)] border text-left cursor-pointer ${
-                      paymentRail === r.id
+                      checkoutDraft.paymentChannel === r.id
                         ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)]"
                         : "border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)]"
                     }`}
@@ -506,12 +619,18 @@ export function CheckoutPage({ cart }: { cart: CartItem[] }) {
 
             {/* Swipe-to-Confirm + Accessible Confirm Order Fallback */}
             <section className="rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 space-y-3">
-              {stateMode === "validation" && (
-                <ValidationSummary errors={["Confirm your shipping pinpoint and payment channel."]} />
+              {(stateMode === "validation" || submitErrors.length > 0) && (
+                <ValidationSummary
+                  errors={
+                    submitErrors.length > 0
+                      ? submitErrors
+                      : ["Confirm your shipping pinpoint and payment channel."]
+                  }
+                />
               )}
               <SwipeToConfirm
                 totalLabel={formatIdr(pricing.total)}
-                onConfirm={() => navigate("/pay/ord_tkn_H7cV5jNsT2mL9qKp")}
+                onConfirm={handleConfirm}
               />
             </section>
           </div>
@@ -520,14 +639,14 @@ export function CheckoutPage({ cart }: { cart: CartItem[] }) {
             <h2 className="text-[18px] font-bold">Snapshotted Total</h2>
             <dl className="space-y-2 text-[13px]">
               <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Merchandise</dt><dd className="font-mono-num">{formatIdr(pricing.subtotal)}</dd></div>
-              <div className="flex justify-between text-[var(--status-success-ink)]"><dt>Coupon (ALPHA10)</dt><dd className="font-mono-num">-{formatIdr(pricing.discount)}</dd></div>
+              <div className="flex justify-between text-[var(--status-success-ink)]"><dt>Coupon {pricing.appliedCoupon ? `(${pricing.appliedCoupon})` : ""}</dt><dd className="font-mono-num">-{formatIdr(pricing.discount)}</dd></div>
               <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Shipping ({activeTier.tierName})</dt><dd className="font-mono-num">{formatIdr(pricing.shippingFee)}</dd></div>
               <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Service Charge</dt><dd className="font-mono-num">{formatIdr(pricing.serviceCharge)}</dd></div>
-              <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Tax (PPN 11%)</dt><dd className="font-mono-num">{formatIdr(pricing.tax)}</dd></div>
+              <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Tax (PPN {SEED_FEE_CONFIG.taxRatePercent}%)</dt><dd className="font-mono-num">{formatIdr(pricing.tax)}</dd></div>
               <div className="flex justify-between border-t border-[var(--border-strong)] pt-3 text-[16px] font-bold"><dt>Exact Payment</dt><dd className="font-mono-num">{formatIdr(pricing.total)}</dd></div>
             </dl>
             <p className="text-[11px] text-[var(--text-muted)] pt-2">
-              Atomic 30-minute stock hold starts on confirmation. Prices snapshotted on server.
+              Atomic 30-minute stock hold starts on confirmation. Prices snapshotted at order creation.
             </p>
           </aside>
         </div>
@@ -539,16 +658,50 @@ export function CheckoutPage({ cart }: { cart: CartItem[] }) {
 export function SandboxPaymentPage() {
   const { orderToken } = useParams();
   const navigate = useNavigate();
-  const order = CUSTOMER_ORDERS.find((o) => o.orderToken === orderToken) ?? CUSTOMER_ORDERS[2]!;
-  const [paid, setPaid] = useState(false);
+  const { orders, markOrderPaid, cancelUnpaidOrder } = useCustomer();
+  const order = orders.find((o) => o.orderToken === orderToken);
+  const [secondsLeft, setSecondsLeft] = useState(29 * 60 + 54);
+  const [paidNow, setPaidNow] = useState(false);
+
+  useEffect(() => {
+    if (!order || order.status !== "pending_payment") return;
+    const id = window.setInterval(
+      () => setSecondsLeft((s) => Math.max(0, s - 1)),
+      1000
+    );
+    return () => window.clearInterval(id);
+  }, [order?.status]);
+
+  if (!order) {
+    return (
+      <div className="mx-auto max-w-[600px] px-4 sm:px-6 py-10">
+        <SneakerEmptyState
+          title="Payment session not found (HTTP 404)"
+          description="The payment reference does not belong to your account or has expired."
+          action={
+            <Link
+              to="/orders"
+              className="inline-flex items-center h-10 px-5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold"
+            >
+              View My Orders
+            </Link>
+          }
+        />
+      </div>
+    );
+  }
+
+  const mm = String(Math.floor(secondsLeft / 60)).padStart(2, "0");
+  const ss = String(secondsLeft % 60).padStart(2, "0");
+  const isPaid = paidNow || order.status === "paid" || order.status === "packing" || order.status === "shipped" || order.status === "delivered";
 
   return (
     <div className="mx-auto max-w-[600px] px-4 sm:px-6 py-6">
       <div className="rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-6 sm:p-8 space-y-5 text-center">
         <div className="flex items-center justify-center gap-2">
           <StatusBadge tone="info">Sandbox Mode</StatusBadge>
-          <StatusBadge tone={paid ? "success" : "warning"}>
-            {paid ? "Paid" : "Pending Payment"}
+          <StatusBadge tone={isPaid ? "success" : order.status === "cancelled" ? "danger" : "warning"}>
+            {isPaid ? "Paid" : order.status.replace("_", " ")}
           </StatusBadge>
         </div>
         <h1 className="text-[24px] font-bold">Complete Payment · {order.lookupCode}</h1>
@@ -560,26 +713,52 @@ export function SandboxPaymentPage() {
             {order.paymentLabel} · Virtual Reference
           </p>
           <p className="font-mono-num text-[22px] font-semibold tracking-wider">
-            8808 1234 9041 7721
+            {order.paymentChannel === "qris"
+              ? "QRIS-ID-8808-7721"
+              : order.paymentChannel === "alfamart" || order.paymentChannel === "indomaret"
+                ? `OTC-${order.lookupCode.replace("AUS-", "")}-88`
+                : "8808 1234 9041 7721"}
           </p>
           <p className="text-[12px] text-[var(--text-secondary)]">
             Stock hold countdown:{" "}
             <span className="font-mono-num font-semibold text-[var(--brand-link-aa)]">
-              29:42
+              {mm}:{ss}
             </span>{" "}
             · Placed {formatDateWib(order.createdAt, true)}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setPaid(true);
-            setTimeout(() => navigate(`/orders/${order.orderToken}`), 600);
-          }}
-          className="w-full h-12 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer"
-        >
-          {paid ? "Payment Verified — Redirecting..." : "Simulate Successful Payment"}
-        </button>
+        {order.status === "pending_payment" && !paidNow ? (
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setPaidNow(true);
+                markOrderPaid(order.orderToken);
+                setTimeout(() => navigate(`/orders/${order.orderToken}`), 400);
+              }}
+              className="w-full h-12 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer"
+            >
+              Simulate Successful Payment
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                cancelUnpaidOrder(order.orderToken);
+                navigate(`/orders/${order.orderToken}`);
+              }}
+              className="w-full h-10 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] font-semibold text-[var(--status-danger-ink)] hover:bg-[var(--bg-surface)] cursor-pointer"
+            >
+              Cancel Unpaid Order
+            </button>
+          </div>
+        ) : (
+          <Link
+            to={`/orders/${order.orderToken}`}
+            className="inline-flex items-center justify-center w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold"
+          >
+            View Order Details
+          </Link>
+        )}
       </div>
     </div>
   );

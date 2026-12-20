@@ -10,6 +10,7 @@ import {
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { useUiStateMode } from "@common/useUiStateMode";
+import { filterCatalogProducts } from "../data/catalogHelpers";
 import { SEED_PRODUCTS } from "../data/mockData";
 import { ProductCard } from "../components/ProductCard";
 
@@ -19,6 +20,7 @@ interface CatalogPageProps {
 }
 
 const EU_SIZES = [36, 38, 40, 41, 42, 43, 44];
+const ALL_BRANDS = Array.from(new Set(SEED_PRODUCTS.map((p) => p.brand))).sort();
 
 export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
   const [params, setParams] = useSearchParams();
@@ -27,7 +29,11 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
   const q = params.get("q") ?? "";
   const origin = params.get("origin") ?? "";
   const gender = params.get("gender") ?? "";
+  const brand = params.get("brand") ?? "";
   const sizeEu = params.get("sizeEu") ?? "";
+  const priceMin = params.get("priceMin") ?? "";
+  const priceMax = params.get("priceMax") ?? "";
+  const minRating = params.get("minRating") ?? "";
   const onSaleOnly = params.get("onSaleOnly") === "true";
   const inStockOnly = params.get("inStockOnly") === "true";
   const sort = params.get("sort") ?? "newest";
@@ -45,54 +51,33 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
     setParams(next, { replace: true });
   };
 
-  const filtered = useMemo(() => {
-    let list = SEED_PRODUCTS.filter((p) => {
-      if (origin && p.brandOrigin !== origin) return false;
-      if (gender && p.gender !== gender) return false;
-      if (q) {
-        const needle = q.toLowerCase();
-        if (
-          !p.name.toLowerCase().includes(needle) &&
-          !p.brand.toLowerCase().includes(needle)
-        ) {
-          return false;
-        }
-      }
-      if (sizeEu) {
-        const num = Number(sizeEu);
-        if (!p.variants.some((v) => v.sizeEu === num && (!inStockOnly || v.stockAvailable > 0))) {
-          return false;
-        }
-      } else if (inStockOnly) {
-        if (!p.variants.some((v) => v.stockAvailable > 0)) return false;
-      }
-      if (onSaleOnly && !p.variants.some((v) => Boolean(v.salePriceIdr))) return false;
-      return true;
-    });
-
-    if (sort === "price_asc") {
-      list = [...list].sort(
-        (a, b) =>
-          (a.variants[0]?.salePriceIdr ?? a.variants[0]?.priceIdr ?? 0) -
-          (b.variants[0]?.salePriceIdr ?? b.variants[0]?.priceIdr ?? 0)
-      );
-    } else if (sort === "price_desc") {
-      list = [...list].sort(
-        (a, b) =>
-          (b.variants[0]?.salePriceIdr ?? b.variants[0]?.priceIdr ?? 0) -
-          (a.variants[0]?.salePriceIdr ?? a.variants[0]?.priceIdr ?? 0)
-      );
-    } else if (sort === "rating_desc") {
-      list = [...list].sort((a, b) => b.ratingAvg - a.ratingAvg);
-    }
-    return list;
-  }, [q, origin, gender, sizeEu, onSaleOnly, inStockOnly, sort]);
+  const { items: filtered, validationErrors } = useMemo(
+    () =>
+      filterCatalogProducts(SEED_PRODUCTS, {
+        q,
+        origin,
+        gender,
+        brand,
+        sizeEu,
+        priceMin,
+        priceMax,
+        minRating,
+        inStockOnly,
+        onSaleOnly,
+        sort,
+      }),
+    [q, origin, gender, brand, sizeEu, priceMin, priceMax, minRating, inStockOnly, onSaleOnly, sort]
+  );
 
   const activeChips: Array<{ label: string; clear: () => void }> = [];
   if (q) activeChips.push({ label: `Search: "${q}"`, clear: () => updateParam("q", "") });
   if (origin) activeChips.push({ label: `Origin: ${origin}`, clear: () => updateParam("origin", "") });
   if (gender) activeChips.push({ label: `Gender: ${gender}`, clear: () => updateParam("gender", "") });
+  if (brand) activeChips.push({ label: `Brand: ${brand}`, clear: () => updateParam("brand", "") });
   if (sizeEu) activeChips.push({ label: `EU ${sizeEu}`, clear: () => updateParam("sizeEu", "") });
+  if (priceMin) activeChips.push({ label: `Min Rp ${priceMin}`, clear: () => updateParam("priceMin", "") });
+  if (priceMax) activeChips.push({ label: `Max Rp ${priceMax}`, clear: () => updateParam("priceMax", "") });
+  if (minRating) activeChips.push({ label: `${minRating}+ Stars`, clear: () => updateParam("minRating", "") });
   if (inStockOnly) activeChips.push({ label: "In Stock", clear: () => updateParam("inStockOnly", "") });
   if (onSaleOnly) activeChips.push({ label: "Flash Sale", clear: () => updateParam("onSaleOnly", "") });
 
@@ -176,7 +161,46 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <label className="inline-flex items-center gap-1.5 text-[13px] text-[var(--text-secondary)] cursor-pointer">
+          <select
+            value={brand}
+            onChange={(e) => updateParam("brand", e.target.value)}
+            aria-label="Filter by brand"
+            className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)]"
+          >
+            <option value="">All Brands</option>
+            {ALL_BRANDS.map((b) => (
+              <option key={b} value={b}>{b}</option>
+            ))}
+          </select>
+          <input
+            type="number"
+            min={0}
+            value={priceMin}
+            onChange={(e) => updateParam("priceMin", e.target.value)}
+            placeholder="Min Rp"
+            aria-label="Minimum price IDR"
+            className="w-[104px] h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12px]"
+          />
+          <input
+            type="number"
+            min={0}
+            value={priceMax}
+            onChange={(e) => updateParam("priceMax", e.target.value)}
+            placeholder="Max Rp"
+            aria-label="Maximum price IDR"
+            className="w-[104px] h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12px]"
+          />
+          <select
+            value={minRating}
+            onChange={(e) => updateParam("minRating", e.target.value)}
+            aria-label="Minimum rating"
+            className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px]"
+          >
+            <option value="">Any Rating</option>
+            <option value="4">4+ Stars</option>
+            <option value="5">5 Stars</option>
+          </select>
+          <label className="inline-flex items-center gap-1.5 text-[13px] text-[var(--text-secondary)] cursor-pointer ml-1">
             <input
               type="checkbox"
               checked={inStockOnly}
@@ -217,9 +241,13 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
         </div>
       </div>
 
-      {stateMode === "validation" && (
+      {(stateMode === "validation" || validationErrors.length > 0) && (
         <ValidationSummary
-          errors={["Minimum price cannot exceed maximum price (Rp)."]}
+          errors={
+            validationErrors.length > 0
+              ? validationErrors
+              : ["Minimum price cannot exceed maximum price (Rp)."]
+          }
         />
       )}
 

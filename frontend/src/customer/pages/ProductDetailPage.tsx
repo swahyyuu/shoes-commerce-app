@@ -1,7 +1,7 @@
 import { Bell, Heart, MessageCircle, Ruler, Star, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   ApiErrorBanner,
   PermissionGuardCard,
@@ -10,9 +10,12 @@ import {
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
-import { formatDateWib, formatIdr, parseProductPathSlug } from "@common/format";
+import { formatDateWib, formatIdr } from "@common/format";
 import { useUiStateMode } from "@common/useUiStateMode";
-import { CUSTOMER_REVIEWS, SEED_PRODUCTS, SIZE_GUIDE_ROWS } from "../data/mockData";
+import { resolveProductByRouteParams } from "../data/catalogHelpers";
+import { SEED_PRODUCTS, SIZE_GUIDE_ROWS } from "../data/mockData";
+import { useCustomer } from "../context/CustomerContext";
+import { buildLoginRedirectPath } from "../components/RequireCustomerAuth";
 
 interface ProductDetailPageProps {
   wishlist: string[];
@@ -35,27 +38,25 @@ export function ProductDetailPage({
   onAskStaff,
 }: ProductDetailPageProps) {
   const { origin, slugWithIds } = useParams();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { authStatus, stockAlerts, toggleStockAlert, reviews } = useCustomer();
   const [stateMode, setStateMode] = useUiStateMode("populated");
   const [angleIdx, setAngleIdx] = useState(0);
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
   const [sizeGuideOpen, setSizeGuideOpen] = useState(false);
   const [sizeError, setSizeError] = useState<string | null>(null);
-  const [alertSaved, setAlertSaved] = useState(false);
   const [addedToast, setAddedToast] = useState(false);
 
-  const parsed = slugWithIds ? parseProductPathSlug(slugWithIds) : null;
-  const product = parsed
-    ? SEED_PRODUCTS.find(
-        (p) =>
-          p.brandOrigin === origin &&
-          p.publicIds.idA === parsed.idA &&
-          p.publicIds.idB === parsed.idB
-      )
-    : undefined;
+  const product = resolveProductByRouteParams(
+    origin,
+    slugWithIds,
+    SEED_PRODUCTS
+  );
 
   if (!product) {
     return (
-      <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-12">
+      <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-12" data-testid="product-not-found">
         <SneakerEmptyState
           title="Product not found (HTTP 404)"
           description="Product URLs require an exact cryptographically random two-layer ID pair. Sequential or tampered trailing IDs return 404."
@@ -72,8 +73,31 @@ export function ProductDetailPage({
     );
   }
 
+  if (product.archivedAt) {
+    return (
+      <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-12">
+        <SneakerEmptyState
+          title="Unavailable / Archived"
+          description="This footwear model is no longer available for new orders. Existing order receipts remain preserved."
+          action={
+            <Link
+              to="/catalog"
+              className="inline-flex items-center h-10 px-5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold"
+            >
+              Browse Active Catalog
+            </Link>
+          }
+        />
+      </div>
+    );
+  }
+
+  const productReviews = reviews.filter(
+    (r) => !r.productId || r.productId === product.id
+  );
   const activeVariant =
     product.variants.find((v) => v.id === selectedVariantId) ?? null;
+  const alertSaved = activeVariant ? stockAlerts.includes(activeVariant.id) : false;
   const displayPrice =
     activeVariant?.salePriceIdr ??
     activeVariant?.priceIdr ??
@@ -89,6 +113,14 @@ export function ProductDetailPage({
     : false;
   const isWishlisted = wishlist.includes(product.id);
 
+  const requireLoginOr = (fn: () => void) => {
+    if (authStatus !== "authenticated") {
+      navigate(buildLoginRedirectPath(location.pathname, location.search));
+      return;
+    }
+    fn();
+  };
+
   const handleAdd = () => {
     if (!activeVariant) {
       setSizeError("Select an EU shoe size before adding to your bag.");
@@ -96,9 +128,11 @@ export function ProductDetailPage({
     }
     if (isOutOfStock) return;
     setSizeError(null);
-    onAddToCart(product.id, activeVariant.id);
-    setAddedToast(true);
-    setTimeout(() => setAddedToast(false), 2200);
+    requireLoginOr(() => {
+      onAddToCart(product.id, activeVariant.id);
+      setAddedToast(true);
+      setTimeout(() => setAddedToast(false), 2200);
+    });
   };
 
   return (
@@ -260,7 +294,6 @@ export function ProductDetailPage({
                         onClick={() => {
                           setSelectedVariantId(v.id);
                           setSizeError(null);
-                          setAlertSaved(false);
                         }}
                         aria-pressed={selected}
                         className={`h-11 rounded-[var(--radius-md)] border text-[13px] font-mono-num font-medium transition-colors cursor-pointer ${
@@ -297,10 +330,12 @@ export function ProductDetailPage({
               </div>
 
               <div className="space-y-2.5 pt-1">
-                {isOutOfStock ? (
+                {isOutOfStock && activeVariant ? (
                   <button
                     type="button"
-                    onClick={() => setAlertSaved(true)}
+                    onClick={() =>
+                      requireLoginOr(() => toggleStockAlert(activeVariant.id))
+                    }
                     className="w-full h-12 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-muted)] text-[var(--text-primary)] text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Bell className="w-4 h-4 text-[var(--brand-primary)]" aria-hidden="true" />
@@ -319,7 +354,7 @@ export function ProductDetailPage({
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
-                    onClick={() => onToggleWishlist(product.id)}
+                    onClick={() => requireLoginOr(() => onToggleWishlist(product.id))}
                     aria-pressed={isWishlisted}
                     className="h-10 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] text-[13px] font-medium text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
@@ -333,7 +368,7 @@ export function ProductDetailPage({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onAskStaff(product.name)}
+                    onClick={() => requireLoginOr(() => onAskStaff(product.name))}
                     className="h-10 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] text-[13px] font-medium text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <MessageCircle className="w-4 h-4 text-[var(--brand-primary)]" aria-hidden="true" />
@@ -363,7 +398,7 @@ export function ProductDetailPage({
               />
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {CUSTOMER_REVIEWS.map((r) => (
+                {productReviews.map((r) => (
                   <article
                     key={r.id}
                     className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3"
