@@ -10,9 +10,11 @@ import {
   getAllowedShopOrigins,
   LocalDiskStorageAdapter,
   MailpitAndSandboxOtpAdapter,
+  RedisPubSubSseAdapter,
   RedisSlidingWindowAdapter,
   SandboxIdrPaymentAdapter,
   type AppEnv,
+  type IRealtimeBrokerAdapter,
 } from "../common/index.js";
 import { createCustomerAuthRealm } from "./auth-realm.js";
 import { registerCustomerAuthRoutes } from "./routes/auth.js";
@@ -22,6 +24,7 @@ import { registerWishlistRoutes } from "./routes/wishlist.js";
 import { registerCartCheckoutRoutes } from "./routes/cart-checkout.js";
 import { registerOrdersReviewsReturnsRoutes } from "./routes/orders-reviews-returns.js";
 import { registerHelpRoutes } from "./routes/help.js";
+import { registerCustomerChatAndNotificationRoutes } from "./routes/chat-notifications.js";
 
 export interface BuildCustomerAppOptions {
   env: AppEnv;
@@ -52,6 +55,7 @@ export async function buildCustomerApp(
   const rateLimiter = new RedisSlidingWindowAdapter(redis);
   const paymentGateway = new SandboxIdrPaymentAdapter(env.PAYMENT_WEBHOOK_SECRET);
   const storage = new LocalDiskStorageAdapter(env.UPLOAD_DIR);
+  const realtimeBroker: IRealtimeBrokerAdapter = new RedisPubSubSseAdapter(redis);
   const realm = createCustomerAuthRealm(env, pool, redis, notifications);
 
   const app = Fastify({
@@ -167,9 +171,17 @@ export async function buildCustomerApp(
     realm,
     rateLimiter,
   });
+  await registerCustomerChatAndNotificationRoutes(app, {
+    pool,
+    redis,
+    realm,
+    realtimeBroker,
+    allowedOrigins,
+  });
 
   const close = async () => {
     await app.close();
+    await realtimeBroker.close();
     redis.disconnect();
     await pool.end();
   };

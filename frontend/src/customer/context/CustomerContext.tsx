@@ -42,8 +42,13 @@ import {
 import { clampCartQty, type CartItem } from "../data/pricing";
 import {
   PAYMENT_RAIL_LABELS,
+  isMockMode,
   submitCheckoutMock,
 } from "../services/customerApi";
+import {
+  customerLiveApi,
+  openCustomerEventStream,
+} from "../services/liveClient";
 
 export type CustomerAuthStatus = "checking" | "authenticated" | "unauthenticated";
 
@@ -151,15 +156,21 @@ interface CustomerContextValue {
 const CustomerContext = createContext<CustomerContextValue | null>(null);
 
 export function CustomerProvider({ children }: { children: ReactNode }) {
+  const liveMode = !isMockMode();
   const [user, setUser] = useState<SafeCustomerProfile | null>(() => {
+    if (!isMockMode()) return null;
     const savedId = readMockSessionId();
     if (!savedId) return null;
     return CUSTOMER_MOCK_PERSONAS.find((p) => p.id === savedId) ?? null;
   });
+  const [liveAuthResolved, setLiveAuthResolved] = useState(!liveMode);
+  const [activeChatThreadId, setActiveChatThreadId] = useState<string | null>(null);
 
-  const authStatus: CustomerAuthStatus = user
-    ? "authenticated"
-    : "unauthenticated";
+  const authStatus: CustomerAuthStatus = !liveAuthResolved
+    ? "checking"
+    : user
+      ? "authenticated"
+      : "unauthenticated";
 
   const [wishlist, setWishlist] = useState<string[]>(() =>
     readDraft<string[]>("wishlist", DEFAULT_WISHLIST)
@@ -222,17 +233,151 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     writeDraft("chatDraft", chatDraft);
   }, [chatDraft]);
 
+  // Live mode: hydrate session from HttpOnly aus_cust cookie (zero flash, zero mock fallback)
+  useEffect(() => {
+    if (!liveMode) return;
+    let active = true;
+    customerLiveApi
+      .getMe()
+      .then((me) => {
+        if (!active) return;
+        setUser({
+          id: me.id,
+          fullName: me.fullName,
+          email: me.emailMasked,
+          emailMasked: me.emailMasked,
+          phoneMasked: me.phoneMasked,
+          termsVersion: me.termsVersion,
+          termsAcceptedAt: me.lastActiveAt,
+          passkeyEnabled: false,
+          lastActiveAt: me.lastActiveAt,
+          isDormant30Days: false,
+        });
+      })
+      .catch(() => {
+        if (!active) return;
+        setUser(null);
+      })
+      .finally(() => {
+        if (active) setLiveAuthResolved(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [liveMode]);
+
+  // Live mode: hydrate notifications + chat threads and subscribe to authenticated SSE stream
+  useEffect(() => {
+    if (!liveMode || !user) return;
+    let cancelled = false;
+
+    const refreshNotifications = () => {
+      customerLiveApi
+        .getNotifications()
+        .then((res) => {
+          if (cancelled) return;
+          setNotifications(
+            res.notifications.map((n) => ({
+              id: n.id,
+              title: n.title,
+              body: n.body,
+              at: n.createdAt,
+              unread: !n.isRead,
+              href: n.linkPath ?? "/orders",
+            }))
+          );
+        })
+        .catch(() => undefined);
+    };
+
+    const refreshChat = () => {
+      customerLiveApi
+        .listChats()
+        .then((res) => {
+          if (cancelled) return;
+          const first = res.threads[0];
+          if (!first) return;
+          setActiveChatThreadId(first.id);
+          return customerLiveApi.getChatThread(first.id).then((detail) => {
+            if (cancelled) return;
+            setChatMessages(
+              detail.messages.map((m) => ({
+                id: m.id,
+                senderRole: m.senderType,
+                senderName: m.senderDisplayName,
+                roleLabel: m.senderRoleLabel ?? undefined,
+                at: m.createdAt,
+                text: m.body,
+              }))
+            );
+          });
+        })
+        .catch(() => undefined);
+    };
+
+    refreshNotifications();
+    refreshChat();
+
+    const closeStream = openCustomerEventStream({
+      onNotification: () => refreshNotifications(),
+      onChatMessage: (evt) => {
+        const msg = evt.payload.message as
+          | {
+              id: string;
+              senderType: "customer" | "staff";
+              senderDisplayName: string;
+              senderRoleLabel: "Staff" | "Manager" | null;
+              body: string;
+              createdAt: string;
+            }
+          | undefined;
+        if (msg?.id) {
+          setChatMessages((prev) =>
+            prev.some((m) => m.id === msg.id)
+              ? prev
+              : [
+                  ...prev,
+                  {
+                    id: msg.id,
+                    senderRole: msg.senderType,
+                    senderName: msg.senderDisplayName,
+                    roleLabel: msg.senderRoleLabel ?? undefined,
+                    at: msg.createdAt,
+                    text: msg.body,
+                  },
+                ]
+          );
+        } else {
+          refreshChat();
+        }
+      },
+    });
+
+    return () => {
+      cancelled = true;
+      closeStream();
+    };
+  }, [liveMode, user]);
+
   const signInAsPersona = useCallback((profile: SafeCustomerProfile) => {
     setUser(profile);
-    writeMockSessionId(profile.id);
-  }, []);
+    if (!liveMode) {
+      writeMockSessionId(profile.id);
+    }
+  }, [liveMode]);
 
   const signOut = useCallback(() => {
+    if (liveMode) {
+      void customerLiveApi.logout().catch(() => undefined);
+    }
     setUser(null);
-    writeMockSessionId(null);
+    setActiveChatThreadId(null);
+    if (!liveMode) {
+      writeMockSessionId(null);
+    }
     clearAllCustomerDrafts();
     setChatDraft("");
-  }, []);
+  }, [liveMode]);
 
   const updateProfileName = useCallback((fullName: string) => {
     const trimmed = fullName.trim();
@@ -474,6 +619,38 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     (text: string, productContext?: string) => {
       const trimmed = text.trim();
       if (!trimmed) return;
+      if (liveMode) {
+        const req = activeChatThreadId
+          ? customerLiveApi.sendChatMessage(activeChatThreadId, trimmed)
+          : customerLiveApi
+              .createChat(trimmed, productContext ? "product_inquiry" : "general_help")
+              .then((res) => {
+                setActiveChatThreadId(res.thread.id);
+                return { message: res.message };
+              });
+        void req
+          .then(({ message }) => {
+            setChatMessages((prev) =>
+              prev.some((m) => m.id === message.id)
+                ? prev
+                : [
+                    ...prev,
+                    {
+                      id: message.id,
+                      senderRole: message.senderType,
+                      senderName: message.senderDisplayName,
+                      roleLabel: message.senderRoleLabel ?? undefined,
+                      at: message.createdAt,
+                      text: message.body,
+                      productContext,
+                    },
+                  ]
+            );
+            setChatDraft("");
+          })
+          .catch(() => undefined);
+        return;
+      }
       setChatMessages((prev) => [
         ...prev,
         {
@@ -487,18 +664,27 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       ]);
       setChatDraft("");
     },
-    [user?.fullName]
+    [liveMode, activeChatThreadId, user?.fullName]
   );
 
-  const markNotificationRead = useCallback((id: string) => {
-    setNotifications((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, unread: false } : n))
-    );
-  }, []);
+  const markNotificationRead = useCallback(
+    (id: string) => {
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, unread: false } : n))
+      );
+      if (liveMode) {
+        void customerLiveApi.markNotificationRead(id).catch(() => undefined);
+      }
+    },
+    [liveMode]
+  );
 
   const markAllNotificationsRead = useCallback(() => {
     setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
-  }, []);
+    if (liveMode) {
+      void customerLiveApi.markAllNotificationsRead().catch(() => undefined);
+    }
+  }, [liveMode]);
 
   const addSupportTicket = useCallback((ticket: SupportTicket) => {
     setSupportTickets((prev) => [ticket, ...prev]);

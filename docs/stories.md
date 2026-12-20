@@ -129,13 +129,13 @@
 - [x] Ship atomic 1:1 detached tests in `backend/tests/integration/rbac-idor/governance-pii.test.ts` proving 5-role boundary integrity and `0` PII/credential leaks.
 
 ### `US-022` — Cross-Service Named-Admin Chat, Notification Bell, Security Emails & `worker` Cron Jobs (`FR-15`, `FR-26`)
-- [ ] Implement `IRealtimeBrokerAdapter` (Redis 7 Pub/Sub -> SSE streams on `customer-api` & `admin-dev-api`) powering `<= 3s` Customer–Staff chat (persisting exact `staff.full_name` & role label on every bubble + active responder presence), in-app Notification Bell (`FR-26`), and sandbox security email alerts (new-device login, PIN/contact change, fee edit, PII toggle).
-- [ ] Implement `worker` (`IJobSchedulerAdapter` with `pg_try_advisory_lock`) executing: `30m` unpaid order cancel + stock/coupon restore, scheduled flash-sale start/end, break-glass PII grant auto-expiry, idle staff session sweep, and back-in-stock restock notifications (`0 -> >0`).
-- [ ] Ship atomic 1:1 detached tests in `backend/tests/integration/worker/chat-worker-jobs.test.ts` verifying named attribution, cross-customer chat Anti-IDOR (`403`/`404`), and advisory-locked job idempotency.
+- [x] Implement `IRealtimeBrokerAdapter` (Redis 7 Pub/Sub -> SSE streams on `customer-api` & `admin-dev-api`) powering `<= 3s` Customer–Staff chat (persisting exact `staff.full_name` & role label on every bubble + active responder presence), in-app Notification Bell (`FR-26`), and sandbox security email alerts (new-device login, PIN/contact change, fee edit, PII toggle).
+- [x] Implement `worker` (`IJobSchedulerAdapter` with `pg_try_advisory_lock`) executing: `30m` unpaid order cancel + stock/coupon restore, scheduled flash-sale start/end, break-glass PII grant auto-expiry, idle staff session sweep, and back-in-stock restock notifications (`0 -> >0`).
+- [x] Ship atomic 1:1 detached tests in `backend/tests/integration/worker/chat-worker-jobs.test.ts` verifying named attribution, cross-customer chat Anti-IDOR (`403`/`404`), and advisory-locked job idempotency.
 
 ### `US-023` — Stage 2 Exit Gate: Live FE–BE Wiring (`USE_MOCKS=false`), Full `test:prod`, `/graphify` & Kickoff Baseline Lock
-- [ ] Flip `VITE_USE_MOCKS=false` on both `customer-web` (`shop.localhost`) and `admin-dev-web` (`ops.localhost`), verify cross-origin cookie/CSRF/SSE behavior with `/cookie-debugging`, and run full tracked **`pnpm test:prod`** (`backend/vitest.config.ts` + live `frontend/playwright.config.ts` across `1440×900` & `390×844` with `0` failures and `0` skips).
-- [ ] Run `/graphify` (emitting `graphify-out/GRAPH_REPORT.md`), `/ponytail-audit`, `/ponytail-debt`, and `/requesting-code-review`, resolving all blockers -> **Lock `docs/PRD.md`, `docs/DESIGN.md`, `docs/Architecture.md`, `docs/stories.md`, and `docs/PLAN.md` Permanently Immutable**.
+- [x] Flip `VITE_USE_MOCKS=false` on both `customer-web` (`shop.localhost`) and `admin-dev-web` (`ops.localhost`), verify cross-origin cookie/CSRF/SSE behavior with `/cookie-debugging`, and run full tracked **`pnpm test:prod`** (`backend/vitest.config.ts` + live `frontend/playwright.config.ts` across `1440×900` & `390×844` with `0` failures and `0` skips).
+- [x] Run `/graphify` (emitting `graphify-out/GRAPH_REPORT.md`), `/ponytail-audit`, `/ponytail-debt`, and `/requesting-code-review`, resolving all blockers -> **Lock `docs/PRD.md`, `docs/DESIGN.md`, `docs/Architecture.md`, `docs/stories.md`, and `docs/PLAN.md` Permanently Immutable**.
 
 ---
 

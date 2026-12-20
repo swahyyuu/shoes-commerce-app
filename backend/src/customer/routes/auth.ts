@@ -519,6 +519,14 @@ export async function registerCustomerAuthRoutes(
       "UPDATE auth_customer.sessions SET last_step_up_at = NOW() WHERE id = $1",
       [session.id]
     );
+    const email = decryptPii(user.email_enc, deps.env.PII_ENCRYPTION_KEY_HEX);
+    void deps.notifications
+      .sendEmail({
+        to: email,
+        subject: "Security Alert: Your Alpha Universal Sneakers PIN was updated",
+        text: "Your 6-digit login PIN was just changed. If this was not you, reset your PIN immediately via OTP.",
+      })
+      .catch(() => undefined);
     return reply.status(200).send({ pinConfigured: true });
   });
 
@@ -628,6 +636,14 @@ export async function registerCustomerAuthRoutes(
     }
 
     await deps.realm.issueCustomerSession(req, reply, user.id, { stepUp: true });
+    const loginEmail = decryptPii(user.email_enc, deps.env.PII_ENCRYPTION_KEY_HEX);
+    void deps.notifications
+      .sendEmail({
+        to: loginEmail,
+        subject: "Security Alert: New sign-in to Alpha Universal Sneakers",
+        text: `A sign-in to your account occurred from ${summarizeIp(req.ip)}. If this was not you, revoke the device in Settings > Security.`,
+      })
+      .catch(() => undefined);
     return reply.status(200).send({ user: formatSafeUser(user) });
   });
 

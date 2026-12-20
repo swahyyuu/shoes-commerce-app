@@ -10,8 +10,10 @@ import {
   EditableDbCourierAdapter,
   getAllowedOpsOrigins,
   MailpitAndSandboxOtpAdapter,
+  RedisPubSubSseAdapter,
   RedisSlidingWindowAdapter,
   type AppEnv,
+  type IRealtimeBrokerAdapter,
 } from "../common/index.js";
 import { createStaffAuthRealm } from "./auth-realm.js";
 import { registerStaffAuthRoutes } from "./routes/auth.js";
@@ -21,6 +23,7 @@ import { registerOrdersRoutes } from "./routes/orders.js";
 import { registerOpsCatalogPromosRoutes } from "./routes/ops-catalog-promos.js";
 import { registerAnalyticsAndReportRoutes } from "./routes/analytics-reports.js";
 import { registerGovernanceAndPiiRoutes } from "./routes/governance-pii.js";
+import { registerOpsChatRoutes } from "./routes/chat.js";
 
 export interface BuildAdminDevAppOptions {
   env: AppEnv;
@@ -48,6 +51,7 @@ export async function buildAdminDevApp(
   const notifications = new MailpitAndSandboxOtpAdapter(env, pool);
   const rateLimiter = new RedisSlidingWindowAdapter(redis);
   const shippingAdapter = new EditableDbCourierAdapter(pool);
+  const realtimeBroker: IRealtimeBrokerAdapter = new RedisPubSubSseAdapter(redis);
   const realm = createStaffAuthRealm(env, pool, redis, notifications);
 
   const app = Fastify({
@@ -153,9 +157,16 @@ export async function buildAdminDevApp(
   await registerOpsCatalogPromosRoutes(app, { pool, realm, shippingAdapter });
   await registerAnalyticsAndReportRoutes(app, { pool, analyticsPool, realm });
   await registerGovernanceAndPiiRoutes(app, { env, pool, redis, realm, notifications });
+  await registerOpsChatRoutes(app, {
+    pool,
+    realm,
+    realtimeBroker,
+    allowedOrigins,
+  });
 
   const close = async () => {
     await app.close();
+    await realtimeBroker.close();
     redis.disconnect();
     await Promise.all([pool.end(), analyticsPool.end()]);
   };

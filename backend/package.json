@@ -13,7 +13,9 @@
     "dev:customer-api": "node --env-file=../.env --import tsx src/customer/server.ts",
     "start:customer-api": "node dist/customer/server.js",
     "dev:admin-dev-api": "node --env-file=../.env --import tsx src/admin-dev/server.ts",
-    "start:admin-dev-api": "node dist/admin-dev/server.js"
+    "start:admin-dev-api": "node dist/admin-dev/server.js",
+    "dev:worker": "node --env-file=../.env --import tsx src/worker/server.ts",
+    "start:worker": "node dist/worker/server.js"
   },
   "dependencies": {
     "@aus/shared": "workspace:*",

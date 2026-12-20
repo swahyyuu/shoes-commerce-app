@@ -18,7 +18,9 @@
     "dev:customer-api": "pnpm --filter @aus/backend dev:customer-api",
     "start:customer-api": "pnpm --filter @aus/backend start:customer-api",
     "dev:admin-dev-api": "pnpm --filter @aus/backend dev:admin-dev-api",
-    "start:admin-dev-api": "pnpm --filter @aus/backend start:admin-dev-api"
+    "start:admin-dev-api": "pnpm --filter @aus/backend start:admin-dev-api",
+    "dev:worker": "pnpm --filter @aus/backend dev:worker",
+    "start:worker": "pnpm --filter @aus/backend start:worker"
   },
   "devDependencies": {
     "@eslint/js": "^9.21.0",

@@ -5,6 +5,7 @@ import { z } from "zod";
 import { StaffPasswordSchema, TotpCodeSchema } from "@aus/shared/contracts/auth";
 import { formatDateWib } from "@aus/shared/utils/format";
 import {
+  ACTIVE_RESPONDERS_REDIS_KEY,
   AppError,
   decryptPii,
   encryptPii,
@@ -446,6 +447,18 @@ export async function registerStaffAuthRoutes(
     const issued = await deps.realm.issueStaffSession(req, reply, staff.id, {
       totpVerified: true,
     });
+    if (staff.role === "ordinary_admin" || staff.role === "admin_manager") {
+      await deps.redis
+        .hset(
+          ACTIVE_RESPONDERS_REDIS_KEY,
+          staff.id,
+          JSON.stringify({
+            displayName: staff.full_name,
+            roleLabel: staff.role === "admin_manager" ? "Manager" : "Staff",
+          })
+        )
+        .catch(() => undefined);
+    }
     const refreshed = await deps.pool.query<StaffAccountRow>(
       "SELECT * FROM auth_staff.staff_accounts WHERE id = $1",
       [staff.id]
@@ -480,6 +493,22 @@ export async function registerStaffAuthRoutes(
       [staff.id, body.status]
     );
     const row = upd.rows[0]!;
+    if (row.role === "ordinary_admin" || row.role === "admin_manager") {
+      if (row.presence_status === "online") {
+        await deps.redis
+          .hset(
+            ACTIVE_RESPONDERS_REDIS_KEY,
+            row.id,
+            JSON.stringify({
+              displayName: row.full_name,
+              roleLabel: row.role === "admin_manager" ? "Manager" : "Staff",
+            })
+          )
+          .catch(() => undefined);
+      } else {
+        await deps.redis.hdel(ACTIVE_RESPONDERS_REDIS_KEY, row.id).catch(() => undefined);
+      }
+    }
     return {
       status: "ok",
       presenceStatus: row.presence_status,
@@ -510,6 +539,7 @@ export async function registerStaffAuthRoutes(
           "UPDATE auth_staff.staff_accounts SET presence_status = 'offline', updated_at = NOW() WHERE id = $1",
           [baSession.user.id]
         );
+        await deps.redis.hdel(ACTIVE_RESPONDERS_REDIS_KEY, baSession.user.id).catch(() => undefined);
       }
     }
     deps.realm.clearStaffCookie(reply);

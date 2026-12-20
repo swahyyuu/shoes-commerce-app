@@ -49,8 +49,10 @@ import {
   createAuditEntry,
   getIdleTimeoutConfig,
   grantPiiBreakGlassMock,
+  isOpsMockMode,
   validatePiiBreakGlassRequest,
 } from "../services/opsApi";
+import { openOpsEventStream, opsLiveApi } from "../services/liveClient";
 
 export type StaffAuthStatus = "checking" | "authenticated" | "unauthenticated";
 
@@ -160,10 +162,12 @@ function formatCountdown(totalSeconds: number): string {
 }
 
 export function OpsProvider({ children }: { children: ReactNode }) {
+  const liveMode = !isOpsMockMode();
   const [staffList, setStaffList] = useState<OpsStaffMember[]>(INITIAL_OPS_STAFF);
   const [staffUserId, setStaffUserId] = useState<string | null>(() =>
-    readMockStaffPersonaId()
+    isOpsMockMode() ? readMockStaffPersonaId() : null
   );
+  const [liveAuthResolved, setLiveAuthResolved] = useState(!liveMode);
   const [usedTotpCodes, setUsedTotpCodes] = useState<string[]>([]);
   const [usedBackupCodes, setUsedBackupCodes] = useState<string[]>([]);
 
@@ -175,9 +179,11 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     [staffList, staffUserId]
   );
 
-  const authStatus: StaffAuthStatus = staffUser
-    ? "authenticated"
-    : "unauthenticated";
+  const authStatus: StaffAuthStatus = !liveAuthResolved
+    ? "checking"
+    : staffUser
+      ? "authenticated"
+      : "unauthenticated";
   const role: StaffRole = staffUser?.role ?? "ordinary_admin";
   const idleCfg = getIdleTimeoutConfig(role);
 
@@ -257,8 +263,142 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     return formatCountdown(secs);
   }, [piiGrant, nowTickMs]);
 
+  // Live mode: hydrate staff session from HttpOnly SameSite=Strict aus_staff cookie
+  useEffect(() => {
+    if (!liveMode) return;
+    let active = true;
+    opsLiveApi
+      .getMe()
+      .then(({ staff }) => {
+        if (!active) return;
+        setStaffList((prev) => {
+          const exists = prev.some((s) => s.id === staff.id);
+          const mapped: OpsStaffMember = {
+            id: staff.id,
+            fullName: staff.fullName,
+            email: staff.email,
+            role: staff.role,
+            status: staff.status === "pending_verification" ? "pending_verification" : "active",
+            emailVerified: staff.emailVerified,
+            totpEnabled: staff.totpEnabled,
+            themePreference: staff.themePreference,
+            idleTimeoutMinutes: staff.idleTimeoutMinutes === 15 ? 15 : 30,
+            suspended: staff.status === "suspended",
+            presenceStatus: staff.presenceStatus,
+            lastSeenAt: staff.lastSeenAt ?? new Date().toISOString(),
+            activeChatsCount: 0,
+          };
+          return exists
+            ? prev.map((s) => (s.id === staff.id ? { ...s, ...mapped } : s))
+            : [mapped, ...prev];
+        });
+        setStaffUserId(staff.id);
+      })
+      .catch(() => {
+        if (!active) return;
+        setStaffUserId(null);
+      })
+      .finally(() => {
+        if (active) setLiveAuthResolved(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [liveMode]);
+
+  // Live mode: 60s online-presence heartbeat + notifications/chats SSE stream
+  useEffect(() => {
+    if (!liveMode || !staffUser) return;
+    let cancelled = false;
+
+    const refreshNotifications = () => {
+      opsLiveApi
+        .getNotifications()
+        .then((res) => {
+          if (cancelled) return;
+          setNotifications(
+            res.notifications.map((n) => ({
+              id: n.id,
+              audience: [staffUser.role],
+              title: n.title,
+              body: n.body,
+              at: n.createdAt,
+              unread: !n.isRead,
+              href: n.linkPath ?? "/admin/dashboard",
+            }))
+          );
+        })
+        .catch(() => undefined);
+    };
+
+    const refreshChats = () => {
+      opsLiveApi
+        .listChats()
+        .then((res) => {
+          if (cancelled) return;
+          setChatThreads(
+            res.threads.map((t) => {
+              const topic: OpsChatThread["topic"] =
+                t.topic === "product_inquiry" || t.topic === "order_support"
+                  ? t.topic
+                  : "general_help";
+              return {
+                id: t.id,
+                customerName: t.customerName,
+                topic,
+                subject:
+                  t.orderLookupCode
+                    ? `Order ${t.orderLookupCode}`
+                    : topic === "product_inquiry"
+                      ? "Product inquiry"
+                      : "General support",
+                status: (t.status === "waiting_customer" || t.status === "resolved"
+                  ? t.status
+                  : "open") as OpsChatThread["status"],
+                unreadCount: t.status === "open" ? 1 : 0,
+                orderLookupCode: t.orderLookupCode ?? undefined,
+                messages: t.lastMessage
+                  ? [
+                      {
+                        id: `last_${t.id}`,
+                        senderRole: t.lastSenderType === "staff" ? "staff" : "customer",
+                        senderName: t.lastSenderName ?? t.customerName,
+                        at: t.lastMessageAt,
+                        text: t.lastMessage,
+                      },
+                    ]
+                  : [],
+              };
+            })
+          );
+        })
+        .catch(() => undefined);
+    };
+
+    refreshNotifications();
+    refreshChats();
+    void opsLiveApi.heartbeat("online").catch(() => undefined);
+    const hb = window.setInterval(() => {
+      void opsLiveApi.heartbeat("online").catch(() => undefined);
+    }, 60_000);
+
+    const closeStream = openOpsEventStream({
+      onNotification: () => refreshNotifications(),
+      onChatMessage: () => refreshChats(),
+    });
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(hb);
+      closeStream();
+    };
+  }, [liveMode, staffUser]);
+
   const signOut = useCallback(
     (reason: "manual" | "idle_timeout" = "manual") => {
+      if (liveMode) {
+        void opsLiveApi.logout().catch(() => undefined);
+      }
       if (staffUser) {
         appendAudit(
           createAuditEntry(
@@ -283,12 +423,14 @@ export function OpsProvider({ children }: { children: ReactNode }) {
       setIdleWarningOpen(false);
       setIdleSecondsLeft(120);
       setStaffUserId(null);
-      writeMockStaffPersonaId(null);
+      if (!liveMode) {
+        writeMockStaffPersonaId(null);
+      }
       clearAllOpsDrafts();
       setProductDraft(EMPTY_PRODUCT_DRAFT);
       setChatReplyDraft("");
     },
-    [appendAudit, staffUser]
+    [appendAudit, liveMode, staffUser]
   );
 
   // Idle warning countdown ticks once open; auto-logs out at 00:00
@@ -575,6 +717,39 @@ export function OpsProvider({ children }: { children: ReactNode }) {
       if (!trimmed || !staffUser || staffUser.role === "developer") return;
       const roleLabel =
         staffUser.role === "admin_manager" ? "Manager" : "Staff";
+      if (liveMode) {
+        void opsLiveApi
+          .replyToChat(threadId, trimmed)
+          .then(({ message }) => {
+            setChatThreads((prev) =>
+              prev.map((th) =>
+                th.id === threadId
+                  ? {
+                      ...th,
+                      status: "waiting_customer",
+                      unreadCount: 0,
+                      messages: [
+                        ...th.messages,
+                        {
+                          id: message.id,
+                          senderRole: "staff",
+                          senderName: message.senderDisplayName,
+                          roleLabel:
+                            message.senderRoleLabel === "Manager" ? "Manager" : "Staff",
+                          at: message.createdAt,
+                          text: message.body,
+                        },
+                      ],
+                    }
+                  : th
+              )
+            );
+            setChatReplyDraft("");
+            clearOpsDraft("chatReplyDraft");
+          })
+          .catch(() => undefined);
+        return;
+      }
       setChatThreads((prev) =>
         prev.map((th) =>
           th.id === threadId
@@ -600,7 +775,7 @@ export function OpsProvider({ children }: { children: ReactNode }) {
       setChatReplyDraft("");
       clearOpsDraft("chatReplyDraft");
     },
-    [staffUser]
+    [liveMode, staffUser]
   );
 
   const applyStaffMutation = useCallback(
@@ -765,17 +940,26 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     [visibleNotifications]
   );
 
-  const markNotificationRead = useCallback((id: string) => {
-    setNotifications((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, unread: false } : n))
-    );
-  }, []);
+  const markNotificationRead = useCallback(
+    (id: string) => {
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, unread: false } : n))
+      );
+      if (liveMode) {
+        void opsLiveApi.markNotificationRead(id).catch(() => undefined);
+      }
+    },
+    [liveMode]
+  );
 
   const markAllNotificationsRead = useCallback(() => {
     setNotifications((prev) =>
       prev.map((n) => (n.audience.includes(role) ? { ...n, unread: false } : n))
     );
-  }, [role]);
+    if (liveMode) {
+      void opsLiveApi.markAllNotificationsRead().catch(() => undefined);
+    }
+  }, [liveMode, role]);
 
   const value: OpsContextValue = {
     authStatus,
