@@ -7,14 +7,21 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run --config vitest.config.ts",
-    "test:dev": "vitest run --config vitest.dev.config.ts"
+    "test:dev": "vitest run --config vitest.dev.config.ts",
+    "db:migrate": "node --env-file=../.env --import tsx src/common/db/run-migrations.ts",
+    "db:seed": "node --env-file=../.env --import tsx seeds/seed.ts"
   },
   "dependencies": {
     "@aus/shared": "workspace:*",
+    "ioredis": "^6.2.0",
+    "pg": "^8.23.1",
+    "pino": "^10.4.0",
     "zod": "^3.24.2"
   },
   "devDependencies": {
     "@types/node": "^22.13.9",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.16",
     "typescript": "^5.8.2",
     "vitest": "^3.0.7"
   }

@@ -1,0 +1,44 @@
+{
+  auto_https off
+  http_port {$CADDY_HTTP_PORT:8080}
+}
+
+http://shop.localhost:{$CADDY_HTTP_PORT:8080} {
+  header {
+    X-Content-Type-Options "nosniff"
+    X-Frame-Options "DENY"
+    Referrer-Policy "strict-origin-when-cross-origin"
+  }
+
+  handle /api/store* {
+    reverse_proxy host.docker.internal:3001 {
+      flush_interval -1
+    }
+  }
+
+  handle {
+    reverse_proxy host.docker.internal:5173 {
+      header_up Host shop.localhost
+    }
+  }
+}
+
+http://ops.localhost:{$CADDY_HTTP_PORT:8080} {
+  header {
+    X-Content-Type-Options "nosniff"
+    X-Frame-Options "DENY"
+    Referrer-Policy "strict-origin-when-cross-origin"
+  }
+
+  handle /api/ops* {
+    reverse_proxy host.docker.internal:3002 {
+      flush_interval -1
+    }
+  }
+
+  handle {
+    reverse_proxy host.docker.internal:5174 {
+      header_up Host ops.localhost
+    }
+  }
+}

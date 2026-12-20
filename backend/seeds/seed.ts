@@ -1,0 +1,591 @@
+import {
+  INDONESIAN_PROVINCES,
+  SEED_ACTIVE_FLASH_SALE,
+  SEED_ANALYTICS_30_DAYS,
+  SEED_COUPONS,
+  SEED_COURIERS,
+  SEED_CUSTOMER_PERSONAS,
+  SEED_FEE_CONFIG,
+  SEED_PRODUCTS,
+  SEED_STAFF_PERSONAS,
+} from "@aus/shared/fixtures";
+import { parseEnv } from "../src/common/env.js";
+import {
+  computeBlindIndex,
+  encryptPii,
+  hashSecret,
+  sha256Hex,
+} from "../src/common/crypto.js";
+import { createRolePool } from "../src/common/db/pools.js";
+import { createLogger } from "../src/common/logger.js";
+
+const logger = createLogger({ service: "db-seed" });
+
+// Throwaway local-only fixture credentials matching Stage 1 @mock personas (NOT production secrets)
+const DUMMY_STAFF_PASSWORDS: Record<string, string> = {
+  "dev@aus.local": "DevLocal!Pass2026", // gitleaks:allow
+  "manager@aus.local": "MgrLocal!Pass2026", // gitleaks:allow
+  "staff1@aus.local": "AdmLocal!Pass2026", // gitleaks:allow
+};
+const DUMMY_CUSTOMER_PINS: Record<string, string> = {
+  "budi@aus.local": "482917",
+  "sari@aus.local": "593821",
+};
+const DUMMY_TOTP_BASE32 = "JBSWY3DPEHPK3PXP"; // gitleaks:allow
+const DUMMY_BACKUP_CODES = [
+  "AUS1-AA01", "AUS1-BB02", "AUS1-CC03", "AUS1-DD04",
+  "AUS1-EE05", "AUS1-FF06", "AUS1-GG07", "AUS1-HH08",
+];
+
+async function runSeed() {
+  const env = parseEnv(process.env);
+  const pool = createRolePool("migrator", env);
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    // 1. Staff accounts (1 Dev, 1 Admin Manager, 2 Ordinary Admins)
+    for (const staff of SEED_STAFF_PERSONAS) {
+      const dummyPw = DUMMY_STAFF_PASSWORDS[staff.email];
+      const passwordHash = dummyPw ? await hashSecret(dummyPw) : null;
+      const totpSecretEnc = staff.totpEnabled
+        ? encryptPii(DUMMY_TOTP_BASE32, env.PII_ENCRYPTION_KEY_HEX)
+        : null;
+
+      await client.query(
+        `INSERT INTO auth_staff.staff_accounts (
+           id, full_name, email, password_hash, role, status, email_verified,
+           totp_secret_enc, totp_enabled, theme_preference, presence_status, last_seen_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+         ON CONFLICT (id) DO UPDATE SET
+           full_name = EXCLUDED.full_name,
+           email = EXCLUDED.email,
+           role = EXCLUDED.role,
+           status = EXCLUDED.status,
+           email_verified = EXCLUDED.email_verified,
+           totp_enabled = EXCLUDED.totp_enabled,
+           theme_preference = EXCLUDED.theme_preference,
+           presence_status = EXCLUDED.presence_status,
+           last_seen_at = EXCLUDED.last_seen_at,
+           updated_at = NOW()`,
+        [
+          staff.id,
+          staff.fullName,
+          staff.email,
+          passwordHash,
+          staff.role,
+          staff.status,
+          staff.emailVerified,
+          totpSecretEnc,
+          staff.totpEnabled,
+          staff.themePreference,
+          staff.presenceStatus,
+          staff.lastSeenAt,
+        ]
+      );
+
+      if (staff.totpEnabled) {
+        for (let i = 0; i < DUMMY_BACKUP_CODES.length; i++) {
+          const codeId = `bkp_${staff.id.slice(4, 12)}_${String(i + 1).padStart(2, "0")}`;
+          const codeHash = await hashSecret(DUMMY_BACKUP_CODES[i]!);
+          await client.query(
+            `INSERT INTO auth_staff.totp_backup_codes (id, staff_id, code_hash)
+             VALUES ($1,$2,$3)
+             ON CONFLICT (id) DO NOTHING`,
+            [codeId, staff.id, codeHash]
+          );
+        }
+      } else {
+        await client.query(
+          `INSERT INTO auth_staff.onboarding_tokens (id, staff_id, token_hash, expires_at)
+           VALUES ($1,$2,$3, NOW() + INTERVAL '24 hours')
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            `onb_${staff.id.slice(4, 16)}_01`,
+            staff.id,
+            sha256Hex("dummy-onboarding-token-staff2-local"), // gitleaks:allow
+          ]
+        );
+      }
+    }
+
+    // 2. Customers (1 active, 1 dormant >= 30d for FR-04 Email OTP gate)
+    for (const cust of SEED_CUSTOMER_PERSONAS) {
+      const emailEnc = encryptPii(cust.email, env.PII_ENCRYPTION_KEY_HEX);
+      const emailHmac = computeBlindIndex(cust.email, env.PII_HMAC_KEY_HEX);
+      const phoneEnc = encryptPii(cust.phone, env.PII_ENCRYPTION_KEY_HEX);
+      const phoneHmac = computeBlindIndex(cust.phone, env.PII_HMAC_KEY_HEX);
+      const lastActiveSql = cust.isDormant30Days ? "NOW() - INTERVAL '45 days'" : "NOW() - INTERVAL '1 hour'";
+
+      await client.query(
+        `INSERT INTO auth_customer.users (
+           id, full_name, email_enc, email_hmac, email_masked,
+           phone_enc, phone_hmac, phone_masked, email_verified, phone_verified,
+           terms_version, terms_accepted_at, theme_preference, status, last_active_at, created_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE,TRUE,$9,$10,$11,'active',${lastActiveSql},$12)
+         ON CONFLICT (id) DO UPDATE SET
+           full_name = EXCLUDED.full_name,
+           email_masked = EXCLUDED.email_masked,
+           phone_masked = EXCLUDED.phone_masked,
+           last_active_at = ${lastActiveSql},
+           updated_at = NOW()`,
+        [
+          cust.id,
+          cust.fullName,
+          emailEnc,
+          emailHmac,
+          cust.emailMasked,
+          phoneEnc,
+          phoneHmac,
+          cust.phoneMasked,
+          cust.termsVersion,
+          cust.termsAcceptedAt,
+          cust.themePreference,
+          cust.createdAt,
+        ]
+      );
+
+      const pinHash = await hashSecret(DUMMY_CUSTOMER_PINS[cust.email] ?? "482917");
+      await client.query(
+        `INSERT INTO auth_customer.pin_credentials (user_id, pin_hash)
+         VALUES ($1,$2)
+         ON CONFLICT (user_id) DO NOTHING`,
+        [cust.id, pinHash]
+      );
+    }
+
+    const budi = SEED_CUSTOMER_PERSONAS[0]!;
+    const sari = SEED_CUSTOMER_PERSONAS[1]!;
+    const staffAdmin = SEED_STAFF_PERSONAS[2]!;
+
+    // Addresses (encrypted PII + coordinates)
+    const addresses = [
+      {
+        id: "adr_budi_jkt_K4mP9xLq",
+        userId: budi.id,
+        label: "Home — Jakarta Selatan",
+        recipientName: budi.fullName,
+        recipientPhone: budi.phone,
+        province: "DKI Jakarta",
+        city: "Jakarta Selatan",
+        district: "Kebayoran Baru",
+        postalCode: "12190",
+        street: "Jl. Senopati No. 45, Kebayoran Baru",
+        lat: "-6.2315",
+        lng: "106.8091",
+      },
+      {
+        id: "adr_sari_bdg_M7nQ2yWr",
+        userId: sari.id,
+        label: "Home — Bandung",
+        recipientName: sari.fullName,
+        recipientPhone: sari.phone,
+        province: "Jawa Barat",
+        city: "Kota Bandung",
+        district: "Coblong",
+        postalCode: "40132",
+        street: "Jl. Ir. H. Juanda No. 88, Dago",
+        lat: "-6.8851",
+        lng: "107.6135",
+      },
+    ];
+    for (const a of addresses) {
+      await client.query(
+        `INSERT INTO commerce.customer_addresses (
+           id, user_id, label, recipient_name_enc, recipient_phone_enc,
+           province, city, district, postal_code, street_address_enc,
+           latitude_enc, longitude_enc, is_default
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,TRUE)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          a.id,
+          a.userId,
+          a.label,
+          encryptPii(a.recipientName, env.PII_ENCRYPTION_KEY_HEX),
+          encryptPii(a.recipientPhone, env.PII_ENCRYPTION_KEY_HEX),
+          a.province,
+          a.city,
+          a.district,
+          a.postalCode,
+          encryptPii(a.street, env.PII_ENCRYPTION_KEY_HEX),
+          encryptPii(a.lat, env.PII_ENCRYPTION_KEY_HEX),
+          encryptPii(a.lng, env.PII_ENCRYPTION_KEY_HEX),
+        ]
+      );
+    }
+
+    await client.query(
+      `INSERT INTO commerce.attached_payment_methods (id, user_id, channel, masked_label, token_ref)
+       VALUES ($1,$2,'gopay','GoPay •••• 4821','sbx_tok_gopay_budi_01')
+       ON CONFLICT (id) DO NOTHING`,
+      ["pay_budi_gopay_01", budi.id]
+    );
+
+    // 3. Products & variants (14 local & imported shoes)
+    for (const p of SEED_PRODUCTS) {
+      await client.query(
+        `INSERT INTO commerce.products (
+           id, public_id_a, public_id_b, seo_slug, sku_base_code, name, brand,
+           brand_origin, gender, description, weight_grams, images_json,
+           rating_avg, rating_count, archived_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15)
+         ON CONFLICT (id) DO UPDATE SET
+           name = EXCLUDED.name,
+           brand = EXCLUDED.brand,
+           description = EXCLUDED.description,
+           weight_grams = EXCLUDED.weight_grams,
+           images_json = EXCLUDED.images_json,
+           updated_at = NOW()`,
+        [
+          p.id,
+          p.publicIds.idA,
+          p.publicIds.idB,
+          p.seoSlug,
+          p.skuBaseCode,
+          p.name,
+          p.brand,
+          p.brandOrigin,
+          p.gender,
+          p.description,
+          p.weightGrams,
+          JSON.stringify(p.images),
+          p.ratingAvg,
+          p.ratingCount,
+          p.archivedAt,
+        ]
+      );
+
+      for (const v of p.variants) {
+        await client.query(
+          `INSERT INTO commerce.product_variants (
+             id, product_id, colorway, size_eu, size_us, size_uk, size_cm,
+             price_idr, sale_price_idr, stock_available, stock_reserved, low_stock_threshold
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            v.id,
+            p.id,
+            v.colorway,
+            v.sizeEu,
+            v.sizeUs,
+            v.sizeUk,
+            v.sizeCm,
+            v.priceIdr,
+            v.salePriceIdr,
+            v.stockAvailable,
+            v.stockReserved,
+            v.lowStockThreshold,
+          ]
+        );
+      }
+    }
+
+    // 4. Indonesian couriers & service tiers
+    for (const c of SEED_COURIERS) {
+      await client.query(
+        `INSERT INTO commerce.couriers (id, courier_code, courier_name, is_active, tracking_url_template)
+         VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (id) DO UPDATE SET
+           courier_name = EXCLUDED.courier_name,
+           tracking_url_template = EXCLUDED.tracking_url_template,
+           updated_at = NOW()`,
+        [c.id, c.courierCode, c.courierName, c.isActive, c.trackingUrlTemplate]
+      );
+      for (const t of c.serviceTiers) {
+        await client.query(
+          `INSERT INTO commerce.courier_service_tiers (
+             id, courier_id, tier_name, pricing_mode, base_rate_idr,
+             eta_min_days, eta_max_days, is_active
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+           ON CONFLICT (id) DO UPDATE SET
+             tier_name = EXCLUDED.tier_name,
+             base_rate_idr = EXCLUDED.base_rate_idr`,
+          [t.id, c.id, t.tierName, t.pricingMode, t.baseRateIdr, t.etaMinDays, t.etaMaxDays, t.isActive]
+        );
+      }
+    }
+
+    // 5. Coupons
+    for (const c of SEED_COUPONS) {
+      await client.query(
+        `INSERT INTO commerce.coupons (
+           id, code, terms_summary, discount_type, discount_value, max_discount_idr,
+           min_order_idr, scope_origin, scope_gender, scope_brand,
+           per_user_limit, global_usage_limit, global_used_count, starts_at, expires_at, is_active
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          c.id, c.code, c.termsSummary, c.discountType, c.discountValue, c.maxDiscountIdr,
+          c.minOrderIdr, c.scopeOrigin, c.scopeGender, c.scopeBrand,
+          c.perUserLimit, c.globalUsageLimit, c.globalUsedCount, c.startsAt, c.expiresAt, c.isActive,
+        ]
+      );
+    }
+
+    // 6. Default fee configuration (singleton)
+    await client.query(
+      `INSERT INTO ops.fee_configurations (
+         id, tax_enabled, tax_rate_percent, tax_mode,
+         service_charge_enabled, service_charge_type, service_charge_value,
+         service_charge_label, service_charge_taxable, updated_by_staff_id
+       ) VALUES ('active_fee_config',$1,$2,$3,$4,$5,$6,$7,$8,$9)
+       ON CONFLICT (id) DO NOTHING`,
+      [
+        SEED_FEE_CONFIG.taxEnabled,
+        SEED_FEE_CONFIG.taxRatePercent,
+        SEED_FEE_CONFIG.taxMode,
+        SEED_FEE_CONFIG.serviceChargeEnabled,
+        SEED_FEE_CONFIG.serviceChargeType,
+        SEED_FEE_CONFIG.serviceChargeValue,
+        SEED_FEE_CONFIG.serviceChargeLabel,
+        SEED_FEE_CONFIG.serviceChargeTaxable,
+        SEED_STAFF_PERSONAS[0]!.id,
+      ]
+    );
+
+    // 7. Active flash sale
+    await client.query(
+      `INSERT INTO commerce.flash_sales (
+         id, promo_slug, title, banner_subtitle, discount_percent,
+         starts_at, ends_at, status, target_product_ids_json
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)
+       ON CONFLICT (id) DO NOTHING`,
+      [
+        SEED_ACTIVE_FLASH_SALE.id,
+        SEED_ACTIVE_FLASH_SALE.promoSlug,
+        SEED_ACTIVE_FLASH_SALE.title,
+        SEED_ACTIVE_FLASH_SALE.bannerSubtitle,
+        SEED_ACTIVE_FLASH_SALE.discountPercent,
+        SEED_ACTIVE_FLASH_SALE.startsAt,
+        SEED_ACTIVE_FLASH_SALE.endsAt,
+        SEED_ACTIVE_FLASH_SALE.status,
+        JSON.stringify(SEED_ACTIVE_FLASH_SALE.targetProductIds),
+      ]
+    );
+
+    // 8. Sample orders across statuses for Budi (All / On-Going / Succeed / Cancelled)
+    const shipEnc = encryptPii(
+      JSON.stringify({
+        name: budi.fullName,
+        email: budi.email,
+        phone: budi.phone,
+        address: "Jl. Senopati No. 45, Kebayoran Baru",
+        city: "Jakarta Selatan",
+        postalCode: "12190",
+        lat: -6.2315,
+        lng: 106.8091,
+      }),
+      env.PII_ENCRYPTION_KEY_HEX
+    );
+
+    const sampleStatuses = [
+      { id: "ord_sbx_pend_01", tok: "tok_ord_pend_8K4P2M", code: "AUS-8K4P2M", status: "pending_payment", payStatus: "unpaid", ch: "va_bca", prodIdx: 0, awb: null, dayOff: 0 },
+      { id: "ord_sbx_paid_02", tok: "tok_ord_paid_3N7Q5R", code: "AUS-3N7Q5R", status: "paid", payStatus: "paid", ch: "qris", prodIdx: 1, awb: null, dayOff: 1 },
+      { id: "ord_sbx_pack_03", tok: "tok_ord_pack_6W2T9V", code: "AUS-6W2T9V", status: "packing", payStatus: "paid", ch: "gopay", prodIdx: 3, awb: null, dayOff: 2 },
+      { id: "ord_sbx_ship_04", tok: "tok_ord_ship_4M9X1Z", code: "AUS-4M9X1Z", status: "shipped", payStatus: "paid", ch: "ovo", prodIdx: 7, awb: "JNE1092837465", dayOff: 4 },
+      { id: "ord_sbx_dlvd_05", tok: "tok_ord_dlvd_7R5K3B", code: "AUS-7R5K3B", status: "delivered", payStatus: "paid", ch: "va_mandiri", prodIdx: 8, awb: "SCP9988776655", dayOff: 6 },
+      { id: "ord_sbx_canc_06", tok: "tok_ord_canc_2P8H6J", code: "AUS-2P8H6J", status: "cancelled", payStatus: "expired", ch: "alfamart", prodIdx: 2, awb: null, dayOff: 9 },
+    ] as const;
+
+    for (const o of sampleStatuses) {
+      const prod = SEED_PRODUCTS[o.prodIdx]!;
+      const variant = prod.variants[0]!;
+      const unitPrice = variant.salePriceIdr ?? variant.priceIdr;
+      const shipFee = 15000;
+      const svcFee = 2500;
+      const taxAmt = Math.round(unitPrice * 0.11);
+      const total = unitPrice + shipFee + svcFee + taxAmt;
+      const createdAt = new Date(Date.UTC(2026, 11, 20 - o.dayOff, 5, 0, 0)).toISOString();
+      const paidAt = o.payStatus === "paid" ? createdAt : null;
+      const deliveredAt = o.status === "delivered" ? new Date(Date.UTC(2026, 11, 18, 8, 0, 0)).toISOString() : null;
+
+      await client.query(
+        `INSERT INTO commerce.orders (
+           id, order_token, lookup_code, user_id, status, payment_channel, payment_status,
+           payment_reference_code, payment_expires_at, paid_at, delivered_at,
+           merchandise_subtotal_idr, net_merchandise_idr, shipping_fee_idr,
+           service_charge_type_snapshot, service_charge_value_snapshot, service_charge_amount_idr,
+           tax_mode_snapshot, tax_rate_percent_snapshot, tax_amount_idr, total_payment_idr,
+           courier_name_snapshot, courier_tier_snapshot, awb_tracking_number,
+           shipping_province, shipping_snapshot_enc, idempotency_key, created_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::timestamptz + INTERVAL '30 minutes',$10,$11,$12,$12,$13,'flat_idr',2500,$14,'exclusive',11.00,$15,$16,'JNE','REG',$17,'DKI Jakarta',$18,$19,$9::timestamptz)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          o.id, o.tok, o.code, budi.id, o.status, o.ch, o.payStatus,
+          `SBX-${o.code}`, createdAt, paidAt, deliveredAt,
+          unitPrice, shipFee, svcFee, taxAmt, total, o.awb,
+          shipEnc, `seed-idem-${o.id}`,
+        ]
+      );
+
+      await client.query(
+        `INSERT INTO commerce.order_items (
+           id, order_id, product_id, variant_id, product_name_snapshot, brand_snapshot,
+           brand_origin_snapshot, gender_snapshot, colorway_snapshot, size_eu_snapshot,
+           unit_price_idr, quantity, item_note
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,1,'')
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          `oit_${o.id}`, o.id, prod.id, variant.id, prod.name, prod.brand,
+          prod.brandOrigin, prod.gender, variant.colorway, variant.sizeEu, unitPrice,
+        ]
+      );
+    }
+
+    // Verified review, return request, support ticket, named-admin chat thread, notification
+    await client.query(
+      `INSERT INTO commerce.reviews (id, order_id, product_id, user_id, rating, comment)
+       VALUES ('rev_sbx_01','ord_sbx_dlvd_05',$1,$2,5,'Super clean leather and true to EU size. Fast Jakarta delivery!')
+       ON CONFLICT (id) DO NOTHING`,
+      [SEED_PRODUCTS[8]!.id, budi.id]
+    );
+
+    await client.query(
+      `INSERT INTO commerce.return_exchange_requests (
+         id, request_code, order_id, order_item_id, user_id, request_type, reason, status
+       ) VALUES ('ret_sbx_01','RET-5N9Q1X','ord_sbx_dlvd_05','oit_ord_sbx_dlvd_05',$1,'size_exchange','Prefer half size up for thick socks','requested')
+       ON CONFLICT (id) DO NOTHING`,
+      [budi.id]
+    );
+
+    await client.query(
+      `INSERT INTO commerce.support_tickets (
+         id, ticket_code, user_id, category, order_lookup_code, subject, message, status
+       ) VALUES ('tkt_sbx_01','TKT-4M2P9L',$1,'sizing','AUS-7R5K3B','Size chart confirmation','Could you confirm EU 42 insole length in cm for Compass Gazelle?','open')
+       ON CONFLICT (id) DO NOTHING`,
+      [budi.id]
+    );
+
+    await client.query(
+      `INSERT INTO commerce.chat_threads (
+         id, user_id, topic, product_id, assigned_staff_id, status
+       ) VALUES ('cht_sbx_01',$1,'product_inquiry',$2,$3,'waiting_customer')
+       ON CONFLICT (id) DO NOTHING`,
+      [budi.id, SEED_PRODUCTS[0]!.id, staffAdmin.id]
+    );
+
+    await client.query(
+      `INSERT INTO commerce.chat_messages (
+         id, thread_id, sender_type, sender_id, sender_display_name, sender_role_label, body
+       ) VALUES
+         ('cmsg_sbx_01','cht_sbx_01','customer',$1,$2,NULL,'Hi, is Compass Gazelle Low EU 42 true to size?'),
+         ('cmsg_sbx_02','cht_sbx_01','staff',$3,$4,'Staff','Hi Budi! Yes, EU 42 runs true to size (27.5 cm insole).')
+       ON CONFLICT (id) DO NOTHING`,
+      [budi.id, budi.fullName, staffAdmin.id, staffAdmin.fullName]
+    );
+
+    await client.query(
+      `INSERT INTO commerce.notifications (
+         id, recipient_type, recipient_id, event_type, title, body, link_path
+       ) VALUES ('ntf_sbx_01','customer',$1,'ORDER_SHIPPED','Order AUS-4M9X1Z Shipped','Your package is on the way via JNE (JNE1092837465).','/orders/tok_ord_ship_4M9X1Z')
+       ON CONFLICT (id) DO NOTHING`,
+      [budi.id]
+    );
+
+    // 9. Deterministic 30-day & 10-province analytics history
+    const payChannels = ["gopay", "ovo", "dana", "va_bca", "va_mandiri", "qris", "indomaret"] as const;
+    const genders = ["men", "women", "unisex", "kids"] as const;
+    for (let i = 0; i < SEED_ANALYTICS_30_DAYS.length; i++) {
+      const point = SEED_ANALYTICS_30_DAYS[i]!;
+      const province = INDONESIAN_PROVINCES[i % INDONESIAN_PROVINCES.length]!;
+      const prod = SEED_PRODUCTS[i % SEED_PRODUCTS.length]!;
+      const variant = prod.variants[0]!;
+      const ch = payChannels[i % payChannels.length]!;
+      const ordId = `ord_anl_${String(i + 1).padStart(2, "0")}`;
+      const ts = `${point.dateIso}T05:00:00.000Z`;
+      const unitPrice = variant.salePriceIdr ?? variant.priceIdr;
+      const taxAmt = Math.round(unitPrice * 0.11);
+      const total = unitPrice + 15000 + 2500 + taxAmt;
+
+      await client.query(
+        `INSERT INTO commerce.orders (
+           id, order_token, lookup_code, user_id, status, payment_channel, payment_status,
+           payment_reference_code, payment_expires_at, paid_at, delivered_at,
+           merchandise_subtotal_idr, net_merchandise_idr, shipping_fee_idr,
+           service_charge_type_snapshot, service_charge_value_snapshot, service_charge_amount_idr,
+           tax_mode_snapshot, tax_rate_percent_snapshot, tax_amount_idr, total_payment_idr,
+           courier_name_snapshot, courier_tier_snapshot, shipping_province,
+           shipping_snapshot_enc, idempotency_key, created_at
+         ) VALUES ($1,$2,$3,$4,'delivered',$5,'paid',$6,$7::timestamptz + INTERVAL '30 minutes',$7::timestamptz,$7::timestamptz,$8,$8,15000,'flat_idr',2500,2500,'exclusive',11.00,$9,$10,'JNE','REG',$11,$12,$13,$7::timestamptz)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          ordId,
+          `tok_anl_${String(i + 1).padStart(2, "0")}_xK9m`,
+          `ANL-${String(i + 101)}`,
+          budi.id,
+          ch,
+          `SBX-ANL-${String(i + 101)}`,
+          ts,
+          unitPrice,
+          taxAmt,
+          total,
+          province,
+          shipEnc,
+          `seed-anl-${ordId}`,
+        ]
+      );
+
+      await client.query(
+        `INSERT INTO commerce.order_items (
+           id, order_id, product_id, variant_id, product_name_snapshot, brand_snapshot,
+           brand_origin_snapshot, gender_snapshot, colorway_snapshot, size_eu_snapshot,
+           unit_price_idr, quantity, item_note
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,1,'')
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          `oit_${ordId}`, ordId, prod.id, variant.id, prod.name, prod.brand,
+          prod.brandOrigin, prod.gender, variant.colorway, variant.sizeEu, unitPrice,
+        ]
+      );
+
+      await client.query(
+        `INSERT INTO commerce.page_impressions (
+           id, surface, gender_category, brand_origin, product_id, visitor_session_hash, occurred_at
+         ) VALUES ($1,'product_detail',$2,$3,$4,$5,$6::timestamptz)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          `imp_anl_${String(i + 1).padStart(2, "0")}`,
+          genders[i % genders.length],
+          prod.brandOrigin,
+          prod.id,
+          sha256Hex(`anon-day-${point.dateIso}-${i}`).slice(0, 24),
+          ts,
+        ]
+      );
+    }
+
+    // 10. Baseline append-only audit entry (proves audit_logs exists and is readable by ops)
+    await client.query(
+      `INSERT INTO ops.audit_logs (
+         id, actor_id, actor_role, event_type, target_type, target_id, after_json, ip_summary, reason
+       ) VALUES ('aud_seed_init_01','system','system','SYSTEM_SEED_INITIALIZED','system','aus_local','{"version":"1.0.0"}'::jsonb,'127.0.0.1','Initial idempotent local seed')
+       ON CONFLICT (id) DO NOTHING`
+    );
+
+    await client.query("COMMIT");
+    logger.info({
+      event: "SEED_COMPLETED",
+      staff: SEED_STAFF_PERSONAS.length,
+      customers: SEED_CUSTOMER_PERSONAS.length,
+      products: SEED_PRODUCTS.length,
+      couriers: SEED_COURIERS.length,
+      coupons: SEED_COUPONS.length,
+      analyticsDays: SEED_ANALYTICS_30_DAYS.length,
+    });
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+    await pool.end();
+  }
+}
+
+runSeed().catch((err) => {
+  logger.error({
+    event: "SEED_FAILED",
+    error: err instanceof Error ? err.message : String(err),
+  });
+  process.exit(1);
+});

@@ -1,0 +1,205 @@
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Redis } from "ioredis";
+import { Client } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { parseEnv, type AppEnv } from "../../../src/common/env.js";
+
+const ENV_FILE = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../../../../.env"
+);
+
+function loadTestEnv(): AppEnv {
+  if (!process.env.DATABASE_URL_MIGRATOR && fs.existsSync(ENV_FILE)) {
+    process.loadEnvFile(ENV_FILE);
+  }
+  return parseEnv(process.env);
+}
+
+async function expectPgDenied(client: Client, sql: string, params?: unknown[]) {
+  await expect(client.query(sql, params)).rejects.toMatchObject({ code: "42501" });
+}
+
+describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
+  let env: AppEnv;
+  let migrator: Client;
+  let customer: Client;
+  let ops: Client;
+  let analyticsRo: Client;
+  let worker: Client;
+
+  beforeAll(async () => {
+    env = loadTestEnv();
+    migrator = new Client({ connectionString: env.DATABASE_URL_MIGRATOR });
+    customer = new Client({ connectionString: env.DATABASE_URL_CUSTOMER });
+    ops = new Client({ connectionString: env.DATABASE_URL_OPS });
+    analyticsRo = new Client({ connectionString: env.DATABASE_URL_ANALYTICS_RO });
+    worker = new Client({ connectionString: env.DATABASE_URL_WORKER });
+    await Promise.all([
+      migrator.connect(),
+      customer.connect(),
+      ops.connect(),
+      analyticsRo.connect(),
+      worker.connect(),
+    ]);
+  });
+
+  afterAll(async () => {
+    await Promise.allSettled([
+      migrator?.end(),
+      customer?.end(),
+      ops?.end(),
+      analyticsRo?.end(),
+      worker?.end(),
+    ]);
+  });
+
+  it("denies aus_customer_db_role access to auth_staff.*, audit_logs reads, and break-glass grants", async () => {
+    const products = await customer.query("SELECT COUNT(*)::int AS count FROM commerce.products");
+    expect(products.rows[0]?.count).toBe(14);
+    const fees = await customer.query("SELECT COUNT(*)::int AS count FROM ops.fee_configurations");
+    expect(fees.rows[0]?.count).toBe(1);
+
+    await expectPgDenied(customer, "SELECT * FROM auth_staff.staff_accounts LIMIT 1");
+    await expectPgDenied(customer, "SELECT * FROM auth_staff.staff_sessions LIMIT 1");
+    await expectPgDenied(customer, "SELECT * FROM ops.audit_logs LIMIT 1");
+    await expectPgDenied(customer, "SELECT * FROM ops.pii_breakglass_grants LIMIT 1");
+  });
+
+  it("keeps auth_customer.users strictly read-only for aus_ops_db_role", async () => {
+    const users = await ops.query("SELECT COUNT(*)::int AS count FROM auth_customer.users");
+    expect(users.rows[0]?.count).toBe(2);
+
+    await expectPgDenied(ops, "UPDATE auth_customer.users SET full_name = 'Tampered'");
+    await expectPgDenied(ops, "DELETE FROM auth_customer.users WHERE id = 'nonexistent'");
+    await expectPgDenied(
+      ops,
+      `INSERT INTO auth_customer.users (
+         id, full_name, email_enc, email_hmac, email_masked,
+         phone_enc, phone_hmac, phone_masked, terms_version, terms_accepted_at
+       ) VALUES ('usr_deny_test_01','X','e','h','m','p','ph','pm','v1.0',NOW())`
+    );
+  });
+
+  it("keeps aus_analytics_ro_role strictly SELECT-only on reporting tables", async () => {
+    const orders = await analyticsRo.query("SELECT COUNT(*)::int AS count FROM commerce.orders");
+    expect(orders.rows[0]?.count).toBeGreaterThanOrEqual(30);
+    const imps = await analyticsRo.query(
+      "SELECT COUNT(*)::int AS count FROM commerce.page_impressions"
+    );
+    expect(imps.rows[0]?.count).toBeGreaterThanOrEqual(30);
+
+    await expectPgDenied(
+      analyticsRo,
+      "UPDATE commerce.orders SET shipping_province = 'Bali' WHERE id = 'ord_anl_01'"
+    );
+    await expectPgDenied(
+      analyticsRo,
+      "DELETE FROM commerce.orders WHERE id = 'ord_anl_01'"
+    );
+    await expectPgDenied(
+      analyticsRo,
+      `INSERT INTO commerce.page_impressions (id, surface, visitor_session_hash)
+       VALUES ('imp_deny_01','home','hash')`
+    );
+    await expectPgDenied(analyticsRo, "SELECT * FROM auth_customer.users LIMIT 1");
+    await expectPgDenied(analyticsRo, "SELECT * FROM auth_staff.staff_accounts LIMIT 1");
+  });
+
+  it("enforces append-only ops.audit_logs against ALL app DB roles (UPDATE, DELETE, TRUNCATE)", async () => {
+    const roles: Array<[string, Client]> = [
+      ["aus_customer_db_role", customer],
+      ["aus_ops_db_role", ops],
+      ["aus_analytics_ro_role", analyticsRo],
+      ["aus_worker_db_role", worker],
+    ];
+
+    for (const [_name, client] of roles) {
+      await expectPgDenied(
+        client,
+        "UPDATE ops.audit_logs SET reason = 'tampered' WHERE id = 'aud_seed_init_01'"
+      );
+      await expectPgDenied(
+        client,
+        "DELETE FROM ops.audit_logs WHERE id = 'aud_seed_init_01'"
+      );
+      await expectPgDenied(client, "TRUNCATE ops.audit_logs");
+    }
+
+    // Confirm ops & worker CAN append (rolled back so seeded DB stays clean)
+    for (const [roleLabel, client] of [
+      ["ops", ops],
+      ["worker", worker],
+    ] as const) {
+      await client.query("BEGIN");
+      const res = await client.query(
+        `INSERT INTO ops.audit_logs (
+           id, actor_id, actor_role, event_type, target_type, target_id, ip_summary
+         ) VALUES ($1,'test','system','ROLE_APPEND_CHECK','system','test','127.0.0.1')`,
+        [`aud_tmp_check_${roleLabel}`]
+      );
+      expect(res.rowCount).toBe(1);
+      await client.query("ROLLBACK");
+    }
+  });
+
+  it("contains idempotent baseline seed records including dormant customer and 30-day/10-province analytics", async () => {
+    const staff = await migrator.query("SELECT COUNT(*)::int AS count FROM auth_staff.staff_accounts");
+    const customers = await migrator.query("SELECT COUNT(*)::int AS count FROM auth_customer.users");
+    const dormant = await migrator.query(
+      "SELECT COUNT(*)::int AS count FROM auth_customer.users WHERE email_masked = 's***@aus.local' AND last_active_at <= NOW() - INTERVAL '30 days'"
+    );
+    const products = await migrator.query("SELECT COUNT(*)::int AS count FROM commerce.products");
+    const couriers = await migrator.query("SELECT COUNT(*)::int AS count FROM commerce.couriers");
+    const coupons = await migrator.query("SELECT COUNT(*)::int AS count FROM commerce.coupons");
+    const fees = await migrator.query("SELECT COUNT(*)::int AS count FROM ops.fee_configurations");
+    const provinces = await migrator.query(
+      "SELECT COUNT(DISTINCT shipping_province)::int AS count FROM commerce.orders"
+    );
+    const days = await migrator.query(
+      "SELECT COUNT(DISTINCT (created_at AT TIME ZONE 'UTC')::date)::int AS count FROM commerce.orders WHERE id LIKE 'ord_anl_%'"
+    );
+
+    expect(staff.rows[0]?.count).toBe(4);
+    expect(customers.rows[0]?.count).toBe(2);
+    expect(dormant.rows[0]?.count).toBe(1);
+    expect(products.rows[0]?.count).toBe(14);
+    expect(couriers.rows[0]?.count).toBe(4);
+    expect(coupons.rows[0]?.count).toBe(3);
+    expect(fees.rows[0]?.count).toBe(1);
+    expect(provinces.rows[0]?.count).toBe(10);
+    expect(days.rows[0]?.count).toBe(30);
+  });
+
+  it("requires authentication on Redis 7 and enforces 64mb maxmemory cap", async () => {
+    const parsed = new URL(env.REDIS_URL);
+    const port = Number(parsed.port || 6379);
+    const unauthReply = await new Promise<string>((resolve, reject) => {
+      const sock = net.createConnection({ host: parsed.hostname, port }, () => {
+        sock.write("PING\r\n");
+      });
+      sock.once("data", (buf) => {
+        sock.destroy();
+        resolve(buf.toString("utf8"));
+      });
+      sock.once("error", reject);
+    });
+    expect(unauthReply).toMatch(/^-NOAUTH/i);
+
+    const auth = new Redis(env.REDIS_URL, {
+      lazyConnect: true,
+      maxRetriesPerRequest: 1,
+    });
+    try {
+      await auth.connect();
+      expect(await auth.ping()).toBe("PONG");
+      const maxmem = await auth.config("GET", "maxmemory");
+      expect(maxmem).toEqual(["maxmemory", "67108864"]);
+    } finally {
+      auth.disconnect();
+    }
+  });
+});

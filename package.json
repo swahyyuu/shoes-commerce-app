@@ -10,7 +10,11 @@
     "test": "pnpm --filter @aus/shared test",
     "test:dev": "pnpm --filter @aus/backend test:dev && pnpm --filter @aus/frontend test:dev",
     "test:prod": "pnpm --filter @aus/shared test && pnpm --filter @aus/backend test && pnpm --filter @aus/frontend test:prod",
-    "test:report": "pnpm --filter @aus/shared test && pnpm --filter @aus/backend test && pnpm --filter @aus/frontend test:report"
+    "test:report": "pnpm --filter @aus/shared test && pnpm --filter @aus/backend test && pnpm --filter @aus/frontend test:report",
+    "db:up": "docker compose --env-file .env -f devops/compose.local.yaml up -d --wait",
+    "db:down": "docker compose --env-file .env -f devops/compose.local.yaml down",
+    "db:migrate": "pnpm --filter @aus/backend db:migrate",
+    "db:seed": "pnpm --filter @aus/backend db:seed"
   },
   "devDependencies": {
     "@eslint/js": "^9.21.0",

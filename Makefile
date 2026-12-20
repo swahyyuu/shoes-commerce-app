@@ -1,10 +1,10 @@
 .PHONY: dev-up dev-down typecheck lint test-dev test-prod test-report
 
 dev-up:
-	docker compose -f devops/compose.local.yaml up -d
+	docker compose --env-file .env -f devops/compose.local.yaml up -d --wait
 
 dev-down:
-	docker compose -f devops/compose.local.yaml down
+	docker compose --env-file .env -f devops/compose.local.yaml down
 
 typecheck:
 	pnpm typecheck
