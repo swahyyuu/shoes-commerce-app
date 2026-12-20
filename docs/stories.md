@@ -71,17 +71,17 @@
 - [x] Verify `pnpm --filter frontend typecheck`, `pnpm --filter frontend lint`, and detached unit tests in `frontend/tests/unit/admin-dev/` pass (`0` errors).
 
 ### `US-010` — Playwright POM Architecture & Fast Local Dev Verification (`test:dev`)
-- [ ] Build typed Page Object Models in `frontend/tests/pages/customer/` and `frontend/tests/pages/admin-dev/` mapped 1:1 to `J-01`–`J-10` using stable `data-testid` selectors.
-- [ ] Author `@mock` specs in `frontend/tests/e2e/customer/` and `frontend/tests/e2e/admin-dev/` (zero `test.skip`, `test.fixme`, or `.only`) and iterate fast using git-ignored `frontend/playwright.dev.config.ts` (`pnpm --filter frontend test:dev`).
-- [ ] Keep both local preview servers running and print clickable route, state-toggle, and protected guard-test URLs for manual inspection.
+- [x] Build typed Page Object Models in `frontend/tests/pages/customer/` and `frontend/tests/pages/admin-dev/` mapped 1:1 to `J-01`–`J-10` using stable `data-testid` selectors.
+- [x] Author `@mock` specs in `frontend/tests/e2e/customer/` and `frontend/tests/e2e/admin-dev/` (zero `test.skip`, `test.fixme`, or `.only`) and iterate fast using git-ignored `frontend/playwright.dev.config.ts` (`pnpm --filter frontend test:dev`).
+- [x] Keep both local preview servers running and print clickable route, state-toggle, and protected guard-test URLs for manual inspection.
 
 ### `US-011` — Direct-URL, 5-Role RBAC & Bundle Isolation Negative Guard E2E Suite
-- [ ] Write tracked negative security E2E specs in `frontend/tests/e2e/security-guards/` proving: Visitor visiting `/cart`, `/checkout`, `/orders`, `/settings` redirects to `/login` with zero protected flash; Customer visiting `/admin/*` or `/dev/*` sees `403`; Ordinary Admin directly visiting `/admin/analytics`, `/admin/reports`, `/admin/staff`, `/admin/audit/orders`, `/admin/audit/products`, or `/dev/*` sees `403` with zero privileged data flash; Admin Manager directly visiting `/dev/*` sees `403`; and `customer-web` production build ships `0` Admin/Dev JS chunks.
-- [ ] Confirm all specs in `frontend/tests/e2e/security-guards/` pass via `playwright.config.ts`.
+- [x] Write tracked negative security E2E specs in `frontend/tests/e2e/security-guards/` proving: Visitor visiting `/cart`, `/checkout`, `/orders`, `/settings` redirects to `/login` with zero protected flash; Customer visiting `/admin/*` or `/dev/*` sees `403`; Ordinary Admin directly visiting `/admin/analytics`, `/admin/reports`, `/admin/staff`, `/admin/audit/orders`, `/admin/audit/products`, or `/dev/*` sees `403` with zero privileged data flash; Admin Manager directly visiting `/dev/*` sees `403`; and `customer-web` production build ships `0` Admin/Dev JS chunks.
+- [x] Confirm all specs in `frontend/tests/e2e/security-guards/` pass via `playwright.config.ts`.
 
 ### `US-012` — Stage 1 Exit Gate: Production Preview Parity, LCP/CLS, WCAG AA & Memory-Leak Check
-- [ ] Build both production bundles (`vite.customer.config.ts` & `vite.admin-dev.config.ts`) and run tracked `frontend/playwright.config.ts` (`@mock` + `security-guards`) across **both `1440×900` and `390×844`** in Light and Dark themes (`0` failures, `0` skips).
-- [ ] Verify via `/debug-optimize-lcp`, `/a11y-debugging`, and `/memory-leak-debugging` against production preview builds: Storefront desktop `LCP < 2.0s`, `CLS < 0.05`, `0` critical/serious `axe-core` WCAG 2.1 AA violations, and `0` detached DOM/listener leaks across modal/drawer open-close cycles.
+- [x] Build both production bundles (`vite.customer.config.ts` & `vite.admin-dev.config.ts`) and run tracked `frontend/playwright.config.ts` (`@mock` + `security-guards`) across **both `1440×900` and `390×844`** in Light and Dark themes (`0` failures, `0` skips).
+- [x] Verify via `/debug-optimize-lcp`, `/a11y-debugging`, and `/memory-leak-debugging` against production preview builds: Storefront desktop `LCP < 2.0s`, `CLS < 0.05`, `0` critical/serious `axe-core` WCAG 2.1 AA violations, and `0` detached DOM/listener leaks across modal/drawer open-close cycles.
 
 ---
 

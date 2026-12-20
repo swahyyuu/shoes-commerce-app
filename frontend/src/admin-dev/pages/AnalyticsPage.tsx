@@ -71,7 +71,7 @@ function ChartCard({
           <InfoTooltip title={title} description={desc} formula={formula} />
         </h2>
       </div>
-      <div className="flex-1 min-h-0">{children}</div>
+      <div className="flex-1 min-h-0" aria-hidden="true">{children}</div>
     </section>
   );
 }
@@ -250,7 +250,7 @@ export function AnalyticsPage() {
             formula="grossRevenueIdr & netRevenueIdr (30d WIB)"
           >
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={dailySeries}>
+              <AreaChart data={dailySeries} accessibilityLayer={false}>
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
                 <XAxis dataKey="label" tick={{ fill: "var(--text-muted)", fontSize: 10 }} minTickGap={18} />
                 <YAxis tick={{ fill: "var(--text-muted)", fontSize: 10 }} width={34} />
@@ -269,8 +269,8 @@ export function AnalyticsPage() {
             formula="COUNT(orders) GROUP BY payment_channel"
           >
             <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie data={ANALYTICS_PAYMENT_METHODS} dataKey="orders" nameKey="name" innerRadius={50} outerRadius={80} isAnimationActive={false}>
+              <PieChart accessibilityLayer={false}>
+                <Pie data={ANALYTICS_PAYMENT_METHODS} dataKey="orders" nameKey="name" innerRadius={50} outerRadius={80} rootTabIndex={-1} isAnimationActive={false}>
                   {ANALYTICS_PAYMENT_METHODS.map((_, i) => (
                     <Cell key={i} fill={COLORS[i % COLORS.length]} />
                   ))}
@@ -289,6 +289,7 @@ export function AnalyticsPage() {
           >
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
+                accessibilityLayer={false}
                 data={
                   province
                     ? SEED_PROVINCIAL_SALES.filter((p) => p.province === province)
@@ -313,7 +314,7 @@ export function AnalyticsPage() {
             formula="SUM(order_items.qty) GROUP BY product_id"
           >
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={ANALYTICS_TOP_PRODUCTS} layout="vertical" margin={{ left: 10 }}>
+              <BarChart data={ANALYTICS_TOP_PRODUCTS} layout="vertical" margin={{ left: 10 }} accessibilityLayer={false}>
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" horizontal={false} />
                 <XAxis type="number" tick={{ fill: "var(--text-muted)", fontSize: 10 }} />
                 <YAxis type="category" dataKey="name" width={125} tick={{ fill: "var(--text-secondary)", fontSize: 11 }} />
@@ -331,6 +332,7 @@ export function AnalyticsPage() {
           >
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
+                accessibilityLayer={false}
                 data={
                   gender
                     ? ANALYTICS_GENDER_FUNNEL.filter((g) => g.gender.toLowerCase() === gender)
@@ -356,8 +358,8 @@ export function AnalyticsPage() {
             formula="views(gender) / total_views * 100"
           >
             <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie data={ANALYTICS_GENDER_SHARE} dataKey="value" nameKey="name" innerRadius={48} outerRadius={80} isAnimationActive={false}>
+              <PieChart accessibilityLayer={false}>
+                <Pie data={ANALYTICS_GENDER_SHARE} dataKey="value" nameKey="name" innerRadius={48} outerRadius={80} rootTabIndex={-1} isAnimationActive={false}>
                   {ANALYTICS_GENDER_SHARE.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
                 </Pie>
                 <Tooltip contentStyle={ttStyle} />
@@ -373,7 +375,7 @@ export function AnalyticsPage() {
             formula="paid_orders / unique_visitors * 100"
           >
             <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={dailySeries.slice(-14)}>
+              <ComposedChart data={dailySeries.slice(-14)} accessibilityLayer={false}>
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
                 <XAxis dataKey="label" tick={{ fill: "var(--text-muted)", fontSize: 10 }} />
                 <YAxis yAxisId="left" tick={{ fill: "var(--text-muted)", fontSize: 10 }} width={40} />
@@ -393,8 +395,8 @@ export function AnalyticsPage() {
             formula="COUNT(order_items) GROUP BY brand_origin"
           >
             <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie data={ANALYTICS_ORIGIN_SPLIT} dataKey="value" nameKey="name" innerRadius={48} outerRadius={80} isAnimationActive={false}>
+              <PieChart accessibilityLayer={false}>
+                <Pie data={ANALYTICS_ORIGIN_SPLIT} dataKey="value" nameKey="name" innerRadius={48} outerRadius={80} rootTabIndex={-1} isAnimationActive={false}>
                   <Cell fill="var(--chart-1)" />
                   <Cell fill="var(--chart-4)" />
                 </Pie>
@@ -411,7 +413,7 @@ export function AnalyticsPage() {
             formula="SUM(qty) GROUP BY size_eu"
           >
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={ANALYTICS_EU_SIZE_DEMAND}>
+              <BarChart data={ANALYTICS_EU_SIZE_DEMAND} accessibilityLayer={false}>
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
                 <XAxis dataKey="size" tick={{ fill: "var(--text-muted)", fontSize: 11 }} />
                 <YAxis tick={{ fill: "var(--text-muted)", fontSize: 10 }} width={30} />
@@ -428,7 +430,7 @@ export function AnalyticsPage() {
             formula="COUNT(orders/returns) by week WIB"
           >
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={ANALYTICS_ORDER_HEALTH}>
+              <BarChart data={ANALYTICS_ORDER_HEALTH} accessibilityLayer={false}>
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
                 <XAxis dataKey="week" tick={{ fill: "var(--text-muted)", fontSize: 11 }} />
                 <YAxis tick={{ fill: "var(--text-muted)", fontSize: 10 }} width={30} />
@@ -449,7 +451,7 @@ export function AnalyticsPage() {
             formula="AVG(total_idr) split by coupon_code IS NOT NULL"
           >
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={ANALYTICS_COUPON_IMPACT}>
+              <BarChart data={ANALYTICS_COUPON_IMPACT} accessibilityLayer={false}>
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
                 <XAxis dataKey="label" tick={{ fill: "var(--text-muted)", fontSize: 11 }} />
                 <YAxis

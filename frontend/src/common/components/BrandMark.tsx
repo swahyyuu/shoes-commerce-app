@@ -29,11 +29,15 @@ export function BrandMark({ compact = false, subtitle }: BrandMarkProps) {
         />
         <circle cx="24" cy="20.5" r="2.2" fill="var(--bg-surface)" />
       </svg>
-      {!compact && (
+      {compact ? (
+        <span className="sr-only">
+          Alpha Universal {subtitle ?? "Sneakers"}
+        </span>
+      ) : (
         <span className="flex flex-col leading-none">
           <span className="font-display text-[15px] font-bold tracking-tight text-[var(--text-primary)] whitespace-nowrap">
             Alpha Universal
-          </span>
+          </span>{" "}
           <span className="text-[11px] font-medium tracking-[0.06em] uppercase text-[var(--text-muted)] mt-0.5 whitespace-nowrap">
             {subtitle ?? "Sneakers"}
           </span>

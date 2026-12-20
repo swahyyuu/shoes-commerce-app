@@ -39,7 +39,7 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
   const sort = params.get("sort") ?? "newest";
 
   const updateParam = (key: string, val: string) => {
-    const next = new URLSearchParams(params);
+    const next = new URLSearchParams(window.location.search);
     if (!val) next.delete(key);
     else next.set(key, val);
     setParams(next, { replace: true });

@@ -58,7 +58,8 @@ const SettingsPage = lazy(() =>
 function RouteSkeleton() {
   return (
     <div
-      className="mx-auto max-w-[1320px] px-4 sm:px-6 py-6 space-y-6"
+      role="status"
+      className="mx-auto max-w-[1320px] min-h-screen px-4 sm:px-6 py-6 space-y-6"
       aria-busy="true"
       aria-label="Loading page"
     >

@@ -279,7 +279,11 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
                 >
                   <div>
                     <div className="flex items-center justify-between gap-2 mb-3">
-                      <span className="inline-flex items-center gap-0.5" aria-label={`${r.rating} out of 5 stars`}>
+                      <span
+                        role="img"
+                        className="inline-flex items-center gap-0.5"
+                        aria-label={`${r.rating} out of 5 stars`}
+                      >
                         {Array.from({ length: r.rating }).map((_, idx) => (
                           <Star
                             key={idx}

@@ -84,7 +84,7 @@ const DevCustomersVaultPage = lazy(() =>
 
 function OpsRouteSkeleton() {
   return (
-    <div className="space-y-5" aria-busy="true" aria-label="Loading operations page">
+    <div role="status" className="space-y-5" aria-busy="true" aria-label="Loading operations page">
       <div className="h-9 w-64 rounded-[var(--radius-md)] skeleton-pulse" />
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {[0, 1, 2, 3].map((i) => (

@@ -175,15 +175,17 @@ export function CustomerShell({
               <button
                 type="button"
                 onClick={() => setSearchOpen((v) => !v)}
-                aria-label="Open quick search"
                 data-testid="navbar-search-trigger"
                 className="inline-flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-muted)] transition-colors cursor-pointer"
               >
                 <Search className="w-4 h-4" aria-hidden="true" />
-                <span className="hidden xl:inline text-[12px] text-[var(--text-muted)]">
-                  Search...
+                <span className="sr-only xl:not-sr-only text-[12px] text-[var(--text-muted)]">
+                  Search
                 </span>
-                <kbd className="hidden xl:inline font-mono text-[10px] px-1 rounded border border-[var(--border-subtle)] text-[var(--text-muted)]">
+                <kbd
+                  aria-hidden="true"
+                  className="hidden xl:inline font-mono text-[10px] px-1 rounded border border-[var(--border-subtle)] text-[var(--text-muted)]"
+                >
                   ⌘K
                 </kbd>
               </button>
@@ -307,10 +309,10 @@ export function CustomerShell({
 
             <Link
               to="/wishlist"
-              aria-label={`Wishlist (${wishlistCount} saved)`}
               className="hidden sm:inline-flex relative items-center justify-center w-9 h-9 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--brand-primary)] hover:bg-[var(--bg-muted)] transition-colors"
             >
               <Heart className="w-4 h-4" aria-hidden="true" />
+              <span className="sr-only">Wishlist</span>
               {wishlistCount > 0 && (
                 <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[10px] font-mono-num flex items-center justify-center">
                   {wishlistCount}
@@ -401,10 +403,10 @@ export function CustomerShell({
 
             <Link
               to="/cart"
-              aria-label={`Shopping bag (${cartCount} items)`}
               className="relative inline-flex items-center justify-center w-9 h-9 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-muted)] transition-colors"
             >
               <ShoppingBag className="w-4 h-4" aria-hidden="true" />
+              <span className="sr-only">Shopping bag</span>
               {cartCount > 0 && (
                 <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[10px] font-mono-num flex items-center justify-center">
                   {cartCount}

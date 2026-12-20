@@ -74,7 +74,10 @@ export function LeafletAddressMap({
     const marker = L.marker([initLat, initLng], {
       draggable: true,
       icon: CRIMSON_PIN_ICON,
+      title: "Drag to adjust delivery pinpoint",
+      alt: "Delivery pinpoint marker",
     }).addTo(map);
+    marker.getElement()?.setAttribute("aria-label", "Delivery pinpoint marker");
 
     marker.on("dragend", () => {
       const pos = marker.getLatLng();

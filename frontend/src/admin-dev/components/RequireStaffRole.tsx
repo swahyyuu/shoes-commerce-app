@@ -27,6 +27,7 @@ export function buildStaffLoginRedirectPath(
 export function StaffGuardCheckingShell() {
   return (
     <div
+      role="status"
       data-testid="staff-guard-checking"
       className="min-h-screen p-6 space-y-5 bg-[var(--bg-canvas)]"
       aria-busy="true"

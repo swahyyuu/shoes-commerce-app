@@ -335,7 +335,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
                 data-testid="simulate-idle-warning"
                 onClick={triggerIdleWarningNow}
                 title={`Simulate ${idleTimeoutMinutes}m idle warning`}
-                className="hidden sm:inline-flex items-center gap-1 h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] cursor-pointer"
+                className="inline-flex items-center gap-1 h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] cursor-pointer"
               >
                 <Clock className="w-3.5 h-3.5" aria-hidden="true" />
                 <span className="hidden xl:inline">Idle {idleTimeoutMinutes}m</span>
@@ -346,11 +346,11 @@ export function AdminShell({ children }: { children: ReactNode }) {
                   type="button"
                   data-testid="ops-notification-bell"
                   onClick={() => setBellOpen((v) => !v)}
-                  aria-label="Staff notifications"
                   aria-expanded={bellOpen}
                   className="relative w-9 h-9 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-center text-[var(--text-secondary)] cursor-pointer"
                 >
                   <Bell className="w-4 h-4" aria-hidden="true" />
+                  <span className="sr-only">Staff notifications</span>
                   {unreadNotificationsCount > 0 && (
                     <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[var(--brand-primary-aa)] text-[#FFFDF9] text-[10px] font-bold flex items-center justify-center font-mono-num">
                       {unreadNotificationsCount}

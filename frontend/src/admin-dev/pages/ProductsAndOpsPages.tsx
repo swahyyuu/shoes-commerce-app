@@ -351,7 +351,7 @@ export function AdminProductsPage() {
       {filtered.length === 0 ? (
         <SneakerEmptyState title="No products match filters" description="Reset search or facet filters." />
       ) : (
-        <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-x-auto">
+        <div tabIndex={0} role="region" aria-label="Products inventory table" className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-x-auto">
           <table className="w-full text-[13px]">
             <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left">
               <tr>
@@ -577,7 +577,7 @@ export function AdminReturnsPage() {
           <option value="completed">Completed</option>
         </select>
       </div>
-      <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-x-auto">
+      <div tabIndex={0} role="region" aria-label="Returns and exchanges table" className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-x-auto">
         <table className="w-full text-[13px]">
           <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left">
             <tr>
@@ -687,7 +687,7 @@ export function AdminCouponsPage() {
         <h1 className="text-[26px] font-bold">Discount Coupons (Single Non-Stackable)</h1>
       </div>
       {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
-      <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-x-auto">
+      <div tabIndex={0} role="region" aria-label="Discount coupons table" className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-x-auto">
         <table className="w-full text-[13px]">
           <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left">
             <tr>

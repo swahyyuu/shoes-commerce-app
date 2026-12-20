@@ -378,6 +378,14 @@ export function OrderDetailPage() {
             <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Service Charge</dt><dd className="font-mono-num">{formatIdr(order.serviceChargeIdr)}</dd></div>
             <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Tax (PPN)</dt><dd className="font-mono-num">{formatIdr(order.taxIdr)}</dd></div>
             <div className="flex justify-between border-t border-[var(--border-strong)] pt-3 text-[15px] font-bold"><dt>Total {order.status === "pending_payment" ? "Due" : "Paid"}</dt><dd className="font-mono-num">{formatIdr(order.totalIdr)}</dd></div>
+            {order.shippingCoordinates && (
+              <div className="flex justify-between pt-1 text-[12px] text-[var(--text-secondary)]">
+                <dt>Delivery Pinpoint</dt>
+                <dd data-testid="order-shipping-coords" className="font-mono-num">
+                  {order.shippingCoordinates.lat.toFixed(4)}, {order.shippingCoordinates.lng.toFixed(4)}
+                </dd>
+              </div>
+            )}
           </dl>
         </aside>
       </div>

@@ -48,8 +48,10 @@ export function AdminOrdersPage() {
   const q = searchParams.get("q") || "";
   const statusFilter = searchParams.get("status") || "";
   const paymentFilter = searchParams.get("payment") || "";
-  const [drawerOrderToken, setDrawerOrderToken] = useState<string | null>(
-    orders[0]?.orderToken ?? null
+  const [drawerOrderToken, setDrawerOrderToken] = useState<string | null>(() =>
+    typeof window !== "undefined" && window.innerWidth >= 1024
+      ? orders[0]?.orderToken ?? null
+      : null
   );
   const [confirmTarget, setConfirmTarget] = useState<{
     order: OpsOrder;
@@ -226,7 +228,7 @@ export function AdminOrdersPage() {
           }
         />
       ) : (
-        <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-x-auto">
+        <div tabIndex={0} role="region" aria-label="Orders table" className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-x-auto">
           <table className="w-full text-[13px]">
             <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left">
               <tr>

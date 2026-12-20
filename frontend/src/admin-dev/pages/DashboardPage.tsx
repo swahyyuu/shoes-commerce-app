@@ -305,9 +305,9 @@ export function DashboardPage() {
                       />
                     </h2>
                   </div>
-                  <div className="flex-1 min-h-0">
+                  <div className="flex-1 min-h-0" aria-hidden="true">
                     <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={barData}>
+                      <BarChart data={barData} accessibilityLayer={false}>
                         <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
                         <XAxis dataKey="label" tick={{ fill: "var(--text-muted)", fontSize: 11 }} axisLine={false} tickLine={false} />
                         <YAxis tick={{ fill: "var(--text-muted)", fontSize: 11 }} axisLine={false} tickLine={false} width={34} />
@@ -380,9 +380,9 @@ export function DashboardPage() {
                       formula="GROUP BY payment_channel (max 6 slices)"
                     />
                   </h2>
-                  <div className="flex-1 min-h-0">
+                  <div className="flex-1 min-h-0" aria-hidden="true">
                     <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
+                      <PieChart accessibilityLayer={false}>
                         <Pie
                           data={ANALYTICS_PAYMENT_METHODS}
                           dataKey="orders"
@@ -390,6 +390,7 @@ export function DashboardPage() {
                           innerRadius={48}
                           outerRadius={74}
                           paddingAngle={2}
+                          rootTabIndex={-1}
                           isAnimationActive={false}
                         >
                           {ANALYTICS_PAYMENT_METHODS.map((_, i) => (
@@ -458,7 +459,7 @@ export function DashboardPage() {
                   />
                 </div>
               ) : (
-                <div className="overflow-x-auto">
+                <div tabIndex={0} role="region" aria-label="Order status quick-tracker table" className="overflow-x-auto">
                   <table className="w-full text-[13px]">
                     <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left">
                       <tr>

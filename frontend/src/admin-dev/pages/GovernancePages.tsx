@@ -234,7 +234,7 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
         </button>
       </section>
 
-      <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-x-auto">
+      <div tabIndex={0} role="region" aria-label="Staff accounts table" className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-x-auto">
         <table className="w-full text-[13px]">
           <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left">
             <tr>
@@ -418,7 +418,7 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "all" }
         </div>
       </div>
 
-      <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-x-auto">
+      <div tabIndex={0} role="region" aria-label="Audit logs table" className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-x-auto">
         <table className="w-full text-[13px]">
           <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left">
             <tr>
@@ -667,7 +667,7 @@ export function DevCustomersVaultPage() {
         </section>
       )}
 
-      <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-x-auto">
+      <div tabIndex={0} role="region" aria-label="Customer PII vault table" className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-x-auto">
         <table className="w-full text-[13px]">
           <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left">
             <tr>
