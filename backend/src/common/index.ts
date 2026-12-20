@@ -8,3 +8,5 @@ export * from "./db/pools.js";
 export * from "./db/migrate.js";
 export * from "./adapters/notification-delivery.js";
 export * from "./adapters/rate-limit.js";
+export * from "./adapters/payment-gateway.js";
+export * from "./adapters/storage.js";

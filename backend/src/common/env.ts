@@ -64,6 +64,7 @@ export const envSchema = z
     REDIS_URL: redisAuthUrl,
     BETTER_AUTH_SECRET_CUSTOMER: nonPlaceholderSecret,
     BETTER_AUTH_SECRET_STAFF: nonPlaceholderSecret,
+    PAYMENT_WEBHOOK_SECRET: nonPlaceholderSecret,
     PII_ENCRYPTION_KEY_HEX: hexKey32,
     PII_HMAC_KEY_HEX: hexKey32,
     CORS_ORIGIN_SHOP: originUrl,
@@ -81,6 +82,16 @@ export const envSchema = z
         code: z.ZodIssueCode.custom,
         path: ["BETTER_AUTH_SECRET_STAFF"],
         message: "must differ from BETTER_AUTH_SECRET_CUSTOMER",
+      });
+    }
+    if (
+      data.PAYMENT_WEBHOOK_SECRET === data.BETTER_AUTH_SECRET_CUSTOMER ||
+      data.PAYMENT_WEBHOOK_SECRET === data.BETTER_AUTH_SECRET_STAFF
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["PAYMENT_WEBHOOK_SECRET"],
+        message: "must differ from Better Auth secrets",
       });
     }
     if (

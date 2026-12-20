@@ -13,6 +13,7 @@ function validEnv(): Record<string, string> {
     REDIS_URL: "redis://:dummy-redis-pass@127.0.0.1:6379", // gitleaks:allow
     BETTER_AUTH_SECRET_CUSTOMER: "customer-dummy-secret-at-least-32-chars-0001", // gitleaks:allow
     BETTER_AUTH_SECRET_STAFF: "staff-dummy-secret-at-least-32-characters-0002", // gitleaks:allow
+    PAYMENT_WEBHOOK_SECRET: "payment-webhook-dummy-secret-at-least-32-chars-0003", // gitleaks:allow
     PII_ENCRYPTION_KEY_HEX: "a".repeat(64), // gitleaks:allow
     PII_HMAC_KEY_HEX: "b".repeat(64), // gitleaks:allow
     CORS_ORIGIN_SHOP: "http://shop.localhost",
@@ -84,5 +85,23 @@ describe("env validation (fail-fast Zod)", () => {
     const wildcardCors = validEnv();
     wildcardCors.CORS_ORIGIN_SHOP = "*";
     expect(() => parseEnv(wildcardCors)).toThrow(/CORS_ORIGIN_SHOP/);
+  });
+
+  it("requires PAYMENT_WEBHOOK_SECRET to be strong, non-placeholder, and distinct from auth secrets", () => {
+    const missing = validEnv();
+    delete missing.PAYMENT_WEBHOOK_SECRET;
+    expect(() => parseEnv(missing)).toThrow(/PAYMENT_WEBHOOK_SECRET/);
+
+    const short = validEnv();
+    short.PAYMENT_WEBHOOK_SECRET = "too-short-secret"; // gitleaks:allow
+    expect(() => parseEnv(short)).toThrow(/PAYMENT_WEBHOOK_SECRET/);
+
+    const placeholder = validEnv();
+    placeholder.PAYMENT_WEBHOOK_SECRET = "<replace-with-32-plus-byte-random-string>"; // gitleaks:allow
+    expect(() => parseEnv(placeholder)).toThrow(/PAYMENT_WEBHOOK_SECRET/);
+
+    const sameAsCustomer = validEnv();
+    sameAsCustomer.PAYMENT_WEBHOOK_SECRET = sameAsCustomer.BETTER_AUTH_SECRET_CUSTOMER!;
+    expect(() => parseEnv(sameAsCustomer)).toThrow(/PAYMENT_WEBHOOK_SECRET/);
   });
 });

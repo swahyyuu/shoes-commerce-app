@@ -8,8 +8,10 @@ import {
   createRedisClient,
   createRolePool,
   getAllowedShopOrigins,
+  LocalDiskStorageAdapter,
   MailpitAndSandboxOtpAdapter,
   RedisSlidingWindowAdapter,
+  SandboxIdrPaymentAdapter,
   type AppEnv,
 } from "../common/index.js";
 import { createCustomerAuthRealm } from "./auth-realm.js";
@@ -17,6 +19,9 @@ import { registerCustomerAuthRoutes } from "./routes/auth.js";
 import { registerProfilePrivacyRoutes } from "./routes/profile-privacy.js";
 import { registerCatalogRoutes } from "./routes/catalog.js";
 import { registerWishlistRoutes } from "./routes/wishlist.js";
+import { registerCartCheckoutRoutes } from "./routes/cart-checkout.js";
+import { registerOrdersReviewsReturnsRoutes } from "./routes/orders-reviews-returns.js";
+import { registerHelpRoutes } from "./routes/help.js";
 
 export interface BuildCustomerAppOptions {
   env: AppEnv;
@@ -45,6 +50,8 @@ export async function buildCustomerApp(
   const allowedOrigins = getAllowedShopOrigins(env);
   const notifications = new MailpitAndSandboxOtpAdapter(env, pool);
   const rateLimiter = new RedisSlidingWindowAdapter(redis);
+  const paymentGateway = new SandboxIdrPaymentAdapter(env.PAYMENT_WEBHOOK_SECRET);
+  const storage = new LocalDiskStorageAdapter(env.UPLOAD_DIR);
   const realm = createCustomerAuthRealm(env, pool, redis, notifications);
 
   const app = Fastify({
@@ -141,6 +148,25 @@ export async function buildCustomerApp(
     searchPerMin: options.rateLimits?.searchPerMin ?? 60,
   });
   await registerWishlistRoutes(app, { pool, realm });
+  await registerCartCheckoutRoutes(app, {
+    env,
+    pool,
+    redis,
+    realm,
+    paymentGateway,
+    notifications,
+  });
+  await registerOrdersReviewsReturnsRoutes(app, {
+    env,
+    pool,
+    realm,
+    storage,
+  });
+  await registerHelpRoutes(app, {
+    pool,
+    realm,
+    rateLimiter,
+  });
 
   const close = async () => {
     await app.close();
