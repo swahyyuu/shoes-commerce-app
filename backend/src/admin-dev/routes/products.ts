@@ -1,0 +1,919 @@
+import type { FastifyInstance } from "fastify";
+import type { Pool } from "pg";
+import { z } from "zod";
+import { BrandOriginSchema, GenderSchema } from "@aus/shared/contracts/common";
+import {
+  AppError,
+  generateNonSequentialId,
+  generatePublicProductIdPair,
+  summarizeIp,
+} from "../../common/index.js";
+import { appendAuditLog } from "../audit.js";
+import type { StaffAuthRealm } from "../auth-realm.js";
+import {
+  assertTypedConfirmation,
+  extractTypedConfirmationToken,
+} from "../typed-confirmation.js";
+
+export interface ProductsRoutesDeps {
+  pool: Pool;
+  realm: StaffAuthRealm;
+}
+
+interface ProductRow {
+  id: string;
+  public_id_a: string;
+  public_id_b: string;
+  seo_slug: string;
+  sku_base_code: string;
+  name: string;
+  brand: string;
+  brand_origin: "local" | "imported";
+  gender: "men" | "women" | "unisex" | "kids";
+  description: string;
+  weight_grams: number;
+  images_json: string[];
+  rating_avg: string | number;
+  rating_count: number;
+  archived_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+interface VariantRow {
+  id: string;
+  product_id: string;
+  colorway: string;
+  size_eu: string | number;
+  size_us: string;
+  size_uk: string;
+  size_cm: string;
+  price_idr: string | number;
+  sale_price_idr: string | number | null;
+  stock_available: number;
+  stock_reserved: number;
+  low_stock_threshold: number;
+}
+
+const ProductsListQuerySchema = z.object({
+  q: z.string().trim().max(80).optional(),
+  origin: BrandOriginSchema.optional(),
+  gender: GenderSchema.optional(),
+  brand: z.string().trim().max(60).optional(),
+  stockStatus: z.enum(["all", "low", "out"]).default("all"),
+  includeArchived: z.coerce.boolean().default(false),
+});
+
+const VariantInputSchema = z.object({
+  id: z.string().min(8).max(40).optional(),
+  colorway: z.string().trim().min(1).max(60),
+  sizeEu: z.number().min(35).max(48),
+  sizeUs: z.string().trim().min(1).max(10).optional(),
+  sizeUk: z.string().trim().min(1).max(10).optional(),
+  sizeCm: z.string().trim().min(1).max(10).optional(),
+  priceIdr: z.number().int().positive(),
+  salePriceIdr: z.number().int().positive().nullable().optional(),
+  stockAvailable: z.number().int().nonnegative(),
+  lowStockThreshold: z.number().int().nonnegative().default(5),
+});
+
+const CreateProductSchema = z.object({
+  skuBaseCode: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .min(3)
+    .max(40)
+    .regex(/^[A-Z0-9-]+$/, "SKU Base Code must be uppercase alphanumeric/hyphens"),
+  name: z.string().trim().min(2).max(120),
+  brand: z.string().trim().min(2).max(60),
+  brandOrigin: BrandOriginSchema,
+  gender: GenderSchema,
+  description: z.string().trim().min(10).max(2000),
+  weightGrams: z.number().int().min(100).max(5000).default(950),
+  images: z.array(z.string().min(1)).max(6).default(["/images/shoes/compass-gazelle-low.svg"]),
+  variants: z.array(VariantInputSchema).min(1),
+});
+
+const UpdateProductSchema = z.object({
+  name: z.string().trim().min(2).max(120).optional(),
+  brand: z.string().trim().min(2).max(60).optional(),
+  brandOrigin: BrandOriginSchema.optional(),
+  gender: GenderSchema.optional(),
+  description: z.string().trim().min(10).max(2000).optional(),
+  weightGrams: z.number().int().min(100).max(5000).optional(),
+  images: z.array(z.string().min(1)).max(6).optional(),
+  restore: z.boolean().optional(),
+  variants: z.array(VariantInputSchema).min(1).optional(),
+});
+
+const BulkCsvBodySchema = z.object({
+  csvText: z.string().min(1).max(5 * 1024 * 1024),
+  dryRun: z.boolean().default(true),
+  typedConfirmationToken: z.string().optional(),
+});
+
+interface CsvValidatedRow {
+  rowNumber: number;
+  skuBaseCode: string;
+  name: string;
+  brand: string;
+  brandOrigin: "local" | "imported";
+  gender: "men" | "women" | "unisex" | "kids";
+  colorway: string;
+  sizeEu: number;
+  priceIdr: number;
+  stockAvailable: number;
+  lowStockThreshold: number;
+}
+
+interface CsvValidationError {
+  rowNumber: number;
+  column: string;
+  message: string;
+}
+
+function slugify(value: string): string {
+  return (
+    value
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "sneaker-model"
+  );
+}
+
+function deriveSizes(sizeEu: number, input?: { sizeUs?: string; sizeUk?: string; sizeCm?: string }) {
+  return {
+    sizeUs: input?.sizeUs ?? String(Math.max(4, Number((sizeEu - 33).toFixed(1)))),
+    sizeUk: input?.sizeUk ?? String(Math.max(3, Number((sizeEu - 34).toFixed(1)))),
+    sizeCm: input?.sizeCm ?? `${(sizeEu * 0.65).toFixed(1)}`,
+  };
+}
+
+function parseOrThrow<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, input: unknown): T {
+  const parsed = schema.safeParse(input);
+  if (!parsed.success) {
+    throw new AppError(
+      422,
+      "VALIDATION_ERROR",
+      parsed.error.issues[0]?.message ?? "Invalid product payload",
+      {
+        issues: parsed.error.issues.map((i) => ({
+          path: i.path.join("."),
+          message: i.message,
+        })),
+      }
+    );
+  }
+  return parsed.data;
+}
+
+function formatProductWithVariants(p: ProductRow, variants: VariantRow[]) {
+  const formattedVariants = variants.map((v) => {
+    const isLowStock = v.stock_available <= v.low_stock_threshold;
+    return {
+      id: v.id,
+      colorway: v.colorway,
+      sizeEu: Number(v.size_eu),
+      sizeUs: v.size_us,
+      sizeUk: v.size_uk,
+      sizeCm: v.size_cm,
+      priceIdr: Number(v.price_idr),
+      salePriceIdr: v.sale_price_idr !== null ? Number(v.sale_price_idr) : null,
+      stockAvailable: v.stock_available,
+      stockReserved: v.stock_reserved,
+      lowStockThreshold: v.low_stock_threshold,
+      isLowStock,
+    };
+  });
+  return {
+    id: p.id,
+    publicIds: { idA: p.public_id_a, idB: p.public_id_b },
+    seoSlug: p.seo_slug,
+    skuBaseCode: p.sku_base_code,
+    name: p.name,
+    brand: p.brand,
+    brandOrigin: p.brand_origin,
+    gender: p.gender,
+    description: p.description,
+    weightGrams: p.weight_grams,
+    images: Array.isArray(p.images_json) ? p.images_json : [],
+    ratingAvg: Number(p.rating_avg),
+    ratingCount: p.rating_count,
+    archivedAt: p.archived_at ? new Date(p.archived_at).toISOString() : null,
+    hasLowStock: formattedVariants.some((v) => v.isLowStock),
+    variants: formattedVariants,
+  };
+}
+
+function validateBulkCsvRows(csvText: string, existingSkusUpper: Set<string>) {
+  const lines = csvText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  if (lines.length < 2) {
+    return {
+      validRows: [] as CsvValidatedRow[],
+      errors: [
+        {
+          rowNumber: 1,
+          column: "csv",
+          message: "CSV must contain a header row and at least 1 product row.",
+        },
+      ],
+      canCommit: false,
+    };
+  }
+  if (lines.length - 1 > 1000) {
+    return {
+      validRows: [] as CsvValidatedRow[],
+      errors: [
+        {
+          rowNumber: 1,
+          column: "csv",
+          message: "Maximum 1,000 rows allowed per CSV batch.",
+        },
+      ],
+      canCommit: false,
+    };
+  }
+
+  const validRows: CsvValidatedRow[] = [];
+  const errors: CsvValidationError[] = [];
+  const batchSkus = new Set<string>();
+
+  for (let i = 1; i < lines.length; i++) {
+    const rowNumber = i + 1;
+    const cols = lines[i]!.split(",").map((c) => c.trim());
+    if (cols.length < 10) {
+      errors.push({
+        rowNumber,
+        column: "row",
+        message: `Expected 10 columns, received ${cols.length}.`,
+      });
+      continue;
+    }
+
+    const [
+      skuRaw,
+      name,
+      brand,
+      originRaw,
+      genderRaw,
+      colorway,
+      sizeRaw,
+      priceRaw,
+      stockRaw,
+      lowStockRaw,
+    ] = cols;
+
+    const sku = (skuRaw ?? "").toUpperCase();
+    const rowErrors: CsvValidationError[] = [];
+
+    if (!/^[A-Z0-9-]{3,40}$/.test(sku)) {
+      rowErrors.push({
+        rowNumber,
+        column: "skuBaseCode",
+        message: "SKU Base Code must be 3–40 uppercase alphanumeric/hyphen characters.",
+      });
+    } else if (existingSkusUpper.has(sku) || batchSkus.has(sku)) {
+      rowErrors.push({
+        rowNumber,
+        column: "skuBaseCode",
+        message: `Duplicate SKU "${sku}".`,
+      });
+    }
+
+    if (!name || name.length < 2) {
+      rowErrors.push({ rowNumber, column: "name", message: "Product name is required." });
+    }
+    if (!brand || brand.length < 2) {
+      rowErrors.push({ rowNumber, column: "brand", message: "Brand is required." });
+    }
+
+    const origin = (originRaw ?? "").toLowerCase();
+    if (origin !== "local" && origin !== "imported") {
+      rowErrors.push({
+        rowNumber,
+        column: "brandOrigin",
+        message: `Invalid brandOrigin "${originRaw}" (expected local|imported).`,
+      });
+    }
+
+    const gender = (genderRaw ?? "").toLowerCase();
+    if (!["men", "women", "unisex", "kids"].includes(gender)) {
+      rowErrors.push({
+        rowNumber,
+        column: "gender",
+        message: `Invalid gender "${genderRaw}" (expected men|women|unisex|kids).`,
+      });
+    }
+
+    const sizeEu = Number(sizeRaw);
+    if (!Number.isFinite(sizeEu) || sizeEu < 35 || sizeEu > 48) {
+      rowErrors.push({
+        rowNumber,
+        column: "sizeEu",
+        message: `Invalid EU size "${sizeRaw}" (must be between 35 and 48).`,
+      });
+    }
+
+    const priceIdr = Number(priceRaw);
+    if (!Number.isInteger(priceIdr) || priceIdr <= 0) {
+      rowErrors.push({
+        rowNumber,
+        column: "priceIdr",
+        message: `Invalid priceIdr "${priceRaw}" (must be a positive integer IDR).`,
+      });
+    }
+
+    const stockAvailable = Number(stockRaw);
+    if (!Number.isInteger(stockAvailable) || stockAvailable < 0) {
+      rowErrors.push({
+        rowNumber,
+        column: "stockAvailable",
+        message: `Invalid stockAvailable "${stockRaw}" (must be >= 0).`,
+      });
+    }
+
+    const lowStockThreshold = Number(lowStockRaw);
+    if (!Number.isInteger(lowStockThreshold) || lowStockThreshold < 0) {
+      rowErrors.push({
+        rowNumber,
+        column: "lowStockThreshold",
+        message: `Invalid lowStockThreshold "${lowStockRaw}" (must be >= 0).`,
+      });
+    }
+
+    if (rowErrors.length > 0) {
+      errors.push(...rowErrors);
+    } else {
+      batchSkus.add(sku);
+      validRows.push({
+        rowNumber,
+        skuBaseCode: sku,
+        name: name!,
+        brand: brand!,
+        brandOrigin: origin as "local" | "imported",
+        gender: gender as "men" | "women" | "unisex" | "kids",
+        colorway: colorway || "Standard",
+        sizeEu,
+        priceIdr,
+        stockAvailable,
+        lowStockThreshold,
+      });
+    }
+  }
+
+  return {
+    validRows,
+    errors,
+    canCommit: validRows.length > 0 && errors.length === 0,
+  };
+}
+
+export async function registerProductsRoutes(
+  app: FastifyInstance,
+  deps: ProductsRoutesDeps
+): Promise<void> {
+  app.get("/api/ops/products", async (req, reply) => {
+    await deps.realm.requireStaffSession(req, reply);
+    const query = parseOrThrow(ProductsListQuerySchema, req.query ?? {});
+
+    const params: unknown[] = [];
+    const where: string[] = [];
+
+    if (!query.includeArchived) {
+      where.push("p.archived_at IS NULL");
+    }
+    if (query.origin) {
+      params.push(query.origin);
+      where.push(`p.brand_origin = $${params.length}`);
+    }
+    if (query.gender) {
+      params.push(query.gender);
+      where.push(`p.gender = $${params.length}`);
+    }
+    if (query.brand) {
+      params.push(query.brand);
+      where.push(`LOWER(p.brand) = LOWER($${params.length})`);
+    }
+    if (query.q) {
+      params.push(`%${query.q}%`);
+      where.push(
+        `(p.name ILIKE $${params.length} OR p.brand ILIKE $${params.length} OR p.sku_base_code ILIKE $${params.length})`
+      );
+    }
+
+    const prodRes = await deps.pool.query<ProductRow>(
+      `SELECT p.*
+       FROM commerce.products p
+       ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
+       ORDER BY p.created_at DESC
+       LIMIT 100`,
+      params
+    );
+
+    if (prodRes.rows.length === 0) {
+      return { products: [] };
+    }
+
+    const productIds = prodRes.rows.map((p) => p.id);
+    const varRes = await deps.pool.query<VariantRow>(
+      `SELECT * FROM commerce.product_variants
+       WHERE product_id = ANY($1::text[])
+       ORDER BY size_eu ASC`,
+      [productIds]
+    );
+    const varsByProd = new Map<string, VariantRow[]>();
+    for (const v of varRes.rows) {
+      const list = varsByProd.get(v.product_id) ?? [];
+      list.push(v);
+      varsByProd.set(v.product_id, list);
+    }
+
+    let formatted = prodRes.rows.map((p) =>
+      formatProductWithVariants(p, varsByProd.get(p.id) ?? [])
+    );
+
+    if (query.stockStatus === "low") {
+      formatted = formatted.filter((p) =>
+        p.variants.some((v) => v.stockAvailable <= v.lowStockThreshold)
+      );
+    } else if (query.stockStatus === "out") {
+      formatted = formatted.filter((p) => p.variants.some((v) => v.stockAvailable === 0));
+    }
+
+    return { products: formatted };
+  });
+
+  app.post("/api/ops/products", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["ordinary_admin", "admin_manager"],
+    });
+
+    const rawSku =
+      req.body && typeof req.body === "object" && "skuBaseCode" in req.body
+        ? String((req.body as Record<string, unknown>).skuBaseCode ?? "")
+            .trim()
+            .toUpperCase()
+        : "";
+    if (rawSku.length >= 2) {
+      assertTypedConfirmation(extractTypedConfirmationToken(req), rawSku);
+    }
+
+    const body = parseOrThrow(CreateProductSchema, req.body);
+    assertTypedConfirmation(extractTypedConfirmationToken(req), body.skuBaseCode);
+
+    const dup = await deps.pool.query<{ id: string }>(
+      "SELECT id FROM commerce.products WHERE UPPER(sku_base_code) = $1 LIMIT 1",
+      [body.skuBaseCode]
+    );
+    if (dup.rows[0]) {
+      throw new AppError(409, "DUPLICATE_SKU", `SKU Base Code "${body.skuBaseCode}" already exists`);
+    }
+
+    const productId = `prd_${generateNonSequentialId(18)}`;
+    const publicIds = generatePublicProductIdPair();
+    const seoSlug = slugify(body.name);
+    const ipSummary = summarizeIp(req.ip);
+
+    const client = await deps.pool.connect();
+    try {
+      await client.query("BEGIN");
+
+      const prodIns = await client.query<ProductRow>(
+        `INSERT INTO commerce.products (
+           id, public_id_a, public_id_b, seo_slug, sku_base_code, name, brand,
+           brand_origin, gender, description, weight_grams, images_json
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb)
+         RETURNING *`,
+        [
+          productId,
+          publicIds.idA,
+          publicIds.idB,
+          seoSlug,
+          body.skuBaseCode,
+          body.name,
+          body.brand,
+          body.brandOrigin,
+          body.gender,
+          body.description,
+          body.weightGrams,
+          JSON.stringify(body.images),
+        ]
+      );
+
+      const insertedVariants: VariantRow[] = [];
+      for (const v of body.variants) {
+        const sizes = deriveSizes(v.sizeEu, v);
+        const varRes = await client.query<VariantRow>(
+          `INSERT INTO commerce.product_variants (
+             id, product_id, colorway, size_eu, size_us, size_uk, size_cm,
+             price_idr, sale_price_idr, stock_available, stock_reserved, low_stock_threshold
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$11)
+           RETURNING *`,
+          [
+            `var_${generateNonSequentialId(18)}`,
+            productId,
+            v.colorway,
+            v.sizeEu,
+            sizes.sizeUs,
+            sizes.sizeUk,
+            sizes.sizeCm,
+            v.priceIdr,
+            v.salePriceIdr ?? null,
+            v.stockAvailable,
+            v.lowStockThreshold,
+          ]
+        );
+        const row = varRes.rows[0]!;
+        insertedVariants.push(row);
+
+        if (row.stock_available <= row.low_stock_threshold) {
+          await client.query(
+            `INSERT INTO commerce.notifications (
+               id, recipient_type, recipient_id, event_type, title, body, link_path
+             ) VALUES ($1,'staff','role:ops_staff','LOW_STOCK_ALERT',$2,$3,'/admin/products?stockStatus=low')`,
+            [
+              `ntf_${generateNonSequentialId(18)}`,
+              `Low Stock: ${body.skuBaseCode} EU ${row.size_eu}`,
+              `${body.name} (${row.colorway} EU ${row.size_eu}) has ${row.stock_available} pair(s) left.`,
+            ]
+          );
+        }
+      }
+
+      const formatted = formatProductWithVariants(prodIns.rows[0]!, insertedVariants);
+      await appendAuditLog(client, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "PRODUCT_CREATED",
+        targetType: "product",
+        targetId: body.skuBaseCode,
+        beforeJson: null,
+        afterJson: formatted,
+        ipSummary,
+      });
+
+      await client.query("COMMIT");
+      return reply.status(201).send({ product: formatted });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  });
+
+  app.patch<{ Params: { productId: string } }>(
+    "/api/ops/products/:productId",
+    async (req, reply) => {
+      const { staff } = await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["ordinary_admin", "admin_manager"],
+      });
+
+      const existingRes = await deps.pool.query<ProductRow>(
+        "SELECT * FROM commerce.products WHERE id = $1 LIMIT 1",
+        [req.params.productId]
+      );
+      const existing = existingRes.rows[0];
+      if (!existing) {
+        throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found");
+      }
+
+      assertTypedConfirmation(extractTypedConfirmationToken(req), existing.sku_base_code);
+      const body = parseOrThrow(UpdateProductSchema, req.body);
+
+      const existingVarsRes = await deps.pool.query<VariantRow>(
+        "SELECT * FROM commerce.product_variants WHERE product_id = $1 ORDER BY size_eu ASC",
+        [existing.id]
+      );
+      const beforeSnapshot = formatProductWithVariants(existing, existingVarsRes.rows);
+      const ipSummary = summarizeIp(req.ip);
+
+      const client = await deps.pool.connect();
+      try {
+        await client.query("BEGIN");
+
+        const nextName = body.name ?? existing.name;
+        const prodUpd = await client.query<ProductRow>(
+          `UPDATE commerce.products
+           SET name = $2,
+               seo_slug = $3,
+               brand = $4,
+               brand_origin = $5,
+               gender = $6,
+               description = $7,
+               weight_grams = $8,
+               images_json = $9::jsonb,
+               archived_at = CASE WHEN $10::boolean THEN NULL ELSE archived_at END,
+               updated_at = NOW()
+           WHERE id = $1
+           RETURNING *`,
+          [
+            existing.id,
+            nextName,
+            slugify(nextName),
+            body.brand ?? existing.brand,
+            body.brandOrigin ?? existing.brand_origin,
+            body.gender ?? existing.gender,
+            body.description ?? existing.description,
+            body.weightGrams ?? existing.weight_grams,
+            JSON.stringify(body.images ?? existing.images_json),
+            Boolean(body.restore),
+          ]
+        );
+
+        if (body.variants) {
+          for (const v of body.variants) {
+            const sizes = deriveSizes(v.sizeEu, v);
+            if (v.id) {
+              const updVar = await client.query(
+                `UPDATE commerce.product_variants
+                 SET colorway = $3,
+                     size_eu = $4,
+                     size_us = $5,
+                     size_uk = $6,
+                     size_cm = $7,
+                     price_idr = $8,
+                     sale_price_idr = $9,
+                     stock_available = $10,
+                     low_stock_threshold = $11,
+                     updated_at = NOW()
+                 WHERE id = $1 AND product_id = $2`,
+                [
+                  v.id,
+                  existing.id,
+                  v.colorway,
+                  v.sizeEu,
+                  sizes.sizeUs,
+                  sizes.sizeUk,
+                  sizes.sizeCm,
+                  v.priceIdr,
+                  v.salePriceIdr ?? null,
+                  v.stockAvailable,
+                  v.lowStockThreshold,
+                ]
+              );
+              if ((updVar.rowCount ?? 0) === 0) {
+                throw new AppError(404, "VARIANT_NOT_FOUND", `Variant ${v.id} does not belong to product`);
+              }
+            } else {
+              await client.query(
+                `INSERT INTO commerce.product_variants (
+                   id, product_id, colorway, size_eu, size_us, size_uk, size_cm,
+                   price_idr, sale_price_idr, stock_available, stock_reserved, low_stock_threshold
+                 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$11)
+                 ON CONFLICT (product_id, colorway, size_eu) DO UPDATE SET
+                   price_idr = EXCLUDED.price_idr,
+                   sale_price_idr = EXCLUDED.sale_price_idr,
+                   stock_available = EXCLUDED.stock_available,
+                   low_stock_threshold = EXCLUDED.low_stock_threshold,
+                   updated_at = NOW()`,
+                [
+                  `var_${generateNonSequentialId(18)}`,
+                  existing.id,
+                  v.colorway,
+                  v.sizeEu,
+                  sizes.sizeUs,
+                  sizes.sizeUk,
+                  sizes.sizeCm,
+                  v.priceIdr,
+                  v.salePriceIdr ?? null,
+                  v.stockAvailable,
+                  v.lowStockThreshold,
+                ]
+              );
+            }
+          }
+        }
+
+        const nextVarsRes = await client.query<VariantRow>(
+          "SELECT * FROM commerce.product_variants WHERE product_id = $1 ORDER BY size_eu ASC",
+          [existing.id]
+        );
+        const afterSnapshot = formatProductWithVariants(prodUpd.rows[0]!, nextVarsRes.rows);
+
+        await appendAuditLog(client, {
+          actorId: staff.id,
+          actorRole: staff.role,
+          eventType: "PRODUCT_UPDATED",
+          targetType: "product",
+          targetId: existing.sku_base_code,
+          beforeJson: beforeSnapshot,
+          afterJson: afterSnapshot,
+          ipSummary,
+        });
+
+        await client.query("COMMIT");
+        return { product: afterSnapshot };
+      } catch (err) {
+        await client.query("ROLLBACK");
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+  );
+
+  app.delete<{ Params: { productId: string } }>(
+    "/api/ops/products/:productId",
+    async (req, reply) => {
+      const { staff } = await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["ordinary_admin", "admin_manager"],
+      });
+
+      const existingRes = await deps.pool.query<ProductRow>(
+        "SELECT * FROM commerce.products WHERE id = $1 LIMIT 1",
+        [req.params.productId]
+      );
+      const existing = existingRes.rows[0];
+      if (!existing) {
+        throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found");
+      }
+
+      assertTypedConfirmation(extractTypedConfirmationToken(req), existing.sku_base_code);
+      const ipSummary = summarizeIp(req.ip);
+
+      const client = await deps.pool.connect();
+      try {
+        await client.query("BEGIN");
+        const upd = await client.query<ProductRow>(
+          `UPDATE commerce.products
+           SET archived_at = COALESCE(archived_at, NOW()), updated_at = NOW()
+           WHERE id = $1
+           RETURNING *`,
+          [existing.id]
+        );
+        await appendAuditLog(client, {
+          actorId: staff.id,
+          actorRole: staff.role,
+          eventType: "PRODUCT_ARCHIVED",
+          targetType: "product",
+          targetId: existing.sku_base_code,
+          beforeJson: { archivedAt: existing.archived_at },
+          afterJson: { archivedAt: upd.rows[0]!.archived_at },
+          ipSummary,
+        });
+        await client.query("COMMIT");
+        return {
+          archived: true,
+          productId: existing.id,
+          skuBaseCode: existing.sku_base_code,
+          archivedAt: new Date(upd.rows[0]!.archived_at!).toISOString(),
+        };
+      } catch (err) {
+        await client.query("ROLLBACK");
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+  );
+
+  const handleBulkCsv = async (
+    req: import("fastify").FastifyRequest,
+    reply: import("fastify").FastifyReply,
+    forcedMode?: "dry_run" | "commit"
+  ) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["ordinary_admin", "admin_manager"],
+    });
+
+    const parsedBody = parseOrThrow(BulkCsvBodySchema, req.body);
+    const isDryRun = forcedMode ? forcedMode === "dry_run" : parsedBody.dryRun;
+
+    if (!isDryRun) {
+      assertTypedConfirmation(extractTypedConfirmationToken(req), "IMPORT-CSV");
+    }
+
+    const skusRes = await deps.pool.query<{ sku_base_code: string }>(
+      "SELECT sku_base_code FROM commerce.products"
+    );
+    const existingSkus = new Set(skusRes.rows.map((r) => r.sku_base_code.toUpperCase()));
+    const validation = validateBulkCsvRows(parsedBody.csvText, existingSkus);
+
+    if (isDryRun) {
+      return {
+        dryRun: true,
+        canCommit: validation.canCommit,
+        validRows: validation.validRows,
+        errors: validation.errors,
+      };
+    }
+
+    if (!validation.canCommit) {
+      throw new AppError(
+        422,
+        "CSV_VALIDATION_FAILED",
+        `CSV contains ${validation.errors.length} validation error(s)`,
+        { errors: validation.errors }
+      );
+    }
+
+    const ipSummary = summarizeIp(req.ip);
+    const client = await deps.pool.connect();
+    try {
+      await client.query("BEGIN");
+
+      const createdProducts = [];
+      for (const row of validation.validRows) {
+        const productId = `prd_${generateNonSequentialId(18)}`;
+        const publicIds = generatePublicProductIdPair();
+        const prodIns = await client.query<ProductRow>(
+          `INSERT INTO commerce.products (
+             id, public_id_a, public_id_b, seo_slug, sku_base_code, name, brand,
+             brand_origin, gender, description, weight_grams, images_json
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,950,$11::jsonb)
+           RETURNING *`,
+          [
+            productId,
+            publicIds.idA,
+            publicIds.idB,
+            slugify(row.name),
+            row.skuBaseCode,
+            row.name,
+            row.brand,
+            row.brandOrigin,
+            row.gender,
+            `${row.brand} ${row.name} imported via verified Bulk CSV batch.`,
+            JSON.stringify(["/images/shoes/compass-gazelle-low.svg"]),
+          ]
+        );
+
+        const sizes = deriveSizes(row.sizeEu);
+        const varIns = await client.query<VariantRow>(
+          `INSERT INTO commerce.product_variants (
+             id, product_id, colorway, size_eu, size_us, size_uk, size_cm,
+             price_idr, stock_available, stock_reserved, low_stock_threshold
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,0,$10)
+           RETURNING *`,
+          [
+            `var_${generateNonSequentialId(18)}`,
+            productId,
+            row.colorway,
+            row.sizeEu,
+            sizes.sizeUs,
+            sizes.sizeUk,
+            sizes.sizeCm,
+            row.priceIdr,
+            row.stockAvailable,
+            row.lowStockThreshold,
+          ]
+        );
+
+        if (row.stockAvailable <= row.lowStockThreshold) {
+          await client.query(
+            `INSERT INTO commerce.notifications (
+               id, recipient_type, recipient_id, event_type, title, body, link_path
+             ) VALUES ($1,'staff','role:ops_staff','LOW_STOCK_ALERT',$2,$3,'/admin/products?stockStatus=low')`,
+            [
+              `ntf_${generateNonSequentialId(18)}`,
+              `Low Stock: ${row.skuBaseCode} EU ${row.sizeEu}`,
+              `${row.name} (${row.colorway} EU ${row.sizeEu}) imported with ${row.stockAvailable} pair(s).`,
+            ]
+          );
+        }
+
+        createdProducts.push(formatProductWithVariants(prodIns.rows[0]!, [varIns.rows[0]!]));
+      }
+
+      await appendAuditLog(client, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "CSV_IMPORT_COMMITTED",
+        targetType: "product_csv",
+        targetId: `IMPORT-CSV:${createdProducts.length}`,
+        beforeJson: { importedCount: 0 },
+        afterJson: {
+          importedCount: createdProducts.length,
+          skus: createdProducts.map((p) => p.skuBaseCode),
+        },
+        ipSummary,
+      });
+
+      await client.query("COMMIT");
+      return reply.status(201).send({
+        dryRun: false,
+        importedCount: createdProducts.length,
+        products: createdProducts,
+      });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  };
+
+  app.post("/api/ops/products/bulk-csv", (req, reply) => handleBulkCsv(req, reply));
+  app.post("/api/ops/products/bulk-csv/dry-run", (req, reply) =>
+    handleBulkCsv(req, reply, "dry_run")
+  );
+  app.post("/api/ops/products/bulk-csv/commit", (req, reply) =>
+    handleBulkCsv(req, reply, "commit")
+  );
+}

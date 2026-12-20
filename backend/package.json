@@ -11,7 +11,9 @@
     "db:migrate": "node --env-file=../.env --import tsx src/common/db/run-migrations.ts",
     "db:seed": "node --env-file=../.env --import tsx seeds/seed.ts",
     "dev:customer-api": "node --env-file=../.env --import tsx src/customer/server.ts",
-    "start:customer-api": "node dist/customer/server.js"
+    "start:customer-api": "node dist/customer/server.js",
+    "dev:admin-dev-api": "node --env-file=../.env --import tsx src/admin-dev/server.ts",
+    "start:admin-dev-api": "node dist/admin-dev/server.js"
   },
   "dependencies": {
     "@aus/shared": "workspace:*",

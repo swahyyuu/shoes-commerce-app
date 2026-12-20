@@ -75,6 +75,7 @@ export const envSchema = z
     UPLOAD_DIR: z.string().min(1),
     CADDY_HTTP_PORT: z.coerce.number().int().min(1).max(65535).default(8080),
     CUSTOMER_API_PORT: z.coerce.number().int().min(1).max(65535).default(3001),
+    ADMIN_DEV_API_PORT: z.coerce.number().int().min(1).max(65535).default(3002),
   })
   .superRefine((data, ctx) => {
     if (data.BETTER_AUTH_SECRET_CUSTOMER === data.BETTER_AUTH_SECRET_STAFF) {
@@ -135,6 +136,18 @@ export function getAllowedShopOrigins(env: AppEnv): string[] {
     origins.add("http://shop.localhost");
     origins.add("http://127.0.0.1:5173");
     origins.add("http://localhost:5173");
+  }
+  return [...origins];
+}
+
+/** Explicit deduplicated operations/dev origins allowed for CORS & Better Auth Staff CSRF. */
+export function getAllowedOpsOrigins(env: AppEnv): string[] {
+  const origins = new Set<string>([new URL(env.CORS_ORIGIN_OPS).origin]);
+  if (env.APP_ENV === "local") {
+    origins.add(`http://ops.localhost:${env.CADDY_HTTP_PORT}`);
+    origins.add("http://ops.localhost");
+    origins.add("http://127.0.0.1:5174");
+    origins.add("http://localhost:5174");
   }
   return [...origins];
 }

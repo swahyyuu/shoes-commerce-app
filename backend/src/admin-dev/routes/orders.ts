@@ -1,0 +1,524 @@
+import type { FastifyInstance } from "fastify";
+import type { Pool } from "pg";
+import { z } from "zod";
+import {
+  OrderStatusSchema,
+  PaymentChannelSchema,
+  type OrderStatus,
+} from "@aus/shared/contracts/common";
+import { formatDateWib } from "@aus/shared/utils/format";
+import {
+  AppError,
+  decryptPii,
+  generateNonSequentialId,
+  summarizeIp,
+  type AppEnv,
+  type IShippingCourierAdapter,
+  type ShippingRecipientContact,
+} from "../../common/index.js";
+import { appendAuditLog } from "../audit.js";
+import type { StaffAuthRealm } from "../auth-realm.js";
+import {
+  assertTypedConfirmation,
+  extractTypedConfirmationToken,
+} from "../typed-confirmation.js";
+
+export interface OrdersRoutesDeps {
+  env: AppEnv;
+  pool: Pool;
+  realm: StaffAuthRealm;
+  shippingAdapter: IShippingCourierAdapter;
+}
+
+interface OpsOrderRow {
+  id: string;
+  order_token: string;
+  lookup_code: string;
+  user_id: string;
+  status: OrderStatus;
+  payment_channel: string;
+  payment_status: string;
+  payment_reference_code: string;
+  payment_expires_at: Date;
+  paid_at: Date | null;
+  delivered_at: Date | null;
+  merchandise_subtotal_idr: string | number;
+  coupon_id: string | null;
+  coupon_code_snapshot: string | null;
+  discount_amount_idr: string | number;
+  net_merchandise_idr: string | number;
+  shipping_fee_idr: string | number;
+  service_charge_amount_idr: string | number;
+  tax_amount_idr: string | number;
+  total_payment_idr: string | number;
+  courier_name_snapshot: string;
+  courier_tier_snapshot: string;
+  tracking_url_template_snapshot: string | null;
+  awb_tracking_number: string | null;
+  shipping_province: string;
+  shipping_snapshot_enc: string;
+  cancel_reason: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+interface OpsOrderItemRow {
+  id: string;
+  order_id: string;
+  product_id: string;
+  variant_id: string;
+  product_name_snapshot: string;
+  brand_snapshot: string;
+  brand_origin_snapshot: string;
+  gender_snapshot: string;
+  colorway_snapshot: string;
+  size_eu_snapshot: string | number;
+  unit_price_idr: string | number;
+  quantity: number;
+  item_note: string;
+}
+
+const VALID_ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
+  pending_payment: ["paid", "cancelled"],
+  paid: ["packing", "cancelled"],
+  packing: ["shipped", "cancelled"],
+  shipped: ["delivered"],
+  delivered: [],
+  cancelled: ["refunded"],
+  refunded: [],
+};
+
+const OrdersListQuerySchema = z.object({
+  status: OrderStatusSchema.optional(),
+  paymentChannel: PaymentChannelSchema.optional(),
+  q: z.string().trim().max(80).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+});
+
+const OrderTransitionSchema = z.object({
+  targetStatus: OrderStatusSchema,
+  trackingNumber: z.string().trim().optional(),
+  cancelReason: z.string().trim().max(300).optional(),
+});
+
+function parseOrThrow<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, input: unknown): T {
+  const parsed = schema.safeParse(input);
+  if (!parsed.success) {
+    throw new AppError(
+      422,
+      "VALIDATION_ERROR",
+      parsed.error.issues[0]?.message ?? "Invalid order request"
+    );
+  }
+  return parsed.data;
+}
+
+function decryptShippingContact(enc: string, keyHex: string, fallbackProvince: string): ShippingRecipientContact {
+  const raw = JSON.parse(decryptPii(enc, keyHex)) as Record<string, unknown>;
+  return {
+    name: String(raw.name ?? ""),
+    email: String(raw.email ?? ""),
+    phone: String(raw.phone ?? ""),
+    address: String(raw.address ?? ""),
+    ...(typeof raw.district === "string" ? { district: raw.district } : {}),
+    city: String(raw.city ?? ""),
+    province: String(raw.province ?? fallbackProvince),
+    postalCode: String(raw.postalCode ?? ""),
+    ...(typeof raw.lat === "number" ? { lat: raw.lat } : {}),
+    ...(typeof raw.lng === "number" ? { lng: raw.lng } : {}),
+  };
+}
+
+export async function registerOrdersRoutes(
+  app: FastifyInstance,
+  deps: OrdersRoutesDeps
+): Promise<void> {
+  app.get("/api/ops/orders", async (req, reply) => {
+    await deps.realm.requireStaffSession(req, reply);
+    const query = parseOrThrow(OrdersListQuerySchema, req.query ?? {});
+
+    const params: unknown[] = [];
+    const where: string[] = [];
+
+    if (query.status) {
+      params.push(query.status);
+      where.push(`o.status = $${params.length}`);
+    }
+    if (query.paymentChannel) {
+      params.push(query.paymentChannel);
+      where.push(`o.payment_channel = $${params.length}`);
+    }
+    if (query.q) {
+      params.push(`%${query.q}%`);
+      where.push(
+        `(o.lookup_code ILIKE $${params.length} OR COALESCE(o.awb_tracking_number, '') ILIKE $${params.length} OR o.shipping_province ILIKE $${params.length})`
+      );
+    }
+
+    const offset = (query.page - 1) * 50;
+    params.push(offset);
+
+    const res = await deps.pool.query<OpsOrderRow>(
+      `SELECT o.*
+       FROM commerce.orders o
+       ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
+       ORDER BY o.created_at DESC
+       LIMIT 50 OFFSET $${params.length}`,
+      params
+    );
+
+    return {
+      page: query.page,
+      orders: res.rows.map((o) => ({
+        id: o.id,
+        orderToken: o.order_token,
+        lookupCode: o.lookup_code,
+        status: o.status,
+        paymentChannel: o.payment_channel,
+        paymentStatus: o.payment_status,
+        totalPaymentIdr: Number(o.total_payment_idr),
+        courierName: o.courier_name_snapshot,
+        courierTier: o.courier_tier_snapshot,
+        awb: o.awb_tracking_number,
+        shippingProvince: o.shipping_province,
+        createdAt: new Date(o.created_at).toISOString(),
+        createdAtWib: formatDateWib(o.created_at, false),
+      })),
+    };
+  });
+
+  app.get<{ Params: { orderToken: string } }>(
+    "/api/ops/orders/:orderToken",
+    async (req, reply) => {
+      const { staff } = await deps.realm.requireStaffSession(req, reply);
+      const orderRes = await deps.pool.query<OpsOrderRow>(
+        "SELECT * FROM commerce.orders WHERE order_token = $1 LIMIT 1",
+        [req.params.orderToken]
+      );
+      const order = orderRes.rows[0];
+      if (!order) {
+        throw new AppError(404, "ORDER_NOT_FOUND", "Order not found");
+      }
+
+      const itemsRes = await deps.pool.query<OpsOrderItemRow>(
+        "SELECT * FROM commerce.order_items WHERE order_id = $1 ORDER BY id ASC",
+        [order.id]
+      );
+
+      const shippingContact = decryptShippingContact(
+        order.shipping_snapshot_enc,
+        deps.env.PII_ENCRYPTION_KEY_HEX,
+        order.shipping_province
+      );
+
+      // Quiet fulfillment contact audit log (FR-10 Policy)
+      await appendAuditLog(deps.pool, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "ORDER_PII_VIEWED",
+        targetType: "order",
+        targetId: order.lookup_code,
+        beforeJson: null,
+        afterJson: {
+          orderId: order.id,
+          orderToken: order.order_token,
+          surface: "order_detail",
+        },
+        ipSummary: summarizeIp(req.ip),
+      });
+
+      return {
+        order: {
+          id: order.id,
+          orderToken: order.order_token,
+          lookupCode: order.lookup_code,
+          status: order.status,
+          paymentChannel: order.payment_channel,
+          paymentStatus: order.payment_status,
+          merchandiseSubtotalIdr: Number(order.merchandise_subtotal_idr),
+          discountAmountIdr: Number(order.discount_amount_idr),
+          shippingFeeIdr: Number(order.shipping_fee_idr),
+          serviceChargeAmountIdr: Number(order.service_charge_amount_idr),
+          taxAmountIdr: Number(order.tax_amount_idr),
+          totalPaymentIdr: Number(order.total_payment_idr),
+          courierName: order.courier_name_snapshot,
+          courierTier: order.courier_tier_snapshot,
+          awb: order.awb_tracking_number,
+          cancelReason: order.cancel_reason,
+          createdAt: new Date(order.created_at).toISOString(),
+          createdAtWib: formatDateWib(order.created_at, true),
+          paidAtWib: order.paid_at ? formatDateWib(order.paid_at, true) : null,
+          deliveredAtWib: order.delivered_at ? formatDateWib(order.delivered_at, true) : null,
+          shippingContact,
+          items: itemsRes.rows.map((i) => ({
+            id: i.id,
+            productId: i.product_id,
+            variantId: i.variant_id,
+            productName: i.product_name_snapshot,
+            brand: i.brand_snapshot,
+            brandOrigin: i.brand_origin_snapshot,
+            gender: i.gender_snapshot,
+            colorway: i.colorway_snapshot,
+            sizeEu: Number(i.size_eu_snapshot),
+            unitPriceIdr: Number(i.unit_price_idr),
+            quantity: i.quantity,
+            itemNote: i.item_note,
+          })),
+        },
+      };
+    }
+  );
+
+  const transitionOrderHandler = async (
+    req: import("fastify").FastifyRequest<{ Params: { orderToken: string } }>,
+    reply: import("fastify").FastifyReply
+  ) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["ordinary_admin", "admin_manager"],
+    });
+
+    const preRes = await deps.pool.query<OpsOrderRow>(
+      "SELECT * FROM commerce.orders WHERE order_token = $1 LIMIT 1",
+      [req.params.orderToken]
+    );
+    const preOrder = preRes.rows[0];
+    if (!preOrder) {
+      throw new AppError(404, "ORDER_NOT_FOUND", "Order not found");
+    }
+
+    assertTypedConfirmation(extractTypedConfirmationToken(req), preOrder.lookup_code);
+    const body = parseOrThrow(OrderTransitionSchema, req.body);
+
+    let cleanAwb: string | null = preOrder.awb_tracking_number;
+    if (body.targetStatus === "shipped") {
+      const candidateAwb = (body.trackingNumber ?? "").trim().toUpperCase();
+      if (!/^[A-Z0-9-]{6,40}$/.test(candidateAwb)) {
+        throw new AppError(
+          422,
+          "AWB_REQUIRED",
+          "A valid alphanumeric AWB/resi (6–40 characters) is required when marking an order Shipped"
+        );
+      }
+      cleanAwb = candidateAwb;
+    }
+
+    const ipSummary = summarizeIp(req.ip);
+    const client = await deps.pool.connect();
+    try {
+      await client.query("BEGIN");
+
+      const lockedRes = await client.query<OpsOrderRow>(
+        "SELECT * FROM commerce.orders WHERE id = $1 FOR UPDATE",
+        [preOrder.id]
+      );
+      const locked = lockedRes.rows[0]!;
+      const allowed = VALID_ORDER_TRANSITIONS[locked.status];
+      if (!allowed.includes(body.targetStatus)) {
+        throw new AppError(
+          409,
+          "INVALID_ORDER_TRANSITION",
+          `Cannot transition order from "${locked.status}" to "${body.targetStatus}"`
+        );
+      }
+
+      if (
+        body.targetStatus === "cancelled" &&
+        (locked.status === "pending_payment" ||
+          locked.status === "paid" ||
+          locked.status === "packing")
+      ) {
+        const itemsRes = await client.query<OpsOrderItemRow>(
+          "SELECT * FROM commerce.order_items WHERE order_id = $1",
+          [locked.id]
+        );
+        for (const item of itemsRes.rows) {
+          if (locked.status === "pending_payment") {
+            await client.query(
+              `UPDATE commerce.product_variants
+               SET stock_available = stock_available + $2,
+                   stock_reserved = GREATEST(0, stock_reserved - $2),
+                   updated_at = NOW()
+               WHERE id = $1`,
+              [item.variant_id, item.quantity]
+            );
+          } else {
+            await client.query(
+              `UPDATE commerce.product_variants
+               SET stock_available = stock_available + $2,
+                   updated_at = NOW()
+               WHERE id = $1`,
+              [item.variant_id, item.quantity]
+            );
+          }
+        }
+        if (locked.coupon_id) {
+          await client.query(
+            `UPDATE commerce.coupons
+             SET global_used_count = GREATEST(0, global_used_count - 1),
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [locked.coupon_id]
+          );
+        }
+      }
+
+      const nextPaymentStatus =
+        body.targetStatus === "paid"
+          ? "paid"
+          : body.targetStatus === "refunded"
+            ? "refunded"
+            : body.targetStatus === "cancelled" && locked.payment_status === "unpaid"
+              ? "expired"
+              : locked.payment_status;
+
+      const updRes = await client.query<OpsOrderRow>(
+        `UPDATE commerce.orders
+         SET status = $2,
+             payment_status = $3,
+             awb_tracking_number = $4,
+             paid_at = CASE WHEN $2 = 'paid' THEN COALESCE(paid_at, NOW()) ELSE paid_at END,
+             delivered_at = CASE WHEN $2 = 'delivered' THEN COALESCE(delivered_at, NOW()) ELSE delivered_at END,
+             cancel_reason = COALESCE($5, cancel_reason),
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING *`,
+        [locked.id, body.targetStatus, nextPaymentStatus, cleanAwb, body.cancelReason ?? null]
+      );
+      const updated = updRes.rows[0]!;
+
+      const auditEvent =
+        body.targetStatus === "shipped"
+          ? "ORDER_SHIPPED"
+          : body.targetStatus === "delivered"
+            ? "ORDER_DELIVERED"
+            : body.targetStatus === "cancelled"
+              ? "ORDER_CANCELLED"
+              : "ORDER_STATUS_UPDATED";
+
+      await client.query(
+        `INSERT INTO commerce.notifications (
+           id, recipient_type, recipient_id, event_type, title, body, link_path
+         ) VALUES ($1,'customer',$2,$3,$4,$5,$6)`,
+        [
+          `ntf_${generateNonSequentialId(18)}`,
+          updated.user_id,
+          auditEvent,
+          `Order ${updated.lookup_code} is now ${updated.status.replace("_", " ")}`,
+          cleanAwb && body.targetStatus === "shipped"
+            ? `Shipped via ${updated.courier_name_snapshot} ${updated.courier_tier_snapshot} (AWB: ${cleanAwb}).`
+            : `Your order status changed to ${updated.status.replace("_", " ")}.`,
+          `/orders/${updated.order_token}`,
+        ]
+      );
+
+      await appendAuditLog(client, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: auditEvent,
+        targetType: "order",
+        targetId: updated.lookup_code,
+        beforeJson: {
+          status: locked.status,
+          awb: locked.awb_tracking_number,
+        },
+        afterJson: {
+          status: updated.status,
+          awb: updated.awb_tracking_number,
+        },
+        ipSummary,
+        reason: body.cancelReason ?? null,
+      });
+
+      await client.query("COMMIT");
+      return {
+        order: {
+          id: updated.id,
+          orderToken: updated.order_token,
+          lookupCode: updated.lookup_code,
+          status: updated.status,
+          paymentStatus: updated.payment_status,
+          awb: updated.awb_tracking_number,
+          deliveredAt: updated.delivered_at ? new Date(updated.delivered_at).toISOString() : null,
+          updatedAtWib: formatDateWib(updated.updated_at, true),
+        },
+      };
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  };
+
+  app.patch<{ Params: { orderToken: string } }>(
+    "/api/ops/orders/:orderToken",
+    transitionOrderHandler
+  );
+  app.patch<{ Params: { orderToken: string } }>(
+    "/api/ops/orders/:orderToken/status",
+    transitionOrderHandler
+  );
+
+  app.get<{ Params: { orderToken: string } }>(
+    "/api/ops/orders/:orderToken/label",
+    async (req, reply) => {
+      const { staff } = await deps.realm.requireStaffSession(req, reply);
+      const orderRes = await deps.pool.query<OpsOrderRow>(
+        "SELECT * FROM commerce.orders WHERE order_token = $1 LIMIT 1",
+        [req.params.orderToken]
+      );
+      const order = orderRes.rows[0];
+      if (!order) {
+        throw new AppError(404, "ORDER_NOT_FOUND", "Order not found");
+      }
+
+      const itemsRes = await deps.pool.query<OpsOrderItemRow>(
+        "SELECT * FROM commerce.order_items WHERE order_id = $1 ORDER BY id ASC",
+        [order.id]
+      );
+      const recipient = decryptShippingContact(
+        order.shipping_snapshot_enc,
+        deps.env.PII_ENCRYPTION_KEY_HEX,
+        order.shipping_province
+      );
+
+      const label = await deps.shippingAdapter.generateShippingLabel({
+        orderId: order.id,
+        lookupCode: order.lookup_code,
+        orderCreatedAt: order.created_at,
+        courierName: order.courier_name_snapshot,
+        courierTier: order.courier_tier_snapshot,
+        trackingUrlTemplate: order.tracking_url_template_snapshot,
+        awbTrackingNumber: order.awb_tracking_number,
+        totalPaymentIdr: Number(order.total_payment_idr),
+        recipient,
+        items: itemsRes.rows.map((i) => ({
+          productName: i.product_name_snapshot,
+          brand: i.brand_snapshot,
+          colorway: i.colorway_snapshot,
+          sizeEu: Number(i.size_eu_snapshot),
+          quantity: i.quantity,
+          unitPriceIdr: Number(i.unit_price_idr),
+          itemNote: i.item_note,
+        })),
+      });
+
+      await appendAuditLog(deps.pool, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "ORDER_PII_VIEWED",
+        targetType: "order",
+        targetId: order.lookup_code,
+        beforeJson: null,
+        afterJson: {
+          orderId: order.id,
+          orderToken: order.order_token,
+          surface: "shipping_label",
+        },
+        ipSummary: summarizeIp(req.ip),
+      });
+
+      return { label };
+    }
+  );
+}
