@@ -400,17 +400,32 @@ describe("customer-api cart, coupons, integer pricing, checkout concurrency & pa
       payload: { variantId: localVariant.id, quantity: 1 },
     });
 
+    // Unmet min_order_idr (use an isolated coupon above the current local variant price)
+    const unitPrice = localVariant.salePriceIdr ?? localVariant.priceIdr;
+    const highMinIdr = unitPrice + 250_000;
+    const highMinCouponId = `cpn_min_${generateNonSequentialId(16)}`;
+    const highMinCode = `MIN${Date.now().toString().slice(-6)}`;
+    createdCouponIds.push(highMinCouponId);
+    await migrator.query(
+      `INSERT INTO commerce.coupons (
+         id, code, terms_summary, discount_type, discount_value, min_order_idr,
+         per_user_limit, global_usage_limit, global_used_count, starts_at, expires_at, is_active
+       ) VALUES ($1,$2,'High min order test','fixed_idr',50000,$3,1,10,0,NOW() - INTERVAL '1 day',NOW() + INTERVAL '7 days',TRUE)`,
+      [highMinCouponId, highMinCode, highMinIdr]
+    );
+
     const minFail = await ctx.app.inject({
       method: "POST",
       url: "/api/store/coupons/validate",
       headers: { cookie: buyer.cookie },
-      payload: { couponCode: "ALPHA10" },
+      payload: { couponCode: highMinCode },
     });
-    // localVariant salePriceIdr is 394000 < 500000 minOrderIdr
     expect(minFail.statusCode).toBe(422);
-    expect((minFail.json() as { message: string }).message).toContain("500.000");
+    expect((minFail.json() as { message: string }).message).toContain(
+      new Intl.NumberFormat("id-ID").format(highMinIdr)
+    );
 
-    // Valid single coupon LOCAL50K (394000 >= 300000, local brand)
+    // Valid single coupon LOCAL50K (localVariant >= 300000, local brand)
     const valid = await ctx.app.inject({
       method: "POST",
       url: "/api/store/coupons/validate",
@@ -423,7 +438,6 @@ describe("customer-api cart, coupons, integer pricing, checkout concurrency & pa
     expect(validBody.discountAmountIdr).toBe(50000);
 
     // Checkout with tampered client totals — server MUST recompute authoritatively
-    const unitPrice = localVariant.salePriceIdr ?? localVariant.priceIdr;
     const expectedNet = unitPrice - 50000;
     const expectedSvc = 2500;
     const expectedTax = Math.round(expectedNet * 0.11);

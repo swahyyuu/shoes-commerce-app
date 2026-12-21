@@ -46,10 +46,11 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
   const savedCouponUsed = new Map<string, number>();
   const savedProductRatings = new Map<string, { avg: string | number; count: number }>();
 
-  const prodA = SEED_PRODUCTS[0]!; // local, Compass Gazelle Low
+  const localProducts = SEED_PRODUCTS.filter((p) => p.brandOrigin === "local");
+  const prodA = localProducts[0]!; // local product (supports LOCAL50K)
   const varA1 = prodA.variants.find((v) => v.sizeEu === 42) ?? prodA.variants[0]!;
   const varA2 = prodA.variants.find((v) => v.id !== varA1.id) ?? prodA.variants[1]!;
-  const prodB = SEED_PRODUCTS[1]!; // second local product
+  const prodB = localProducts[1]!; // second local product
   const varB1 = prodB.variants[0]!;
   const jneRegTierId = SEED_COURIERS[0]!.serviceTiers[0]!.id;
 
