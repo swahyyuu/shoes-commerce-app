@@ -2,7 +2,7 @@ import { ArrowRight, MapPin, Printer, Search, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import type { OrderStatus } from "@aus/shared/contracts/common";
+import { VALID_ORDER_TRANSITIONS as NEXT_STATUS_OPTIONS, type OrderStatus } from "@aus/shared/contracts/common";
 import { InfoTooltip } from "@common/components/InfoTooltip";
 import {
   ApiErrorBanner,
@@ -33,16 +33,6 @@ const ORDER_TONE = {
   cancelled: "danger",
   refunded: "danger",
 } as const;
-
-const NEXT_STATUS_OPTIONS: Record<OrderStatus, OrderStatus[]> = {
-  pending_payment: ["paid", "cancelled"],
-  paid: ["packing", "cancelled"],
-  packing: ["shipped", "cancelled"],
-  shipped: ["delivered"],
-  delivered: [],
-  cancelled: ["refunded"],
-  refunded: [],
-};
 
 export function AdminOrdersPage() {
   const { liveMode, role, staffUser, orders, replaceOrder, logOrderPiiViewed, refreshOrders } = useOps();

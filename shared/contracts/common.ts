@@ -44,6 +44,26 @@ export const OrderStatusSchema = z.enum([
 export const DiscountTypeSchema = z.enum(["percentage", "fixed_idr"]);
 export const PiiAccessScopeSchema = /* @__PURE__ */ z.enum(["single_customer", "full_directory"]);
 
+export const VALID_ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
+  pending_payment: ["paid", "cancelled"],
+  paid: ["packing", "cancelled"],
+  packing: ["shipped", "cancelled"],
+  shipped: ["delivered"],
+  delivered: [],
+  cancelled: ["refunded"],
+  refunded: [],
+};
+
+export const MarkNotificationReadSchema = z.discriminatedUnion("mode", [
+  z.object({
+    mode: z.literal("single"),
+    notificationId: z.string().min(4).max(64),
+  }),
+  z.object({
+    mode: z.literal("all"),
+  }),
+]);
+
 export type Gender = z.infer<typeof GenderSchema>;
 export type BrandOrigin = z.infer<typeof BrandOriginSchema>;
 export type OtpChannel = z.infer<typeof OtpChannelSchema>;

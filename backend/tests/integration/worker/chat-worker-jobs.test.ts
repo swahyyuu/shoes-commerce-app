@@ -1,13 +1,10 @@
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildCustomerApp, type CustomerAppInstance } from "../../../src/customer/app.js";
 import { buildAdminDevApp, type AdminDevAppInstance } from "../../../src/admin-dev/app.js";
 import { createRolePool } from "../../../src/common/db/pools.js";
 import { createRedisClient } from "../../../src/common/redis.js";
-import { parseEnv, type AppEnv } from "../../../src/common/env.js";
+import type { AppEnv } from "../../../src/common/env.js";
 import { MailpitAndSandboxOtpAdapter } from "../../../src/common/adapters/notification-delivery.js";
 import { RedisPubSubSseAdapter } from "../../../src/common/adapters/realtime-broker.js";
 import { AdvisoryLockedCronAdapter } from "../../../src/common/adapters/job-scheduler.js";
@@ -16,11 +13,8 @@ import { computeTotpAtStep, TOTP_PERIOD_SECONDS } from "../../../src/admin-dev/t
 import { CUSTOMER_SESSION_COOKIE_BASE } from "../../../src/customer/auth-realm.js";
 import { STAFF_SESSION_COOKIE_BASE } from "../../../src/admin-dev/auth-realm.js";
 import { registerWorkerJobs, WORKER_LOCK_KEYS } from "../../../src/worker/jobs.js";
+import { extractCookiePair, loadTestEnv } from "../../helpers/integration.js";
 
-const ENV_FILE = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../../../.env"
-);
 const DUMMY_TOTP_BASE32 = "JBSWY3DPEHPK3PXP"; // gitleaks:allow
 const DUMMY_STAFF_PASSWORDS = {
   staff1: "AdmLocal!Pass2026", // gitleaks:allow
@@ -28,20 +22,10 @@ const DUMMY_STAFF_PASSWORDS = {
   dev: "DevLocal!Pass2026", // gitleaks:allow
 };
 
-function loadTestEnv(): AppEnv {
-  if (!process.env.DATABASE_URL_MIGRATOR && fs.existsSync(ENV_FILE)) {
-    process.loadEnvFile(ENV_FILE);
-  }
-  return parseEnv(process.env);
-}
-
 function cookiePair(setCookie: string | string[] | undefined, namePrefix: string): string {
-  const list = Array.isArray(setCookie) ? setCookie : setCookie ? [setCookie] : [];
-  for (const raw of list) {
-    const first = raw.split(";")[0]?.trim() ?? "";
-    if (first.startsWith(namePrefix)) return first;
-  }
-  throw new Error(`Cookie ${namePrefix} not found in Set-Cookie`);
+  const pair = extractCookiePair(setCookie, namePrefix);
+  if (!pair) throw new Error(`Cookie ${namePrefix} not found in Set-Cookie`);
+  return pair;
 }
 
 async function loginStaff(

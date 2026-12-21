@@ -9,7 +9,7 @@ import {
   PaymentChannelSchema,
 } from "@aus/shared/contracts/common";
 import { formatDateWib, formatIdr } from "@aus/shared/utils/format";
-import { AppError, generateNonSequentialId, summarizeIp } from "../../common/index.js";
+import { AppError, generateNonSequentialId, parseOrThrow, summarizeIp } from "../../common/index.js";
 import { appendAuditLog } from "../audit.js";
 import type { StaffAuthRealm } from "../auth-realm.js";
 
@@ -114,18 +114,6 @@ function resolveDateRange(rawStart?: string, rawEnd?: string): ParsedDateRange {
     endDateWib: formatDateWib(endTs, false),
     days,
   };
-}
-
-function parseOrThrow<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, input: unknown): T {
-  const parsed = schema.safeParse(input);
-  if (!parsed.success) {
-    throw new AppError(
-      422,
-      "VALIDATION_ERROR",
-      parsed.error.issues[0]?.message ?? "Invalid request parameters"
-    );
-  }
-  return parsed.data;
 }
 
 function buildOrderWhere(

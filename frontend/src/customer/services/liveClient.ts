@@ -1,6 +1,7 @@
 import type { Product } from "@aus/shared/contracts/catalog";
 import type { Courier } from "@aus/shared/contracts/checkout";
 import type { OrderStatus, PaymentChannel } from "@aus/shared/contracts/common";
+import { toQueryString } from "@common/utils/http";
 
 /**
  * Live HTTP + SSE client for customer-api (/api/store/*).
@@ -303,17 +304,6 @@ export interface LiveProofPhoto {
   filename: string;
   mimeType?: string;
   dataBase64: string;
-}
-
-function toQueryString(params: Record<string, string | number | boolean | undefined | null>): string {
-  const qs = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v !== undefined && v !== null && String(v).length > 0) {
-      qs.set(k, String(v));
-    }
-  }
-  const s = qs.toString();
-  return s ? `?${s}` : "";
 }
 
 export const customerLiveApi = {

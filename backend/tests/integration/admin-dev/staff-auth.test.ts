@@ -1,27 +1,26 @@
-import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { createHmac } from "node:crypto";
 import { Redis } from "ioredis";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   decryptPii,
-  parseEnv,
   sha256Hex,
   type AppEnv,
 } from "../../../src/common/index.js";
 import { buildCustomerApp, type CustomerAppInstance } from "../../../src/customer/app.js";
 import { buildAdminDevApp, type AdminDevAppInstance } from "../../../src/admin-dev/app.js";
+import {
+  extractCookiePair as extractCookiePairWithPrefix,
+  extractSetCookieRaw as extractSetCookieRawWithPrefix,
+  fetchLatestMailpitVerifyToken,
+  generateTotp as generateRfc6238Totp,
+  loadTestEnv as loadSharedTestEnv,
+  REPO_ROOT,
+  resetRedisAuthKeys,
+} from "../../helpers/integration.js";
 
-const WORKTREE_ROOT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../../.."
-);
-const ENV_FILE = path.join(WORKTREE_ROOT, ".env");
-const TEST_UPLOAD_DIR = path.join(WORKTREE_ROOT, "tmp", `test-staff-auth-${Date.now()}`);
-const MAILPIT_API = "http://127.0.0.1:8025/api/v1";
+const TEST_UPLOAD_DIR = path.join(REPO_ROOT, "tmp", `test-staff-auth-${Date.now()}`);
 
 const SEEDED_TOTP_BASE32 = "JBSWY3DPEHPK3PXP"; // gitleaks:allow
 const STAFF1_EMAIL = "staff1@aus.local";
@@ -34,95 +33,15 @@ const MANAGER_PASS = "MgrLocal!Pass2026"; // gitleaks:allow
 const DEV_EMAIL = "dev@aus.local";
 const DEV_PASS = "DevLocal!Pass2026"; // gitleaks:allow
 
-const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-
-function decodeBase32(input: string): Buffer {
-  const clean = input.replace(/=+$/g, "").toUpperCase();
-  let bits = 0;
-  let value = 0;
-  const bytes: number[] = [];
-  for (const ch of clean) {
-    const idx = BASE32_ALPHABET.indexOf(ch);
-    if (idx === -1) throw new Error(`Invalid Base32 character: ${ch}`);
-    value = (value << 5) | idx;
-    bits += 5;
-    if (bits >= 8) {
-      bytes.push((value >>> (bits - 8)) & 0xff);
-      bits -= 8;
-    }
-  }
-  return Buffer.from(bytes);
-}
-
-function generateRfc6238Totp(secretBase32: string, stepOffset = 0, nowMs = Date.now()): string {
-  const step = Math.floor(nowMs / 30_000) + stepOffset;
-  const counter = Buffer.alloc(8);
-  counter.writeBigUInt64BE(BigInt(step));
-  const key = decodeBase32(secretBase32);
-  const digest = createHmac("sha1", key).update(counter).digest();
-  const offset = digest[digest.length - 1]! & 0x0f;
-  const binary =
-    ((digest[offset]! & 0x7f) << 24) |
-    ((digest[offset + 1]! & 0xff) << 16) |
-    ((digest[offset + 2]! & 0xff) << 8) |
-    (digest[offset + 3]! & 0xff);
-  return String(binary % 1_000_000).padStart(6, "0");
-}
-
-function loadTestEnv(): AppEnv {
-  if (!process.env.DATABASE_URL_MIGRATOR && fs.existsSync(ENV_FILE)) {
-    process.loadEnvFile(ENV_FILE);
-  }
-  return parseEnv({ ...process.env, UPLOAD_DIR: TEST_UPLOAD_DIR });
-}
-
-function extractSetCookieRaw(
+const loadTestEnv = (): AppEnv => loadSharedTestEnv({ UPLOAD_DIR: TEST_UPLOAD_DIR });
+const extractSetCookieRaw = (
   setCookieHeader: string | string[] | undefined,
   prefix = "aus_staff."
-): string {
-  const arr = Array.isArray(setCookieHeader)
-    ? setCookieHeader
-    : setCookieHeader
-      ? [setCookieHeader]
-      : [];
-  return arr.find((c) => c.trim().startsWith(prefix)) ?? "";
-}
-
-function extractCookiePair(
+): string => extractSetCookieRawWithPrefix(setCookieHeader, prefix);
+const extractCookiePair = (
   setCookieHeader: string | string[] | undefined,
   prefix = "aus_staff."
-): string {
-  const full = extractSetCookieRaw(setCookieHeader, prefix);
-  return full ? (full.split(";")[0] ?? "") : "";
-}
-
-async function fetchLatestMailpitVerifyToken(recipientEmail: string): Promise<string> {
-  const target = recipientEmail.toLowerCase();
-  for (let attempt = 0; attempt < 25; attempt++) {
-    const res = await fetch(`${MAILPIT_API}/messages?limit=50`);
-    const list = (await res.json()) as {
-      messages: Array<{ ID: string; To: Array<{ Address: string }> }>;
-    };
-    const match = list.messages.find((m) =>
-      m.To.some((t) => t.Address.toLowerCase() === target)
-    );
-    if (match) {
-      const detailRes = await fetch(`${MAILPIT_API}/message/${match.ID}`);
-      const detail = (await detailRes.json()) as { Text: string };
-      const token = detail.Text.match(/[?&]token=([A-Za-z0-9_-]{16,64})/)?.[1];
-      if (token) return token;
-    }
-    await new Promise((r) => setTimeout(r, 120));
-  }
-  throw new Error(`No Mailpit verification email found for ${recipientEmail}`);
-}
-
-async function resetRedisAuthKeys(redis: Redis) {
-  const keys = await redis.keys("rl:*");
-  const totpKeys = await redis.keys("totp:*");
-  const all = [...keys, ...totpKeys];
-  if (all.length > 0) await redis.del(...all);
-}
+): string => extractCookiePairWithPrefix(setCookieHeader, prefix);
 
 describe("admin-dev-api staff Better Auth realm, TOTP replay block, idle timeouts & presence (US-018)", () => {
   let env: AppEnv;

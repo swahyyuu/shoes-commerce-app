@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   OrderStatusSchema,
   PaymentChannelSchema,
+  VALID_ORDER_TRANSITIONS,
   type OrderStatus,
 } from "@aus/shared/contracts/common";
 import { formatDateWib } from "@aus/shared/utils/format";
@@ -12,6 +13,7 @@ import {
   decryptPii,
   escapeLike,
   generateNonSequentialId,
+  parseOrThrow,
   summarizeIp,
   type AppEnv,
   type IShippingCourierAdapter,
@@ -79,16 +81,6 @@ interface OpsOrderItemRow {
   item_note: string;
 }
 
-const VALID_ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
-  pending_payment: ["paid", "cancelled"],
-  paid: ["packing", "cancelled"],
-  packing: ["shipped", "cancelled"],
-  shipped: ["delivered"],
-  delivered: [],
-  cancelled: ["refunded"],
-  refunded: [],
-};
-
 const OrdersListQuerySchema = z.object({
   status: OrderStatusSchema.optional(),
   paymentChannel: PaymentChannelSchema.optional(),
@@ -101,18 +93,6 @@ const OrderTransitionSchema = z.object({
   trackingNumber: z.string().trim().optional(),
   cancelReason: z.string().trim().max(300).optional(),
 });
-
-function parseOrThrow<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, input: unknown): T {
-  const parsed = schema.safeParse(input);
-  if (!parsed.success) {
-    throw new AppError(
-      422,
-      "VALIDATION_ERROR",
-      parsed.error.issues[0]?.message ?? "Invalid order request"
-    );
-  }
-  return parsed.data;
-}
 
 function decryptShippingContact(enc: string, keyHex: string, fallbackProvince: string): ShippingRecipientContact {
   const raw = JSON.parse(decryptPii(enc, keyHex)) as Record<string, unknown>;

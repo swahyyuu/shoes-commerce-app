@@ -1,23 +1,9 @@
-import fs from "node:fs";
 import net from "node:net";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { Redis } from "ioredis";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { parseEnv, type AppEnv } from "../../../src/common/env.js";
-
-const ENV_FILE = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../../../.env"
-);
-
-function loadTestEnv(): AppEnv {
-  if (!process.env.DATABASE_URL_MIGRATOR && fs.existsSync(ENV_FILE)) {
-    process.loadEnvFile(ENV_FILE);
-  }
-  return parseEnv(process.env);
-}
+import type { AppEnv } from "../../../src/common/env.js";
+import { loadTestEnv } from "../../helpers/integration.js";
 
 async function expectPgDenied(client: Client, sql: string, params?: unknown[]) {
   await expect(client.query(sql, params)).rejects.toMatchObject({ code: "42501" });

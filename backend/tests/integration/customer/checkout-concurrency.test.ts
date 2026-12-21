@@ -1,6 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { SEED_COURIERS, SEED_PRODUCTS } from "@aus/shared/fixtures";
 import { Redis } from "ioredis";
 import { Client } from "pg";
@@ -9,77 +6,20 @@ import {
   SandboxIdrPaymentAdapter,
   computeBlindIndex,
   generateNonSequentialId,
-  parseEnv,
   type AppEnv,
 } from "../../../src/common/index.js";
 import { buildCustomerApp, type CustomerAppInstance } from "../../../src/customer/app.js";
+import {
+  clearRateLimits,
+  extractCookiePair,
+  fetchLatestMailpitOtp,
+  loadTestEnv,
+  MAILPIT_API,
+  waitForMailpitSubject,
+} from "../../helpers/integration.js";
 
-const ENV_FILE = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../../../.env"
-);
-const MAILPIT_API = "http://127.0.0.1:8025/api/v1";
-
-function loadTestEnv(): AppEnv {
-  if (!process.env.DATABASE_URL_MIGRATOR && fs.existsSync(ENV_FILE)) {
-    process.loadEnvFile(ENV_FILE);
-  }
-  return parseEnv(process.env);
-}
-
-function extractCookieValue(setCookieHeader: string | string[] | undefined, prefix = "aus_cust."): string {
-  const arr = Array.isArray(setCookieHeader)
-    ? setCookieHeader
-    : setCookieHeader
-      ? [setCookieHeader]
-      : [];
-  const found = arr.find((c) => c.trim().startsWith(prefix));
-  return found ? (found.split(";")[0] ?? "") : "";
-}
-
-async function fetchLatestMailpitOtp(recipientEmail: string): Promise<string> {
-  const target = recipientEmail.toLowerCase();
-  for (let attempt = 0; attempt < 20; attempt++) {
-    const res = await fetch(`${MAILPIT_API}/messages?limit=50`);
-    const list = (await res.json()) as {
-      messages: Array<{ ID: string; To: Array<{ Address: string }> }>;
-    };
-    const match = list.messages.find((m) =>
-      m.To.some((t) => t.Address.toLowerCase() === target)
-    );
-    if (match) {
-      const detailRes = await fetch(`${MAILPIT_API}/message/${match.ID}`);
-      const detail = (await detailRes.json()) as { Text: string };
-      const code = detail.Text.match(/\b(\d{6})\b/)?.[1];
-      if (code) return code;
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error(`No Mailpit OTP email found for ${recipientEmail}`);
-}
-
-async function waitForMailpitSubject(recipientEmail: string, subjectSubstring: string): Promise<string> {
-  const target = recipientEmail.toLowerCase();
-  for (let attempt = 0; attempt < 20; attempt++) {
-    const res = await fetch(`${MAILPIT_API}/messages?limit=50`);
-    const list = (await res.json()) as {
-      messages: Array<{ ID: string; Subject: string; To: Array<{ Address: string }> }>;
-    };
-    const match = list.messages.find(
-      (m) =>
-        m.Subject.includes(subjectSubstring) &&
-        m.To.some((t) => t.Address.toLowerCase() === target)
-    );
-    if (match) return match.Subject;
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error(`No Mailpit email matching "${subjectSubstring}" for ${recipientEmail}`);
-}
-
-async function clearRateLimits(redis: Redis) {
-  const keys = await redis.keys("rl:*");
-  if (keys.length > 0) await redis.del(...keys);
-}
+const extractCookieValue = (header: string | string[] | undefined, prefix = "aus_cust."): string =>
+  extractCookiePair(header, prefix);
 
 describe("customer-api cart, coupons, integer pricing, checkout concurrency & payments (US-016)", () => {
   let env: AppEnv;

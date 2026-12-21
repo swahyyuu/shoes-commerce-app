@@ -2,11 +2,13 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { z } from "zod";
 import { BrandOriginSchema, GenderSchema } from "@aus/shared/contracts/common";
+import { slugify } from "@aus/shared/utils/format";
 import {
   AppError,
   escapeLike,
   generateNonSequentialId,
   generatePublicProductIdPair,
+  parseOrThrow,
   summarizeIp,
 } from "../../common/index.js";
 import { appendAuditLog } from "../audit.js";
@@ -134,40 +136,12 @@ interface CsvValidationError {
   message: string;
 }
 
-function slugify(value: string): string {
-  return (
-    value
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "sneaker-model"
-  );
-}
-
 function deriveSizes(sizeEu: number, input?: { sizeUs?: string; sizeUk?: string; sizeCm?: string }) {
   return {
     sizeUs: input?.sizeUs ?? String(Math.max(4, Number((sizeEu - 33).toFixed(1)))),
     sizeUk: input?.sizeUk ?? String(Math.max(3, Number((sizeEu - 34).toFixed(1)))),
     sizeCm: input?.sizeCm ?? `${(sizeEu * 0.65).toFixed(1)}`,
   };
-}
-
-function parseOrThrow<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, input: unknown): T {
-  const parsed = schema.safeParse(input);
-  if (!parsed.success) {
-    throw new AppError(
-      422,
-      "VALIDATION_ERROR",
-      parsed.error.issues[0]?.message ?? "Invalid product payload",
-      {
-        issues: parsed.error.issues.map((i) => ({
-          path: i.path.join("."),
-          message: i.message,
-        })),
-      }
-    );
-  }
-  return parsed.data;
 }
 
 function formatProductWithVariants(p: ProductRow, variants: VariantRow[]) {
@@ -381,7 +355,7 @@ export async function registerProductsRoutes(
 ): Promise<void> {
   app.get("/api/ops/products", async (req, reply) => {
     await deps.realm.requireStaffSession(req, reply);
-    const query = parseOrThrow(ProductsListQuerySchema, req.query ?? {});
+    const query = parseOrThrow(ProductsListQuerySchema, req.query ?? {}, "Invalid product payload", true);
 
     const params: unknown[] = [];
     const where: string[] = [];
@@ -465,7 +439,7 @@ export async function registerProductsRoutes(
       assertTypedConfirmation(extractTypedConfirmationToken(req), rawSku);
     }
 
-    const body = parseOrThrow(CreateProductSchema, req.body);
+    const body = parseOrThrow(CreateProductSchema, req.body, "Invalid product payload", true);
     assertTypedConfirmation(extractTypedConfirmationToken(req), body.skuBaseCode);
 
     const dup = await deps.pool.query<{ id: string }>(
@@ -586,7 +560,7 @@ export async function registerProductsRoutes(
       }
 
       assertTypedConfirmation(extractTypedConfirmationToken(req), existing.sku_base_code);
-      const body = parseOrThrow(UpdateProductSchema, req.body);
+      const body = parseOrThrow(UpdateProductSchema, req.body, "Invalid product payload", true);
 
       const existingVarsRes = await deps.pool.query<VariantRow>(
         "SELECT * FROM commerce.product_variants WHERE product_id = $1 ORDER BY size_eu ASC",
@@ -784,7 +758,7 @@ export async function registerProductsRoutes(
       allowedRoles: ["ordinary_admin", "admin_manager"],
     });
 
-    const parsedBody = parseOrThrow(BulkCsvBodySchema, req.body);
+    const parsedBody = parseOrThrow(BulkCsvBodySchema, req.body, "Invalid product payload", true);
     const isDryRun = forcedMode ? forcedMode === "dry_run" : parsedBody.dryRun;
 
     if (!isDryRun) {

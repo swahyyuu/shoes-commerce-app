@@ -14,6 +14,7 @@ import {
   decryptPii,
   escapeLike,
   generateNonSequentialId,
+  parseOrThrow,
   sha256Hex,
   summarizeIp,
   type AppEnv,
@@ -143,18 +144,6 @@ interface CustomerVaultRow {
   status: string;
   last_active_at: Date;
   created_at: Date;
-}
-
-function parseOrThrow<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, input: unknown): T {
-  const parsed = schema.safeParse(input);
-  if (!parsed.success) {
-    throw new AppError(
-      422,
-      "VALIDATION_ERROR",
-      parsed.error.issues[0]?.message ?? "Invalid request payload"
-    );
-  }
-  return parsed.data;
 }
 
 function formatSafeStaff(row: Pick<

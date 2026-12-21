@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { SEED_COURIERS, SEED_PRODUCTS } from "@aus/shared/fixtures";
 import { Redis } from "ioredis";
 import { Client } from "pg";
@@ -9,18 +8,18 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   computeBlindIndex,
   generateNonSequentialId,
-  parseEnv,
   type AppEnv,
 } from "../../../src/common/index.js";
 import { buildCustomerApp, type CustomerAppInstance } from "../../../src/customer/app.js";
+import {
+  clearRateLimits,
+  extractCookiePair,
+  fetchLatestMailpitOtp,
+  loadTestEnv as loadSharedTestEnv,
+  REPO_ROOT,
+} from "../../helpers/integration.js";
 
-const WORKTREE_ROOT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../../.."
-);
-const ENV_FILE = path.join(WORKTREE_ROOT, ".env");
-const TEST_UPLOAD_DIR = path.join(WORKTREE_ROOT, "tmp", `test-returns-uploads-${Date.now()}`);
-const MAILPIT_API = "http://127.0.0.1:8025/api/v1";
+const TEST_UPLOAD_DIR = path.join(REPO_ROOT, "tmp", `test-returns-uploads-${Date.now()}`);
 
 const VALID_PNG_B64 = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -31,48 +30,9 @@ const VALID_JPEG_B64 = Buffer.from([
   0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
 ]).toString("base64");
 
-function loadTestEnv(): AppEnv {
-  if (!process.env.DATABASE_URL_MIGRATOR && fs.existsSync(ENV_FILE)) {
-    process.loadEnvFile(ENV_FILE);
-  }
-  return parseEnv({ ...process.env, UPLOAD_DIR: TEST_UPLOAD_DIR });
-}
-
-function extractCookieValue(setCookieHeader: string | string[] | undefined, prefix = "aus_cust."): string {
-  const arr = Array.isArray(setCookieHeader)
-    ? setCookieHeader
-    : setCookieHeader
-      ? [setCookieHeader]
-      : [];
-  const found = arr.find((c) => c.trim().startsWith(prefix));
-  return found ? (found.split(";")[0] ?? "") : "";
-}
-
-async function fetchLatestMailpitOtp(recipientEmail: string): Promise<string> {
-  const target = recipientEmail.toLowerCase();
-  for (let attempt = 0; attempt < 20; attempt++) {
-    const res = await fetch(`${MAILPIT_API}/messages?limit=50`);
-    const list = (await res.json()) as {
-      messages: Array<{ ID: string; To: Array<{ Address: string }> }>;
-    };
-    const match = list.messages.find((m) =>
-      m.To.some((t) => t.Address.toLowerCase() === target)
-    );
-    if (match) {
-      const detailRes = await fetch(`${MAILPIT_API}/message/${match.ID}`);
-      const detail = (await detailRes.json()) as { Text: string };
-      const code = detail.Text.match(/\b(\d{6})\b/)?.[1];
-      if (code) return code;
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error(`No Mailpit OTP email found for ${recipientEmail}`);
-}
-
-async function clearRateLimits(redis: Redis) {
-  const keys = await redis.keys("rl:*");
-  if (keys.length > 0) await redis.del(...keys);
-}
+const loadTestEnv = (): AppEnv => loadSharedTestEnv({ UPLOAD_DIR: TEST_UPLOAD_DIR });
+const extractCookieValue = (header: string | string[] | undefined, prefix = "aus_cust."): string =>
+  extractCookiePair(header, prefix);
 
 describe("customer-api orders, verified reviews, 7-day returns/exchanges & help (US-017)", () => {
   let env: AppEnv;

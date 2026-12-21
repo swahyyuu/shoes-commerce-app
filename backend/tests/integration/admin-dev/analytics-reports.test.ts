@@ -1,8 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { createHmac } from "node:crypto";
-import { inflateSync } from "node:zlib";
 import { SEED_CUSTOMER_PERSONAS, SEED_PRODUCTS } from "@aus/shared/fixtures";
 import { formatDateWib, formatIdr } from "@aus/shared/utils/format";
 import { Redis } from "ioredis";
@@ -11,16 +6,16 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   encryptPii,
   generateNonSequentialId,
-  parseEnv,
   type AppEnv,
 } from "../../../src/common/index.js";
 import { buildAdminDevApp, type AdminDevAppInstance } from "../../../src/admin-dev/app.js";
-
-const WORKTREE_ROOT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../../.."
-);
-const ENV_FILE = path.join(WORKTREE_ROOT, ".env");
+import {
+  decodePdfReadableText,
+  extractCookiePair as extractCookiePairWithPrefix,
+  generateTotp,
+  loadTestEnv,
+  resetRedisAuthKeys,
+} from "../../helpers/integration.js";
 
 const SEEDED_TOTP_BASE32 = "JBSWY3DPEHPK3PXP"; // gitleaks:allow
 const STAFF1_EMAIL = "staff1@aus.local";
@@ -30,100 +25,8 @@ const MANAGER_PASS = "MgrLocal!Pass2026"; // gitleaks:allow
 const DEV_EMAIL = "dev@aus.local";
 const DEV_PASS = "DevLocal!Pass2026"; // gitleaks:allow
 
-const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-
-function decodeBase32(input: string): Buffer {
-  const clean = input.replace(/=+$/g, "").toUpperCase();
-  let bits = 0;
-  let value = 0;
-  const bytes: number[] = [];
-  for (const ch of clean) {
-    const idx = BASE32_ALPHABET.indexOf(ch);
-    if (idx === -1) throw new Error(`Invalid Base32 char: ${ch}`);
-    value = (value << 5) | idx;
-    bits += 5;
-    if (bits >= 8) {
-      bytes.push((value >>> (bits - 8)) & 0xff);
-      bits -= 8;
-    }
-  }
-  return Buffer.from(bytes);
-}
-
-function generateTotp(secretBase32: string, stepOffset = 0): string {
-  const step = Math.floor(Date.now() / 30_000) + stepOffset;
-  const counter = Buffer.alloc(8);
-  counter.writeBigUInt64BE(BigInt(step));
-  const digest = createHmac("sha1", decodeBase32(secretBase32)).update(counter).digest();
-  const offset = digest[digest.length - 1]! & 0x0f;
-  const binary =
-    ((digest[offset]! & 0x7f) << 24) |
-    ((digest[offset + 1]! & 0xff) << 16) |
-    ((digest[offset + 2]! & 0xff) << 8) |
-    (digest[offset + 3]! & 0xff);
-  return String(binary % 1_000_000).padStart(6, "0");
-}
-
-function loadTestEnv(): AppEnv {
-  if (!process.env.DATABASE_URL_MIGRATOR && fs.existsSync(ENV_FILE)) {
-    process.loadEnvFile(ENV_FILE);
-  }
-  return parseEnv(process.env);
-}
-
-function extractCookiePair(setCookieHeader: string | string[] | undefined): string {
-  const arr = Array.isArray(setCookieHeader)
-    ? setCookieHeader
-    : setCookieHeader
-      ? [setCookieHeader]
-      : [];
-  const found = arr.find((c) => c.trim().startsWith("aus_staff."));
-  return found ? (found.split(";")[0] ?? "") : "";
-}
-
-async function resetRedisAuthKeys(redis: Redis) {
-  const keys = [...(await redis.keys("rl:*")), ...(await redis.keys("totp:*"))];
-  if (keys.length > 0) await redis.del(...keys);
-}
-
-function extractPdfText(pdfBuffer: Buffer): string {
-  const raw = pdfBuffer.toString("latin1");
-  const chunks: string[] = [];
-  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
-  let match: RegExpExecArray | null;
-  while ((match = streamRegex.exec(raw)) !== null) {
-    const streamBytes = Buffer.from(match[1]!, "latin1");
-    try {
-      const inflated = inflateSync(streamBytes).toString("latin1");
-      chunks.push(inflated);
-    } catch {
-      chunks.push(match[1]!);
-    }
-  }
-  return chunks.join("\n");
-}
-
-/** Decode PDF TJ hex text arrays (ignoring kerning numeric adjustments) to verify human-readable content. */
-function decodePdfReadableText(pdfBuffer: Buffer): string {
-  const content = extractPdfText(pdfBuffer);
-  const lines: string[] = [];
-  const tjRegex = /\[([\s\S]*?)\]\s*TJ/g;
-  let m: RegExpExecArray | null;
-  while ((m = tjRegex.exec(content)) !== null) {
-    let line = "";
-    const hexToken = /<([0-9A-Fa-f]+)>/g;
-    let h: RegExpExecArray | null;
-    while ((h = hexToken.exec(m[1]!)) !== null) {
-      const hex = h[1]!;
-      for (let i = 0; i < hex.length; i += 2) {
-        const byte = parseInt(hex.slice(i, i + 2), 16);
-        if (byte >= 32 && byte <= 126) line += String.fromCharCode(byte);
-      }
-    }
-    if (line.trim()) lines.push(line);
-  }
-  return lines.join("\n");
-}
+const extractCookiePair = (header: string | string[] | undefined): string =>
+  extractCookiePairWithPrefix(header, "aus_staff.");
 
 describe("admin-dev-api analytics (aus_analytics_ro_role) & reconciled CSV/PDF reports (US-020)", () => {
   let env: AppEnv;

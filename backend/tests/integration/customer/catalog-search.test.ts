@@ -1,67 +1,26 @@
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { SEED_CUSTOMER_PERSONAS, SEED_PRODUCTS } from "@aus/shared/fixtures";
 import { Redis } from "ioredis";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { computeBlindIndex, parseEnv, type AppEnv } from "../../../src/common/index.js";
+import { computeBlindIndex, type AppEnv } from "../../../src/common/index.js";
 import { buildCustomerApp, type CustomerAppInstance } from "../../../src/customer/app.js";
+import {
+  clearRateLimits,
+  extractCookiePair,
+  fetchLatestMailpitOtp,
+  loadTestEnv,
+} from "../../helpers/integration.js";
 
-const ENV_FILE = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../../../.env"
-);
-const MAILPIT_API = "http://127.0.0.1:8025/api/v1";
 const BUDI = SEED_CUSTOMER_PERSONAS[0]!;
 const BUDI_PIN = "482917"; // gitleaks:allow
 
-function loadTestEnv(): AppEnv {
-  if (!process.env.DATABASE_URL_MIGRATOR && fs.existsSync(ENV_FILE)) {
-    process.loadEnvFile(ENV_FILE);
-  }
-  return parseEnv(process.env);
-}
-
-function extractCookieValue(setCookieHeader: string | string[] | undefined): string {
-  const arr = Array.isArray(setCookieHeader)
-    ? setCookieHeader
-    : setCookieHeader
-      ? [setCookieHeader]
-      : [];
-  const found = arr.find((c) => c.trim().startsWith("aus_cust."));
-  return found ? (found.split(";")[0] ?? "") : "";
-}
+const extractCookieValue = (header: string | string[] | undefined): string =>
+  extractCookiePair(header, "aus_cust.");
 
 function incrementTrailingDigit(id: string): string {
   const last = Number(id.slice(-1));
   const next = (last + 1) % 10;
   return `${id.slice(0, -1)}${next}`;
-}
-
-async function fetchLatestMailpitOtp(recipientEmail: string): Promise<string> {
-  const target = recipientEmail.toLowerCase();
-  for (let i = 0; i < 15; i++) {
-    const res = await fetch(`${MAILPIT_API}/messages?limit=50`);
-    const list = (await res.json()) as {
-      messages: Array<{ ID: string; To: Array<{ Address: string }> }>;
-    };
-    const match = list.messages.find((m) => m.To.some((t) => t.Address.toLowerCase() === target));
-    if (match) {
-      const detail = (await (await fetch(`${MAILPIT_API}/message/${match.ID}`)).json()) as {
-        Text: string;
-      };
-      const code = detail.Text.match(/\b(\d{6})\b/)?.[1];
-      if (code) return code;
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error(`No Mailpit OTP found for ${recipientEmail}`);
-}
-
-async function clearRateLimits(redis: Redis) {
-  const keys = await redis.keys("rl:*");
-  if (keys.length > 0) await redis.del(...keys);
 }
 
 describe("customer-api catalog, two-layer URLs, FTS search, impressions & wishlist (US-015)", () => {

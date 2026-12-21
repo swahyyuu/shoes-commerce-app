@@ -11,6 +11,7 @@ import {
   maskEmail,
   maskPhone,
   normalizeIndonesianPhone,
+  parseOrThrow,
   type AppEnv,
   type IRateLimitStoreAdapter,
 } from "../../common/index.js";
@@ -44,19 +45,6 @@ interface AddressRow {
   is_default: boolean;
   created_at: Date;
   updated_at: Date;
-}
-
-function parseOrThrow<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, input: unknown): T {
-  const parsed = schema.safeParse(input);
-  if (!parsed.success) {
-    throw new AppError(
-      422,
-      "VALIDATION_ERROR",
-      parsed.error.issues[0]?.message ?? "Invalid request payload",
-      { issues: parsed.error.issues.map((i) => ({ path: i.path.join("."), message: i.message })) }
-    );
-  }
-  return parsed.data;
 }
 
 function decryptAddress(row: AddressRow, keyHex: string) {
@@ -109,7 +97,7 @@ export async function registerProfilePrivacyRoutes(
 
   app.patch("/api/store/me", async (req) => {
     const { user } = await deps.realm.requireCustomerSession(req);
-    const patch = parseOrThrow(UpdateProfileSchema, req.body);
+    const patch = parseOrThrow(UpdateProfileSchema, req.body, "Invalid request payload", true);
     const updated = await deps.pool.query<CustomerUserRow>(
       `UPDATE auth_customer.users
        SET full_name = COALESCE($2, full_name),
@@ -136,7 +124,7 @@ export async function registerProfilePrivacyRoutes(
 
   app.post("/api/store/addresses", async (req, reply) => {
     const { user } = await deps.realm.requireCustomerSession(req);
-    const body = parseOrThrow(AddressSchema.omit({ id: true }), req.body);
+    const body = parseOrThrow(AddressSchema.omit({ id: true }), req.body, "Invalid request payload", true);
     const id = `adr_${generateNonSequentialId(16)}`;
     const phone = normalizeIndonesianPhone(body.recipientPhone);
 
@@ -175,7 +163,7 @@ export async function registerProfilePrivacyRoutes(
 
   app.patch<{ Params: { addressId: string } }>("/api/store/addresses/:addressId", async (req) => {
     const { user } = await deps.realm.requireCustomerSession(req);
-    const patch = parseOrThrow(AddressPatchSchema, req.body);
+    const patch = parseOrThrow(AddressPatchSchema, req.body, "Invalid request payload", true);
     const existingRes = await deps.pool.query<AddressRow>(
       "SELECT * FROM commerce.customer_addresses WHERE id = $1 AND user_id = $2 LIMIT 1",
       [req.params.addressId, user.id]
@@ -370,7 +358,7 @@ export async function registerProfilePrivacyRoutes(
   // FR-25: Guarded anonymizing account deletion (409 when active orders/returns exist)
   app.post("/api/store/privacy/delete", async (req, reply) => {
     const { user } = await deps.realm.requireCustomerSession(req, { requireFreshStepUp: true });
-    parseOrThrow(DeleteAccountSchema, req.body);
+    parseOrThrow(DeleteAccountSchema, req.body, "Invalid request payload", true);
 
     const activeOrders = await deps.pool.query<{ lookup_code: string }>(
       `SELECT lookup_code FROM commerce.orders

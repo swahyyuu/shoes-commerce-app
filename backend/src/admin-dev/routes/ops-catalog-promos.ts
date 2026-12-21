@@ -10,6 +10,7 @@ import { formatDateWib } from "@aus/shared/utils/format";
 import {
   AppError,
   generateNonSequentialId,
+  parseOrThrow,
   summarizeIp,
   type IShippingCourierAdapter,
 } from "../../common/index.js";
@@ -216,18 +217,6 @@ interface FlashSaleRow {
   status: "scheduled" | "active" | "ended" | "cancelled";
   target_product_ids_json: string[];
   created_at: Date;
-}
-
-function parseOrThrow<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, input: unknown): T {
-  const parsed = schema.safeParse(input);
-  if (!parsed.success) {
-    throw new AppError(
-      422,
-      "VALIDATION_ERROR",
-      parsed.error.issues[0]?.message ?? "Invalid payload"
-    );
-  }
-  return parsed.data;
 }
 
 function formatCoupon(c: CouponRow) {

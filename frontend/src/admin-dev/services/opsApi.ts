@@ -7,12 +7,13 @@ import {
   type Courier,
   type FeeConfig,
 } from "@aus/shared/contracts/checkout";
-import type {
-  BrandOrigin,
-  Gender,
-  OrderStatus,
-  PiiAccessScope,
-  StaffRole,
+import {
+  VALID_ORDER_TRANSITIONS,
+  type BrandOrigin,
+  type Gender,
+  type OrderStatus,
+  type PiiAccessScope,
+  type StaffRole,
 } from "@aus/shared/contracts/common";
 import {
   FeeConfigUpdateSchema,
@@ -20,6 +21,7 @@ import {
   PiiBreakGlassRequestSchema,
   TypedConfirmationHeaderSchema,
 } from "@aus/shared/contracts/governance";
+import { slugify } from "@aus/shared/utils/format";
 import {
   generateNonSequentialId,
   generatePublicProductIdPair,
@@ -241,16 +243,6 @@ export function completeStaffTotpSetupMock(input: {
   return { ok: true };
 }
 
-const VALID_ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
-  pending_payment: ["paid", "cancelled"],
-  paid: ["packing", "cancelled"],
-  packing: ["shipped", "cancelled"],
-  shipped: ["delivered"],
-  delivered: [],
-  cancelled: ["refunded"],
-  refunded: [],
-};
-
 const ORDER_STATUS_TO_BUCKET: Record<OrderStatus, OpsOrder["bucket"]> = {
   pending_payment: "pending_payment",
   paid: "not_processed",
@@ -332,14 +324,6 @@ export function transitionOrderStatusMock(input: {
         : `status: ${input.targetStatus}`
     ),
   };
-}
-
-function slugify(value: string): string {
-  return value
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "") || "sneaker-model";
 }
 
 export function upsertProductMock(input: {
