@@ -152,13 +152,22 @@ export function AdminShell({ children }: { children: ReactNode }) {
               to={item.to}
               onClick={() => setMobileOpen(false)}
               title={collapsed && !isMobile ? item.label : undefined}
-              className={`h-9 px-2.5 rounded-[var(--radius-md)] flex items-center gap-2.5 text-[13px] font-medium transition-colors ${
+              className={`relative h-9 px-2.5 rounded-[var(--radius-md)] flex items-center gap-2.5 text-[13px] transition-colors ${
                 active
-                  ? "bg-[var(--brand-soft)] text-[var(--brand-link-aa)]"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+                  ? "bg-[var(--bg-peach)] text-[var(--text-primary)] font-semibold"
+                  : "text-[var(--text-secondary)] font-medium hover:bg-[var(--bg-muted)]/60 hover:text-[var(--text-primary)]"
               }`}
             >
-              <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-[var(--brand-primary-aa)]"
+                />
+              )}
+              <Icon
+                className={`w-4 h-4 shrink-0 ${active ? "text-[var(--brand-link-aa)]" : ""}`}
+                aria-hidden="true"
+              />
               {(!collapsed || isMobile) && (
                 <span className="truncate">{item.label}</span>
               )}
@@ -296,7 +305,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
                       : "/admin/orders"
                   );
                 }}
-                className="hidden md:flex items-center gap-2 h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] w-[250px] text-[12px]"
+                className="hidden md:flex items-center gap-2 h-9 px-3.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] w-[280px] text-[12px]"
               >
                 <Search className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
                 <input

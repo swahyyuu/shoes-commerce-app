@@ -142,12 +142,12 @@ export function AdminOrdersPage() {
           { t: "In Transit", v: String(orders.filter((o) => o.status === "shipped").length), f: "status = 'shipped'" },
           { t: "Delivered", v: String(orders.filter((o) => o.status === "delivered").length), f: "status = 'delivered'" },
         ].map((k) => (
-          <div key={k.t} className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4">
-            <div className="flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
+          <div key={k.t} className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4">
+            <div className="flex items-center justify-between text-[12px] font-semibold text-[var(--text-secondary)]">
               <span>{k.t}</span>
               <InfoTooltip title={k.t} description={`Snapshotted count for ${k.t}.`} formula={k.f} />
             </div>
-            <p className="font-mono-num text-[22px] font-bold mt-1">{k.v}</p>
+            <p className="font-mono-num text-[22px] font-extrabold mt-1">{k.v}</p>
           </div>
         ))}
       </div>
@@ -234,14 +234,14 @@ export function AdminOrdersPage() {
       ) : (
         <div tabIndex={0} role="region" aria-label="Orders table" className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-x-auto">
           <table className="w-full text-[13px]">
-            <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left">
+            <thead className="bg-[var(--bg-peach-soft)] text-[var(--text-secondary)] text-left border-b border-[var(--border-subtle)]">
               <tr>
-                <th className="py-3 px-4 font-medium">Order Code</th>
-                <th className="py-3 px-4 font-medium">Product</th>
-                <th className="py-3 px-4 font-medium">Customer</th>
-                <th className="py-3 px-4 font-medium">Date (WIB)</th>
-                <th className="py-3 px-4 font-medium text-right">Total</th>
-                <th className="py-3 px-4 font-medium">Status</th>
+                <th className="py-3 px-4 font-semibold">Order Code</th>
+                <th className="py-3 px-4 font-semibold">Product</th>
+                <th className="py-3 px-4 font-semibold">Customer</th>
+                <th className="py-3 px-4 font-semibold">Date (WIB)</th>
+                <th className="py-3 px-4 font-semibold text-right">Total</th>
+                <th className="py-3 px-4 font-semibold">Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">

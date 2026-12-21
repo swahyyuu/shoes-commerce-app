@@ -46,6 +46,17 @@ export class StorefrontPage {
       await this.page.getByLabel("Filter brand or model").fill(opts.q);
       await this.page.waitForURL(new RegExp(`q=${encodeURIComponent(opts.q)}`));
     }
+    const originSelect = this.page.getByLabel("Filter by origin");
+    const mobileFilterBtn = this.page.getByRole("button", { name: /^Filters/ });
+    if (opts.origin !== undefined || opts.gender !== undefined || opts.sizeEu !== undefined) {
+      await originSelect.or(mobileFilterBtn).first().waitFor({ state: "visible" });
+    }
+    const needDrawer =
+      (opts.origin !== undefined || opts.gender !== undefined || opts.sizeEu !== undefined) &&
+      (await mobileFilterBtn.isVisible());
+    if (needDrawer) {
+      await mobileFilterBtn.click();
+    }
     if (opts.origin !== undefined) {
       await this.page.getByLabel("Filter by origin").selectOption(opts.origin);
       await this.page.waitForURL(new RegExp(`origin=${opts.origin}`));
@@ -58,6 +69,9 @@ export class StorefrontPage {
       await this.page.getByLabel("Filter by EU size").selectOption(opts.sizeEu);
       await this.page.waitForURL(new RegExp(`sizeEu=${opts.sizeEu}`));
     }
+    if (needDrawer) {
+      await this.page.getByRole("button", { name: "Close filters" }).click();
+    }
   }
 
   async toggleTheme(): Promise<void> {
@@ -66,8 +80,10 @@ export class StorefrontPage {
       return;
     }
     await this.mobileMenuButton.click();
-    await this.themeToggle.last().click();
-    await this.page.getByRole("button", { name: "Close navigation menu" }).click();
+    const drawer = this.page.getByRole("dialog", { name: "Mobile Navigation" });
+    await drawer.waitFor({ state: "visible" });
+    await drawer.getByTestId("theme-toggle").click();
+    await drawer.getByRole("button", { name: "Close navigation menu" }).click();
   }
 
   async gotoHelp(): Promise<void> {

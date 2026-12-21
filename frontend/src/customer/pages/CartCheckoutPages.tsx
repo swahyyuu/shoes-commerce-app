@@ -151,7 +151,7 @@ export function CartPage() {
   };
 
   return (
-    <div className="mx-auto max-w-[1320px] px-4 sm:px-6 space-y-6 pb-10">
+    <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-6 sm:py-8 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-[28px] sm:text-[32px] font-bold tracking-[-0.02em]">
           Shopping Bag
@@ -337,8 +337,8 @@ export function CartPage() {
                 })}
           </div>
 
-          <aside className="lg:col-span-4 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-4">
-            <h2 className="text-[18px] font-bold">Order Summary</h2>
+          <aside className="lg:col-span-4 lg:sticky lg:top-[92px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-peach)] p-6 space-y-4">
+            <h2 className="font-display text-[18px] font-bold">Order Summary</h2>
             <div className="space-y-2.5">
               <div className="flex gap-2">
                 <input
@@ -631,17 +631,28 @@ export function CheckoutPage() {
   };
 
   return (
-    <div className="mx-auto max-w-[1320px] px-4 sm:px-6 space-y-6 pb-12">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-[28px] sm:text-[32px] font-bold tracking-[-0.02em]">
-            Checkout
-          </h1>
-          <p className="text-[13px] text-[var(--text-secondary)]">
-            Floating Chat Staff pill is intentionally hidden on Checkout &amp; Payment routes.
-          </p>
+    <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+      <div className="space-y-2 border-b border-[var(--border-subtle)] pb-4">
+        <nav aria-label="Breadcrumb" className="text-[12px] text-[var(--text-muted)] flex items-center gap-1.5">
+          <Link to="/" className="hover:text-[var(--text-primary)]">Home</Link>
+          <span>/</span>
+          <Link to="/cart" className="hover:text-[var(--text-primary)]">Shopping Bag</Link>
+          <span>/</span>
+          <span className="text-[var(--text-primary)]">Checkout</span>
+        </nav>
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="font-display text-[28px] sm:text-[34px] font-extrabold tracking-[-0.025em] uppercase">
+              Checkout
+            </h1>
+            <p className="text-[13px] text-[var(--text-secondary)]">
+              Review your items, confirm delivery pinpoint, and complete your order.
+            </p>
+          </div>
+          <span className="text-[12px] font-medium text-[var(--text-muted)]">
+            Chat pill hidden on Checkout &amp; Payment
+          </span>
         </div>
-        <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
       </div>
 
       {stateMode === "guard" ? (
@@ -674,7 +685,7 @@ export function CheckoutPage() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-8 space-y-6">
             {/* Delivery Address + Interactive Leaflet OpenStreetMap Pinpoint (FR-07, FR-09) */}
-            <section className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-4">
+            <section className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 sm:p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-[18px] font-bold">1. Delivery Address &amp; Pinpoint</h2>
                 <Link
@@ -821,22 +832,27 @@ export function CheckoutPage() {
             </section>
           </div>
 
-          <aside className="lg:col-span-4 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
-            <h2 className="text-[18px] font-bold">Snapshotted Total</h2>
-            <dl className="space-y-2 text-[13px]">
-              <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Merchandise</dt><dd className="font-mono-num">{formatIdr(pricing.subtotal)}</dd></div>
-              <div className="flex justify-between text-[var(--status-success-ink)]"><dt>Coupon {pricing.appliedCoupon ? `(${pricing.appliedCoupon})` : ""}</dt><dd className="font-mono-num">-{formatIdr(pricing.discount)}</dd></div>
-              <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Shipping ({activeTier.tierName})</dt><dd className="font-mono-num">{formatIdr(pricing.shippingFee)}</dd></div>
-              <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Service Charge</dt><dd className="font-mono-num">{formatIdr(pricing.serviceCharge)}</dd></div>
-              <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Tax (PPN {SEED_FEE_CONFIG.taxRatePercent}%)</dt><dd className="font-mono-num">{formatIdr(pricing.tax)}</dd></div>
-              <div className="flex justify-between border-t border-[var(--border-strong)] pt-3 text-[16px] font-bold"><dt>Exact Payment</dt><dd className="font-mono-num">{formatIdr(pricing.total)}</dd></div>
+          <aside className="lg:col-span-4 lg:sticky lg:top-[92px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-peach)] p-6 space-y-4">
+            <h2 className="font-display text-[18px] font-extrabold text-[var(--text-primary)]">
+              Order Total
+            </h2>
+            <dl className="space-y-2.5 text-[13px]">
+              <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Subtotal</dt><dd className="font-mono-num font-medium">{formatIdr(pricing.subtotal)}</dd></div>
+              <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Shipping ({activeTier.tierName})</dt><dd className="font-mono-num font-medium">{formatIdr(pricing.shippingFee)}</dd></div>
+              <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Service Charge</dt><dd className="font-mono-num font-medium">{formatIdr(pricing.serviceCharge)}</dd></div>
+              <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Tax (PPN {SEED_FEE_CONFIG.taxRatePercent}%)</dt><dd className="font-mono-num font-medium">{formatIdr(pricing.tax)}</dd></div>
+              <div className="flex justify-between brand-link font-medium"><dt>Promo Discount {pricing.appliedCoupon ? `(${pricing.appliedCoupon})` : ""}</dt><dd className="font-mono-num">-{formatIdr(pricing.discount)}</dd></div>
+              <div className="flex justify-between border-t border-[var(--border-strong)] pt-3 text-[18px] font-extrabold"><dt>Grand Total</dt><dd className="font-mono-num">{formatIdr(pricing.total)}</dd></div>
             </dl>
-            <p className="text-[11px] text-[var(--text-muted)] pt-2">
-              Atomic 30-minute stock hold starts on confirmation. Prices snapshotted at order creation.
+            <p className="text-[11px] text-[var(--text-secondary)] pt-1 leading-relaxed">
+              Atomic 30-minute stock hold starts on confirmation. Prices are snapshotted server-side. 7-day easy exchange · Authentic sneakers guaranteed.
             </p>
           </aside>
         </div>
       )}
+      <div className="flex justify-end pt-2">
+        <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
+      </div>
     </div>
   );
 }

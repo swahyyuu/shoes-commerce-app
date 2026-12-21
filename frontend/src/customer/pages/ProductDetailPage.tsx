@@ -191,7 +191,7 @@ export function ProductDetailPage({
   };
 
   return (
-    <div className="mx-auto max-w-[1320px] px-4 sm:px-6 space-y-12 pb-10">
+    <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-6 sm:py-8 space-y-12">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <nav aria-label="Breadcrumb" className="text-[12px] text-[var(--text-muted)] flex items-center gap-1.5">
           <Link to="/" className="hover:text-[var(--text-primary)]">Home</Link>
@@ -202,7 +202,6 @@ export function ProductDetailPage({
           <span>/</span>
           <span className="text-[var(--text-secondary)] truncate max-w-[240px]">{product.name}</span>
         </nav>
-        <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
       </div>
 
       {stateMode === "guard" ? (
@@ -230,21 +229,36 @@ export function ProductDetailPage({
             />
           )}
 
-          {/* Hybrid Studio Sneaker Stage + Sticky Size & Buy Rail (DESIGN.md 8A) */}
+          {/* Editorial Studio Sneaker Stage + Sticky Size & Buy Rail (03_product_detail.jpeg) */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            <div className="lg:col-span-7 space-y-3">
-              <div className="relative aspect-[4/3] sm:aspect-[16/12] w-full overflow-hidden rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-center p-8">
-                <span
+            <div className="lg:col-span-7 space-y-4">
+              <div
+                className="relative aspect-[4/3] sm:aspect-[16/11] w-full overflow-hidden rounded-[var(--radius-xl)] border border-[var(--border-subtle)] flex items-center justify-center p-8 sm:p-12"
+                style={{ background: "var(--hero-gradient)" }}
+              >
+                <svg
                   aria-hidden="true"
-                  className="pointer-events-none select-none absolute font-display font-extrabold text-[84px] sm:text-[132px] uppercase tracking-[-0.04em] text-[var(--text-primary)] opacity-[0.06]"
+                  viewBox="0 0 600 180"
+                  className="pointer-events-none select-none absolute inset-x-0 top-1/2 -translate-y-1/2 w-full text-[var(--text-primary)] opacity-[0.06]"
                 >
-                  {product.brand}
-                </span>
+                  <text
+                    x="300"
+                    y="132"
+                    textAnchor="middle"
+                    fill="currentColor"
+                    fontWeight="800"
+                    fontSize="128"
+                    letterSpacing="-4"
+                    fontFamily="var(--font-display)"
+                  >
+                    {product.brand.toUpperCase()}
+                  </text>
+                </svg>
                 <motion.img
                   key={ANGLES[angleIdx]!.key}
                   src={product.images[0]}
                   alt={`${product.name} — ${ANGLES[angleIdx]!.label}`}
-                  initial={{ opacity: 0.7, scale: 0.98 }}
+                  initial={{ opacity: 0.72, scale: 0.98 }}
                   animate={{ opacity: 1, scale: 1 }}
                   transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
                   style={{ transform: ANGLES[angleIdx]!.transform }}
@@ -253,7 +267,7 @@ export function ProductDetailPage({
               </div>
 
               {/* Bottom Horizontal Angle Thumbnails w/ 2px Crimson Active Underline */}
-              <div className="grid grid-cols-4 gap-3">
+              <div className="grid grid-cols-4 gap-3 max-w-lg mx-auto">
                 {ANGLES.map((angle, idx) => (
                   <button
                     key={angle.key}
@@ -262,7 +276,7 @@ export function ProductDetailPage({
                     aria-pressed={idx === angleIdx}
                     className={`rounded-[var(--radius-md)] bg-[var(--bg-surface)] border p-2.5 flex flex-col items-center gap-1.5 transition-colors cursor-pointer ${
                       idx === angleIdx
-                        ? "border-[var(--border-strong)] border-b-2 border-b-[var(--brand-primary)]"
+                        ? "border-[var(--border-strong)] border-b-2 border-b-[var(--brand-primary)] bg-[var(--bg-peach-soft)]"
                         : "border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
                     }`}
                   >
@@ -281,7 +295,7 @@ export function ProductDetailPage({
             </div>
 
             {/* Sticky Buy Rail */}
-            <div className="lg:col-span-5 lg:sticky lg:top-[104px] rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 space-y-5">
+            <div className="lg:col-span-5 lg:sticky lg:top-[92px] rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 sm:p-7 space-y-5">
               <div className="flex flex-wrap items-center gap-2">
                 <StatusBadge tone="neutral">
                   {product.brandOrigin === "local" ? "Local Brand" : "Imported"}
@@ -351,12 +365,12 @@ export function ProductDetailPage({
                           setSizeError(null);
                         }}
                         aria-pressed={selected}
-                        className={`h-11 rounded-[var(--radius-md)] border text-[13px] font-mono-num font-medium transition-colors cursor-pointer ${
+                        className={`h-10 rounded-full border text-[13px] font-mono-num font-medium transition-colors cursor-pointer ${
                           selected
-                            ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)] text-[var(--brand-link-aa)] font-semibold"
+                            ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold"
                             : oos
                               ? "border-dashed border-[var(--border-strong)] text-[var(--text-muted)] bg-[var(--bg-canvas)]"
-                              : "border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
+                              : "border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-peach)]"
                         }`}
                       >
                         {v.sizeEu}
@@ -400,9 +414,9 @@ export function ProductDetailPage({
                   <button
                     type="button"
                     onClick={handleAdd}
-                    className="w-full h-12 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold transition-colors cursor-pointer"
+                    className="w-full h-12 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-bold transition-colors cursor-pointer"
                   >
-                    {addedToast ? "Added to Bag ✓" : "Add to Bag"}
+                    {addedToast ? "Added to Bag ✓" : "Add to Cart"}
                   </button>
                 )}
 
@@ -542,6 +556,9 @@ export function ProductDetailPage({
           </>
         )}
       </AnimatePresence>
+      <div className="flex justify-end pt-2">
+        <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
+      </div>
     </div>
   );
 }

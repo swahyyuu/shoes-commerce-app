@@ -1,6 +1,7 @@
-import { RotateCcw, Search } from "lucide-react";
+import { LayoutGrid, List, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import type { Product } from "@aus/shared/contracts/catalog";
 import {
   ApiErrorBanner,
@@ -10,6 +11,7 @@ import {
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
+import { buildProductPath, formatIdr } from "@common/format";
 import { useUiStateMode } from "@common/useUiStateMode";
 import { filterCatalogProducts } from "../data/catalogHelpers";
 import { SEED_PRODUCTS } from "../data/mockData";
@@ -22,7 +24,7 @@ interface CatalogPageProps {
   onToggleWishlist: (id: string) => void;
 }
 
-const EU_SIZES = [36, 38, 40, 41, 42, 43, 44];
+const EU_SIZES = [36, 38, 39, 40, 41, 42, 43, 44];
 const ALL_BRANDS = Array.from(new Set(SEED_PRODUCTS.map((p) => p.brand))).sort();
 
 export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
@@ -32,6 +34,8 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
   const [liveItems, setLiveItems] = useState<Product[]>([]);
   const [liveLoading, setLiveLoading] = useState(liveMode);
   const [liveError, setLiveError] = useState<string | null>(null);
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
 
   const q = params.get("q") ?? "";
   const origin = params.get("origin") ?? "";
@@ -94,7 +98,7 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
 
   const { items: filtered, validationErrors } = useMemo(() => {
     if (liveMode) {
-      return { items: liveItems, validationErrors: liveError ? [] : [] };
+      return { items: liveItems, validationErrors: [] as string[] };
     }
     return filterCatalogProducts(ctxProducts.length > 0 ? ctxProducts : SEED_PRODUCTS, {
       q,
@@ -109,7 +113,7 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
       onSaleOnly,
       sort,
     });
-  }, [liveMode, liveItems, liveError, ctxProducts, q, origin, gender, brand, sizeEu, priceMin, priceMax, minRating, inStockOnly, onSaleOnly, sort]);
+  }, [liveMode, liveItems, ctxProducts, q, origin, gender, brand, sizeEu, priceMin, priceMax, minRating, inStockOnly, onSaleOnly, sort]);
 
   const activeChips: Array<{ label: string; clear: () => void }> = [];
   if (q) activeChips.push({ label: `Search: "${q}"`, clear: () => updateParam("q", "") });
@@ -123,97 +127,123 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
   if (inStockOnly) activeChips.push({ label: "In Stock", clear: () => updateParam("inStockOnly", "") });
   if (onSaleOnly) activeChips.push({ label: "Flash Sale", clear: () => updateParam("onSaleOnly", "") });
 
-  return (
-    <div className="mx-auto max-w-[1320px] px-4 sm:px-6 space-y-6 pb-8">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <h1 className="text-[28px] sm:text-[32px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
-            {q ? `Results for "${q}"` : "Sneaker Catalog"}
-          </h1>
-          <p className="text-[14px] text-[var(--text-secondary)] mt-1">
-            Showing <span className="font-mono-num font-semibold">{filtered.length}</span> local &amp; imported footwear models in integer Rupiah.
-          </p>
-        </div>
-        <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
+  const renderFilterControls = () => (
+    <div className="space-y-5">
+      <div className="flex items-center justify-between pb-3 border-b border-[var(--border-subtle)]">
+        <h2 className="text-[14px] font-bold text-[var(--text-primary)]">Filters</h2>
+        {(activeChips.length > 0 || sort !== "newest") && (
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="text-[12px] font-semibold brand-link hover:underline cursor-pointer"
+          >
+            Clear All
+          </button>
+        )}
       </div>
 
-      {/* Universal Multi-Facet Filter Bar (URL-synced) */}
-      <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 space-y-3">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-          <div className="lg:col-span-2 relative">
-            <Search
-              className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={q}
-              onChange={(e) => updateParam("q", e.target.value)}
-              placeholder="Filter brand or model..."
-              aria-label="Filter brand or model"
-              className="w-full h-10 pl-9 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)]"
-            />
-          </div>
-          <select
-            value={origin}
-            onChange={(e) => updateParam("origin", e.target.value)}
-            aria-label="Filter by origin"
-            className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)]"
-          >
-            <option value="">All Origins</option>
-            <option value="local">Local Indonesian</option>
-            <option value="imported">Imported Global</option>
-          </select>
-          <select
-            value={gender}
-            onChange={(e) => updateParam("gender", e.target.value)}
-            aria-label="Filter by gender"
-            className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)]"
-          >
-            <option value="">All Genders</option>
-            <option value="men">Men</option>
-            <option value="women">Women</option>
-            <option value="unisex">Unisex</option>
-            <option value="kids">Kids</option>
-          </select>
-          <select
-            value={sizeEu}
-            onChange={(e) => updateParam("sizeEu", e.target.value)}
-            aria-label="Filter by EU size"
-            className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)]"
-          >
-            <option value="">All EU Sizes</option>
-            {EU_SIZES.map((s) => (
-              <option key={s} value={String(s)}>
-                EU {s}
-              </option>
-            ))}
-          </select>
-          <select
-            value={sort}
-            onChange={(e) => updateParam("sort", e.target.value)}
-            aria-label="Sort catalog"
-            className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)]"
-          >
-            <option value="newest">Sort: Newest</option>
-            <option value="price_asc">Price: Low to High</option>
-            <option value="price_desc">Price: High to Low</option>
-            <option value="rating_desc">Top Rated</option>
-          </select>
-        </div>
+      {/* Origin */}
+      <div className="space-y-2">
+        <label htmlFor="catalog-filter-origin" className="block text-[12px] font-bold uppercase tracking-[0.05em] text-[var(--text-secondary)]">
+          Origin
+        </label>
+        <select
+          id="catalog-filter-origin"
+          value={origin}
+          onChange={(e) => updateParam("origin", e.target.value)}
+          aria-label="Filter by origin"
+          className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)]"
+        >
+          <option value="">All Origins</option>
+          <option value="local">Local Indonesian</option>
+          <option value="imported">Imported Global</option>
+        </select>
+      </div>
 
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          <select
-            value={brand}
-            onChange={(e) => updateParam("brand", e.target.value)}
-            aria-label="Filter by brand"
-            className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)]"
-          >
-            <option value="">All Brands</option>
-            {ALL_BRANDS.map((b) => (
-              <option key={b} value={b}>{b}</option>
-            ))}
-          </select>
+      {/* Gender */}
+      <div className="space-y-2">
+        <label htmlFor="catalog-filter-gender" className="block text-[12px] font-bold uppercase tracking-[0.05em] text-[var(--text-secondary)]">
+          Gender
+        </label>
+        <select
+          id="catalog-filter-gender"
+          value={gender}
+          onChange={(e) => updateParam("gender", e.target.value)}
+          aria-label="Filter by gender"
+          className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)]"
+        >
+          <option value="">All Genders</option>
+          <option value="men">Men</option>
+          <option value="women">Women</option>
+          <option value="unisex">Unisex</option>
+          <option value="kids">Kids</option>
+        </select>
+      </div>
+
+      {/* EU Size Pills + Synced Select for Accessibility */}
+      <div className="space-y-2">
+        <label htmlFor="catalog-filter-size" className="block text-[12px] font-bold uppercase tracking-[0.05em] text-[var(--text-secondary)]">
+          Size (EU)
+        </label>
+        <select
+          id="catalog-filter-size"
+          value={sizeEu}
+          onChange={(e) => updateParam("sizeEu", e.target.value)}
+          aria-label="Filter by EU size"
+          className="sr-only"
+        >
+          <option value="">All EU Sizes</option>
+          {EU_SIZES.map((s) => (
+            <option key={s} value={String(s)}>EU {s}</option>
+          ))}
+        </select>
+        <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="Quick EU size selector">
+          {EU_SIZES.map((s) => {
+            const active = sizeEu === String(s);
+            return (
+              <button
+                key={s}
+                type="button"
+                onClick={() => updateParam("sizeEu", active ? "" : String(s))}
+                aria-pressed={active}
+                className={`h-8 rounded-[var(--radius-sm)] border font-mono-num text-[12px] font-medium transition-colors cursor-pointer ${
+                  active
+                    ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-bold"
+                    : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-peach)]"
+                }`}
+              >
+                {s}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Brand */}
+      <div className="space-y-2">
+        <label htmlFor="catalog-filter-brand" className="block text-[12px] font-bold uppercase tracking-[0.05em] text-[var(--text-secondary)]">
+          Brand
+        </label>
+        <select
+          id="catalog-filter-brand"
+          value={brand}
+          onChange={(e) => updateParam("brand", e.target.value)}
+          aria-label="Filter by brand"
+          className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)]"
+        >
+          <option value="">All Brands</option>
+          {ALL_BRANDS.map((b) => (
+            <option key={b} value={b}>{b}</option>
+          ))}
+        </select>
+      </div>
+
+      {/* Price Range */}
+      <div className="space-y-2">
+        <span className="block text-[12px] font-bold uppercase tracking-[0.05em] text-[var(--text-secondary)]">
+          Price Range (IDR)
+        </span>
+        <div className="grid grid-cols-2 gap-2">
           <input
             type="number"
             min={0}
@@ -221,7 +251,7 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
             onChange={(e) => updateParam("priceMin", e.target.value)}
             placeholder="Min Rp"
             aria-label="Minimum price IDR"
-            className="w-[104px] h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12px]"
+            className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono-num text-[12px]"
           />
           <input
             type="number"
@@ -230,120 +260,328 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
             onChange={(e) => updateParam("priceMax", e.target.value)}
             placeholder="Max Rp"
             aria-label="Maximum price IDR"
-            className="w-[104px] h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12px]"
+            className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono-num text-[12px]"
           />
-          <select
-            value={minRating}
-            onChange={(e) => updateParam("minRating", e.target.value)}
-            aria-label="Minimum rating"
-            className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px]"
-          >
-            <option value="">Any Rating</option>
-            <option value="4">4+ Stars</option>
-            <option value="5">5 Stars</option>
-          </select>
-          <label className="inline-flex items-center gap-1.5 text-[13px] text-[var(--text-secondary)] cursor-pointer ml-1">
-            <input
-              type="checkbox"
-              checked={inStockOnly}
-              onChange={(e) => updateParam("inStockOnly", e.target.checked ? "true" : "")}
-            />
-            In stock only
-          </label>
-          <label className="inline-flex items-center gap-1.5 text-[13px] text-[var(--text-secondary)] cursor-pointer ml-2">
-            <input
-              type="checkbox"
-              checked={onSaleOnly}
-              onChange={(e) => updateParam("onSaleOnly", e.target.checked ? "true" : "")}
-            />
-            Flash Sale
-          </label>
+        </div>
+      </div>
 
-          {activeChips.map((chip) => (
-            <button
-              key={chip.label}
-              type="button"
-              onClick={chip.clear}
-              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--bg-muted)] text-[12px] font-medium text-[var(--text-primary)] cursor-pointer"
-            >
-              {chip.label} ×
-            </button>
-          ))}
+      {/* Rating */}
+      <div className="space-y-2">
+        <label htmlFor="catalog-filter-rating" className="block text-[12px] font-bold uppercase tracking-[0.05em] text-[var(--text-secondary)]">
+          Minimum Rating
+        </label>
+        <select
+          id="catalog-filter-rating"
+          value={minRating}
+          onChange={(e) => updateParam("minRating", e.target.value)}
+          aria-label="Minimum rating"
+          className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
+        >
+          <option value="">Any Rating</option>
+          <option value="4">4+ Stars</option>
+          <option value="5">5 Stars</option>
+        </select>
+      </div>
 
-          {(activeChips.length > 0 || sort !== "newest") && (
+      {/* Checkboxes */}
+      <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
+        <label className="flex items-center gap-2 text-[13px] text-[var(--text-primary)] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={inStockOnly}
+            onChange={(e) => updateParam("inStockOnly", e.target.checked ? "true" : "")}
+          />
+          In stock only
+        </label>
+        <label className="flex items-center gap-2 text-[13px] text-[var(--text-primary)] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={onSaleOnly}
+            onChange={(e) => updateParam("onSaleOnly", e.target.checked ? "true" : "")}
+          />
+          Flash Sale only
+        </label>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+      {/* Editorial Breadcrumb + Title Header (02_catalog.jpeg) */}
+      <div className="space-y-2 border-b border-[var(--border-subtle)] pb-5">
+        <nav aria-label="Breadcrumb" className="text-[12px] text-[var(--text-muted)] flex items-center gap-1.5">
+          <Link to="/" className="hover:text-[var(--text-primary)]">Home</Link>
+          <span>/</span>
+          <span className="text-[var(--text-secondary)]">Catalog</span>
+          {gender && (
+            <>
+              <span>/</span>
+              <span className="text-[var(--text-primary)] capitalize">{gender}</span>
+            </>
+          )}
+        </nav>
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div>
+            <h1 className="font-display text-[28px] sm:text-[34px] font-extrabold tracking-[-0.025em] text-[var(--text-primary)] uppercase">
+              {q ? `Results for "${q}"` : "The Sneaker Catalog"}
+            </h1>
+            <p className="text-[14px] text-[var(--text-secondary)] mt-1">
+              Browse local craft and imported classics —{" "}
+              <span className="font-mono-num font-semibold text-[var(--text-primary)]">{filtered.length}</span>{" "}
+              models found in integer Rupiah.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 sm:flex-initial">
+              <Search
+                className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={q}
+                onChange={(e) => updateParam("q", e.target.value)}
+                placeholder="Filter brand or model..."
+                aria-label="Filter brand or model"
+                className="w-full sm:w-[210px] h-9 pl-9 pr-3 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)]"
+              />
+            </div>
+
+            <select
+              value={sort}
+              onChange={(e) => updateParam("sort", e.target.value)}
+              aria-label="Sort catalog"
+              className="h-9 px-3 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px] font-semibold text-[var(--text-primary)]"
+            >
+              <option value="newest">Sort: Newest</option>
+              <option value="price_asc">Price: Low to High</option>
+              <option value="price_desc">Price: High to Low</option>
+              <option value="rating_desc">Top Rated</option>
+            </select>
+
+            <div className="hidden sm:inline-flex rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-0.5">
+              <button
+                type="button"
+                onClick={() => setViewMode("grid")}
+                aria-label="Grid view"
+                aria-pressed={viewMode === "grid"}
+                className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer ${
+                  viewMode === "grid" ? "bg-[var(--bg-peach)] text-[var(--text-primary)]" : "text-[var(--text-muted)]"
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("list")}
+                aria-label="List view"
+                aria-pressed={viewMode === "list"}
+                className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer ${
+                  viewMode === "list" ? "bg-[var(--bg-peach)] text-[var(--text-primary)]" : "text-[var(--text-muted)]"
+                }`}
+              >
+                <List className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
             <button
               type="button"
-              onClick={resetFilters}
-              className="ml-auto inline-flex items-center gap-1 text-[12px] font-semibold brand-link cursor-pointer"
+              onClick={() => setMobileFilterOpen(true)}
+              className="lg:hidden inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[12px] font-semibold text-[var(--text-primary)] cursor-pointer"
             >
-              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-              Reset Filters
+              <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+              Filters {activeChips.length > 0 ? `(${activeChips.length})` : ""}
             </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Split: Warm Cream Left Filter Sidebar + Product Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <aside className="hidden lg:block lg:col-span-3 lg:sticky lg:top-[92px] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+          {!mobileFilterOpen && renderFilterControls()}
+        </aside>
+
+        <div className="lg:col-span-9 space-y-4">
+          {activeChips.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              {activeChips.map((chip) => (
+                <button
+                  key={chip.label}
+                  type="button"
+                  onClick={chip.clear}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--bg-peach)] border border-[var(--border-strong)] text-[12px] font-medium text-[var(--text-primary)] cursor-pointer hover:bg-[var(--bg-surface)]"
+                >
+                  {chip.label} <span aria-hidden="true">×</span>
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="inline-flex items-center gap-1 text-[12px] font-semibold brand-link hover:underline ml-1 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                Reset Filters
+              </button>
+            </div>
+          )}
+
+          {(stateMode === "validation" || validationErrors.length > 0) && (
+            <ValidationSummary
+              errors={
+                validationErrors.length > 0
+                  ? validationErrors
+                  : ["Minimum price cannot exceed maximum price (Rp)."]
+              }
+            />
+          )}
+
+          {stateMode === "guard" ? (
+            <PermissionGuardCard
+              title="Catalog Preview Guard"
+              message="Public browsing is open to all roles. This preview demonstrates the 403 card layout."
+              actionLabel="Return to Catalog"
+              onAction={() => setStateMode("populated")}
+            />
+          ) : stateMode === "error" || (liveMode && liveError) ? (
+            <ApiErrorBanner
+              title={liveError ?? "Unable to fetch sneaker catalog"}
+              onRetry={() => {
+                setLiveError(null);
+                setStateMode("populated");
+              }}
+            />
+          ) : stateMode === "loading" || (liveMode && liveLoading) ? (
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-4 sm:gap-5">
+              {Array.from({ length: 6 }).map((_, i) => <ProductCardSkeleton key={i} />)}
+            </div>
+          ) : stateMode === "empty" || filtered.length === 0 ? (
+            <SneakerEmptyState
+              title="No shoes match filters"
+              description="Try clearing a size, brand origin, or gender facet to see more models."
+              action={
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetFilters();
+                    setStateMode("populated");
+                  }}
+                  className="h-10 px-5 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer"
+                >
+                  Reset Filters
+                </button>
+              }
+            />
+          ) : (
+            <section aria-labelledby="catalog-grid-heading">
+              <h2 id="catalog-grid-heading" className="sr-only">Matching Footwear</h2>
+              {viewMode === "grid" ? (
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-4 sm:gap-5">
+                  {filtered.map((p) => (
+                    <ProductCard
+                      key={p.id}
+                      product={p}
+                      wishlisted={wishlist.includes(p.id)}
+                      onToggleWishlist={onToggleWishlist}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {filtered.map((p) => {
+                    const path = buildProductPath(p.brandOrigin, p.seoSlug, p.publicIds.idA, p.publicIds.idB);
+                    const minPrice = Math.min(...p.variants.map((v) => v.salePriceIdr ?? v.priceIdr));
+                    return (
+                      <article
+                        key={p.id}
+                        className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 flex items-center gap-4 hover:border-[var(--border-strong)] transition-colors"
+                      >
+                        <Link to={path} className="w-24 h-24 rounded-[var(--radius-md)] bg-[var(--bg-surface)] flex items-center justify-center p-2 shrink-0">
+                          <img src={p.images[0]} alt={p.name} className="w-full h-full object-contain" />
+                        </Link>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)]">
+                            {p.brand} · {p.brandOrigin === "local" ? "Local" : "Imported"} · {p.gender}
+                          </p>
+                          <Link to={path}>
+                            <h3 className="text-[15px] font-bold text-[var(--text-primary)] hover:text-[var(--brand-link-aa)] truncate">
+                              {p.name}
+                            </h3>
+                          </Link>
+                          <p className="text-[12px] text-[var(--text-secondary)] line-clamp-1 mt-0.5">
+                            {p.description}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0 space-y-1.5">
+                          <p className="font-mono-num text-[15px] font-bold text-[var(--text-primary)]">
+                            {formatIdr(minPrice)}
+                          </p>
+                          <Link
+                            to={path}
+                            className="inline-flex items-center h-8 px-3 rounded-full bg-[var(--bg-peach)] text-[12px] font-semibold text-[var(--text-primary)] hover:bg-[var(--brand-primary-aa)] hover:text-[var(--text-on-brand)] transition-colors"
+                          >
+                            View Pair
+                          </Link>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="mt-6 pt-4 border-t border-[var(--border-subtle)] flex items-center justify-between text-[12px] text-[var(--text-muted)]">
+                <span>Showing 1–{filtered.length} of {filtered.length} items</span>
+                <span className="font-mono">Page 1 of 1</span>
+              </div>
+            </section>
           )}
         </div>
       </div>
 
-      {(stateMode === "validation" || validationErrors.length > 0) && (
-        <ValidationSummary
-          errors={
-            validationErrors.length > 0
-              ? validationErrors
-              : ["Minimum price cannot exceed maximum price (Rp)."]
-          }
-        />
-      )}
-
-      {stateMode === "guard" ? (
-        <PermissionGuardCard
-          title="Catalog Preview Guard"
-          message="Public browsing is open to all roles. This preview demonstrates the 403 card layout."
-          actionLabel="Return to Catalog"
-          onAction={() => setStateMode("populated")}
-        />
-      ) : stateMode === "error" || (liveMode && liveError) ? (
-        <ApiErrorBanner
-          title={liveError ?? "Unable to fetch sneaker catalog"}
-          onRetry={() => {
-            setLiveError(null);
-            setStateMode("populated");
-          }}
-        />
-      ) : stateMode === "loading" || (liveMode && liveLoading) ? (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
-          {Array.from({ length: 8 }).map((_, i) => <ProductCardSkeleton key={i} />)}
-        </div>
-      ) : stateMode === "empty" || filtered.length === 0 ? (
-        <SneakerEmptyState
-          title="No shoes match filters"
-          description="Try clearing a size, brand origin, or gender facet to see more models."
-          action={
-            <button
-              type="button"
-              onClick={() => {
-                resetFilters();
-                setStateMode("populated");
-              }}
-              className="h-10 px-5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer"
-            >
-              Reset Filters
-            </button>
-          }
-        />
-      ) : (
-        <section aria-labelledby="catalog-grid-heading">
-          <h2 id="catalog-grid-heading" className="sr-only">Matching Footwear</h2>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
-          {filtered.map((p) => (
-            <ProductCard
-              key={p.id}
-              product={p}
-              wishlisted={wishlist.includes(p.id)}
-              onToggleWishlist={onToggleWishlist}
+      {/* Mobile Filter Drawer */}
+      <AnimatePresence>
+        {mobileFilterOpen && (
+          <>
+            <motion.div
+              key="cat-filt-bg"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setMobileFilterOpen(false)}
+              className="fixed inset-0 z-50 bg-[#15110F]/45 lg:hidden"
             />
-          ))}
-          </div>
-        </section>
-      )}
+            <motion.aside
+              key="cat-filt-drawer"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Catalog Filters"
+              initial={{ x: "-100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "-100%" }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              className="fixed inset-y-0 left-0 z-50 w-[85vw] max-w-[320px] bg-[var(--bg-surface)] border-r border-[var(--border-strong)] p-5 overflow-y-auto lg:hidden"
+            >
+              <div className="flex items-center justify-between mb-4">
+                <span className="text-[15px] font-bold">Filter Sneakers</span>
+                <button
+                  type="button"
+                  onClick={() => setMobileFilterOpen(false)}
+                  aria-label="Close filters"
+                  className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              {renderFilterControls()}
+            </motion.aside>
+          </>
+        )}
+      </AnimatePresence>
+
+      <div className="flex justify-end pt-2">
+        <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
+      </div>
     </div>
   );
 }

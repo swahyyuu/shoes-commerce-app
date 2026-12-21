@@ -1,5 +1,9 @@
-/* Alpha Universal Sneakers — Design Tokens (Source: docs/DESIGN.md v1.0.0)
- * Three-layer architecture: primitive -> semantic -> component.
+/* Alpha Universal Sneakers — Design Tokens (v1.1.0)
+ * Sampled from color-palette.png:
+ *   Band 1: #FFFAF3 (Warm Ivory Canvas, 41%)
+ *   Band 2: #FFF2DB (Soft Cream Surface, 26%)
+ *   Band 3: #FFE5BF (Warm Peach / Champagne Wash, 18%)
+ *   Band 4: #F62440 (Signal Crimson Brand Accent, 15%)
  * Pure #000000 and pure #FFFFFF are prohibited as page or card surfaces.
  */
 
@@ -56,11 +60,14 @@
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
 
-  /* Light Mode (Default) */
+  /* Light Mode (Default) — Sampled from color-palette.png */
   --bg-canvas: #FFFAF3;
   --bg-surface: #FFF2DB;
   --bg-elevated: #FFFDF9;
   --bg-muted: #FFE5BF;
+  --bg-peach: #FFE5BF;
+  --bg-peach-soft: #FFEFD6;
+  --bg-kpi: #FFF2DB;
   --border-subtle: #EFE0C9;
   --border-strong: #D7BE9A;
 
@@ -69,13 +76,28 @@
   --text-muted: #725F52;
   --text-on-brand: #FFFDF9;
 
-  /* Brand Crimson (WCAG AA calibrated) */
+  /* Brand Crimson (WCAG 2.1 AA calibrated — #F62440 kept for large accents/icons/borders) */
   --brand-primary: #F62440;
   --brand-primary-aa: #C41630;
   --brand-link-aa: #C41630;
   --brand-primary-hover: #A81228;
   --brand-soft: #FDE7EA;
   --focus-ring: #C41630;
+
+  /* Editorial Release Pills (WCAG AA >= 6.3:1) */
+  --pill-limited-ink: #78350F;
+  --pill-limited-bg: #FDE68A;
+  --pill-trending-ink: #9A3412;
+  --pill-trending-bg: #FFEDD5;
+  --pill-new-ink: #1E40AF;
+  --pill-new-bg: #DBEAFE;
+  --pill-restocked-ink: #166534;
+  --pill-restocked-bg: #DCFCE7;
+
+  /* Hero Warm Wash */
+  --hero-gradient: linear-gradient(115deg, #FFFAF3 0%, #FFF7EA 56%, #FFE5BF 100%);
+  --promo-banner-bg: #C41630;
+  --promo-banner-ink: #FFFDF9;
 
   /* Semantic Status Tokens */
   --status-success-ink: #166534;
@@ -117,6 +139,9 @@
   --bg-surface: #1E1815;
   --bg-elevated: #28201C;
   --bg-muted: #332924;
+  --bg-peach: #2B211B;
+  --bg-peach-soft: #231B16;
+  --bg-kpi: #221B17;
   --border-subtle: #3A2F29;
   --border-strong: #54453D;
 
@@ -131,6 +156,19 @@
   --brand-primary-hover: #D91B36;
   --brand-soft: #3A171D;
   --focus-ring: #FF5C72;
+
+  --pill-limited-ink: #FCD34D;
+  --pill-limited-bg: #3A2A10;
+  --pill-trending-ink: #FDBA74;
+  --pill-trending-bg: #3B1F10;
+  --pill-new-ink: #93C5FD;
+  --pill-new-bg: #172844;
+  --pill-restocked-ink: #86EFAC;
+  --pill-restocked-bg: #143322;
+
+  --hero-gradient: linear-gradient(115deg, #15110F 0%, #1E1815 58%, #2E2019 100%);
+  --promo-banner-bg: #9E1226;
+  --promo-banner-ink: #FAF2E8;
 
   --status-success-ink: #86EFAC;
   --status-success-bg: #143322;

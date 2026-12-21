@@ -50,7 +50,7 @@ export function WishlistPage({
   );
 
   return (
-    <div className="mx-auto max-w-[1320px] px-4 sm:px-6 space-y-8 pb-10">
+    <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-6 sm:py-8 space-y-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-[28px] sm:text-[32px] font-bold">Wishlist</h1>
         <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
@@ -222,7 +222,7 @@ export function HelpPage() {
   };
 
   return (
-    <div className="mx-auto max-w-[960px] px-4 sm:px-6 space-y-8 pb-12">
+    <div className="mx-auto max-w-[960px] px-4 sm:px-6 py-6 sm:py-8 space-y-8">
       <div>
         <h1 className="text-[28px] sm:text-[32px] font-bold">Help &amp; Support</h1>
         <p className="text-[14px] text-[var(--text-secondary)] mt-1">
@@ -385,7 +385,7 @@ export function ChatPage() {
   const { chatMessages, chatDraft, setChatDraft, sendChatMessage } = useCustomer();
 
   return (
-    <div className="mx-auto max-w-[900px] px-4 sm:px-6 space-y-5 pb-12">
+    <div className="mx-auto max-w-[900px] px-4 sm:px-6 py-6 sm:py-8 space-y-5">
       <div>
         <h1 className="text-[28px] font-bold">My Support Conversations</h1>
         <p className="text-[13px] text-[var(--text-secondary)]">
@@ -604,7 +604,7 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="mx-auto max-w-[1000px] px-4 sm:px-6 space-y-6 pb-12">
+    <div className="mx-auto max-w-[1000px] px-4 sm:px-6 py-6 sm:py-8 space-y-6">
       <h1 className="text-[28px] font-bold">Account Settings</h1>
       <div className="flex flex-wrap gap-1.5 border-b border-[var(--border-subtle)] pb-3">
         {SETTINGS_TABS.map((t) => (

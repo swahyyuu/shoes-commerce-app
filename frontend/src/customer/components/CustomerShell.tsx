@@ -3,16 +3,18 @@ import {
   Heart,
   LogOut,
   Menu,
+  RefreshCw,
   Search,
   ShoppingBag,
+  Truck,
   User,
   X,
+  Zap,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { BrandMark } from "@common/components/BrandMark";
-import { PaymentCourierBadges } from "@common/components/Badges";
 import { ThemeToggle } from "@common/components/ThemeToggle";
 import { buildProductPath, formatDateWib, formatIdr } from "@common/format";
 import { getQuickSearchSuggestions } from "../data/catalogHelpers";
@@ -36,6 +38,8 @@ const NAV_LINKS = [
   { label: "Unisex", to: "/catalog?gender=unisex" },
   { label: "Kids", to: "/catalog?gender=kids" },
 ];
+
+const FOOTER_PAYMENT_PILLS = ["Bank Transfer", "QRIS", "GoPay", "OVO", "DANA", "JNE"];
 
 export function CustomerShell({
   children,
@@ -65,14 +69,13 @@ export function CustomerShell({
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(-1);
   const [bellOpen, setBellOpen] = useState(false);
+  const [newsletterEmail, setNewsletterEmail] = useState("");
+  const [newsletterState, setNewsletterState] = useState<"idle" | "error" | "subscribed">("idle");
   const searchRef = useRef<HTMLDivElement>(null);
   const bellRef = useRef<HTMLDivElement>(null);
 
-  const isHome = location.pathname === "/";
-  const isSolidNav = !isHome || scrolled;
-
   useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 24);
+    const onScroll = () => setScrolled(window.scrollY > 16);
     onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
@@ -174,6 +177,7 @@ export function CustomerShell({
       shortcuts: mock.shortcuts,
     };
   }, [liveMode, liveSuggestions, debouncedQuery]);
+
   const suggestions = suggestionBundle.products;
   const unreadCount = authStatus === "authenticated" ? unreadNotificationCount : 0;
 
@@ -183,19 +187,30 @@ export function CustomerShell({
     setSearchOpen(false);
   };
 
+  const handleNewsletter = (e: FormEvent) => {
+    e.preventDefault();
+    const cleaned = newsletterEmail.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned)) {
+      setNewsletterState("error");
+      return;
+    }
+    setNewsletterState("subscribed");
+    setNewsletterEmail("");
+  };
+
   return (
-    <div className="min-h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* Adaptive Frosted-to-Solid Floating Pill Navbar (DESIGN.md 7A) */}
-      <header className="no-print fixed top-0 inset-x-0 z-40 px-4 pt-3 sm:pt-4 pointer-events-none">
-        <div
-          className={`pointer-events-auto mx-auto max-w-[1240px] h-[52px] sm:h-[60px] rounded-full px-3 sm:px-5 flex items-center justify-between gap-2 transition-colors duration-200 ${
-            isSolidNav
-              ? "bg-[var(--bg-canvas)] border border-[var(--border-subtle)]"
-              : "bg-[var(--bg-canvas)]/82 backdrop-blur-md border border-[var(--border-strong)]/60"
-          }`}
-          style={{ boxShadow: isSolidNav ? "var(--shadow-float)" : "none" }}
-        >
-          <Link to="/" className="shrink-0 focus-visible:rounded-full">
+    <div className="min-h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-x-clip">
+      {/* Editorial Header Bar (Reconciled 01_homepage + Landing page) */}
+      <header
+        className={`no-print sticky top-0 z-40 border-b transition-colors duration-200 ${
+          scrolled
+            ? "bg-[var(--bg-elevated)]/98 backdrop-blur-md border-[var(--border-subtle)]"
+            : "bg-[var(--bg-canvas)]/96 backdrop-blur-sm border-[var(--border-subtle)]"
+        }`}
+        style={{ boxShadow: scrolled ? "var(--shadow-float)" : "none" }}
+      >
+        <div className="mx-auto max-w-[1320px] h-[64px] sm:h-[72px] px-4 sm:px-6 flex items-center justify-between gap-3">
+          <Link to="/" className="shrink-0 focus-visible:rounded-md">
             <span className="hidden sm:inline-flex">
               <BrandMark />
             </span>
@@ -206,20 +221,21 @@ export function CustomerShell({
 
           <nav
             aria-label="Primary categories"
-            className="hidden lg:flex items-center gap-1"
+            className="hidden lg:flex items-center gap-0.5"
           >
             {NAV_LINKS.map((link) => {
               const active =
                 link.to === "/"
                   ? location.pathname === "/"
-                  : location.pathname + location.search === link.to;
+                  : location.pathname + location.search === link.to ||
+                    (link.to === "/catalog" && location.pathname === "/catalog" && !location.search);
               return (
                 <Link
                   key={link.label}
                   to={link.to}
                   className={`px-3 py-1.5 rounded-full text-[13px] font-medium transition-colors whitespace-nowrap ${
                     active
-                      ? "bg-[var(--bg-muted)] text-[var(--text-primary)]"
+                      ? "bg-[var(--bg-peach)] text-[var(--text-primary)] font-semibold"
                       : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
                   }`}
                 >
@@ -229,16 +245,16 @@ export function CustomerShell({
             })}
           </nav>
 
-          <div className="flex items-center gap-1 sm:gap-1.5">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <div ref={searchRef} className="relative">
               <button
                 type="button"
                 onClick={() => setSearchOpen((v) => !v)}
                 data-testid="navbar-search-trigger"
-                className="inline-flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-muted)] transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center sm:justify-start gap-2 h-9 w-9 sm:w-auto xl:w-[190px] sm:px-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
               >
-                <Search className="w-4 h-4" aria-hidden="true" />
-                <span className="sr-only xl:not-sr-only text-[12px] text-[var(--text-muted)]">
+                <Search className="w-4 h-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                <span className="sr-only xl:not-sr-only text-[12px] text-[var(--text-muted)] truncate flex-1 text-left">
                   Search
                 </span>
                 <kbd
@@ -256,7 +272,7 @@ export function CustomerShell({
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: 6 }}
                     transition={{ duration: 0.14 }}
-                    className="absolute right-0 mt-2 w-[310px] sm:w-[380px] rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-2 z-50"
+                    className="absolute right-0 mt-2 w-[300px] sm:w-[380px] rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-2.5 z-50"
                     style={{ boxShadow: "var(--shadow-modal)" }}
                   >
                     <input
@@ -291,12 +307,12 @@ export function CustomerShell({
                     <div className="mt-2 max-h-[340px] overflow-y-auto space-y-2">
                       {(suggestionBundle.brands.length > 0 ||
                         suggestionBundle.shortcuts.length > 0) && (
-                        <div className="flex flex-wrap gap-1.5 px-1 pb-1 border-b border-[var(--border-subtle)]">
+                        <div className="flex flex-wrap gap-1.5 px-1 pb-2 border-b border-[var(--border-subtle)]">
                           {suggestionBundle.brands.map((brand) => (
                             <Link
                               key={brand}
                               to={`/catalog?brand=${encodeURIComponent(brand)}`}
-                              className="px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
+                              className="px-2.5 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
                             >
                               Brand: {brand}
                             </Link>
@@ -305,7 +321,7 @@ export function CustomerShell({
                             <Link
                               key={sc.href}
                               to={sc.href}
-                              className="px-2 py-0.5 rounded-full bg-[var(--brand-soft)] text-[11px] font-medium text-[var(--brand-link-aa)] hover:underline"
+                              className="px-2.5 py-0.5 rounded-full bg-[var(--brand-soft)] text-[11px] font-medium text-[var(--brand-link-aa)] hover:underline"
                             >
                               {sc.label}
                             </Link>
@@ -356,12 +372,12 @@ export function CustomerShell({
 
             <Link
               to="/wishlist"
-              className="hidden sm:inline-flex relative items-center justify-center w-9 h-9 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--brand-primary)] hover:bg-[var(--bg-muted)] transition-colors"
+              className="hidden sm:inline-flex relative items-center justify-center w-9 h-9 rounded-full text-[var(--text-secondary)] hover:text-[var(--brand-primary)] hover:bg-[var(--bg-surface)] transition-colors"
             >
-              <Heart className="w-4 h-4" aria-hidden="true" />
+              <Heart className="w-[18px] h-[18px]" aria-hidden="true" />
               <span className="sr-only">Wishlist</span>
               {wishlistCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[10px] font-mono-num flex items-center justify-center">
+                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[10px] font-mono-num flex items-center justify-center">
                   {wishlistCount}
                 </span>
               )}
@@ -372,9 +388,9 @@ export function CustomerShell({
                 type="button"
                 onClick={() => setBellOpen((v) => !v)}
                 aria-label={`Notifications (${unreadCount} unread)`}
-                className="relative inline-flex items-center justify-center w-9 h-9 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-muted)] transition-colors cursor-pointer"
+                className="relative inline-flex items-center justify-center w-9 h-9 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)] transition-colors cursor-pointer"
               >
-                <Bell className="w-4 h-4" aria-hidden="true" />
+                <Bell className="w-[18px] h-[18px]" aria-hidden="true" />
                 {unreadCount > 0 && (
                   <span
                     className="absolute top-1.5 right-2 w-2 h-2 rounded-full bg-[var(--brand-primary)]"
@@ -413,7 +429,7 @@ export function CustomerShell({
                         </p>
                         <Link
                           to="/login"
-                          className="inline-flex items-center h-8 px-3 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12px] font-semibold"
+                          className="inline-flex items-center h-8 px-3 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12px] font-semibold"
                         >
                           Sign In
                         </Link>
@@ -450,12 +466,12 @@ export function CustomerShell({
 
             <Link
               to="/cart"
-              className="relative inline-flex items-center justify-center w-9 h-9 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-muted)] transition-colors"
+              className="relative inline-flex items-center justify-center w-9 h-9 rounded-full text-[var(--text-primary)] hover:bg-[var(--bg-surface)] transition-colors"
             >
-              <ShoppingBag className="w-4 h-4" aria-hidden="true" />
+              <ShoppingBag className="w-[18px] h-[18px]" aria-hidden="true" />
               <span className="sr-only">Shopping bag</span>
               {cartCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[10px] font-mono-num flex items-center justify-center">
+                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[10px] font-mono-num flex items-center justify-center">
                   {cartCount}
                 </span>
               )}
@@ -470,10 +486,10 @@ export function CustomerShell({
                 <Link
                   to="/settings/profile"
                   aria-label={`Account settings for ${user.fullName}`}
-                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[12px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-muted)] transition-colors"
+                  className="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[12px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-muted)] transition-colors"
                 >
                   <User className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
-                  <span className="max-w-[90px] truncate">{user.fullName.split(" ")[0]}</span>
+                  <span className="max-w-[80px] truncate">{user.fullName.split(" ")[0]}</span>
                 </Link>
                 <button
                   type="button"
@@ -492,12 +508,18 @@ export function CustomerShell({
               <Link
                 to="/login"
                 aria-label="Account & Sign In"
-                className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[12px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-muted)] transition-colors"
+                className="hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-muted)] transition-colors"
               >
                 <User className="w-4 h-4" aria-hidden="true" />
-                Sign In
               </Link>
             )}
+
+            <Link
+              to="/catalog?onSaleOnly=true"
+              className="hidden md:inline-flex items-center h-9 px-4 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12px] font-bold tracking-[0.04em] uppercase whitespace-nowrap transition-colors"
+            >
+              Shop the Drop
+            </Link>
 
             <button
               type="button"
@@ -532,7 +554,7 @@ export function CustomerShell({
               initial={{ x: "100%" }}
               animate={{ x: 0 }}
               exit={{ x: "100%" }}
-              transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
               className="fixed inset-y-0 right-0 z-50 w-[85vw] max-w-[340px] bg-[var(--bg-elevated)] border-l border-[var(--border-strong)] p-5 flex flex-col gap-5 lg:hidden overflow-y-auto"
               style={{ boxShadow: "var(--shadow-modal)" }}
             >
@@ -547,6 +569,12 @@ export function CustomerShell({
                   <X className="w-4 h-4" />
                 </button>
               </div>
+              <Link
+                to="/catalog?onSaleOnly=true"
+                className="h-10 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12px] font-bold tracking-[0.05em] uppercase flex items-center justify-center"
+              >
+                Shop the Drop
+              </Link>
               <nav className="flex flex-col gap-1">
                 {NAV_LINKS.map((l) => (
                   <Link
@@ -563,13 +591,13 @@ export function CustomerShell({
                   Wishlist ({wishlistCount})
                 </Link>
                 <Link to="/orders" className="h-10 px-3 rounded-[var(--radius-md)] flex items-center text-[14px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]">
-                  My Orders
+                  My Orders &amp; Tracking
                 </Link>
                 <Link to="/chat" className="h-10 px-3 rounded-[var(--radius-md)] flex items-center text-[14px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]">
                   Live Chat Staff
                 </Link>
                 <Link to="/help" className="h-10 px-3 rounded-[var(--radius-md)] flex items-center text-[14px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]">
-                  Help & Support
+                  Help &amp; Support
                 </Link>
                 <Link to="/settings/profile" className="h-10 px-3 rounded-[var(--radius-md)] flex items-center text-[14px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]">
                   Settings
@@ -602,15 +630,35 @@ export function CustomerShell({
       </AnimatePresence>
 
       {/* Main Content */}
-      <main className="flex-1 pt-[76px] sm:pt-[92px] pb-16 sm:pb-0">{children}</main>
+      <main className="flex-1">{children}</main>
 
-      {/* 4-Column Storefront Footer (DESIGN.md 10A) */}
-      <footer className="no-print mt-16 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+      {/* Trust Strip (PRD 7-Day Exchange — Corrected from Reference 14-Day) */}
+      <section className="no-print mt-12 border-y border-[var(--border-subtle)] bg-[var(--bg-peach-soft)]">
+        <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-4 flex flex-wrap items-center justify-center gap-x-8 gap-y-2.5 text-[11px] sm:text-[12px] font-semibold tracking-[0.06em] uppercase text-[var(--text-primary)]">
+          <span className="inline-flex items-center gap-2">
+            <Truck className="w-4 h-4 text-[var(--brand-primary-aa)]" aria-hidden="true" />
+            Free Shipping Across Indonesia
+          </span>
+          <span className="hidden sm:inline text-[var(--border-strong)]" aria-hidden="true">|</span>
+          <span className="inline-flex items-center gap-2">
+            <Zap className="w-4 h-4 text-[var(--brand-primary-aa)]" aria-hidden="true" />
+            Same-Day Delivery Jakarta
+          </span>
+          <span className="hidden sm:inline text-[var(--border-strong)]" aria-hidden="true">|</span>
+          <span className="inline-flex items-center gap-2">
+            <RefreshCw className="w-4 h-4 text-[var(--brand-primary-aa)]" aria-hidden="true" />
+            7-Day Easy Exchange
+          </span>
+        </div>
+      </section>
+
+      {/* 4-Column Storefront Footer (Reconciled Landing page + PRD) */}
+      <footer className="no-print bg-[var(--bg-surface)]">
         <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-12 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8">
           <div className="space-y-3">
             <BrandMark />
-            <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
-              Single-merchant Indonesian D2C sneaker store offering local craft and imported classics. Dispatched nationwide from Jakarta in integer Rupiah.
+            <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed max-w-xs">
+              Curated Indonesian craft and authentic imported sneakers, shipped nationwide from Jakarta in integer Rupiah.
             </p>
             <p className="text-[12px] font-mono text-[var(--text-muted)]">
               Support: 09:00–21:00 WIB daily
@@ -618,42 +666,88 @@ export function CustomerShell({
           </div>
 
           <div>
-            <h2 className="text-[14px] font-semibold text-[var(--text-primary)] mb-3">
-              Shop Categories
+            <h2 className="text-[12px] font-bold uppercase tracking-[0.08em] text-[var(--text-primary)] mb-3.5">
+              Shop
             </h2>
             <ul className="space-y-2 text-[13px] text-[var(--text-secondary)]">
-              <li><Link to="/catalog?origin=local" className="hover:text-[var(--text-primary)]">Local Indonesian Brands</Link></li>
-              <li><Link to="/catalog?origin=imported" className="hover:text-[var(--text-primary)]">Imported Global Brands</Link></li>
+              <li><Link to="/catalog?onSaleOnly=true" className="brand-link font-medium hover:underline">New Drops &amp; Flash Sale</Link></li>
               <li><Link to="/catalog?gender=men" className="hover:text-[var(--text-primary)]">Men</Link></li>
               <li><Link to="/catalog?gender=women" className="hover:text-[var(--text-primary)]">Women</Link></li>
               <li><Link to="/catalog?gender=unisex" className="hover:text-[var(--text-primary)]">Unisex</Link></li>
               <li><Link to="/catalog?gender=kids" className="hover:text-[var(--text-primary)]">Kids</Link></li>
-              <li><Link to="/catalog?onSaleOnly=true" className="brand-link font-medium">Flash Sales</Link></li>
+              <li><Link to="/catalog?origin=local" className="hover:text-[var(--text-primary)]">Local Brands</Link></li>
             </ul>
           </div>
 
           <div>
-            <h2 className="text-[14px] font-semibold text-[var(--text-primary)] mb-3">
-              Customer Care & Legal
+            <h2 className="text-[12px] font-bold uppercase tracking-[0.08em] text-[var(--text-primary)] mb-3.5">
+              Support
             </h2>
             <ul className="space-y-2 text-[13px] text-[var(--text-secondary)]">
-              <li><Link to="/help" className="hover:text-[var(--text-primary)]">Help & Support (/help)</Link></li>
               <li><Link to="/help?category=sizing" className="hover:text-[var(--text-primary)]">Size Guide (EU/US/UK/CM)</Link></li>
-              <li><Link to="/help?category=returns_exchanges" className="hover:text-[var(--text-primary)]">7-Day Returns & Exchanges</Link></li>
-              <li><Link to="/orders" className="hover:text-[var(--text-primary)]">Track My Order</Link></li>
-              <li><Link to="/settings/privacy" className="hover:text-[var(--text-primary)]">Privacy Policy & Data Export</Link></li>
-              <li><Link to="/register" className="hover:text-[var(--text-primary)]">Terms & Conditions (v1.0)</Link></li>
+              <li><Link to="/orders" className="hover:text-[var(--text-primary)]">Order Tracking</Link></li>
+              <li><Link to="/help?category=returns_exchanges" className="hover:text-[var(--text-primary)]">7-Day Returns &amp; Exchanges</Link></li>
+              <li><Link to="/help" className="hover:text-[var(--text-primary)]">Help &amp; Support</Link></li>
+              <li><Link to="/settings/privacy" className="hover:text-[var(--text-primary)]">Privacy &amp; Data Export</Link></li>
             </ul>
           </div>
 
-          <div>
-            <PaymentCourierBadges compact />
+          <div className="space-y-3">
+            <h2 className="text-[12px] font-bold uppercase tracking-[0.08em] text-[var(--text-primary)]">
+              Stay in the Drop
+            </h2>
+            <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
+              Get drop reminders and restock alerts for local &amp; imported pairs.
+            </p>
+            <form onSubmit={handleNewsletter} noValidate className="space-y-2">
+              <div className="flex gap-2">
+                <input
+                  type="email"
+                  value={newsletterEmail}
+                  onChange={(e) => {
+                    setNewsletterEmail(e.target.value);
+                    if (newsletterState !== "idle") setNewsletterState("idle");
+                  }}
+                  placeholder="Your inbox for drop alerts"
+                  aria-label="Newsletter drop updates"
+                  className="flex-1 min-w-0 h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                />
+                <button
+                  type="submit"
+                  className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12px] font-semibold shrink-0 cursor-pointer transition-colors"
+                >
+                  Subscribe
+                </button>
+              </div>
+              {newsletterState === "error" && (
+                <p className="text-[12px] text-[var(--status-danger-ink)]">
+                  Enter a valid email address.
+                </p>
+              )}
+              {newsletterState === "subscribed" && (
+                <p className="text-[12px] text-[var(--status-success-ink)]">
+                  Drop alerts are saved in sandbox preview — create an account for live back-in-stock emails.
+                </p>
+              )}
+            </form>
           </div>
         </div>
+
         <div className="border-t border-[var(--border-subtle)] py-4 px-4 sm:px-6">
-          <div className="mx-auto max-w-[1320px] flex flex-col sm:flex-row items-center justify-between gap-2 text-[12px] text-[var(--text-muted)]">
-            <span>© 2026 Alpha Universal Sneakers · Indonesia</span>
-            <span className="font-mono">Sandbox Mode · Dates in Asia/Jakarta (DD Mon YYYY)</span>
+          <div className="mx-auto max-w-[1320px] flex flex-col sm:flex-row items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5">
+              {FOOTER_PAYMENT_PILLS.map((label) => (
+                <span
+                  key={label}
+                  className="inline-flex items-center px-2.5 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono text-[11px] font-semibold text-[var(--text-secondary)]"
+                >
+                  {label}
+                </span>
+              ))}
+            </div>
+            <p className="text-[12px] text-[var(--text-muted)] text-center sm:text-right">
+              © 2026 Alpha Universal Sneakers · Indonesia
+            </p>
           </div>
         </div>
       </footer>
