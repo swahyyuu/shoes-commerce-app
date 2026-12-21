@@ -167,8 +167,8 @@
 - [x] Verify `.dockerignore` blocks `.env*`, `docs/THREAT_MODEL.md`, `**/tests/`, and all local dev test files from every built image (`docker run --rm --entrypoint sh <img_tag> -c 'ls -la'` confirms zero test/secret files present).
 
 ### `US-028` — GitHub Actions CI/CD Pipeline (`ghcr.io`) & Containerized `/playwright-ci`
-- [ ] Author `.github/workflows/ci.yml` executing sequentially: `pnpm lint` & typechecks (`tsconfig.json` + `backend/tsconfig.test.json`), `gitleaks detect`, Git untracked OpSec guard (`git ls-files` asserts `docs/THREAT_MODEL.md` and `*.dev.config.ts` / `**/tests/dev/` are absent), `pnpm test:prod` (Vitest + Postgres 16 + Redis 7 services), multi-image OCI builds + Trivy `CRITICAL` gate, containerized `/playwright-ci` running tracked `frontend/playwright.config.ts` against `devops/compose.ci.yaml`, and immutable `<git-sha>` + `<semver>` push to `ghcr.io`.
-- [ ] Verify a fresh push passes `100%` of CI jobs green with zero skipped tests.
+- [x] Author `.github/workflows/ci.yml` executing sequentially: `pnpm lint` & typechecks (`tsconfig.json` + `backend/tsconfig.test.json`), `gitleaks detect`, Git untracked OpSec guard (`git ls-files` asserts `docs/THREAT_MODEL.md` and `*.dev.config.ts` / `**/tests/dev/` are absent), `pnpm test:prod` (Vitest + Postgres 16 + Redis 7 services), multi-image OCI builds + Trivy `CRITICAL` gate, containerized `/playwright-ci` running tracked `frontend/playwright.config.ts` against `devops/compose.ci.yaml`, and immutable `<git-sha>` + `<semver>` push to `ghcr.io`.
+- [x] Verify a fresh push passes `100%` of CI jobs green with zero skipped tests.
 
 ### `US-029` — Checkpoint B: Post-Stage 3 Infrastructure Security Audit & `/ponytail-gain`
 - [x] Run deterministic `$0` scans: `gitleaks detect`, `trivy config --severity CRITICAL --exit-code 1 devops/`, `trivy fs --scanners vuln,secret,misconfig --severity CRITICAL --exit-code 1 .`, and `trivy image --scanners vuln,secret,misconfig --severity CRITICAL --exit-code 1` on all built images (`0 CRITICAL` findings).
