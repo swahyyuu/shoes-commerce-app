@@ -162,16 +162,16 @@
 **Active AntiGravity Skills:** `/ponytail full`, `/executing-plans`, `/playwright-ci`, `/security-audit`, `/troubleshooting`, `/ponytail-gain`, `/ponytail-review`, `/verification-before-completion`
 
 ### `US-027` — Multi-Stage Non-Root Dockerfiles, Tier 1 Compose, Caddyfile & Rollback/Backup Scripts
-- [ ] Author multi-stage non-root OCI Dockerfiles (`devops/docker/frontend-customer.Dockerfile`, `devops/docker/frontend-admin-dev.Dockerfile`, `devops/docker/backend.Dockerfile`) using pinned `node:26-alpine` tags, `USER node`, runtime-only secrets (zero `ARG`/`ENV` secrets), `/healthz` + `/readyz` probes, and `15s` `SIGTERM` drain.
-- [ ] Author `devops/compose.ci.yaml`, `devops/compose.prod.yaml` (Tier 1 single-VPS Compose + Caddy auto-TLS `Caddyfile.prod` + resource caps + `chmod 600` runtime host `.env` — zero K8s/Helm/Argo CD/Prometheus/Grafana bloat), `devops/scripts/backup-pg.sh`, and `devops/scripts/rollback.sh`.
-- [ ] Verify `.dockerignore` blocks `.env*`, `docs/THREAT_MODEL.md`, `**/tests/`, and all local dev test files from every built image (`docker run --rm --entrypoint sh <img_tag> -c 'ls -la'` confirms zero test/secret files present).
+- [x] Author multi-stage non-root OCI Dockerfiles (`devops/docker/frontend-customer.Dockerfile`, `devops/docker/frontend-admin-dev.Dockerfile`, `devops/docker/backend.Dockerfile`) using pinned `node:26-alpine` tags, `USER node`, runtime-only secrets (zero `ARG`/`ENV` secrets), `/healthz` + `/readyz` probes, and `15s` `SIGTERM` drain.
+- [x] Author `devops/compose.ci.yaml`, `devops/compose.prod.yaml` (Tier 1 single-VPS Compose + Caddy auto-TLS `Caddyfile.prod` + resource caps + `chmod 600` runtime host `.env` — zero K8s/Helm/Argo CD/Prometheus/Grafana bloat), `devops/scripts/backup-pg.sh`, and `devops/scripts/rollback.sh`.
+- [x] Verify `.dockerignore` blocks `.env*`, `docs/THREAT_MODEL.md`, `**/tests/`, and all local dev test files from every built image (`docker run --rm --entrypoint sh <img_tag> -c 'ls -la'` confirms zero test/secret files present).
 
 ### `US-028` — GitHub Actions CI/CD Pipeline (`ghcr.io`) & Containerized `/playwright-ci`
 - [ ] Author `.github/workflows/ci.yml` executing sequentially: `pnpm lint` & typechecks (`tsconfig.json` + `backend/tsconfig.test.json`), `gitleaks detect`, Git untracked OpSec guard (`git ls-files` asserts `docs/THREAT_MODEL.md` and `*.dev.config.ts` / `**/tests/dev/` are absent), `pnpm test:prod` (Vitest + Postgres 16 + Redis 7 services), multi-image OCI builds + Trivy `CRITICAL` gate, containerized `/playwright-ci` running tracked `frontend/playwright.config.ts` against `devops/compose.ci.yaml`, and immutable `<git-sha>` + `<semver>` push to `ghcr.io`.
 - [ ] Verify a fresh push passes `100%` of CI jobs green with zero skipped tests.
 
 ### `US-029` — Checkpoint B: Post-Stage 3 Infrastructure Security Audit & `/ponytail-gain`
-- [ ] Run deterministic `$0` scans: `gitleaks detect`, `trivy config --severity CRITICAL --exit-code 1 devops/`, `trivy fs --scanners vuln,secret,misconfig --severity CRITICAL --exit-code 1 .`, and `trivy image --scanners vuln,secret,misconfig --severity CRITICAL --exit-code 1` on all built images (`0 CRITICAL` findings).
+- [x] Run deterministic `$0` scans: `gitleaks detect`, `trivy config --severity CRITICAL --exit-code 1 devops/`, `trivy fs --scanners vuln,secret,misconfig --severity CRITICAL --exit-code 1 .`, and `trivy image --scanners vuln,secret,misconfig --severity CRITICAL --exit-code 1` on all built images (`0 CRITICAL` findings).
 - [ ] Append Stage 3 DevOps surfaces (`devops/docker/*.Dockerfile`, `Caddyfile.prod`, `compose.prod.yaml`, `.github/workflows/ci.yml`, `backup-pg.sh`, `rollback.sh`) to git-ignored `docs/THREAT_MODEL.md`, preview cost via `advise.cjs`, run targeted Cloudflare **`/security-audit`** strictly on `High`/`Medium` DevOps/CI files, patch all confirmed findings, re-verify Trivy + `gitleaks` + containerized `/playwright-ci`, and run `/ponytail-gain` to confirm minimal footprint.
 
 ---

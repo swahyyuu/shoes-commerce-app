@@ -1,0 +1,298 @@
+# Alpha Universal Sneakers — Tier 1 Production Stack (Docker Compose + Caddy Auto-TLS)
+# Strictly zero host-published DB, Redis, API, or worker ports. Runtime-only secrets via --env-file /etc/aus/.env.
+
+x-common-security: &common-security
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  restart: unless-stopped
+
+x-backend-env: &backend-env
+  NODE_ENV: ${NODE_ENV:-production}
+  APP_ENV: ${APP_ENV:-production}
+  HOST: "0.0.0.0"
+  DATABASE_URL_MIGRATOR: ${DATABASE_URL_MIGRATOR:?DATABASE_URL_MIGRATOR is required}
+  DATABASE_URL_CUSTOMER: ${DATABASE_URL_CUSTOMER:?DATABASE_URL_CUSTOMER is required}
+  DATABASE_URL_OPS: ${DATABASE_URL_OPS:?DATABASE_URL_OPS is required}
+  DATABASE_URL_ANALYTICS_RO: ${DATABASE_URL_ANALYTICS_RO:?DATABASE_URL_ANALYTICS_RO is required}
+  DATABASE_URL_WORKER: ${DATABASE_URL_WORKER:?DATABASE_URL_WORKER is required}
+  REDIS_URL: ${REDIS_URL:?REDIS_URL is required}
+  BETTER_AUTH_SECRET_CUSTOMER: ${BETTER_AUTH_SECRET_CUSTOMER:?BETTER_AUTH_SECRET_CUSTOMER is required}
+  BETTER_AUTH_SECRET_STAFF: ${BETTER_AUTH_SECRET_STAFF:?BETTER_AUTH_SECRET_STAFF is required}
+  PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:?PAYMENT_WEBHOOK_SECRET is required}
+  PII_ENCRYPTION_KEY_HEX: ${PII_ENCRYPTION_KEY_HEX:?PII_ENCRYPTION_KEY_HEX is required}
+  PII_HMAC_KEY_HEX: ${PII_HMAC_KEY_HEX:?PII_HMAC_KEY_HEX is required}
+  CORS_ORIGIN_SHOP: ${CORS_ORIGIN_SHOP:?CORS_ORIGIN_SHOP is required}
+  CORS_ORIGIN_OPS: ${CORS_ORIGIN_OPS:?CORS_ORIGIN_OPS is required}
+  SMTP_HOST: ${SMTP_HOST:?SMTP_HOST is required}
+  SMTP_PORT: ${SMTP_PORT:?SMTP_PORT is required}
+  SMTP_FROM: ${SMTP_FROM:?SMTP_FROM is required}
+  UPLOAD_DIR: ${UPLOAD_DIR:-/var/lib/aus/uploads}
+  CADDY_HTTP_PORT: ${CADDY_HTTP_PORT:-80}
+  CUSTOMER_API_PORT: ${CUSTOMER_API_PORT:-3001}
+  ADMIN_DEV_API_PORT: ${ADMIN_DEV_API_PORT:-3002}
+
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    <<: *common-security
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/run/postgresql
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - aus_pg_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    cpus: 1.0
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    <<: *common-security
+    user: "999:999"
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /data
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+      - --maxmemory
+      - 64mb
+      - --maxmemory-policy
+      - allkeys-lru
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    networks:
+      - internal
+    cpus: 0.25
+    mem_limit: 96m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  migrate:
+    image: ${AUS_REGISTRY:-ghcr.io}/${AUS_IMAGE_PREFIX:-aus}/aus-backend:${IMAGE_TAG:-1.0.0}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    restart: "no"
+    command: ["node", "dist/common/db/run-migrations.js"]
+    environment:
+      <<: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal
+    cpus: 0.5
+    mem_limit: 256m
+
+  customer-api:
+    image: ${AUS_REGISTRY:-ghcr.io}/${AUS_IMAGE_PREFIX:-aus}/aus-backend:${IMAGE_TAG:-1.0.0}
+    <<: *common-security
+    read_only: true
+    tmpfs:
+      - /tmp
+    command: ["node", "dist/customer/server.js"]
+    environment:
+      <<: *backend-env
+      HEALTH_PORT: ${CUSTOMER_API_PORT:-3001}
+    volumes:
+      - aus_uploads:/var/lib/aus/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - edge
+      - internal
+    cpus: 0.75
+    mem_limit: 384m
+    stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+(process.env.CUSTOMER_API_PORT||'3001')+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  admin-dev-api:
+    image: ${AUS_REGISTRY:-ghcr.io}/${AUS_IMAGE_PREFIX:-aus}/aus-backend:${IMAGE_TAG:-1.0.0}
+    <<: *common-security
+    read_only: true
+    tmpfs:
+      - /tmp
+    command: ["node", "dist/admin-dev/server.js"]
+    environment:
+      <<: *backend-env
+      HEALTH_PORT: ${ADMIN_DEV_API_PORT:-3002}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - edge
+      - internal
+    cpus: 0.75
+    mem_limit: 384m
+    stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+(process.env.ADMIN_DEV_API_PORT||'3002')+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  worker:
+    image: ${AUS_REGISTRY:-ghcr.io}/${AUS_IMAGE_PREFIX:-aus}/aus-backend:${IMAGE_TAG:-1.0.0}
+    <<: *common-security
+    read_only: true
+    tmpfs:
+      - /tmp
+    command: ["node", "dist/worker/server.js"]
+    environment:
+      <<: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - internal
+    cpus: 0.5
+    mem_limit: 256m
+    stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD", "node", "-e", "const fs=require('fs');const cmd=fs.readFileSync('/proc/1/cmdline','utf8');process.exit(cmd.includes('worker/server.js')?0:1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  customer-web:
+    image: ${AUS_REGISTRY:-ghcr.io}/${AUS_IMAGE_PREFIX:-aus}/aus-customer-web:${IMAGE_TAG:-1.0.0}
+    <<: *common-security
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+    networks:
+      - edge
+    cpus: 0.25
+    mem_limit: 64m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  admin-dev-web:
+    image: ${AUS_REGISTRY:-ghcr.io}/${AUS_IMAGE_PREFIX:-aus}/aus-admin-dev-web:${IMAGE_TAG:-1.0.0}
+    <<: *common-security
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+    networks:
+      - edge
+    cpus: 0.25
+    mem_limit: 64m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  caddy:
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    <<: *common-security
+    cap_add:
+      - NET_BIND_SERVICE
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      SHOP_DOMAIN: ${SHOP_DOMAIN:?SHOP_DOMAIN is required}
+      OPS_DOMAIN: ${OPS_DOMAIN:?OPS_DOMAIN is required}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile.prod:/etc/caddy/Caddyfile:ro
+      - aus_caddy_data:/data
+      - aus_caddy_config:/config
+    depends_on:
+      customer-web:
+        condition: service_healthy
+      admin-dev-web:
+        condition: service_healthy
+      customer-api:
+        condition: service_healthy
+      admin-dev-api:
+        condition: service_healthy
+    networks:
+      - edge
+    cpus: 0.5
+    mem_limit: 128m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:2019/config/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+networks:
+  edge:
+    driver: bridge
+  internal:
+    driver: bridge
+    internal: true
+
+volumes:
+  aus_pg_data:
+  aus_uploads:
+  aus_caddy_data:
+  aus_caddy_config:

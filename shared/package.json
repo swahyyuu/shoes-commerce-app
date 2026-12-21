@@ -5,14 +5,33 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
-    "./contracts": "./contracts/index.ts",
-    "./contracts/*": "./contracts/*.ts",
-    "./utils": "./utils/index.ts",
-    "./utils/*": "./utils/*.ts",
-    "./fixtures": "./fixtures/index.ts",
-    "./fixtures/*": "./fixtures/*.ts"
+    "./contracts": {
+      "types": "./dist/contracts/index.d.ts",
+      "default": "./dist/contracts/index.js"
+    },
+    "./contracts/*": {
+      "types": "./dist/contracts/*.d.ts",
+      "default": "./dist/contracts/*.js"
+    },
+    "./utils": {
+      "types": "./dist/utils/index.d.ts",
+      "default": "./dist/utils/index.js"
+    },
+    "./utils/*": {
+      "types": "./dist/utils/*.d.ts",
+      "default": "./dist/utils/*.js"
+    },
+    "./fixtures": {
+      "types": "./dist/fixtures/index.d.ts",
+      "default": "./dist/fixtures/index.js"
+    },
+    "./fixtures/*": {
+      "types": "./dist/fixtures/*.d.ts",
+      "default": "./dist/fixtures/*.js"
+    }
   },
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --config vitest.config.ts"
   },

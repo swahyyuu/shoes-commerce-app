@@ -5,7 +5,8 @@
   "type": "module",
   "packageManager": "pnpm@12.30.1",
   "scripts": {
-    "typecheck": "pnpm --filter @aus/shared typecheck && pnpm --filter @aus/frontend typecheck && pnpm --filter @aus/backend typecheck",
+    "build": "pnpm --filter @aus/shared build && pnpm --filter @aus/backend build && pnpm --filter @aus/frontend build",
+    "typecheck": "pnpm --filter @aus/shared build && pnpm --filter @aus/shared typecheck && pnpm --filter @aus/frontend typecheck && pnpm --filter @aus/backend typecheck",
     "lint": "eslint .",
     "test": "pnpm --filter @aus/shared test",
     "test:dev": "pnpm --filter @aus/backend test:dev && pnpm --filter @aus/frontend test:dev",

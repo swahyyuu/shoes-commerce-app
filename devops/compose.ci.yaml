@@ -1,0 +1,50 @@
+# Containerized CI stack for Stage 3 /playwright-ci (local images + Mailpit SMTP).
+# Zero host-exposed DB/Redis ports; Caddy binds strictly to 127.0.0.1:8088.
+services:
+  mailpit:
+    image: axllent/mailpit:v1.22.3@sha256:f7f7c31de4de59540ad6515a0ca057a77525bca2069b6e747d873ca66c10fe08
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8025/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+
+  migrate:
+    image: aus-backend:${IMAGE_TAG:-ci}
+  customer-api:
+    image: aus-backend:${IMAGE_TAG:-ci}
+    depends_on:
+      mailpit:
+        condition: service_healthy
+  admin-dev-api:
+    image: aus-backend:${IMAGE_TAG:-ci}
+    depends_on:
+      mailpit:
+        condition: service_healthy
+  worker:
+    image: aus-backend:${IMAGE_TAG:-ci}
+    depends_on:
+      mailpit:
+        condition: service_healthy
+  customer-web:
+    image: aus-customer-web:${IMAGE_TAG:-ci}
+  admin-dev-web:
+    image: aus-admin-dev-web:${IMAGE_TAG:-ci}
+  caddy:
+    ports: !override
+      - "127.0.0.1:8088:8088"
+    volumes: !override
+      - ./Caddyfile.prod.smoke:/etc/caddy/Caddyfile:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8088/"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s

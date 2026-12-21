@@ -74,6 +74,7 @@ export const envSchema = z
     SMTP_FROM: z.string().email(),
     UPLOAD_DIR: z.string().min(1),
     CADDY_HTTP_PORT: z.coerce.number().int().min(1).max(65535).default(8080),
+    HOST: z.string().min(1).default("127.0.0.1"),
     CUSTOMER_API_PORT: z.coerce.number().int().min(1).max(65535).default(3001),
     ADMIN_DEV_API_PORT: z.coerce.number().int().min(1).max(65535).default(3002),
   })

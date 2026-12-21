@@ -56,7 +56,7 @@ export async function buildAdminDevApp(
 
   const app = Fastify({
     loggerInstance: logger as unknown as FastifyBaseLogger,
-    trustProxy: true,
+    trustProxy: (_address, hop) => hop <= 1,
     bodyLimit: 6 * 1024 * 1024, // Supports up to 5MB Bulk CSV payloads
   });
 

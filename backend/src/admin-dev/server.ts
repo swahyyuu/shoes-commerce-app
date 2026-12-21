@@ -26,10 +26,10 @@ async function main() {
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
   process.on("SIGINT", () => void shutdown("SIGINT"));
 
-  await instance.app.listen({ host: "127.0.0.1", port: env.ADMIN_DEV_API_PORT });
+  await instance.app.listen({ host: env.HOST, port: env.ADMIN_DEV_API_PORT });
   logger.info({
     event: "ADMIN_DEV_API_LISTENING",
-    host: "127.0.0.1",
+    host: env.HOST,
     port: env.ADMIN_DEV_API_PORT,
   });
 }

@@ -60,7 +60,7 @@ export async function buildCustomerApp(
 
   const app = Fastify({
     loggerInstance: logger as unknown as FastifyBaseLogger,
-    trustProxy: true,
+    trustProxy: (_address, hop) => hop <= 1,
     bodyLimit: 1024 * 1024,
   });
 
