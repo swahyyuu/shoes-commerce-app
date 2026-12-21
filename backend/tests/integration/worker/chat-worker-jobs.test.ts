@@ -45,12 +45,14 @@ async function loginStaff(
   return cookiePair(res.headers["set-cookie"], STAFF_SESSION_COOKIE_BASE);
 }
 
-async function readSseChunk(
+async function openSseStream(
   url: string,
   cookie: string,
-  matchSubstring: string,
-  timeoutMs = 4000
-): Promise<{ raw: string; cancel: () => void }> {
+  connectTimeoutMs = 10_000
+): Promise<{
+  waitFor: (matchSubstring: string, timeoutMs?: number) => Promise<string>;
+  cancel: () => void;
+}> {
   const controller = new AbortController();
   const res = await fetch(url, {
     headers: { Cookie: cookie, Accept: "text/event-stream" },
@@ -63,32 +65,65 @@ async function readSseChunk(
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let accumulated = "";
+  let closedError: Error | null = null;
+  const waiters = new Set<() => void>();
+  const notify = () => {
+    for (const w of [...waiters]) w();
+  };
 
-  const waitPromise = (async () => {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      accumulated += decoder.decode(value, { stream: true });
-      if (accumulated.includes(matchSubstring)) {
-        return {
-          raw: accumulated,
-          cancel: () => {
-            controller.abort();
-          },
-        };
+  void (async () => {
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        accumulated += decoder.decode(value, { stream: true });
+        notify();
       }
+      closedError = new Error(`SSE stream closed. Got: ${accumulated}`);
+    } catch (err) {
+      closedError = err instanceof Error ? err : new Error(String(err));
+    } finally {
+      notify();
     }
-    throw new Error(`SSE stream closed before receiving "${matchSubstring}". Got: ${accumulated}`);
   })();
 
-  const timer = new Promise<never>((_, reject) => {
-    setTimeout(() => {
-      controller.abort();
-      reject(new Error(`Timed out waiting for SSE "${matchSubstring}". Got: ${accumulated}`));
-    }, timeoutMs);
-  });
+  const waitFor = (matchSubstring: string, timeoutMs = 10_000): Promise<string> => {
+    if (accumulated.includes(matchSubstring)) return Promise.resolve(accumulated);
+    if (closedError) {
+      return Promise.reject(
+        new Error(`SSE stream closed before receiving "${matchSubstring}". Got: ${accumulated}`)
+      );
+    }
+    return new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        waiters.delete(check);
+        controller.abort();
+        reject(new Error(`Timed out waiting for SSE "${matchSubstring}". Got: ${accumulated}`));
+      }, timeoutMs);
+      const check = () => {
+        if (accumulated.includes(matchSubstring)) {
+          clearTimeout(timer);
+          waiters.delete(check);
+          resolve(accumulated);
+        } else if (closedError) {
+          clearTimeout(timer);
+          waiters.delete(check);
+          reject(
+            new Error(`SSE stream closed before receiving "${matchSubstring}". Got: ${accumulated}`)
+          );
+        }
+      };
+      waiters.add(check);
+    });
+  };
 
-  return Promise.race([waitPromise, timer]);
+  await waitFor(": connected", connectTimeoutMs);
+  return {
+    waitFor,
+    cancel: () => {
+      controller.abort();
+    },
+  };
 }
 
 describe("US-022: Realtime SSE, Named-Admin Chat, Notification Bell & Worker Crons", () => {
@@ -271,78 +306,77 @@ describe("US-022: Realtime SSE, Named-Admin Chat, Notification Bell & Worker Cro
     );
     const productId = productRes.rows[0]!.id;
 
-    // Customer opens SSE stream before staff reply
-    const ssePromise = readSseChunk(
-      `${customerUrl}/api/store/events/stream`,
-      budiCookie,
-      "Rina Putri"
-    );
+    // Customer opens SSE stream and confirms Redis subscription before staff reply
+    let threadId = "";
+    const customerSse = await openSseStream(`${customerUrl}/api/store/events/stream`, budiCookie);
+    try {
+      // 1. Budi creates chat thread
+      const createRes = await customerApp.app.inject({
+        method: "POST",
+        url: "/api/store/chats",
+        headers: { cookie: budiCookie },
+        payload: {
+          topic: "product_inquiry",
+          productId,
+          body: "Is EU 42 true to size?",
+        },
+      });
+      expect(createRes.statusCode).toBe(201);
+      threadId = createRes.json().thread.id as string;
+      createdIds.threads.push(threadId);
 
-    // 1. Budi creates chat thread
-    const createRes = await customerApp.app.inject({
-      method: "POST",
-      url: "/api/store/chats",
-      headers: { cookie: budiCookie },
-      payload: {
-        topic: "product_inquiry",
-        productId,
-        body: "Is EU 42 true to size?",
-      },
-    });
-    expect(createRes.statusCode).toBe(201);
-    const threadId = createRes.json().thread.id as string;
-    createdIds.threads.push(threadId);
+      // 2. Anti-IDOR: Sari cannot read or message Budi's thread
+      const sariRead = await customerApp.app.inject({
+        method: "GET",
+        url: `/api/store/chats/${threadId}`,
+        headers: { cookie: sariCookie },
+      });
+      expect([403, 404]).toContain(sariRead.statusCode);
+      const sariPost = await customerApp.app.inject({
+        method: "POST",
+        url: `/api/store/chats/${threadId}/messages`,
+        headers: { cookie: sariCookie },
+        payload: { body: "Trying to hijack thread" },
+      });
+      expect([403, 404]).toContain(sariPost.statusCode);
 
-    // 2. Anti-IDOR: Sari cannot read or message Budi's thread
-    const sariRead = await customerApp.app.inject({
-      method: "GET",
-      url: `/api/store/chats/${threadId}`,
-      headers: { cookie: sariCookie },
-    });
-    expect([403, 404]).toContain(sariRead.statusCode);
-    const sariPost = await customerApp.app.inject({
-      method: "POST",
-      url: `/api/store/chats/${threadId}/messages`,
-      headers: { cookie: sariCookie },
-      payload: { body: "Trying to hijack thread" },
-    });
-    expect([403, 404]).toContain(sariPost.statusCode);
+      // 3. Developer is read-only audit view on chat replies (403)
+      const devReply = await opsApp.app.inject({
+        method: "POST",
+        url: `/api/ops/chats/${threadId}/messages`,
+        headers: { cookie: devCookie },
+        payload: { body: "Dev should not reply" },
+      });
+      expect(devReply.statusCode).toBe(403);
 
-    // 3. Developer is read-only audit view on chat replies (403)
-    const devReply = await opsApp.app.inject({
-      method: "POST",
-      url: `/api/ops/chats/${threadId}/messages`,
-      headers: { cookie: devCookie },
-      payload: { body: "Dev should not reply" },
-    });
-    expect(devReply.statusCode).toBe(403);
+      // 4. Ordinary Admin (Budi Santoso) replies -> 'Staff'
+      const staffReply = await opsApp.app.inject({
+        method: "POST",
+        url: `/api/ops/chats/${threadId}/messages`,
+        headers: { cookie: staff1Cookie },
+        payload: { body: "Yes, true to size for EU 42." },
+      });
+      expect(staffReply.statusCode).toBe(201);
+      expect(staffReply.json().message.senderDisplayName).toBe("Budi Santoso");
+      expect(staffReply.json().message.senderRoleLabel).toBe("Staff");
 
-    // 4. Ordinary Admin (Budi Santoso) replies -> 'Staff'
-    const staffReply = await opsApp.app.inject({
-      method: "POST",
-      url: `/api/ops/chats/${threadId}/messages`,
-      headers: { cookie: staff1Cookie },
-      payload: { body: "Yes, true to size for EU 42." },
-    });
-    expect(staffReply.statusCode).toBe(201);
-    expect(staffReply.json().message.senderDisplayName).toBe("Budi Santoso");
-    expect(staffReply.json().message.senderRoleLabel).toBe("Staff");
+      // 5. Admin Manager (Rina Putri) replies -> 'Manager'
+      const mgrReply = await opsApp.app.inject({
+        method: "POST",
+        url: `/api/ops/chats/${threadId}/messages`,
+        headers: { cookie: managerCookie },
+        payload: { body: "We also include free exchange within 7 days." },
+      });
+      expect(mgrReply.statusCode).toBe(201);
+      expect(mgrReply.json().message.senderDisplayName).toBe("Rina Putri");
+      expect(mgrReply.json().message.senderRoleLabel).toBe("Manager");
 
-    // 5. Admin Manager (Rina Putri) replies -> 'Manager'
-    const mgrReply = await opsApp.app.inject({
-      method: "POST",
-      url: `/api/ops/chats/${threadId}/messages`,
-      headers: { cookie: managerCookie },
-      payload: { body: "We also include free exchange within 7 days." },
-    });
-    expect(mgrReply.statusCode).toBe(201);
-    expect(mgrReply.json().message.senderDisplayName).toBe("Rina Putri");
-    expect(mgrReply.json().message.senderRoleLabel).toBe("Manager");
-
-    // 6. SSE delivered Rina Putri's message live to Budi
-    const sseResult = await ssePromise;
-    expect(sseResult.raw).toContain("Rina Putri");
-    sseResult.cancel();
+      // 6. SSE delivered Rina Putri's message live to Budi
+      const sseRaw = await customerSse.waitFor("Rina Putri");
+      expect(sseRaw).toContain("Rina Putri");
+    } finally {
+      customerSse.cancel();
+    }
 
     // 7. Customer thread view persists exact attribution & leaks zero internal staff credentials/role keys
     const budiThread = await customerApp.app.inject({
@@ -396,22 +430,21 @@ describe("US-022: Realtime SSE, Named-Admin Chat, Notification Bell & Worker Cro
     });
     expect(markRes.statusCode).toBe(200);
 
-    // Staff SSE receives customer reply notification
-    const opsSsePromise = readSseChunk(
-      `${opsUrl}/api/ops/events/stream`,
-      staff1Cookie,
-      "Follow-up question"
-    );
-    const followUp = await customerApp.app.inject({
-      method: "POST",
-      url: `/api/store/chats/${threadId}/messages`,
-      headers: { cookie: budiCookie },
-      payload: { body: "Follow-up question about insole length" },
-    });
-    expect(followUp.statusCode).toBe(201);
-    const opsSse = await opsSsePromise;
-    expect(opsSse.raw).toContain("Follow-up question");
-    opsSse.cancel();
+    // Staff SSE confirms subscription before customer posts follow-up
+    const opsSse = await openSseStream(`${opsUrl}/api/ops/events/stream`, staff1Cookie);
+    try {
+      const followUp = await customerApp.app.inject({
+        method: "POST",
+        url: `/api/store/chats/${threadId}/messages`,
+        headers: { cookie: budiCookie },
+        payload: { body: "Follow-up question about insole length" },
+      });
+      expect(followUp.statusCode).toBe(201);
+      const opsSseRaw = await opsSse.waitFor("Follow-up question");
+      expect(opsSseRaw).toContain("Follow-up question");
+    } finally {
+      opsSse.cancel();
+    }
   });
 
   it("runs worker cron jobs under aus_worker_db_role with pg_try_advisory_lock safety", async () => {

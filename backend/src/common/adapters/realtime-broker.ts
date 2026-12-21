@@ -34,6 +34,7 @@ export const ACTIVE_RESPONDERS_REDIS_KEY = "presence:active_responders";
 export class RedisPubSubSseAdapter implements IRealtimeBrokerAdapter {
   private readonly sub: Redis;
   private readonly listeners = new Map<string, Set<RealtimeHandler>>();
+  private readonly pendingSubscribes = new Map<string, Promise<unknown>>();
   private readonly onMessage: (channel: string, message: string) => void;
   private closed = false;
 
@@ -75,7 +76,27 @@ export class RedisPubSubSseAdapter implements IRealtimeBrokerAdapter {
     if (!set) {
       set = new Set();
       this.listeners.set(channel, set);
-      await this.sub.subscribe(channel);
+      // Track in-flight SUBSCRIBE so concurrent callers wait for Redis confirmation
+      const pending = this.sub.subscribe(channel);
+      this.pendingSubscribes.set(channel, pending);
+      try {
+        await pending;
+      } catch (err) {
+        if (this.listeners.get(channel) === set && set.size === 0) {
+          this.listeners.delete(channel);
+        }
+        throw err;
+      } finally {
+        if (this.pendingSubscribes.get(channel) === pending) {
+          this.pendingSubscribes.delete(channel);
+        }
+      }
+    } else {
+      const pending = this.pendingSubscribes.get(channel);
+      if (pending) await pending;
+    }
+    if (this.closed) {
+      return async () => undefined;
     }
     set.add(handler);
 
@@ -143,17 +164,17 @@ export async function streamSse(options: StreamSseOptions): Promise<void> {
     headers["Access-Control-Allow-Credentials"] = "true";
     headers["Vary"] = "Origin";
   }
-  res.writeHead(200, headers);
-  res.flushHeaders?.();
-  res.write(": connected\n\n");
 
   const unsubscribers: Array<() => Promise<void>> = [];
   let cleaned = false;
+  let ready = false;
+  const pendingEvents: RealtimeEvent[] = [];
 
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
     clearInterval(keepalive);
+    pendingEvents.length = 0;
     req.raw.off("close", cleanup);
     req.raw.off("aborted", cleanup);
     res.off("close", cleanup);
@@ -165,11 +186,21 @@ export async function streamSse(options: StreamSseOptions): Promise<void> {
     }
   };
 
+  const sendEvent = (evt: RealtimeEvent) => {
+    if (cleaned || res.writableEnded || res.destroyed) {
+      cleanup();
+      return;
+    }
+    res.write(`event: ${evt.type}\n`);
+    res.write(`data: ${JSON.stringify(evt)}\n\n`);
+  };
+
   const keepalive = setInterval(() => {
     if (res.writableEnded || res.destroyed) {
       cleanup();
       return;
     }
+    if (!ready) return;
     res.write(": ping\n\n");
   }, keepaliveMs);
   keepalive.unref?.();
@@ -178,20 +209,33 @@ export async function streamSse(options: StreamSseOptions): Promise<void> {
   req.raw.on("aborted", cleanup);
   res.on("close", cleanup);
 
+  // Subscribe to all channels before flushing headers / ": connected" so callers never miss immediate events.
   for (const ch of channels) {
     if (cleaned) break;
     const unsub = await broker.subscribe(ch, (evt) => {
-      if (cleaned || res.writableEnded || res.destroyed) {
-        cleanup();
+      if (!ready) {
+        if (!cleaned) pendingEvents.push(evt);
         return;
       }
-      res.write(`event: ${evt.type}\n`);
-      res.write(`data: ${JSON.stringify(evt)}\n\n`);
+      sendEvent(evt);
     });
     if (cleaned) {
       void unsub();
     } else {
       unsubscribers.push(unsub);
     }
+  }
+
+  if (cleaned || res.writableEnded || res.destroyed) {
+    cleanup();
+    return;
+  }
+
+  res.writeHead(200, headers);
+  res.flushHeaders?.();
+  res.write(": connected\n\n");
+  ready = true;
+  for (const evt of pendingEvents.splice(0)) {
+    sendEvent(evt);
   }
 }
