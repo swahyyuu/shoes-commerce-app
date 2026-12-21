@@ -2,17 +2,17 @@
 # Binds strictly to 127.0.0.1:8088 (avoids host Envoy on 80/443 and local dev Caddy on 8080).
 services:
   migrate:
-    image: aus-backend:1.0.0
+    image: aus-backend:${IMAGE_TAG:-1.0.0}
   customer-api:
-    image: aus-backend:1.0.0
+    image: aus-backend:${IMAGE_TAG:-1.0.0}
   admin-dev-api:
-    image: aus-backend:1.0.0
+    image: aus-backend:${IMAGE_TAG:-1.0.0}
   worker:
-    image: aus-backend:1.0.0
+    image: aus-backend:${IMAGE_TAG:-1.0.0}
   customer-web:
-    image: aus-customer-web:1.0.0
+    image: aus-customer-web:${IMAGE_TAG:-1.0.0}
   admin-dev-web:
-    image: aus-admin-dev-web:1.0.0
+    image: aus-admin-dev-web:${IMAGE_TAG:-1.0.0}
   caddy:
     ports: !override
       - "127.0.0.1:8088:8088"

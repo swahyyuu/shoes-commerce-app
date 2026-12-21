@@ -7,13 +7,14 @@ set -eu
 : "${POSTGRES_USER:?POSTGRES_USER is required}"
 : "${BACKUP_DIR:?BACKUP_DIR is required}"
 : "${COMPOSE_FILE:=devops/compose.prod.yaml}"
+export COMPOSE_FILE
 : "${ENV_FILE:=/etc/aus/.env}"
 
 mkdir -p "$BACKUP_DIR"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT_FILE="${BACKUP_DIR}/aus_${POSTGRES_DB}_${STAMP}.pgdump"
 
-docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" exec -T postgres \
+docker compose --env-file "$ENV_FILE" exec -T postgres \
   pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc --no-owner --no-privileges > "$OUT_FILE"
 
 if [ -n "${BACKUP_AGE_RECIPIENT:-}" ]; then
