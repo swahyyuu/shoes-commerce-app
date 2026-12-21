@@ -25,11 +25,13 @@ interface ProductDetailPageProps {
   onAskStaff: (productName: string) => void;
 }
 
-const ANGLES = [
-  { key: "profile", label: "Side Profile", transform: "scale(1) rotate(-4deg)" },
-  { key: "studio", label: "Studio Straight", transform: "scale(1.02) rotate(0deg)" },
-  { key: "heel", label: "Reverse Angle", transform: "scaleX(-1) rotate(-3deg)" },
-  { key: "detail", label: "Sole Detail", transform: "scale(1.22) translateY(-6%)" },
+const ANGLE_LABELS = [
+  "Hero 3/4",
+  "Side View",
+  "Rear Angle",
+  "Top View",
+  "Outsole",
+  "Detail",
 ];
 
 export function ProductDetailPage({
@@ -135,6 +137,14 @@ export function ProductDetailPage({
     );
   }
 
+  const galleryImages =
+    product.images.length > 0
+      ? product.images
+      : ["/shoes-catalog/nike-air-force-1-low/01-hero.webp"];
+  const safeAngleIdx = Math.min(angleIdx, galleryImages.length - 1);
+  const activeImgSrc = galleryImages[safeAngleIdx]!;
+  const activeImgLabel = ANGLE_LABELS[safeAngleIdx] ?? `View ${safeAngleIdx + 1}`;
+
   const productReviews =
     liveMode && liveProduct?.reviews
       ? liveProduct.reviews.map((r) => ({
@@ -232,14 +242,11 @@ export function ProductDetailPage({
           {/* Editorial Studio Sneaker Stage + Sticky Size & Buy Rail (03_product_detail.jpeg) */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
             <div className="lg:col-span-7 space-y-4">
-              <div
-                className="relative aspect-[4/3] sm:aspect-[16/11] w-full overflow-hidden rounded-[var(--radius-xl)] border border-[var(--border-subtle)] flex items-center justify-center p-8 sm:p-12"
-                style={{ background: "var(--hero-gradient)" }}
-              >
+              <div className="relative aspect-[4/3] sm:aspect-[16/11] w-full overflow-hidden rounded-[var(--radius-xl)] border border-[var(--border-subtle)] shoe-mat flex items-center justify-center p-6 sm:p-10">
                 <svg
                   aria-hidden="true"
                   viewBox="0 0 600 180"
-                  className="pointer-events-none select-none absolute inset-x-0 top-1/2 -translate-y-1/2 w-full text-[var(--text-primary)] opacity-[0.06]"
+                  className="pointer-events-none select-none absolute inset-x-0 top-3 w-full text-[#1F1612] opacity-[0.035]"
                 >
                   <text
                     x="300"
@@ -255,39 +262,45 @@ export function ProductDetailPage({
                   </text>
                 </svg>
                 <motion.img
-                  key={ANGLES[angleIdx]!.key}
-                  src={product.images[0]}
-                  alt={`${product.name} — ${ANGLES[angleIdx]!.label}`}
+                  key={activeImgSrc}
+                  src={activeImgSrc}
+                  alt={`${product.name} — ${activeImgLabel}`}
                   initial={{ opacity: 0.72, scale: 0.98 }}
                   animate={{ opacity: 1, scale: 1 }}
                   transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                  style={{ transform: ANGLES[angleIdx]!.transform }}
-                  className="relative z-10 w-full max-w-[460px] h-full object-contain"
+                  className="relative z-10 w-full max-w-[460px] h-full object-contain shoe-cutout-img"
                 />
               </div>
 
               {/* Bottom Horizontal Angle Thumbnails w/ 2px Crimson Active Underline */}
-              <div className="grid grid-cols-4 gap-3 max-w-lg mx-auto">
-                {ANGLES.map((angle, idx) => (
+              <div
+                className={`grid gap-2.5 max-w-2xl mx-auto ${
+                  galleryImages.length <= 4
+                    ? "grid-cols-4"
+                    : galleryImages.length === 5
+                      ? "grid-cols-5"
+                      : "grid-cols-3 sm:grid-cols-6"
+                }`}
+              >
+                {galleryImages.map((imgUrl, idx) => (
                   <button
-                    key={angle.key}
+                    key={imgUrl}
                     type="button"
                     onClick={() => setAngleIdx(idx)}
-                    aria-pressed={idx === angleIdx}
-                    className={`rounded-[var(--radius-md)] bg-[var(--bg-surface)] border p-2.5 flex flex-col items-center gap-1.5 transition-colors cursor-pointer ${
-                      idx === angleIdx
-                        ? "border-[var(--border-strong)] border-b-2 border-b-[var(--brand-primary)] bg-[var(--bg-peach-soft)]"
+                    aria-pressed={idx === safeAngleIdx}
+                    className={`rounded-[var(--radius-md)] shoe-mat border p-2 flex flex-col items-center gap-1 transition-colors cursor-pointer ${
+                      idx === safeAngleIdx
+                        ? "border-[var(--border-strong)] border-b-2 border-b-[var(--brand-primary)]"
                         : "border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
                     }`}
                   >
                     <img
-                      src={product.images[0]}
+                      src={imgUrl}
                       alt=""
-                      style={{ transform: angle.transform }}
-                      className="w-14 h-11 object-contain"
+                      className="w-12 h-11 object-contain shoe-cutout-img"
                     />
-                    <span className="text-[11px] font-medium text-[var(--text-secondary)] truncate max-w-full">
-                      {angle.label}
+                    <span className="text-[11px] font-medium text-[#473D36] truncate max-w-full">
+                      {ANGLE_LABELS[idx] ?? `View ${idx + 1}`}
                     </span>
                   </button>
                 ))}

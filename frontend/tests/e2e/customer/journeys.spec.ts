@@ -22,8 +22,32 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       page.getByRole("heading", { name: /Step up your everyday/i })
     ).toBeVisible();
 
-    await storefront.openQuickSearch("comp");
-    await expect(page.getByText("Brand: Compass")).toBeVisible();
+    // Verify FLASH SALE sits directly beneath the ALPHA10 crimson promo banner
+    const promoBox = await page.getByText(/ALPHA10/i).first().boundingBox();
+    const flashBox = await page.getByTestId("flash-sale-band").boundingBox();
+    expect(promoBox).toBeTruthy();
+    expect(flashBox).toBeTruthy();
+    expect(flashBox!.y).toBeGreaterThanOrEqual(promoBox!.y + promoBox!.height - 4);
+
+    // Verify interactive fanned review cards lift cleanly on focus/hover
+    const reviewDeck = page.getByTestId("fanned-reviews-section");
+    await expect(reviewDeck).toBeVisible();
+    const desktopFanCard = reviewDeck.locator(".review-fan-card").first();
+    if (await desktopFanCard.isVisible()) {
+      await desktopFanCard.hover();
+      await expect(desktopFanCard).toHaveAttribute("data-active", "true");
+    }
+
+    // Verify zero broken images across homepage
+    const brokenImgs = await page.evaluate(() =>
+      Array.from(document.querySelectorAll("img"))
+        .filter((img) => img.complete && img.naturalWidth === 0)
+        .map((img) => img.src)
+    );
+    expect(brokenImgs).toEqual([]);
+
+    await storefront.openQuickSearch("vans");
+    await expect(page.getByText("Brand: Vans")).toBeVisible();
 
     await storefront.gotoCatalog();
     await storefront.filterCatalog({

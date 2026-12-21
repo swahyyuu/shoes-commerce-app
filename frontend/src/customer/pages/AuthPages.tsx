@@ -33,11 +33,13 @@ function SplitAuthCard({
         <div className="hidden md:flex flex-col justify-between p-8 bg-[var(--bg-surface)] border-r border-[var(--border-subtle)]">
           <BrandMark />
           <div className="space-y-4">
-            <img
-              src="/images/shoes/compass-gazelle-low.svg"
-              alt=""
-              className="w-full max-w-[260px] mx-auto"
-            />
+            <div className="rounded-[var(--radius-lg)] shoe-mat p-4 max-w-[260px] mx-auto">
+              <img
+                src="/shoes-catalog/nike-air-force-1-low/01-hero.webp"
+                alt=""
+                className="w-full object-contain shoe-cutout-img"
+              />
+            </div>
             <ul className="space-y-2.5 text-[13px] text-[var(--text-secondary)]">
               <li className="flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-[var(--status-success-ink)] shrink-0" />

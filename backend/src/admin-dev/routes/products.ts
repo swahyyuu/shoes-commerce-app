@@ -92,7 +92,7 @@ const CreateProductSchema = z.object({
   gender: GenderSchema,
   description: z.string().trim().min(10).max(2000),
   weightGrams: z.number().int().min(100).max(5000).default(950),
-  images: z.array(z.string().min(1)).max(6).default(["/images/shoes/compass-gazelle-low.svg"]),
+  images: z.array(z.string().min(1)).max(6).default(["/shoes-catalog/nike-air-force-1-low/01-hero.webp"]),
   variants: z.array(VariantInputSchema).min(1),
 });
 
@@ -841,7 +841,7 @@ export async function registerProductsRoutes(
             row.brandOrigin,
             row.gender,
             `${row.brand} ${row.name} imported via verified Bulk CSV batch.`,
-            JSON.stringify(["/images/shoes/compass-gazelle-low.svg"]),
+            JSON.stringify(["/shoes-catalog/nike-air-force-1-low/01-hero.webp"]),
           ]
         );
 

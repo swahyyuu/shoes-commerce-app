@@ -375,7 +375,7 @@ export function AdminProductsPage() {
                     <td className="px-4 font-mono text-[12px] font-semibold">{p.skuBaseCode}</td>
                     <td className="px-4">
                       <div className="flex items-center gap-2.5">
-                        <img src={p.images[0]} alt="" className="w-9 h-9 rounded bg-[var(--bg-surface)] object-contain p-1" />
+                        <img src={p.images[0]} alt="" className="w-9 h-9 rounded shoe-mat object-contain shoe-cutout-img p-1" />
                         <span className="font-medium truncate max-w-[220px]">{p.name}</span>
                         {p.archivedAt && <StatusBadge tone="neutral">Archived</StatusBadge>}
                       </div>

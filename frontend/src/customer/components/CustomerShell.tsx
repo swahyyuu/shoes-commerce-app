@@ -301,7 +301,7 @@ export function CustomerShell({
                           }
                         }
                       }}
-                      placeholder="Search Compass, Nike, Ventela..."
+                      placeholder="Search Air Force, Superstar, Vans..."
                       className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                     />
                     <div className="mt-2 max-h-[340px] overflow-y-auto space-y-2">
@@ -345,9 +345,9 @@ export function CustomerShell({
                               }`}
                             >
                               <img
-                                src={p.image ?? "/images/shoes/compass-gazelle-low.svg"}
+                                src={p.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp"}
                                 alt=""
-                                className="w-10 h-10 rounded-[var(--radius-sm)] bg-[var(--bg-surface)] object-contain p-1 shrink-0"
+                                className="w-10 h-10 rounded-[var(--radius-sm)] shoe-mat object-contain shoe-cutout-img p-1 shrink-0"
                               />
                               <div className="min-w-0 flex-1">
                                 <p className="text-[13px] font-medium text-[var(--text-primary)] truncate">

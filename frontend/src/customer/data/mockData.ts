@@ -180,6 +180,9 @@ export const INITIAL_SUPPORT_TICKETS: SupportTicket[] = [
 export interface VerifiedReview {
   id: string;
   productId?: string;
+  productName?: string;
+  productImage?: string | null;
+  productPath?: string;
   orderToken?: string;
   author: string;
   city: string;
@@ -292,14 +295,14 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
     couponCode: "LOCAL50K",
     items: [
       {
-        productId: "prd_cmp_GzlLwBw8K4p2MqN7",
-        name: "Compass Gazelle Low Black White",
-        brand: "Compass",
+        productId: "prd_vns_OskBkWh5M9q3XnR6",
+        name: "Old Skool Skate Style — Black White",
+        brand: "Vans",
         colorway: "Black/White",
         sizeEu: 42,
         qty: 1,
-        unitPriceIdr: 394000,
-        image: "/images/shoes/compass-gazelle-low.svg",
+        unitPriceIdr: 749000,
+        image: "/shoes-catalog/vans-old-skool/01-hero.webp",
       },
     ],
     timeline: [
@@ -331,14 +334,14 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
     couponCode: "ALPHA10",
     items: [
       {
-        productId: "prd_nke_Af107Wh7K3m9PqR2",
-        name: "Nike Air Force 1 '07 Triple White",
+        productId: "prd_nke_Af1LwWh7K3m9PqR2",
+        name: "Air Force 1 Low Style — Triple White",
         brand: "Nike",
         colorway: "Triple White",
         sizeEu: 42,
         qty: 1,
-        unitPriceIdr: 1549000,
-        image: "/images/shoes/nike-af1-white.svg",
+        unitPriceIdr: 1316000,
+        image: "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
       },
     ],
     timeline: [
@@ -368,14 +371,14 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
     couponCode: null,
     items: [
       {
-        productId: "prd_vnt_PubLwBk3R9w5TzL2",
-        name: "Ventela Public Low Black Natural",
-        brand: "Ventela",
-        colorway: "Black/Natural",
+        productId: "prd_cnv_ChkHiBk8T2k5LqV7",
+        name: "Chuck Taylor High-Top Style — Black Canvas",
+        brand: "Converse",
+        colorway: "Black/White",
         sizeEu: 40,
         qty: 1,
-        unitPriceIdr: 289000,
-        image: "/images/shoes/ventela-public-low.svg",
+        unitPriceIdr: 899000,
+        image: "/shoes-catalog/converse-chuck-taylor-all-star-high-top/01-hero.webp",
       },
     ],
     timeline: [
@@ -403,14 +406,14 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
     couponCode: null,
     items: [
       {
-        productId: "prd_ptr_IvnLwCh4M7v2YqR9",
-        name: "Patrobas Ivan Low Charcoal",
-        brand: "Patrobas",
-        colorway: "Charcoal/Gum",
-        sizeEu: 41,
+        productId: "prd_rbk_ClbC85Ch4M7v2YqR",
+        name: "Club C 85 Court Style — Chalk White",
+        brand: "Reebok",
+        colorway: "Chalk/Off-White",
+        sizeEu: 40,
         qty: 1,
-        unitPriceIdr: 329000,
-        image: "/images/shoes/patrobas-ivan-low.svg",
+        unitPriceIdr: 1199000,
+        image: "/shoes-catalog/reebok-club-c-85/01-hero.webp",
       },
     ],
     timeline: [
@@ -420,9 +423,13 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
   },
 ];
 
-export const CUSTOMER_REVIEWS = [
+export const CUSTOMER_REVIEWS: VerifiedReview[] = [
   {
     id: "rev_K9mP2xLqR7vN4wTz",
+    productId: "prd_nke_Af1LwWh7K3m9PqR2",
+    productName: "Air Force 1 Low Style",
+    productImage: "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+    productPath: "/imported/nike-air-force-1-low-9018273645102938475-5162738495016273849",
     author: "Dimas A.",
     city: "Jakarta Selatan",
     rating: 5,
@@ -430,10 +437,14 @@ export const CUSTOMER_REVIEWS = [
     verified: true,
     sizeBought: "EU 42",
     comment:
-      "True to size for wide feet. Canvas stitching is crisp, box arrived double-packed with zero creases via JNE REG.",
+      "Crisp white tumbled leather and true to size. Box arrived double-packed via JNE REG with zero creases.",
   },
   {
     id: "rev_B4nQ8yWrM3kP6vCx",
+    productId: "prd_adi_SpsWhBk4L8n2VxT6",
+    productName: "Superstar Shell-Toe Style",
+    productImage: "/shoes-catalog/adidas-superstar/01-hero.webp",
+    productPath: "/imported/adidas-superstar-6273849501928374652-2738495016273849503",
     author: "Nadia P.",
     city: "Bandung",
     rating: 5,
@@ -445,14 +456,48 @@ export const CUSTOMER_REVIEWS = [
   },
   {
     id: "rev_H7cV5jNsT2mL9qKp",
+    productId: "prd_asc_KynSlBl2R6t8JnM5",
+    productName: "GEL-Kayano Heritage Style",
+    productImage: "/shoes-catalog/asics-gel-kayano/01-hero.webp",
+    productPath: "/imported/asics-gel-kayano-5849302174658392014-8392017465839201745",
     author: "Raka M.",
     city: "Surabaya",
-    rating: 4,
-    dateIso: "2026-12-09T08:05:00.000Z",
+    rating: 5,
+    dateIso: "2026-12-12T08:05:00.000Z",
     verified: true,
     sizeBought: "EU 41",
     comment:
-      "Clean silhouette and solid grip on wet pavement. Break-in took about two days around the heel collar.",
+      "Silver-blue mesh breathes really well in humid weather and the cushioned heel feels supportive all day.",
+  },
+  {
+    id: "rev_T4rM8nJxP2wK6vLs",
+    productId: "prd_jrd_Aj1HiCh3R9w5TzL2",
+    productName: "Jordan 1 Retro High Style",
+    productImage: "/shoes-catalog/air-jordan-1-retro-high/01-hero.webp",
+    productPath: "/imported/air-jordan-1-retro-high-8192736450192837461-6501928374651029384",
+    author: "Tania K.",
+    city: "Yogyakarta",
+    rating: 5,
+    dateIso: "2026-12-10T16:40:00.000Z",
+    verified: true,
+    sizeBought: "EU 40",
+    comment:
+      "Rich Chicago red panels and clean stitching. Shipped same day and SiCepat BEST reached me in two days.",
+  },
+  {
+    id: "rev_W9mH2yL4vN7qB5xZ",
+    productId: "prd_vns_OskBkWh5M9q3XnR6",
+    productName: "Old Skool Skate Style",
+    productImage: "/shoes-catalog/vans-old-skool/01-hero.webp",
+    productPath: "/local/vans-old-skool-4758691023456789012-8172635490817263541",
+    author: "Fajar H.",
+    city: "Medan",
+    rating: 5,
+    dateIso: "2026-12-08T11:20:00.000Z",
+    verified: true,
+    sizeBought: "EU 43",
+    comment:
+      "Flash sale price was unbeatable. Classic waffle grip and suede toe look even sharper in person.",
   },
 ];
 
@@ -462,7 +507,7 @@ export const CUSTOMER_CHAT_MESSAGES = [
     senderRole: "customer" as const,
     senderName: "Budi Hartono",
     at: "2026-12-20T11:10:00.000Z",
-    text: "Hi team, for Compass Gazelle Low, should I size down from Nike EU 42?",
+    text: "Hi team, for Old Skool Skate Style, should I pick EU 42 or size up?",
   },
   {
     id: "msg_2_B4nQ8yWrM3kP",
@@ -470,7 +515,7 @@ export const CUSTOMER_CHAT_MESSAGES = [
     senderName: "Budi Santoso",
     roleLabel: "Staff",
     at: "2026-12-20T11:14:00.000Z",
-    text: "Hi Budi! Compass Gazelle runs about half a size longer than Nike. If your foot is 27.5 cm, EU 41 gives a snug fit or stay EU 42 for roomier socks.",
+    text: "Hi Budi! It runs true to size for regular feet. If your foot is 27.5 cm, EU 42 gives a comfortable everyday fit.",
   },
   {
     id: "msg_3_H7cV5jNsT2mL",
@@ -486,7 +531,7 @@ export const CUSTOMER_NOTIFICATIONS = [
   {
     id: "ntf_1_K8mP2xLqR7vN",
     title: "Order AUS-8K4P2M Shipped",
-    body: "Your Compass Gazelle Low is en route with JNE REG (AWB JNE0084927164ID).",
+    body: "Your Old Skool Skate Style is en route with JNE REG (AWB JNE0084927164ID).",
     at: "2026-12-19T02:10:00.000Z",
     unread: true,
     href: "/orders/ord_tkn_K8mP2xLqR7vN4wTz",
@@ -502,10 +547,10 @@ export const CUSTOMER_NOTIFICATIONS = [
   {
     id: "ntf_3_H7cV5jNsT2mL",
     title: "Back in Stock: EU 42",
-    body: "Patrobas Ivan Low Charcoal is restocked (16 pairs available).",
+    body: "Club C 85 Court Style is restocked in chalk white.",
     at: "2026-12-18T06:00:00.000Z",
     unread: false,
-    href: "/local/patrobas-ivan-low-charcoal-2938475610293847562-9182736450918273645",
+    href: "/local/reebok-club-c-85-2938475610293847562-9182736450918273645",
   },
 ];
 

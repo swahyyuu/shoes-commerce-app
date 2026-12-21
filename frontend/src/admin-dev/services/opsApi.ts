@@ -401,7 +401,7 @@ export function upsertProductMock(input: {
         gender: input.draft.gender,
         description: input.draft.description.trim(),
         weightGrams,
-        images: ["/images/shoes/compass-gazelle-low.svg"],
+        images: ["/shoes-catalog/nike-air-force-1-low/01-hero.webp"],
         ratingAvg: 0,
         ratingCount: 0,
         variants: [
@@ -672,7 +672,7 @@ export function commitBulkCsvMock(input: {
     gender: row.gender,
     description: `${row.brand} ${row.name} imported via verified Bulk CSV batch.`,
     weightGrams: 950,
-    images: ["/images/shoes/compass-gazelle-low.svg"],
+    images: ["/shoes-catalog/nike-air-force-1-low/01-hero.webp"],
     ratingAvg: 0,
     ratingCount: 0,
     variants: [

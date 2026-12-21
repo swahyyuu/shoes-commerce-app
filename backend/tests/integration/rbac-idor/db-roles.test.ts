@@ -58,8 +58,8 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
   });
 
   it("denies aus_customer_db_role access to auth_staff.*, audit_logs reads, and break-glass grants", async () => {
-    const products = await customer.query("SELECT COUNT(*)::int AS count FROM commerce.products");
-    expect(products.rows[0]?.count).toBe(14);
+    const products = await customer.query("SELECT COUNT(*)::int AS count FROM commerce.products WHERE archived_at IS NULL");
+    expect(products.rows[0]?.count).toBe(20);
     const fees = await customer.query("SELECT COUNT(*)::int AS count FROM ops.fee_configurations");
     expect(fees.rows[0]?.count).toBe(1);
 
@@ -175,7 +175,7 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
     const dormant = await migrator.query(
       "SELECT COUNT(*)::int AS count FROM auth_customer.users WHERE email_masked = 's***@aus.local' AND last_active_at <= NOW() - INTERVAL '30 days'"
     );
-    const products = await migrator.query("SELECT COUNT(*)::int AS count FROM commerce.products");
+    const products = await migrator.query("SELECT COUNT(*)::int AS count FROM commerce.products WHERE archived_at IS NULL");
     const couriers = await migrator.query("SELECT COUNT(*)::int AS count FROM commerce.couriers");
     const coupons = await migrator.query("SELECT COUNT(*)::int AS count FROM commerce.coupons");
     const fees = await migrator.query("SELECT COUNT(*)::int AS count FROM ops.fee_configurations");
@@ -189,7 +189,7 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
     expect(staff.rows[0]?.count).toBe(4);
     expect(customers.rows[0]?.count).toBe(2);
     expect(dormant.rows[0]?.count).toBe(1);
-    expect(products.rows[0]?.count).toBe(14);
+    expect(products.rows[0]?.count).toBe(20);
     expect(couriers.rows[0]?.count).toBe(4);
     expect(coupons.rows[0]?.count).toBe(3);
     expect(fees.rows[0]?.count).toBe(1);

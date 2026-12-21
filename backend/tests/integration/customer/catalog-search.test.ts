@@ -184,7 +184,7 @@ describe("customer-api catalog, two-layer URLs, FTS search, impressions & wishli
       url: "/api/store/catalog?inStockOnly=false&page=1",
     });
     expect(allRes.statusCode).toBe(200);
-    expect((allRes.json() as { pagination: { total: number } }).pagination.total).toBe(14);
+    expect((allRes.json() as { pagination: { total: number } }).pagination.total).toBe(20);
 
     // Invalid facets return 422
     expect(
@@ -265,13 +265,13 @@ describe("customer-api catalog, two-layer URLs, FTS search, impressions & wishli
   it("FR-02 provides FTS autocomplete suggestions, handles SQLi payloads safely, rejects >80 char queries, and logs impressions", async () => {
     const suggest = await ctx.app.inject({
       method: "GET",
-      url: "/api/store/search/suggest?q=comp",
+      url: "/api/store/search/suggest?q=vans",
     });
     expect(suggest.statusCode).toBe(200);
     const body = suggest.json() as { products: Array<{ brand: string }>; brands: string[] };
     expect(body.products.length).toBeGreaterThan(0);
     expect(body.products.length).toBeLessThanOrEqual(8);
-    expect(body.brands.some((b) => b.toLowerCase().includes("compass"))).toBe(true);
+    expect(body.brands.some((b) => b.toLowerCase().includes("vans"))).toBe(true);
 
     // SQLi safety
     const sqli = await ctx.app.inject({
@@ -280,9 +280,9 @@ describe("customer-api catalog, two-layer URLs, FTS search, impressions & wishli
     });
     expect(sqli.statusCode).toBe(200);
     const countCheck = await migrator.query<{ count: number }>(
-      "SELECT COUNT(*)::int AS count FROM commerce.products"
+      "SELECT COUNT(*)::int AS count FROM commerce.products WHERE archived_at IS NULL"
     );
-    expect(countCheck.rows[0]?.count).toBe(14);
+    expect(countCheck.rows[0]?.count).toBe(20);
 
     // Overlong query -> 422
     const tooLong = await ctx.app.inject({

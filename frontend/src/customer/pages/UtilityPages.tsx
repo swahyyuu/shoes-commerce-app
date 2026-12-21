@@ -395,7 +395,7 @@ export function ChatPage() {
       <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
         <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between">
           <div>
-            <p className="text-[14px] font-semibold">Sizing: Compass Gazelle Low Black White</p>
+            <p className="text-[14px] font-semibold">Sizing: Old Skool Skate Style — Black White</p>
             <p className="text-[12px] text-[var(--text-secondary)]">
               Active Staff: Budi Santoso (Staff), Rina Putri (Manager)
             </p>

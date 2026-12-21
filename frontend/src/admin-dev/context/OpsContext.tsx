@@ -102,7 +102,7 @@ function mapLiveOrderRow(o: Record<string, unknown>): OpsOrder {
     colorway: String(firstItem?.colorway ?? "—"),
     sizeEu: Number(firstItem?.sizeEu ?? 42),
     qty: Number(firstItem?.quantity ?? firstItem?.qty ?? 1),
-    image: "/images/shoes/compass-gazelle-low.svg",
+    image: "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
     courierName: String(o.courierName ?? "JNE"),
     courierTier: String(o.courierTier ?? "REG"),
     awb: typeof o.awb === "string" ? o.awb : null,

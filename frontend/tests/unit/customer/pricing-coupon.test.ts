@@ -94,15 +94,19 @@ describe("pricing & single non-stackable coupon engine", () => {
         note: "",
       },
     ];
+    const highMinCoupon = {
+      ...SEED_COUPONS.find((c) => c.code === "ALPHA10")!,
+      minOrderIdr: 5000000,
+    };
     const belowMin = validateCoupon(
       "ALPHA10",
       cheapLocal,
       SEED_PRODUCTS,
-      SEED_COUPONS,
+      [highMinCoupon],
       NOW
     );
     expect(belowMin.valid).toBe(false);
-    expect(belowMin.error).toContain("Rp 500.000");
+    expect(belowMin.error).toContain("Rp 5.000.000");
 
     const importedOnly: CartItem[] = [
       {

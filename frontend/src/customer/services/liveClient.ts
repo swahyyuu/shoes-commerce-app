@@ -121,6 +121,32 @@ export interface LiveProduct extends Product {
   }>;
 }
 
+export interface LiveFlashSale {
+  id: string;
+  promoSlug: string | null;
+  title: string;
+  bannerSubtitle: string;
+  discountPercent: number;
+  startsAt: string;
+  endsAt: string;
+  status: string;
+  targetProductIds: string[];
+}
+
+export interface LiveFeaturedReview {
+  id: string;
+  rating: number;
+  comment: string;
+  author: string;
+  city: string;
+  dateIso: string;
+  verified: boolean;
+  productId: string;
+  productName: string;
+  productImage: string | null;
+  productPath: string;
+}
+
 export interface LiveCartItem {
   id: string;
   productId: string;
@@ -371,6 +397,10 @@ export const customerLiveApi = {
     apiJson<LiveProduct>(
       `/products/${encodeURIComponent(origin)}/${encodeURIComponent(slugWithIds)}`
     ),
+  getActiveFlashSale: () =>
+    apiJson<{ flashSale: LiveFlashSale | null }>("/flash-sales/active"),
+  getFeaturedReviews: () =>
+    apiJson<{ reviews: LiveFeaturedReview[] }>("/reviews/featured"),
   searchSuggest: (q: string) =>
     apiJson<{
       products: Array<{

@@ -87,7 +87,7 @@ export function ProductCard({
     >
       <Link
         to={path}
-        className={`relative w-full overflow-hidden bg-[var(--bg-surface)] flex items-center justify-center ${
+        className={`relative w-full overflow-hidden shoe-mat flex items-center justify-center ${
           compact ? "aspect-[4/3] p-4" : "aspect-square p-5"
         }`}
       >
@@ -95,7 +95,7 @@ export function ProductCard({
           src={product.images[0]}
           alt={product.name}
           loading="lazy"
-          className="w-full h-full object-contain group-hover:scale-[1.04] transition-transform duration-200"
+          className="w-full h-full object-contain shoe-cutout-img group-hover:scale-[1.04] transition-transform duration-200"
         />
         {badge ? (
           <span

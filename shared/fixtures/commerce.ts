@@ -173,11 +173,16 @@ export const SEED_FEE_CONFIG: FeeConfig = {
 export const SEED_ACTIVE_FLASH_SALE = {
   id: "fls_yee_K2mP7xLqR4vN9wTz",
   promoSlug: "year-end-local-drop",
-  title: "Year-End Local Drop — Up to 10% Off",
-  bannerSubtitle: "Featured Indonesian canvas & knit favorites through 27 Dec 2026",
-  discountPercent: 10,
+  title: "Year-End Drop — Up to 25% Off",
+  bannerSubtitle: "4 featured silhouettes in verified integer IDR through 28 Dec 2026",
+  discountPercent: 20,
   startsAt: "2026-12-18T17:00:00.000Z",
-  endsAt: "2026-12-27T16:59:59.000Z",
+  endsAt: "2026-12-28T16:59:59.000Z",
   status: "active" as const,
-  targetProductIds: ["prd_cmp_GzlLwBw8K4p2MqN7"],
+  targetProductIds: [
+    "prd_nke_Af1LwWh7K3m9PqR2",
+    "prd_adi_SpsWhBk4L8n2VxT6",
+    "prd_asc_KynSlBl2R6t8JnM5",
+    "prd_vns_OskBkWh5M9q3XnR6",
+  ],
 };

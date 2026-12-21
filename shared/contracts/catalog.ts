@@ -53,6 +53,7 @@ export const CatalogFilterQuerySchema = z.object({
   onSaleOnly: z.coerce.boolean().optional(),
   sort: z.enum(["newest", "price_asc", "price_desc", "rating_desc"]).default("newest"),
   page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(48).default(12),
 });
 
 export type ProductVariant = z.infer<typeof ProductVariantSchema>;
