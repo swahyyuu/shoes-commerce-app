@@ -486,6 +486,11 @@ describe("US-022: Realtime SSE, Named-Admin Chat, Notification Bell & Worker Cro
          FROM commerce.product_variants pv
          JOIN commerce.products p ON p.id = pv.product_id
          WHERE pv.stock_available > 0
+           AND NOT EXISTS (
+             SELECT 1 FROM commerce.order_items oi
+             JOIN commerce.orders o ON o.id = oi.order_id
+             WHERE oi.variant_id = pv.id AND o.status = 'pending_payment'
+           )
          LIMIT 1`
       );
       const variant = variantRes.rows[0]!;

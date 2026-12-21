@@ -143,8 +143,8 @@ jobs:
       DATABASE_URL_ANALYTICS_RO: postgres://aus_analytics_ro_role:ci_only_analytics_password@127.0.0.1:5432/aus_ci
       DATABASE_URL_WORKER: postgres://aus_worker_db_role:ci_only_worker_password@127.0.0.1:5432/aus_ci
       REDIS_URL: redis://:ci_only_redis_password@127.0.0.1:6379
-      CORS_ORIGIN_SHOP: http://127.0.0.1:4173
-      CORS_ORIGIN_OPS: http://127.0.0.1:4174
+      CORS_ORIGIN_SHOP: http://shop.localhost:8080
+      CORS_ORIGIN_OPS: http://ops.localhost:8080
       SMTP_HOST: 127.0.0.1
       SMTP_PORT: "1025"
       SMTP_FROM: noreply@aus.ci.local
@@ -182,22 +182,27 @@ jobs:
             echo "${name}=${val}" >> "$GITHUB_ENV"
           done
 
-      - name: Enable Redis requirepass on CI service container
+      - name: Configure Redis requirepass and 64MB maxmemory on CI service container
         run: |
           node -e "
             const net = require('node:net');
             const pw = process.env.REDIS_PASSWORD;
             const s = net.createConnection({ host: '127.0.0.1', port: 6379 }, () => {
-              s.write('CONFIG SET requirepass ' + pw + '\r\nQUIT\r\n');
+              s.write(
+                'CONFIG SET maxmemory 67108864\r\n' +
+                'CONFIG SET maxmemory-policy allkeys-lru\r\n' +
+                'CONFIG SET requirepass ' + pw + '\r\nQUIT\r\n'
+              );
             });
             let out = '';
             s.on('data', (d) => (out += d.toString()));
             s.on('end', () => {
-              if (!out.includes('+OK')) {
-                console.error('Failed to set Redis password:', out);
+              const okCount = (out.match(/\+OK/g) || []).length;
+              if (okCount < 4) {
+                console.error('Failed to configure Redis for CI:', out);
                 process.exit(1);
               }
-              console.log('Redis requirepass enabled for CI.');
+              console.log('Redis requirepass + 64MB allkeys-lru enabled for CI.');
             });
             s.on('error', (e) => { console.error(e); process.exit(1); });
           "
@@ -274,10 +279,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Run gitleaks secret scan
-        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run gitleaks secret scan (full history)
+        run: |
+          docker run --rm -v "${PWD}:/repo:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            detect --source /repo --redact --no-banner --exit-code 1
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
