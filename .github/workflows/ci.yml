@@ -132,7 +132,7 @@ jobs:
           - 127.0.0.1:8025:8025
     env:
       NODE_ENV: test
-      APP_ENV: ci
+      APP_ENV: local
       POSTGRES_DB: aus_ci
       POSTGRES_USER: aus_migrator_role
       POSTGRES_PASSWORD: ci_only_migrator_password
