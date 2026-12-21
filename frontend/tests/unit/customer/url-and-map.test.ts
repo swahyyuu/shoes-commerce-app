@@ -41,8 +41,9 @@ describe("two-layer URL tampering & Indonesia map bounds validation", () => {
     expect(
       resolveProductByRouteParams("local", `${p.seoSlug}-1-2`, SEED_PRODUCTS)
     ).toBeNull();
+    const wrongOrigin = p.brandOrigin === "local" ? "imported" : "local";
     expect(
-      resolveProductByRouteParams("imported", validSlug, SEED_PRODUCTS)
+      resolveProductByRouteParams(wrongOrigin, validSlug, SEED_PRODUCTS)
     ).toBeNull();
   });
 

@@ -68,3 +68,14 @@ export function formatDateWib(
   const minute = get("minute");
   return `${day} ${month} ${year}, ${hour}:${minute} WIB`;
 }
+
+/** Normalize a display title into a URL-safe lowercase hyphenated slug. */
+export function slugify(value: string, fallback = "sneaker-model"): string {
+  return (
+    value
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || fallback
+  );
+}

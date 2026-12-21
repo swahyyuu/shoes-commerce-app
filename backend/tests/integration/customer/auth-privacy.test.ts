@@ -1,6 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { SEED_CUSTOMER_PERSONAS } from "@aus/shared/fixtures";
 import { Redis } from "ioredis";
 import { Client } from "pg";
@@ -8,16 +5,16 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   computeBlindIndex,
   hashSecret,
-  parseEnv,
   type AppEnv,
 } from "../../../src/common/index.js";
 import { buildCustomerApp, type CustomerAppInstance } from "../../../src/customer/app.js";
-
-const ENV_FILE = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../../../.env"
-);
-const MAILPIT_API = "http://127.0.0.1:8025/api/v1";
+import {
+  clearRateLimits,
+  extractCookiePair,
+  fetchLatestMailpitOtpWithSubject as fetchLatestMailpitOtp,
+  loadTestEnv,
+  MAILPIT_API,
+} from "../../helpers/integration.js";
 
 const BUDI = SEED_CUSTOMER_PERSONAS[0]!;
 const SARI = SEED_CUSTOMER_PERSONAS[1]!;
@@ -25,58 +22,12 @@ const BUDI_PIN = "482917"; // gitleaks:allow
 const SARI_PIN = "593821"; // gitleaks:allow
 const TEST_EMAIL_PREFIX = "t22_";
 
-function loadTestEnv(): AppEnv {
-  if (!process.env.DATABASE_URL_MIGRATOR && fs.existsSync(ENV_FILE)) {
-    process.loadEnvFile(ENV_FILE);
-  }
-  return parseEnv(process.env);
-}
-
-function extractCookieValue(setCookieHeader: string | string[] | undefined, prefix = "aus_cust."): string {
-  const arr = Array.isArray(setCookieHeader)
-    ? setCookieHeader
-    : setCookieHeader
-      ? [setCookieHeader]
-      : [];
-  const found = arr.find((c) => c.trim().startsWith(prefix));
-  if (!found) return "";
-  return found.split(";")[0] ?? "";
-}
+const extractCookieValue = (header: string | string[] | undefined, prefix = "aus_cust."): string =>
+  extractCookiePair(header, prefix);
 
 function rawSetCookies(setCookieHeader: string | string[] | undefined): string[] {
   if (!setCookieHeader) return [];
   return Array.isArray(setCookieHeader) ? setCookieHeader : [setCookieHeader];
-}
-
-async function fetchLatestMailpitOtp(recipientEmail: string): Promise<{ code: string; subject: string }> {
-  const target = recipientEmail.toLowerCase();
-  for (let attempt = 0; attempt < 15; attempt++) {
-    const res = await fetch(`${MAILPIT_API}/messages?limit=50`);
-    expect(res.ok).toBe(true);
-    const list = (await res.json()) as {
-      messages: Array<{ ID: string; Subject: string; To: Array<{ Address: string }> }>;
-    };
-    const match = list.messages.find((m) =>
-      m.To.some((t) => t.Address.toLowerCase() === target)
-    );
-    if (match) {
-      const detailRes = await fetch(`${MAILPIT_API}/message/${match.ID}`);
-      const detail = (await detailRes.json()) as { Text: string; Subject: string };
-      const codeMatch = detail.Text.match(/\b(\d{6})\b/);
-      if (codeMatch?.[1]) {
-        return { code: codeMatch[1], subject: detail.Subject };
-      }
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error(`No Mailpit OTP email found for ${recipientEmail}`);
-}
-
-async function clearRateLimits(redis: Redis) {
-  const keys = await redis.keys("rl:*");
-  if (keys.length > 0) {
-    await redis.del(...keys);
-  }
 }
 
 describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (US-014)", () => {

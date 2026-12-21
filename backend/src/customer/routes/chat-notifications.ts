@@ -3,11 +3,15 @@ import type { Pool } from "pg";
 import type { Redis } from "ioredis";
 import { z } from "zod";
 import { formatDateWib } from "@aus/shared/utils/format";
-import { NonSequentialIdSchema } from "@aus/shared/contracts/common";
+import {
+  MarkNotificationReadSchema,
+  NonSequentialIdSchema,
+} from "@aus/shared/contracts/common";
 import {
   ACTIVE_RESPONDERS_REDIS_KEY,
   AppError,
   generateNonSequentialId,
+  parseOrThrow,
   RealtimeChannels,
   streamSse,
   type IRateLimitStoreAdapter,
@@ -34,28 +38,6 @@ const CreateThreadSchema = z.object({
 const SendMessageSchema = z.object({
   body: z.string().trim().min(1).max(1500),
 });
-
-const MarkNotificationReadSchema = z.discriminatedUnion("mode", [
-  z.object({
-    mode: z.literal("single"),
-    notificationId: z.string().min(4).max(64),
-  }),
-  z.object({
-    mode: z.literal("all"),
-  }),
-]);
-
-function parseOrThrow<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, input: unknown): T {
-  const parsed = schema.safeParse(input);
-  if (!parsed.success) {
-    throw new AppError(
-      422,
-      "VALIDATION_ERROR",
-      parsed.error.issues[0]?.message ?? "Invalid request payload"
-    );
-  }
-  return parsed.data;
-}
 
 /** Strictly returns only displayName + public roleLabel (never emails, IDs, or internal role keys). */
 async function readActiveResponders(

@@ -1,67 +1,26 @@
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { SEED_CUSTOMER_PERSONAS, SEED_PRODUCTS } from "@aus/shared/fixtures";
 import { Redis } from "ioredis";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { computeBlindIndex, parseEnv, type AppEnv } from "../../../src/common/index.js";
+import { computeBlindIndex, type AppEnv } from "../../../src/common/index.js";
 import { buildCustomerApp, type CustomerAppInstance } from "../../../src/customer/app.js";
+import {
+  clearRateLimits,
+  extractCookiePair,
+  fetchLatestMailpitOtp,
+  loadTestEnv,
+} from "../../helpers/integration.js";
 
-const ENV_FILE = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../../../.env"
-);
-const MAILPIT_API = "http://127.0.0.1:8025/api/v1";
 const BUDI = SEED_CUSTOMER_PERSONAS[0]!;
 const BUDI_PIN = "482917"; // gitleaks:allow
 
-function loadTestEnv(): AppEnv {
-  if (!process.env.DATABASE_URL_MIGRATOR && fs.existsSync(ENV_FILE)) {
-    process.loadEnvFile(ENV_FILE);
-  }
-  return parseEnv(process.env);
-}
-
-function extractCookieValue(setCookieHeader: string | string[] | undefined): string {
-  const arr = Array.isArray(setCookieHeader)
-    ? setCookieHeader
-    : setCookieHeader
-      ? [setCookieHeader]
-      : [];
-  const found = arr.find((c) => c.trim().startsWith("aus_cust."));
-  return found ? (found.split(";")[0] ?? "") : "";
-}
+const extractCookieValue = (header: string | string[] | undefined): string =>
+  extractCookiePair(header, "aus_cust.");
 
 function incrementTrailingDigit(id: string): string {
   const last = Number(id.slice(-1));
   const next = (last + 1) % 10;
   return `${id.slice(0, -1)}${next}`;
-}
-
-async function fetchLatestMailpitOtp(recipientEmail: string): Promise<string> {
-  const target = recipientEmail.toLowerCase();
-  for (let i = 0; i < 15; i++) {
-    const res = await fetch(`${MAILPIT_API}/messages?limit=50`);
-    const list = (await res.json()) as {
-      messages: Array<{ ID: string; To: Array<{ Address: string }> }>;
-    };
-    const match = list.messages.find((m) => m.To.some((t) => t.Address.toLowerCase() === target));
-    if (match) {
-      const detail = (await (await fetch(`${MAILPIT_API}/message/${match.ID}`)).json()) as {
-        Text: string;
-      };
-      const code = detail.Text.match(/\b(\d{6})\b/)?.[1];
-      if (code) return code;
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error(`No Mailpit OTP found for ${recipientEmail}`);
-}
-
-async function clearRateLimits(redis: Redis) {
-  const keys = await redis.keys("rl:*");
-  if (keys.length > 0) await redis.del(...keys);
 }
 
 describe("customer-api catalog, two-layer URLs, FTS search, impressions & wishlist (US-015)", () => {
@@ -184,7 +143,7 @@ describe("customer-api catalog, two-layer URLs, FTS search, impressions & wishli
       url: "/api/store/catalog?inStockOnly=false&page=1",
     });
     expect(allRes.statusCode).toBe(200);
-    expect((allRes.json() as { pagination: { total: number } }).pagination.total).toBe(14);
+    expect((allRes.json() as { pagination: { total: number } }).pagination.total).toBe(20);
 
     // Invalid facets return 422
     expect(
@@ -265,13 +224,13 @@ describe("customer-api catalog, two-layer URLs, FTS search, impressions & wishli
   it("FR-02 provides FTS autocomplete suggestions, handles SQLi payloads safely, rejects >80 char queries, and logs impressions", async () => {
     const suggest = await ctx.app.inject({
       method: "GET",
-      url: "/api/store/search/suggest?q=comp",
+      url: "/api/store/search/suggest?q=vans",
     });
     expect(suggest.statusCode).toBe(200);
     const body = suggest.json() as { products: Array<{ brand: string }>; brands: string[] };
     expect(body.products.length).toBeGreaterThan(0);
     expect(body.products.length).toBeLessThanOrEqual(8);
-    expect(body.brands.some((b) => b.toLowerCase().includes("compass"))).toBe(true);
+    expect(body.brands.some((b) => b.toLowerCase().includes("vans"))).toBe(true);
 
     // SQLi safety
     const sqli = await ctx.app.inject({
@@ -280,9 +239,9 @@ describe("customer-api catalog, two-layer URLs, FTS search, impressions & wishli
     });
     expect(sqli.statusCode).toBe(200);
     const countCheck = await migrator.query<{ count: number }>(
-      "SELECT COUNT(*)::int AS count FROM commerce.products"
+      "SELECT COUNT(*)::int AS count FROM commerce.products WHERE archived_at IS NULL"
     );
-    expect(countCheck.rows[0]?.count).toBe(14);
+    expect(countCheck.rows[0]?.count).toBe(20);
 
     // Overlong query -> 422
     const tooLong = await ctx.app.inject({

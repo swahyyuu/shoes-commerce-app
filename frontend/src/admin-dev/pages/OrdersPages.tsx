@@ -2,7 +2,7 @@ import { ArrowRight, MapPin, Printer, Search, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import type { OrderStatus } from "@aus/shared/contracts/common";
+import { VALID_ORDER_TRANSITIONS as NEXT_STATUS_OPTIONS, type OrderStatus } from "@aus/shared/contracts/common";
 import { InfoTooltip } from "@common/components/InfoTooltip";
 import {
   ApiErrorBanner,
@@ -33,16 +33,6 @@ const ORDER_TONE = {
   cancelled: "danger",
   refunded: "danger",
 } as const;
-
-const NEXT_STATUS_OPTIONS: Record<OrderStatus, OrderStatus[]> = {
-  pending_payment: ["paid", "cancelled"],
-  paid: ["packing", "cancelled"],
-  packing: ["shipped", "cancelled"],
-  shipped: ["delivered"],
-  delivered: [],
-  cancelled: ["refunded"],
-  refunded: [],
-};
 
 export function AdminOrdersPage() {
   const { liveMode, role, staffUser, orders, replaceOrder, logOrderPiiViewed, refreshOrders } = useOps();
@@ -259,7 +249,7 @@ export function AdminOrdersPage() {
                   <td className="px-4 font-mono-num font-semibold">{o.lookupCode}</td>
                   <td className="px-4">
                     <div className="flex items-center gap-2.5">
-                      <img src={o.image} alt="" className="w-9 h-9 rounded bg-[var(--bg-surface)] object-contain p-1" />
+                      <img src={o.image} alt="" className="w-9 h-9 rounded shoe-mat object-contain shoe-cutout-img p-1" />
                       <span className="truncate max-w-[200px]">{o.productName}</span>
                     </div>
                   </td>
@@ -352,7 +342,7 @@ export function AdminOrdersPage() {
                     Item (Read-Only)
                   </p>
                   <div className="flex items-center gap-3">
-                    <img src={drawerOrder.image} alt="" className="w-14 h-14 rounded bg-[var(--bg-surface)] object-contain p-1.5" />
+                    <img src={drawerOrder.image} alt="" className="w-14 h-14 rounded shoe-mat object-contain shoe-cutout-img p-1.5" />
                     <div className="flex-1 min-w-0">
                       <p className="font-semibold truncate">{drawerOrder.productName}</p>
                       <p className="text-[12px] text-[var(--text-muted)]">
@@ -610,7 +600,7 @@ export function AdminOrderDetailPage() {
           <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
             <h2 className="text-[16px] font-bold">Order Items (Immutable Snapshot)</h2>
             <div className="flex items-center gap-4 pt-1">
-              <img src={order.image} alt="" className="w-20 h-20 rounded-[var(--radius-md)] bg-[var(--bg-surface)] object-contain p-2" />
+              <img src={order.image} alt="" className="w-20 h-20 rounded-[var(--radius-md)] shoe-mat object-contain shoe-cutout-img p-2" />
               <div className="flex-1 min-w-0">
                 <p className="font-semibold text-[15px]">{order.productName}</p>
                 <p className="text-[12px] font-mono text-[var(--text-muted)]">

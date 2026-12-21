@@ -18,6 +18,7 @@ import {
   maskEmail,
   maskPhone,
   normalizeIndonesianPhone,
+  parseOrThrow,
   sha256Hex,
   summarizeIp,
   verifySecret,
@@ -87,19 +88,6 @@ interface PinCredentialRow {
 
 function generateSixDigitOtp(): string {
   return String(randomInt(0, 1_000_000)).padStart(6, "0");
-}
-
-function parseOrThrow<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, input: unknown): T {
-  const parsed = schema.safeParse(input);
-  if (!parsed.success) {
-    throw new AppError(
-      422,
-      "VALIDATION_ERROR",
-      parsed.error.issues[0]?.message ?? "Invalid request payload",
-      { issues: parsed.error.issues.map((i) => ({ path: i.path.join("."), message: i.message })) }
-    );
-  }
-  return parsed.data;
 }
 
 function formatSafeUser(user: CustomerUserRow) {
@@ -363,7 +351,7 @@ export async function registerCustomerAuthRoutes(
 
   // FR-03: Customer Registration with mandatory T&C + encrypted PII + multi-channel OTP
   app.post("/api/store/auth/register", async (req, reply) => {
-    const body = parseOrThrow(CustomerRegisterSchema, req.body);
+    const body = parseOrThrow(CustomerRegisterSchema, req.body, "Invalid request payload", true);
     const ip = summarizeIp(req.ip);
     const emailNormalized = body.email.trim().toLowerCase();
     const phoneNormalized = normalizeIndonesianPhone(body.phone);
@@ -428,7 +416,7 @@ export async function registerCustomerAuthRoutes(
 
   // FR-03: OTP Verification -> marks contact verified & issues HttpOnly SameSite=Lax session
   app.post("/api/store/auth/otp/verify", async (req, reply) => {
-    const body = parseOrThrow(OtpVerifyBodySchema, req.body);
+    const body = parseOrThrow(OtpVerifyBodySchema, req.body, "Invalid request payload", true);
     const challenge = await verifyOtpChallenge(deps.pool, body.challengeId, body.code, [
       "signup",
       "step_up",
@@ -464,7 +452,7 @@ export async function registerCustomerAuthRoutes(
 
   // FR-03: Rate-limited OTP Resend (60s cooldown, max 5/hour)
   app.post("/api/store/auth/otp/resend", async (req, reply) => {
-    const body = parseOrThrow(OtpResendBodySchema, req.body);
+    const body = parseOrThrow(OtpResendBodySchema, req.body, "Invalid request payload", true);
     const ip = summarizeIp(req.ip);
     const emailHmac = computeBlindIndex(body.email, deps.env.PII_HMAC_KEY_HEX);
 
@@ -502,7 +490,7 @@ export async function registerCustomerAuthRoutes(
     const { user, session } = await deps.realm.requireCustomerSession(req, {
       requireFreshStepUp: true,
     });
-    const body = parseOrThrow(PinSetupBodySchema, req.body);
+    const body = parseOrThrow(PinSetupBodySchema, req.body, "Invalid request payload", true);
     const pinHash = await hashSecret(body.pin);
 
     await deps.pool.query(
@@ -532,7 +520,7 @@ export async function registerCustomerAuthRoutes(
 
   // FR-04: 6-Digit PIN Login (5-fail -> 15m 423 Locked, >= 30d dormant -> 202 Email OTP gate)
   app.post("/api/store/auth/pin/login", async (req, reply) => {
-    const body = parseOrThrow(PinLoginBodySchema, req.body);
+    const body = parseOrThrow(PinLoginBodySchema, req.body, "Invalid request payload", true);
     const ip = summarizeIp(req.ip);
     const ipLimit = await deps.rateLimiter.consume(`rl:pin:ip:${ip}`, 30, 60);
     if (!ipLimit.allowed) {
@@ -649,7 +637,7 @@ export async function registerCustomerAuthRoutes(
 
   // FR-04: Dormant 30-day Email OTP double-verification -> issues full session
   app.post("/api/store/auth/dormant/verify", async (req, reply) => {
-    const body = parseOrThrow(OtpVerifyBodySchema, req.body);
+    const body = parseOrThrow(OtpVerifyBodySchema, req.body, "Invalid request payload", true);
     const challenge = await verifyOtpChallenge(deps.pool, body.challengeId, body.code, [
       "dormant_verify",
     ]);
@@ -670,7 +658,7 @@ export async function registerCustomerAuthRoutes(
 
   // FR-04: PIN Reset via OTP recovery
   app.post("/api/store/auth/pin/reset-request", async (req, reply) => {
-    const body = parseOrThrow(PinResetRequestSchema, req.body);
+    const body = parseOrThrow(PinResetRequestSchema, req.body, "Invalid request payload", true);
     const ip = summarizeIp(req.ip);
     const emailHmac = computeBlindIndex(body.email, deps.env.PII_HMAC_KEY_HEX);
     await enforceOtpSendLimits(deps.rateLimiter, reply, emailHmac, ip);
@@ -698,7 +686,7 @@ export async function registerCustomerAuthRoutes(
   });
 
   app.post("/api/store/auth/pin/reset-confirm", async (req, reply) => {
-    const body = parseOrThrow(PinResetConfirmSchema, req.body);
+    const body = parseOrThrow(PinResetConfirmSchema, req.body, "Invalid request payload", true);
     const challenge = await verifyOtpChallenge(deps.pool, body.challengeId, body.code, [
       "pin_reset",
     ]);
@@ -727,7 +715,7 @@ export async function registerCustomerAuthRoutes(
   // FR-04: Step-up authentication via fresh PIN verification (5m window)
   app.post("/api/store/auth/step-up", async (req, reply) => {
     const { user, session } = await deps.realm.requireCustomerSession(req);
-    const body = parseOrThrow(z.object({ pin: z.string().regex(/^\d{6}$/) }), req.body);
+    const body = parseOrThrow(z.object({ pin: z.string().regex(/^\d{6}$/) }), req.body, "Invalid request payload", true);
     const pinRes = await deps.pool.query<PinCredentialRow>(
       "SELECT * FROM auth_customer.pin_credentials WHERE user_id = $1 LIMIT 1",
       [user.id]

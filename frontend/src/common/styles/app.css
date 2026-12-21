@@ -84,6 +84,45 @@
   animation: aus-pulse 1.5s ease-in-out infinite;
 }
 
+/* Studio shoe mat keeps dark shoes & white-bg angles razor sharp in Light & Dark modes */
+.shoe-mat {
+  background-color: var(--shoe-mat-bg);
+}
+
+.shoe-cutout-img {
+  mix-blend-mode: multiply;
+}
+
+/* Pure-CSS Interactive Fanned Review Cards (transform & z-index ONLY for CLS = 0.0000) */
+.review-fan-stage {
+  position: relative;
+  min-height: 290px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.review-fan-card {
+  position: absolute;
+  width: 248px;
+  min-height: 232px;
+  transform-origin: center bottom;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease;
+  will-change: transform;
+  cursor: pointer;
+}
+
+.review-fan-card:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .review-fan-card {
+    transition-duration: 80ms;
+  }
+}
+
 @media print {
   .no-print {
     display: none !important;

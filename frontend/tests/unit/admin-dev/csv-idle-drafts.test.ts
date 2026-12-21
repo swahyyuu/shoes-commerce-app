@@ -5,28 +5,14 @@ import {
   readOpsDraft,
   sanitizeOpsDraftPayload,
   writeOpsDraft,
-  type StorageLike,
 } from "@admin-dev/data/opsDraftStorage";
+import { createMemoryStorage } from "../../helpers/memoryStorage";
 import {
   commitBulkCsvMock,
   CSV_TEMPLATE_HEADER,
   getIdleTimeoutConfig,
   parseBulkProductCsv,
 } from "@admin-dev/services/opsApi";
-
-function createMemoryStorage(): StorageLike & { dump: () => Record<string, string> } {
-  const data = new Map<string, string>();
-  return {
-    getItem: (k) => data.get(k) ?? null,
-    setItem: (k, v) => {
-      data.set(k, v);
-    },
-    removeItem: (k) => {
-      data.delete(k);
-    },
-    dump: () => Object.fromEntries(data.entries()),
-  };
-}
 
 describe("Bulk CSV validator, role idle timeouts, and opsDraftStorage sanitizer", () => {
   const staff = INITIAL_OPS_STAFF.find((s) => s.role === "ordinary_admin")!;

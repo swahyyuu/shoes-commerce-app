@@ -1,6 +1,7 @@
 import type { Product } from "@aus/shared/contracts/catalog";
 import type { Courier } from "@aus/shared/contracts/checkout";
 import type { OrderStatus, PaymentChannel } from "@aus/shared/contracts/common";
+import { toQueryString } from "@common/utils/http";
 
 /**
  * Live HTTP + SSE client for customer-api (/api/store/*).
@@ -119,6 +120,32 @@ export interface LiveProduct extends Product {
     verified: boolean;
     createdAt: string;
   }>;
+}
+
+export interface LiveFlashSale {
+  id: string;
+  promoSlug: string | null;
+  title: string;
+  bannerSubtitle: string;
+  discountPercent: number;
+  startsAt: string;
+  endsAt: string;
+  status: string;
+  targetProductIds: string[];
+}
+
+export interface LiveFeaturedReview {
+  id: string;
+  rating: number;
+  comment: string;
+  author: string;
+  city: string;
+  dateIso: string;
+  verified: boolean;
+  productId: string;
+  productName: string;
+  productImage: string | null;
+  productPath: string;
 }
 
 export interface LiveCartItem {
@@ -279,17 +306,6 @@ export interface LiveProofPhoto {
   dataBase64: string;
 }
 
-function toQueryString(params: Record<string, string | number | boolean | undefined | null>): string {
-  const qs = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v !== undefined && v !== null && String(v).length > 0) {
-      qs.set(k, String(v));
-    }
-  }
-  const s = qs.toString();
-  return s ? `?${s}` : "";
-}
-
 export const customerLiveApi = {
   // Auth (FR-03, FR-04)
   register: (input: {
@@ -371,6 +387,10 @@ export const customerLiveApi = {
     apiJson<LiveProduct>(
       `/products/${encodeURIComponent(origin)}/${encodeURIComponent(slugWithIds)}`
     ),
+  getActiveFlashSale: () =>
+    apiJson<{ flashSale: LiveFlashSale | null }>("/flash-sales/active"),
+  getFeaturedReviews: () =>
+    apiJson<{ reviews: LiveFeaturedReview[] }>("/reviews/featured"),
   searchSuggest: (q: string) =>
     apiJson<{
       products: Array<{

@@ -235,8 +235,9 @@ export async function registerCatalogRoutes(
     );
     const total = countRes.rows[0]?.total ?? 0;
 
-    const offset = (q.page - 1) * PAGE_SIZE;
-    const listParams = [...params, PAGE_SIZE, offset];
+    const pageSize = q.pageSize ?? PAGE_SIZE;
+    const offset = (q.page - 1) * pageSize;
+    const listParams = [...params, pageSize, offset];
     const productsRes = await deps.pool.query<ProductRow & { min_price_idr: string }>(
       `SELECT p.*,
               COALESCE((
@@ -271,9 +272,9 @@ export async function registerCatalogRoutes(
       items: productsRes.rows.map((p) => formatProduct(p, variantsByProduct.get(p.id) ?? [])),
       pagination: {
         page: q.page,
-        pageSize: PAGE_SIZE,
+        pageSize,
         total,
-        totalPages: Math.max(1, Math.ceil(total / PAGE_SIZE)),
+        totalPages: Math.max(1, Math.ceil(total / pageSize)),
       },
     };
   });
@@ -422,6 +423,95 @@ export async function registerCatalogRoutes(
       })),
       brands,
       shortcuts,
+    };
+  });
+
+  // FR-22: Public active flash sale metadata for live countdown & promo banners
+  app.get("/api/store/flash-sales/active", async () => {
+    const res = await deps.pool.query<{
+      id: string;
+      promo_slug: string | null;
+      title: string;
+      banner_subtitle: string;
+      discount_percent: number;
+      starts_at: Date;
+      ends_at: Date;
+      status: string;
+      target_product_ids_json: string[];
+    }>(
+      `SELECT id, promo_slug, title, banner_subtitle, discount_percent,
+              starts_at, ends_at, status, target_product_ids_json
+       FROM commerce.flash_sales
+       WHERE status = 'active'
+         AND starts_at <= NOW()
+         AND ends_at > NOW()
+       ORDER BY ends_at ASC
+       LIMIT 1`
+    );
+    const row = res.rows[0];
+    if (!row) return { flashSale: null };
+    return {
+      flashSale: {
+        id: row.id,
+        promoSlug: row.promo_slug,
+        title: row.title,
+        bannerSubtitle: row.banner_subtitle,
+        discountPercent: row.discount_percent,
+        startsAt: row.starts_at.toISOString(),
+        endsAt: row.ends_at.toISOString(),
+        status: row.status,
+        targetProductIds: Array.isArray(row.target_product_ids_json)
+          ? row.target_product_ids_json
+          : [],
+      },
+    };
+  });
+
+  // Public featured verified buyer reviews for storefront community deck
+  app.get("/api/store/reviews/featured", async () => {
+    const res = await deps.pool.query<{
+      id: string;
+      rating: number;
+      comment: string;
+      created_at: Date;
+      author_name: string;
+      product_id: string;
+      product_name: string;
+      brand_origin: "local" | "imported";
+      seo_slug: string;
+      public_id_a: string;
+      public_id_b: string;
+      images_json: string[];
+      city: string | null;
+    }>(
+      `SELECT r.id, r.rating, r.comment, r.created_at,
+              COALESCE(u.full_name, 'Verified Buyer') AS author_name,
+              p.id AS product_id, p.name AS product_name,
+              p.brand_origin, p.seo_slug, p.public_id_a, p.public_id_b,
+              p.images_json,
+              o.shipping_province AS city
+       FROM commerce.reviews r
+       JOIN commerce.products p ON p.id = r.product_id
+       LEFT JOIN auth_customer.users u ON u.id = r.user_id
+       LEFT JOIN commerce.orders o ON o.id = r.order_id
+       WHERE p.archived_at IS NULL
+       ORDER BY r.rating DESC, r.created_at DESC
+       LIMIT 5`
+    );
+    return {
+      reviews: res.rows.map((r) => ({
+        id: r.id,
+        rating: r.rating,
+        comment: r.comment,
+        author: r.author_name,
+        city: r.city ?? "Indonesia",
+        dateIso: r.created_at.toISOString(),
+        verified: true,
+        productId: r.product_id,
+        productName: r.product_name,
+        productImage: Array.isArray(r.images_json) ? (r.images_json[0] ?? null) : null,
+        productPath: buildProductPath(r.brand_origin, r.seo_slug, r.public_id_a, r.public_id_b),
+      })),
     };
   });
 

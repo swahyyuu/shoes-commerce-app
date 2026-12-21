@@ -6,6 +6,7 @@ import {
   AppError,
   escapeLike,
   generateNonSequentialId,
+  parseOrThrow,
   RealtimeChannels,
   streamSse,
   type IRealtimeBrokerAdapter,
@@ -33,18 +34,6 @@ const PatchThreadSchema = z.object({
   status: z.enum(["open", "waiting_customer", "resolved"]).optional(),
   assignToSelf: z.boolean().optional(),
 });
-
-function parseOrThrow<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, input: unknown): T {
-  const parsed = schema.safeParse(input);
-  if (!parsed.success) {
-    throw new AppError(
-      422,
-      "VALIDATION_ERROR",
-      parsed.error.issues[0]?.message ?? "Invalid request payload"
-    );
-  }
-  return parsed.data;
-}
 
 export async function registerOpsChatRoutes(
   app: FastifyInstance,

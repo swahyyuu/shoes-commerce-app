@@ -283,7 +283,7 @@ export function submitCheckoutMock(input: {
         sizeEu: v.sizeEu,
         qty: ci.qty,
         unitPriceIdr: v.salePriceIdr ?? v.priceIdr,
-        image: p.images[0] ?? "/images/shoes/compass-gazelle-low.svg",
+        image: p.images[0] ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
       };
     })
     .filter((item): item is NonNullable<typeof item> => item !== null);

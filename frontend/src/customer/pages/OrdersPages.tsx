@@ -255,7 +255,7 @@ export function OrderDetailPage() {
             sizeEu: it.sizeEu,
             qty: it.quantity,
             unitPriceIdr: it.unitPriceIdr,
-            image: "/images/shoes/compass-gazelle-low.svg",
+            image: "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
           })),
           timeline: liveDetail.timeline,
         }

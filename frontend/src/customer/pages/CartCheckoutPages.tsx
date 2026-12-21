@@ -196,9 +196,9 @@ export function CartPage() {
                     className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 flex flex-col sm:flex-row gap-4"
                   >
                     <img
-                      src={it.image ?? "/images/shoes/compass-gazelle-low.svg"}
+                      src={it.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp"}
                       alt={it.productName}
-                      className="w-24 h-24 rounded-[var(--radius-md)] bg-[var(--bg-surface)] object-contain p-2 shrink-0"
+                      className="w-24 h-24 rounded-[var(--radius-md)] shoe-mat object-contain shoe-cutout-img p-2 shrink-0"
                     />
                     <div className="flex-1 space-y-2 min-w-0">
                       <div className="flex items-start justify-between gap-3">

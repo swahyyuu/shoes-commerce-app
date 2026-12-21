@@ -60,7 +60,10 @@ export function ProductCard({
   compact = false,
 }: ProductCardProps) {
   const firstVariant = product.variants[0];
-  const minPrice = Math.min(...product.variants.map((v) => v.salePriceIdr ?? v.priceIdr));
+  const minPrice =
+    product.variants.length > 0
+      ? Math.min(...product.variants.map((v) => v.salePriceIdr ?? v.priceIdr))
+      : 0;
   const matchingVariant = product.variants.find((v) => (v.salePriceIdr ?? v.priceIdr) === minPrice) ?? firstVariant;
   const originalPrice = matchingVariant?.priceIdr ?? minPrice;
   const isOnSale = Boolean(matchingVariant?.salePriceIdr && matchingVariant.salePriceIdr < originalPrice);
@@ -87,7 +90,7 @@ export function ProductCard({
     >
       <Link
         to={path}
-        className={`relative w-full overflow-hidden bg-[var(--bg-surface)] flex items-center justify-center ${
+        className={`relative w-full overflow-hidden shoe-mat flex items-center justify-center ${
           compact ? "aspect-[4/3] p-4" : "aspect-square p-5"
         }`}
       >
@@ -95,7 +98,7 @@ export function ProductCard({
           src={product.images[0]}
           alt={product.name}
           loading="lazy"
-          className="w-full h-full object-contain group-hover:scale-[1.04] transition-transform duration-200"
+          className="w-full h-full object-contain shoe-cutout-img group-hover:scale-[1.04] transition-transform duration-200"
         />
         {badge ? (
           <span

@@ -1,4 +1,5 @@
 import type { OrderStatus, PiiAccessScope, StaffRole } from "@aus/shared/contracts/common";
+import { toQueryString } from "@common/utils/http";
 
 /**
  * Live HTTP + SSE client for admin-dev-api (/api/ops/*).
@@ -131,17 +132,6 @@ export interface LiveAuditEntry {
   reason: string | null;
   createdAt: string;
   createdAtWib: string;
-}
-
-function toQueryString(params: Record<string, string | number | boolean | undefined | null>): string {
-  const qs = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v !== undefined && v !== null && String(v).length > 0) {
-      qs.set(k, String(v));
-    }
-  }
-  const s = qs.toString();
-  return s ? `?${s}` : "";
 }
 
 export interface LiveAnalyticsOverview {

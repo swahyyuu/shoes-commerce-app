@@ -25,7 +25,7 @@ interface CatalogPageProps {
 }
 
 const EU_SIZES = [36, 38, 39, 40, 41, 42, 43, 44];
-const ALL_BRANDS = Array.from(new Set(SEED_PRODUCTS.map((p) => p.brand))).sort();
+const ALL_BRANDS_FALLBACK = Array.from(new Set(SEED_PRODUCTS.map((p) => p.brand))).sort();
 
 export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
   const { liveMode, products: ctxProducts } = useCustomer();
@@ -95,6 +95,13 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
       active = false;
     };
   }, [liveMode, q, origin, gender, brand, sizeEu, priceMin, priceMax, minRating, inStockOnly, onSaleOnly, sort]);
+
+  const allBrands = useMemo(() => {
+    const src = liveMode ? liveItems : ctxProducts.length > 0 ? ctxProducts : SEED_PRODUCTS;
+    const set = new Set<string>(ALL_BRANDS_FALLBACK);
+    for (const p of src) set.add(p.brand);
+    return Array.from(set).sort();
+  }, [liveMode, liveItems, ctxProducts]);
 
   const { items: filtered, validationErrors } = useMemo(() => {
     if (liveMode) {
@@ -232,7 +239,7 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
           className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)]"
         >
           <option value="">All Brands</option>
-          {ALL_BRANDS.map((b) => (
+          {allBrands.map((b) => (
             <option key={b} value={b}>{b}</option>
           ))}
         </select>
@@ -497,8 +504,8 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
                         key={p.id}
                         className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 flex items-center gap-4 hover:border-[var(--border-strong)] transition-colors"
                       >
-                        <Link to={path} className="w-24 h-24 rounded-[var(--radius-md)] bg-[var(--bg-surface)] flex items-center justify-center p-2 shrink-0">
-                          <img src={p.images[0]} alt={p.name} className="w-full h-full object-contain" />
+                        <Link to={path} className="w-24 h-24 rounded-[var(--radius-md)] shoe-mat flex items-center justify-center p-2 shrink-0">
+                          <img src={p.images[0]} alt={p.name} className="w-full h-full object-contain shoe-cutout-img" />
                         </Link>
                         <div className="flex-1 min-w-0">
                           <p className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)]">

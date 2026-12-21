@@ -3,4 +3,5 @@ export {
   formatDateWib,
   buildProductPath,
   parseProductPathSlug,
+  slugify,
 } from "@aus/shared/utils";

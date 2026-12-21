@@ -1,23 +1,18 @@
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { createHmac } from "node:crypto";
 import { SEED_CUSTOMER_PERSONAS, SEED_STAFF_PERSONAS } from "@aus/shared/fixtures";
 import { Redis } from "ioredis";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   generateNonSequentialId,
-  parseEnv,
   type AppEnv,
 } from "../../../src/common/index.js";
 import { buildAdminDevApp, type AdminDevAppInstance } from "../../../src/admin-dev/app.js";
-
-const WORKTREE_ROOT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../../.."
-);
-const ENV_FILE = path.join(WORKTREE_ROOT, ".env");
+import {
+  extractCookiePair as extractCookiePairWithPrefix,
+  generateTotp,
+  loadTestEnv,
+  resetRedisAuthKeys,
+} from "../../helpers/integration.js";
 
 const SEEDED_TOTP_BASE32 = "JBSWY3DPEHPK3PXP"; // gitleaks:allow
 const STAFF1_EMAIL = "staff1@aus.local";
@@ -27,61 +22,8 @@ const MANAGER_PASS = "MgrLocal!Pass2026"; // gitleaks:allow
 const DEV_EMAIL = "dev@aus.local";
 const DEV_PASS = "DevLocal!Pass2026"; // gitleaks:allow
 
-const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-
-function decodeBase32(input: string): Buffer {
-  const clean = input.replace(/=+$/g, "").toUpperCase();
-  let bits = 0;
-  let value = 0;
-  const bytes: number[] = [];
-  for (const ch of clean) {
-    const idx = BASE32_ALPHABET.indexOf(ch);
-    if (idx === -1) throw new Error(`Invalid Base32 char: ${ch}`);
-    value = (value << 5) | idx;
-    bits += 5;
-    if (bits >= 8) {
-      bytes.push((value >>> (bits - 8)) & 0xff);
-      bits -= 8;
-    }
-  }
-  return Buffer.from(bytes);
-}
-
-function generateTotp(secretBase32: string, stepOffset = 0): string {
-  const step = Math.floor(Date.now() / 30_000) + stepOffset;
-  const counter = Buffer.alloc(8);
-  counter.writeBigUInt64BE(BigInt(step));
-  const digest = createHmac("sha1", decodeBase32(secretBase32)).update(counter).digest();
-  const offset = digest[digest.length - 1]! & 0x0f;
-  const binary =
-    ((digest[offset]! & 0x7f) << 24) |
-    ((digest[offset + 1]! & 0xff) << 16) |
-    ((digest[offset + 2]! & 0xff) << 8) |
-    (digest[offset + 3]! & 0xff);
-  return String(binary % 1_000_000).padStart(6, "0");
-}
-
-function loadTestEnv(): AppEnv {
-  if (!process.env.DATABASE_URL_MIGRATOR && fs.existsSync(ENV_FILE)) {
-    process.loadEnvFile(ENV_FILE);
-  }
-  return parseEnv(process.env);
-}
-
-function extractCookiePair(setCookieHeader: string | string[] | undefined): string {
-  const arr = Array.isArray(setCookieHeader)
-    ? setCookieHeader
-    : setCookieHeader
-      ? [setCookieHeader]
-      : [];
-  const found = arr.find((c) => c.trim().startsWith("aus_staff."));
-  return found ? (found.split(";")[0] ?? "") : "";
-}
-
-async function resetRedisAuthKeys(redis: Redis) {
-  const keys = [...(await redis.keys("rl:*")), ...(await redis.keys("totp:*"))];
-  if (keys.length > 0) await redis.del(...keys);
-}
+const extractCookiePair = (header: string | string[] | undefined): string =>
+  extractCookiePairWithPrefix(header, "aus_staff.");
 
 describe("admin-dev-api 5-role governance, fees, read-only PII vault & triple-confirm break-glass (US-021)", () => {
   let env: AppEnv;

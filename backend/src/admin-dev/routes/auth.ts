@@ -11,6 +11,7 @@ import {
   encryptPii,
   generateNonSequentialId,
   hashSecret,
+  parseOrThrow,
   sha256Hex,
   summarizeIp,
   verifySecret,
@@ -67,24 +68,6 @@ const HeartbeatSchema = z
     status: z.enum(["online", "idle"]).default("online"),
   })
   .default({ status: "online" });
-
-function parseOrThrow<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, input: unknown): T {
-  const parsed = schema.safeParse(input);
-  if (!parsed.success) {
-    throw new AppError(
-      422,
-      "VALIDATION_ERROR",
-      parsed.error.issues[0]?.message ?? "Invalid request payload",
-      {
-        issues: parsed.error.issues.map((i) => ({
-          path: i.path.join("."),
-          message: i.message,
-        })),
-      }
-    );
-  }
-  return parsed.data;
-}
 
 function formatStaffProfile(staff: StaffAccountRow) {
   return {
@@ -174,7 +157,7 @@ export async function registerStaffAuthRoutes(
   const dummyPasswordHash = await hashSecret("DummyStaff!FallbackPass2026"); // gitleaks:allow
 
   app.post("/api/ops/auth/onboarding/send-verification", async (req, reply) => {
-    const body = parseOrThrow(SendVerificationSchema, req.body);
+    const body = parseOrThrow(SendVerificationSchema, req.body, "Invalid request payload", true);
     const ip = summarizeIp(req.ip);
     const limit = await deps.rateLimiter.consume(`rl:ops:onboard:${ip}`, 10, 60);
     if (!limit.allowed) {
@@ -216,7 +199,7 @@ export async function registerStaffAuthRoutes(
   });
 
   app.post("/api/ops/auth/verify-email", async (req, reply) => {
-    const body = parseOrThrow(VerifyEmailSchema, req.body);
+    const body = parseOrThrow(VerifyEmailSchema, req.body, "Invalid request payload", true);
     const tokenHash = sha256Hex(body.token);
 
     const tokRes = await deps.pool.query<{
@@ -341,7 +324,7 @@ export async function registerStaffAuthRoutes(
     const { staff, session } = await deps.realm.requireStaffSession(req, reply, {
       allowPendingTotp: true,
     });
-    const body = parseOrThrow(TotpSetupConfirmSchema, req.body);
+    const body = parseOrThrow(TotpSetupConfirmSchema, req.body, "Invalid request payload", true);
     if (!staff.email_verified) {
       throw new AppError(403, "ONBOARDING_EMAIL_REQUIRED", "Verify email before activating TOTP");
     }
@@ -375,7 +358,7 @@ export async function registerStaffAuthRoutes(
   });
 
   app.post("/api/ops/auth/login", async (req, reply) => {
-    const body = parseOrThrow(StaffLoginSchema, req.body);
+    const body = parseOrThrow(StaffLoginSchema, req.body, "Invalid request payload", true);
     const ip = summarizeIp(req.ip);
     const limit = await deps.rateLimiter.consume(`rl:ops:login:${ip}`, 25, 60);
     if (!limit.allowed) {
@@ -481,7 +464,7 @@ export async function registerStaffAuthRoutes(
 
   app.post("/api/ops/auth/heartbeat", async (req, reply) => {
     const { staff } = await deps.realm.requireStaffSession(req, reply);
-    const body = parseOrThrow(HeartbeatSchema, req.body ?? {});
+    const body = parseOrThrow(HeartbeatSchema, req.body ?? {}, "Invalid request payload", true);
 
     const upd = await deps.pool.query<StaffAccountRow>(
       `UPDATE auth_staff.staff_accounts

@@ -1,8 +1,9 @@
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { z } from "zod";
+import { MarkNotificationReadSchema } from "@aus/shared/contracts/common";
 import { formatDateWib } from "@aus/shared/utils/format";
-import { AppError, escapeLike } from "../../common/index.js";
+import { escapeLike, parseOrThrow } from "../../common/index.js";
 import type { StaffAuthRealm } from "../auth-realm.js";
 
 export interface DashboardNotificationsDeps {
@@ -26,16 +27,6 @@ const DashboardQuerySchema = z.object({
   q: z.string().trim().max(80).optional(),
 });
 
-const MarkNotificationReadSchema = z.discriminatedUnion("mode", [
-  z.object({
-    mode: z.literal("single"),
-    notificationId: z.string().min(4).max(64),
-  }),
-  z.object({
-    mode: z.literal("all"),
-  }),
-]);
-
 const DEV_ONLY_NOTIFICATION_EVENTS = new Set([
   "PII_ACCESS_REQUESTED",
   "PII_ACCESS_GRANTED",
@@ -43,18 +34,6 @@ const DEV_ONLY_NOTIFICATION_EVENTS = new Set([
   "FEE_CONFIG_UPDATED",
   "SESSION_IDLE_TIMEOUT_SUMMARY",
 ]);
-
-function parseOrThrow<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, input: unknown): T {
-  const parsed = schema.safeParse(input);
-  if (!parsed.success) {
-    throw new AppError(
-      422,
-      "VALIDATION_ERROR",
-      parsed.error.issues[0]?.message ?? "Invalid request parameters"
-    );
-  }
-  return parsed.data;
-}
 
 export async function registerDashboardAndNotificationRoutes(
   app: FastifyInstance,

@@ -222,7 +222,26 @@ async function runSeed() {
       ["pay_budi_gopay_01", budi.id]
     );
 
-    // 3. Products & variants (14 local & imported shoes)
+    // 3. Archive legacy SVG placeholder products first so new 20 WebP models never collide on SKU or public_id pair,
+    //    while keeping all historical order/review foreign keys 100% intact.
+    await client.query(
+      `UPDATE commerce.products
+       SET archived_at = COALESCE(archived_at, NOW()),
+           sku_base_code = CASE
+             WHEN sku_base_code LIKE 'ARCH-%' THEN sku_base_code
+             ELSE LEFT('ARCH-' || sku_base_code, 40)
+           END,
+           public_id_a = CASE
+             WHEN public_id_a LIKE '0%' THEN public_id_a
+             ELSE '0' || RIGHT(public_id_a, 18)
+           END,
+           updated_at = NOW()
+       WHERE NOT (id = ANY($1::text[]))
+         AND images_json::text LIKE '%/images/shoes/%.svg%'`,
+      [SEED_PRODUCTS.map((p) => p.id)]
+    );
+
+    // Upsert all 20 real WebP catalog models & variants
     for (const p of SEED_PRODUCTS) {
       await client.query(
         `INSERT INTO commerce.products (
@@ -231,11 +250,20 @@ async function runSeed() {
            rating_avg, rating_count, archived_at
          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15)
          ON CONFLICT (id) DO UPDATE SET
+           public_id_a = EXCLUDED.public_id_a,
+           public_id_b = EXCLUDED.public_id_b,
+           seo_slug = EXCLUDED.seo_slug,
+           sku_base_code = EXCLUDED.sku_base_code,
            name = EXCLUDED.name,
            brand = EXCLUDED.brand,
+           brand_origin = EXCLUDED.brand_origin,
+           gender = EXCLUDED.gender,
            description = EXCLUDED.description,
            weight_grams = EXCLUDED.weight_grams,
            images_json = EXCLUDED.images_json,
+           rating_avg = EXCLUDED.rating_avg,
+           rating_count = EXCLUDED.rating_count,
+           archived_at = EXCLUDED.archived_at,
            updated_at = NOW()`,
         [
           p.id,
@@ -262,7 +290,10 @@ async function runSeed() {
              id, product_id, colorway, size_eu, size_us, size_uk, size_cm,
              price_idr, sale_price_idr, stock_available, stock_reserved, low_stock_threshold
            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-           ON CONFLICT (id) DO NOTHING`,
+           ON CONFLICT (id) DO UPDATE SET
+             price_idr = EXCLUDED.price_idr,
+             sale_price_idr = EXCLUDED.sale_price_idr,
+             updated_at = NOW()`,
           [
             v.id,
             p.id,
@@ -350,7 +381,14 @@ async function runSeed() {
          id, promo_slug, title, banner_subtitle, discount_percent,
          starts_at, ends_at, status, target_product_ids_json
        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)
-       ON CONFLICT (id) DO NOTHING`,
+       ON CONFLICT (id) DO UPDATE SET
+         title = EXCLUDED.title,
+         banner_subtitle = EXCLUDED.banner_subtitle,
+         discount_percent = EXCLUDED.discount_percent,
+         starts_at = EXCLUDED.starts_at,
+         ends_at = EXCLUDED.ends_at,
+         status = EXCLUDED.status,
+         target_product_ids_json = EXCLUDED.target_product_ids_json`,
       [
         SEED_ACTIVE_FLASH_SALE.id,
         SEED_ACTIVE_FLASH_SALE.promoSlug,
@@ -433,12 +471,12 @@ async function runSeed() {
       );
     }
 
-    // Verified review, return request, support ticket, named-admin chat thread, notification
+    // Verified reviews, return request, support ticket, named-admin chat thread, notification
     await client.query(
       `INSERT INTO commerce.reviews (id, order_id, product_id, user_id, rating, comment)
        VALUES ('rev_sbx_01','ord_sbx_dlvd_05',$1,$2,5,'Super clean leather and true to EU size. Fast Jakarta delivery!')
-       ON CONFLICT (id) DO NOTHING`,
-      [SEED_PRODUCTS[8]!.id, budi.id]
+       ON CONFLICT (id) DO UPDATE SET product_id = EXCLUDED.product_id`,
+      [SEED_PRODUCTS[0]!.id, budi.id]
     );
 
     await client.query(
@@ -552,6 +590,22 @@ async function runSeed() {
           sha256Hex(`anon-day-${point.dateIso}-${i}`).slice(0, 24),
           ts,
         ]
+      );
+    }
+
+    // Additional verified reviews bound to distinct delivered analytics orders so live fanned review deck shows 5 real rows
+    const extraReviews = [
+      { id: "rev_sbx_02", orderId: "ord_anl_01", productIdx: 1, rating: 5, comment: "Signature shell-toe looks sharp out of the box. Double-packed via JNE with zero box dents." },
+      { id: "rev_sbx_03", orderId: "ord_anl_02", productIdx: 2, rating: 5, comment: "Metallic mesh breathes great on humid Jakarta walks and the heel stability feels rock solid." },
+      { id: "rev_sbx_04", orderId: "ord_anl_03", productIdx: 3, rating: 5, comment: "Classic skate silhouette arrived in two days. True to EU 42 with comfy padded collar." },
+      { id: "rev_sbx_05", orderId: "ord_anl_04", productIdx: 5, rating: 5, comment: "Rich red-black leather panels and neat stitching. Easily my favorite weekend pair." },
+    ];
+    for (const rv of extraReviews) {
+      await client.query(
+        `INSERT INTO commerce.reviews (id, order_id, product_id, user_id, rating, comment)
+         VALUES ($1,$2,$3,$4,$5,$6)
+         ON CONFLICT (id) DO NOTHING`,
+        [rv.id, rv.orderId, SEED_PRODUCTS[rv.productIdx]!.id, budi.id, rv.rating, rv.comment]
       );
     }
 

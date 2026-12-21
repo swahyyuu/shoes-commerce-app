@@ -4,22 +4,8 @@ import {
   readDraft,
   sanitizeDraftPayload,
   writeDraft,
-  type StorageLike,
 } from "@customer/data/draftStorage";
-
-function createMemoryStorage(): StorageLike & { dump: () => Record<string, string> } {
-  const data = new Map<string, string>();
-  return {
-    getItem: (k) => data.get(k) ?? null,
-    setItem: (k, v) => {
-      data.set(k, v);
-    },
-    removeItem: (k) => {
-      data.delete(k);
-    },
-    dump: () => Object.fromEntries(data.entries()),
-  };
-}
+import { createMemoryStorage } from "../../helpers/memoryStorage";
 
 describe("non-sensitive refresh-safe draft storage", () => {
   it("strips PINs, OTPs, passwords, secrets, tokens, cookies, and passkeys recursively", () => {

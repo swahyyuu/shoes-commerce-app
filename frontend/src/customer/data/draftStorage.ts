@@ -1,4 +1,15 @@
-export type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+import {
+  clearScopedPrefix,
+  readScopedDraft,
+  readValidatedKey,
+  removeScopedKey,
+  sanitizeKeysByPattern,
+  writeScopedDraft,
+  writeValidatedKey,
+  type StorageLike,
+} from "@common/utils/storage";
+
+export type { StorageLike };
 
 export const DRAFT_KEY_PREFIX = "aus:customer:draft:";
 
@@ -18,32 +29,11 @@ export const MOCK_SESSION_ID_KEY = "aus:customer:mock-session-id";
 export const SENSITIVE_KEY_PATTERN =
   /(pin|otp|pass(word|wd|key)?|secret|token|auth(orization)?|cookie|totp|private.?key|cvv|pan)/i;
 
-function resolveStorage(custom?: StorageLike): StorageLike | null {
-  if (custom) return custom;
-  if (typeof globalThis !== "undefined" && "localStorage" in globalThis) {
-    try {
-      return globalThis.localStorage;
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
+const CUSTOMER_SESSION_ID_PATTERN = /^cst_[A-Za-z0-9_-]{12,32}$/;
 
 /** Recursively strip any key whose name matches sensitive credential/token patterns. */
 export function sanitizeDraftPayload<T>(value: T): T {
-  if (value === null || value === undefined || typeof value !== "object") {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeDraftPayload(item)) as unknown as T;
-  }
-  const clean: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (SENSITIVE_KEY_PATTERN.test(k)) continue;
-    clean[k] = sanitizeDraftPayload(v);
-  }
-  return clean as T;
+  return sanitizeKeysByPattern(value, SENSITIVE_KEY_PATTERN);
 }
 
 export function readDraft<T>(
@@ -51,16 +41,7 @@ export function readDraft<T>(
   fallback: T,
   storage?: StorageLike
 ): T {
-  const store = resolveStorage(storage);
-  if (!store) return fallback;
-  try {
-    const raw = store.getItem(`${DRAFT_KEY_PREFIX}${key}`);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as T;
-    return sanitizeDraftPayload(parsed);
-  } catch {
-    return fallback;
-  }
+  return readScopedDraft(`${DRAFT_KEY_PREFIX}${key}`, fallback, SENSITIVE_KEY_PATTERN, storage);
 }
 
 export function writeDraft<T>(
@@ -68,63 +49,24 @@ export function writeDraft<T>(
   value: T,
   storage?: StorageLike
 ): void {
-  const store = resolveStorage(storage);
-  if (!store) return;
-  try {
-    const sanitized = sanitizeDraftPayload(value);
-    store.setItem(`${DRAFT_KEY_PREFIX}${key}`, JSON.stringify(sanitized));
-  } catch {
-    // Ignore storage quota or private-mode errors
-  }
+  writeScopedDraft(`${DRAFT_KEY_PREFIX}${key}`, value, SENSITIVE_KEY_PATTERN, storage);
 }
 
 export function clearDraft(key: DraftKey, storage?: StorageLike): void {
-  const store = resolveStorage(storage);
-  if (!store) return;
-  try {
-    store.removeItem(`${DRAFT_KEY_PREFIX}${key}`);
-  } catch {
-    // Ignore
-  }
+  removeScopedKey(`${DRAFT_KEY_PREFIX}${key}`, storage);
 }
 
 export function clearAllCustomerDrafts(storage?: StorageLike): void {
-  const store = resolveStorage(storage);
-  if (!store) return;
-  for (const key of ALLOWED_DRAFT_KEYS) {
-    try {
-      store.removeItem(`${DRAFT_KEY_PREFIX}${key}`);
-    } catch {
-      // Ignore
-    }
-  }
+  clearScopedPrefix(DRAFT_KEY_PREFIX, ALLOWED_DRAFT_KEYS, storage);
 }
 
 export function readMockSessionId(storage?: StorageLike): string | null {
-  const store = resolveStorage(storage);
-  if (!store) return null;
-  try {
-    const val = store.getItem(MOCK_SESSION_ID_KEY);
-    if (!val || !/^cst_[A-Za-z0-9_-]{12,32}$/.test(val)) return null;
-    return val;
-  } catch {
-    return null;
-  }
+  return readValidatedKey(MOCK_SESSION_ID_KEY, CUSTOMER_SESSION_ID_PATTERN, storage);
 }
 
 export function writeMockSessionId(
   customerId: string | null,
   storage?: StorageLike
 ): void {
-  const store = resolveStorage(storage);
-  if (!store) return;
-  try {
-    if (customerId && /^cst_[A-Za-z0-9_-]{12,32}$/.test(customerId)) {
-      store.setItem(MOCK_SESSION_ID_KEY, customerId);
-    } else {
-      store.removeItem(MOCK_SESSION_ID_KEY);
-    }
-  } catch {
-    // Ignore
-  }
+  writeValidatedKey(MOCK_SESSION_ID_KEY, customerId, CUSTOMER_SESSION_ID_PATTERN, storage);
 }

@@ -32,7 +32,7 @@ export class StorefrontPage {
 
   async openQuickSearch(term: string): Promise<void> {
     await this.searchTrigger.click();
-    const input = this.page.getByPlaceholder("Search Compass, Nike, Ventela...");
+    const input = this.page.getByPlaceholder("Search Air Force, Superstar, Vans...");
     await input.fill(term);
   }
 

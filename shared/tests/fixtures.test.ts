@@ -38,10 +38,10 @@ describe("shared/fixtures", () => {
     }
   });
 
-  it("seeds 14 valid local/imported shoes covering all 4 genders with unique ID pairs & SKUs", () => {
-    expect(SEED_PRODUCTS).toHaveLength(14);
-    expect(SEED_PRODUCTS.filter((p) => p.brandOrigin === "local")).toHaveLength(7);
-    expect(SEED_PRODUCTS.filter((p) => p.brandOrigin === "imported")).toHaveLength(7);
+  it("seeds 20 valid local/imported shoes covering all 4 genders with unique ID pairs & SKUs", () => {
+    expect(SEED_PRODUCTS).toHaveLength(20);
+    expect(SEED_PRODUCTS.filter((p) => p.brandOrigin === "local")).toHaveLength(6);
+    expect(SEED_PRODUCTS.filter((p) => p.brandOrigin === "imported")).toHaveLength(14);
 
     const genders = new Set(SEED_PRODUCTS.map((p) => p.gender));
     expect(genders).toEqual(new Set(["men", "women", "unisex", "kids"]));
@@ -53,8 +53,8 @@ describe("shared/fixtures", () => {
       pairs.add(`${p.publicIds.idA}-${p.publicIds.idB}`);
       skus.add(p.skuBaseCode);
     }
-    expect(pairs.size).toBe(14);
-    expect(skus.size).toBe(14);
+    expect(pairs.size).toBe(20);
+    expect(skus.size).toBe(20);
   });
 
   it("seeds 4 Indonesian couriers, 3 coupons, and default fee config", () => {
