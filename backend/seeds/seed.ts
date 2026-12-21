@@ -222,7 +222,26 @@ async function runSeed() {
       ["pay_budi_gopay_01", budi.id]
     );
 
-    // 3. Products & variants (20 real WebP catalog models; archive legacy SVG products without breaking historical order FKs)
+    // 3. Archive legacy SVG placeholder products first so new 20 WebP models never collide on SKU or public_id pair,
+    //    while keeping all historical order/review foreign keys 100% intact.
+    await client.query(
+      `UPDATE commerce.products
+       SET archived_at = COALESCE(archived_at, NOW()),
+           sku_base_code = CASE
+             WHEN sku_base_code LIKE 'ARCH-%' THEN sku_base_code
+             ELSE LEFT('ARCH-' || sku_base_code, 40)
+           END,
+           public_id_a = CASE
+             WHEN public_id_a LIKE '0%' THEN public_id_a
+             ELSE '0' || RIGHT(public_id_a, 18)
+           END,
+           updated_at = NOW()
+       WHERE NOT (id = ANY($1::text[]))
+         AND images_json::text LIKE '%/images/shoes/%.svg%'`,
+      [SEED_PRODUCTS.map((p) => p.id)]
+    );
+
+    // Upsert all 20 real WebP catalog models & variants
     for (const p of SEED_PRODUCTS) {
       await client.query(
         `INSERT INTO commerce.products (
@@ -292,15 +311,6 @@ async function runSeed() {
         );
       }
     }
-
-    // Hide any legacy SVG placeholder products from live storefront while keeping historical order FKs intact
-    await client.query(
-      `UPDATE commerce.products
-       SET archived_at = COALESCE(archived_at, NOW()), updated_at = NOW()
-       WHERE NOT (id = ANY($1::text[]))
-         AND images_json::text LIKE '%/images/shoes/%.svg%'`,
-      [SEED_PRODUCTS.map((p) => p.id)]
-    );
 
     // 4. Indonesian couriers & service tiers
     for (const c of SEED_COURIERS) {
