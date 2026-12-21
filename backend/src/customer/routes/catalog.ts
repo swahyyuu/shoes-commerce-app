@@ -1,0 +1,455 @@
+import type { FastifyInstance } from "fastify";
+import type { Pool } from "pg";
+import { z } from "zod";
+import {
+  BrandOriginSchema,
+  CatalogFilterQuerySchema,
+  GenderSchema,
+} from "@aus/shared/contracts";
+import {
+  AppError,
+  buildProductPath,
+  escapeLike,
+  generateNonSequentialId,
+  parseProductPathSlug,
+  sha256Hex,
+  summarizeIp,
+  type IRateLimitStoreAdapter,
+} from "../../common/index.js";
+
+const PAGE_SIZE = 12;
+
+const SearchSuggestQuerySchema = z.object({
+  q: z.string().trim().min(1).max(80),
+});
+
+const ImpressionBodySchema = z.object({
+  surface: z.enum(["home", "catalog", "product_detail", "cart_add"]),
+  genderCategory: GenderSchema.optional(),
+  brandOrigin: BrandOriginSchema.optional(),
+  productId: z.string().min(8).max(40).optional(),
+  visitorSessionHash: z.string().min(8).max(64).optional(),
+});
+
+interface ProductRow {
+  id: string;
+  public_id_a: string;
+  public_id_b: string;
+  seo_slug: string;
+  sku_base_code: string;
+  name: string;
+  brand: string;
+  brand_origin: "local" | "imported";
+  gender: "men" | "women" | "unisex" | "kids";
+  description: string;
+  weight_grams: number;
+  images_json: string[];
+  rating_avg: string | number;
+  rating_count: number;
+  archived_at: Date | null;
+  created_at: Date;
+}
+
+interface VariantRow {
+  id: string;
+  product_id: string;
+  colorway: string;
+  size_eu: string | number;
+  size_us: string;
+  size_uk: string;
+  size_cm: string;
+  price_idr: string | number;
+  sale_price_idr: string | number | null;
+  stock_available: number;
+  stock_reserved: number;
+  low_stock_threshold: number;
+}
+
+interface ReviewRow {
+  id: string;
+  rating: number;
+  comment: string;
+  photos_json: string[];
+  created_at: Date;
+  author_name: string;
+}
+
+function parseBoolQuery(raw: unknown): unknown {
+  if (typeof raw === "boolean") return raw;
+  if (raw === "true" || raw === "1") return true;
+  if (raw === "false" || raw === "0") return false;
+  return raw;
+}
+
+function formatVariant(v: VariantRow) {
+  return {
+    id: v.id,
+    colorway: v.colorway,
+    sizeEu: Number(v.size_eu),
+    sizeUs: v.size_us,
+    sizeUk: v.size_uk,
+    sizeCm: v.size_cm,
+    priceIdr: Number(v.price_idr),
+    salePriceIdr: v.sale_price_idr !== null ? Number(v.sale_price_idr) : null,
+    stockAvailable: v.stock_available,
+    lowStockThreshold: v.low_stock_threshold,
+  };
+}
+
+function formatProduct(p: ProductRow, variants: VariantRow[]) {
+  const formattedVariants = variants.map(formatVariant);
+  const prices = formattedVariants.map((v) => v.salePriceIdr ?? v.priceIdr);
+  return {
+    id: p.id,
+    publicIds: { idA: p.public_id_a, idB: p.public_id_b },
+    seoSlug: p.seo_slug,
+    path: buildProductPath(p.brand_origin, p.seo_slug, p.public_id_a, p.public_id_b),
+    skuBaseCode: p.sku_base_code,
+    name: p.name,
+    brand: p.brand,
+    brandOrigin: p.brand_origin,
+    gender: p.gender,
+    description: p.description,
+    weightGrams: p.weight_grams,
+    images: Array.isArray(p.images_json) ? p.images_json : [],
+    ratingAvg: Number(p.rating_avg),
+    ratingCount: p.rating_count,
+    minPriceIdr: prices.length > 0 ? Math.min(...prices) : 0,
+    maxPriceIdr: prices.length > 0 ? Math.max(...prices) : 0,
+    archivedAt: p.archived_at ? p.archived_at.toISOString() : null,
+    variants: formattedVariants,
+  };
+}
+
+export interface CatalogRouteDeps {
+  pool: Pool;
+  rateLimiter: IRateLimitStoreAdapter;
+  catalogPerMin: number;
+  searchPerMin: number;
+}
+
+export async function registerCatalogRoutes(
+  app: FastifyInstance,
+  deps: CatalogRouteDeps
+): Promise<void> {
+  // FR-01: Filterable catalog with multi-facet URL params and integer IDR sorting
+  app.get("/api/store/catalog", async (req, reply) => {
+    const ip = summarizeIp(req.ip);
+    const limit = await deps.rateLimiter.consume(`rl:cat:${ip}`, deps.catalogPerMin, 60);
+    if (!limit.allowed) {
+      reply.header("Retry-After", String(limit.retryAfterSeconds));
+      throw new AppError(429, "RATE_LIMITED", "Catalog rate limit exceeded");
+    }
+
+    const rawQuery = (req.query ?? {}) as Record<string, unknown>;
+    const normalizedQuery = {
+      ...rawQuery,
+      inStockOnly: rawQuery.inStockOnly !== undefined ? parseBoolQuery(rawQuery.inStockOnly) : undefined,
+      onSaleOnly: rawQuery.onSaleOnly !== undefined ? parseBoolQuery(rawQuery.onSaleOnly) : undefined,
+    };
+    const parsed = CatalogFilterQuerySchema.safeParse(normalizedQuery);
+    if (!parsed.success) {
+      throw new AppError(
+        422,
+        "INVALID_FILTER",
+        parsed.error.issues[0]?.message ?? "Invalid catalog filter parameters"
+      );
+    }
+    const q = parsed.data;
+    if (q.priceMin !== undefined && q.priceMax !== undefined && q.priceMin > q.priceMax) {
+      throw new AppError(422, "INVALID_PRICE_RANGE", "priceMin cannot exceed priceMax");
+    }
+
+    const params: unknown[] = [];
+    const conditions: string[] = ["p.archived_at IS NULL"];
+    const variantConds: string[] = ["v.product_id = p.id"];
+
+    if (q.origin) {
+      params.push(q.origin);
+      conditions.push(`p.brand_origin = $${params.length}`);
+    }
+    if (q.gender) {
+      params.push(q.gender);
+      conditions.push(`p.gender = $${params.length}`);
+    }
+    if (q.brand) {
+      params.push(q.brand);
+      conditions.push(`LOWER(REPLACE(p.brand, ' ', '-')) = LOWER(REPLACE($${params.length}, ' ', '-'))`);
+    }
+    if (q.minRating !== undefined) {
+      params.push(q.minRating);
+      conditions.push(`p.rating_avg >= $${params.length}`);
+    }
+    if (q.q && q.q.length > 0) {
+      params.push(q.q);
+      const ftsIdx = params.length;
+      params.push(escapeLike(q.q));
+      const likeIdx = params.length;
+      conditions.push(
+        `(to_tsvector('simple', p.name || ' ' || p.brand || ' ' || p.sku_base_code) @@ plainto_tsquery('simple', $${ftsIdx})
+          OR p.name ILIKE '%' || $${likeIdx} || '%' ESCAPE '\\'
+          OR p.brand ILIKE '%' || $${likeIdx} || '%' ESCAPE '\\')`
+      );
+    }
+
+    if (q.sizeEu !== undefined) {
+      params.push(q.sizeEu);
+      variantConds.push(`v.size_eu = $${params.length}`);
+    }
+    if (q.colorway) {
+      params.push(escapeLike(q.colorway));
+      variantConds.push(`LOWER(v.colorway) LIKE '%' || LOWER($${params.length}) || '%' ESCAPE '\\'`);
+    }
+    if (q.priceMin !== undefined) {
+      params.push(q.priceMin);
+      variantConds.push(`COALESCE(v.sale_price_idr, v.price_idr) >= $${params.length}`);
+    }
+    if (q.priceMax !== undefined) {
+      params.push(q.priceMax);
+      variantConds.push(`COALESCE(v.sale_price_idr, v.price_idr) <= $${params.length}`);
+    }
+    if (q.inStockOnly) {
+      variantConds.push("v.stock_available > 0");
+    }
+    if (q.onSaleOnly) {
+      variantConds.push("v.sale_price_idr IS NOT NULL");
+    }
+
+    if (variantConds.length > 1) {
+      conditions.push(`EXISTS (SELECT 1 FROM commerce.product_variants v WHERE ${variantConds.join(" AND ")})`);
+    }
+
+    const whereSql = conditions.join(" AND ");
+    const orderSql =
+      q.sort === "price_asc"
+        ? "min_price_idr ASC, p.created_at DESC"
+        : q.sort === "price_desc"
+          ? "min_price_idr DESC, p.created_at DESC"
+          : q.sort === "rating_desc"
+            ? "p.rating_avg DESC, p.rating_count DESC, p.created_at DESC"
+            : "p.created_at DESC";
+
+    const countRes = await deps.pool.query<{ total: number }>(
+      `SELECT COUNT(*)::int AS total FROM commerce.products p WHERE ${whereSql}`,
+      params
+    );
+    const total = countRes.rows[0]?.total ?? 0;
+
+    const offset = (q.page - 1) * PAGE_SIZE;
+    const listParams = [...params, PAGE_SIZE, offset];
+    const productsRes = await deps.pool.query<ProductRow & { min_price_idr: string }>(
+      `SELECT p.*,
+              COALESCE((
+                SELECT MIN(COALESCE(pv.sale_price_idr, pv.price_idr))
+                FROM commerce.product_variants pv
+                WHERE pv.product_id = p.id
+              ), 0)::bigint AS min_price_idr
+       FROM commerce.products p
+       WHERE ${whereSql}
+       ORDER BY ${orderSql}
+       LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
+      listParams
+    );
+
+    const productIds = productsRes.rows.map((p) => p.id);
+    const variantsByProduct = new Map<string, VariantRow[]>();
+    if (productIds.length > 0) {
+      const variantsRes = await deps.pool.query<VariantRow>(
+        `SELECT * FROM commerce.product_variants
+         WHERE product_id = ANY($1::text[])
+         ORDER BY size_eu ASC, colorway ASC`,
+        [productIds]
+      );
+      for (const v of variantsRes.rows) {
+        const bucket = variantsByProduct.get(v.product_id) ?? [];
+        bucket.push(v);
+        variantsByProduct.set(v.product_id, bucket);
+      }
+    }
+
+    return {
+      items: productsRes.rows.map((p) => formatProduct(p, variantsByProduct.get(p.id) ?? [])),
+      pagination: {
+        page: q.page,
+        pageSize: PAGE_SIZE,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / PAGE_SIZE)),
+      },
+    };
+  });
+
+  // FR-01: Strict Two-Layer Product Detail lookup (/:origin/:seoSlug-:idA-:idB)
+  app.get<{ Params: { origin: string; slugWithIds: string } }>(
+    "/api/store/products/:origin/:slugWithIds",
+    async (req, reply) => {
+      const ip = summarizeIp(req.ip);
+      const limit = await deps.rateLimiter.consume(`rl:prod:${ip}`, deps.catalogPerMin, 60);
+      if (!limit.allowed) {
+        reply.header("Retry-After", String(limit.retryAfterSeconds));
+        throw new AppError(429, "RATE_LIMITED", "Product lookup rate limit exceeded");
+      }
+
+      const originParsed = BrandOriginSchema.safeParse(req.params.origin);
+      const slugParsed = parseProductPathSlug(req.params.slugWithIds);
+      if (!originParsed.success || !slugParsed) {
+        throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found");
+      }
+
+      const prodRes = await deps.pool.query<ProductRow>(
+        `SELECT * FROM commerce.products
+         WHERE brand_origin = $1
+           AND seo_slug = $2
+           AND public_id_a = $3
+           AND public_id_b = $4
+         LIMIT 1`,
+        [originParsed.data, slugParsed.seoSlug, slugParsed.idA, slugParsed.idB]
+      );
+      const product = prodRes.rows[0];
+      if (!product) {
+        throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found");
+      }
+
+      const [variantsRes, reviewsRes] = await Promise.all([
+        deps.pool.query<VariantRow>(
+          "SELECT * FROM commerce.product_variants WHERE product_id = $1 ORDER BY size_eu ASC, colorway ASC",
+          [product.id]
+        ),
+        deps.pool.query<ReviewRow>(
+          `SELECT r.id, r.rating, r.comment, r.photos_json, r.created_at,
+                  COALESCE(u.full_name, 'Verified Buyer') AS author_name
+           FROM commerce.reviews r
+           LEFT JOIN auth_customer.users u ON u.id = r.user_id
+           WHERE r.product_id = $1
+           ORDER BY r.created_at DESC
+           LIMIT 20`,
+          [product.id]
+        ),
+      ]);
+
+      // Lightweight anonymized page impression event
+      const dayKey = new Date().toISOString().slice(0, 10);
+      const visitorHash = sha256Hex(`${dayKey}:${ip}:${String(req.headers["user-agent"] ?? "")}`).slice(0, 24);
+      await deps.pool.query(
+        `INSERT INTO commerce.page_impressions (
+           id, surface, gender_category, brand_origin, product_id, visitor_session_hash
+         ) VALUES ($1,'product_detail',$2,$3,$4,$5)`,
+        [
+          `imp_${generateNonSequentialId(16)}`,
+          product.gender,
+          product.brand_origin,
+          product.id,
+          visitorHash,
+        ]
+      );
+
+      return {
+        ...formatProduct(product, variantsRes.rows),
+        unavailable: product.archived_at !== null,
+        reviews: reviewsRes.rows.map((r) => ({
+          id: r.id,
+          rating: r.rating,
+          comment: r.comment,
+          photos: Array.isArray(r.photos_json) ? r.photos_json : [],
+          authorName: r.author_name,
+          verified: true,
+          createdAt: r.created_at.toISOString(),
+        })),
+      };
+    }
+  );
+
+  // FR-02: Parameterized PostgreSQL FTS quick-complete search autocomplete
+  app.get("/api/store/search/suggest", async (req, reply) => {
+    const ip = summarizeIp(req.ip);
+    const limit = await deps.rateLimiter.consume(`rl:srch:${ip}`, deps.searchPerMin, 60);
+    if (!limit.allowed) {
+      reply.header("Retry-After", String(limit.retryAfterSeconds));
+      throw new AppError(429, "RATE_LIMITED", "Search rate limit exceeded");
+    }
+
+    const parsed = SearchSuggestQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      throw new AppError(
+        422,
+        "INVALID_SEARCH",
+        parsed.error.issues[0]?.message ?? "Invalid search query"
+      );
+    }
+    const term = parsed.data.q;
+    if (term.length < 2) {
+      return { products: [], brands: [], shortcuts: [] };
+    }
+
+    const res = await deps.pool.query<ProductRow & { min_price_idr: string }>(
+      `SELECT p.*,
+              COALESCE((
+                SELECT MIN(COALESCE(pv.sale_price_idr, pv.price_idr))
+                FROM commerce.product_variants pv
+                WHERE pv.product_id = p.id
+              ), 0)::bigint AS min_price_idr
+       FROM commerce.products p
+       WHERE p.archived_at IS NULL
+         AND (
+           to_tsvector('simple', p.name || ' ' || p.brand || ' ' || p.sku_base_code) @@ plainto_tsquery('simple', $1)
+           OR p.name ILIKE '%' || $2 || '%' ESCAPE '\\'
+           OR p.brand ILIKE '%' || $2 || '%' ESCAPE '\\'
+         )
+       ORDER BY p.rating_avg DESC, p.rating_count DESC
+       LIMIT 8`,
+      [term, escapeLike(term)]
+    );
+
+    const brands = [...new Set(res.rows.map((r) => r.brand))].slice(0, 4);
+    const shortcuts = [
+      ...new Set(res.rows.map((r) => `${r.brand_origin}:${r.gender}`)),
+    ]
+      .slice(0, 3)
+      .map((pair) => {
+        const [origin, gender] = pair.split(":");
+        return { origin, gender, href: `/catalog?origin=${origin}&gender=${gender}` };
+      });
+
+    return {
+      products: res.rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        brand: r.brand,
+        brandOrigin: r.brand_origin,
+        gender: r.gender,
+        minPriceIdr: Number(r.min_price_idr),
+        image: Array.isArray(r.images_json) ? (r.images_json[0] ?? null) : null,
+        path: buildProductPath(r.brand_origin, r.seo_slug, r.public_id_a, r.public_id_b),
+      })),
+      brands,
+      shortcuts,
+    };
+  });
+
+  // FR-01: First-party anonymized page impression tracking
+  app.post("/api/store/impressions", async (req, reply) => {
+    const parsed = ImpressionBodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new AppError(422, "VALIDATION_ERROR", parsed.error.issues[0]?.message ?? "Invalid impression");
+    }
+    const dayKey = new Date().toISOString().slice(0, 10);
+    const visitorHash =
+      parsed.data.visitorSessionHash ??
+      sha256Hex(`${dayKey}:${summarizeIp(req.ip)}:${String(req.headers["user-agent"] ?? "")}`).slice(0, 24);
+
+    const id = `imp_${generateNonSequentialId(16)}`;
+    await deps.pool.query(
+      `INSERT INTO commerce.page_impressions (
+         id, surface, gender_category, brand_origin, product_id, visitor_session_hash
+       ) VALUES ($1,$2,$3,$4,$5,$6)`,
+      [
+        id,
+        parsed.data.surface,
+        parsed.data.genderCategory ?? null,
+        parsed.data.brandOrigin ?? null,
+        parsed.data.productId ?? null,
+        visitorHash,
+      ]
+    );
+    return reply.status(201).send({ id });
+  });
+}

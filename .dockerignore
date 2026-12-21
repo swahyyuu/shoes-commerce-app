@@ -1,0 +1,59 @@
+# Git, CI & Agent Config
+.git/
+.github/
+.gitignore
+.worktrees/
+.agents/
+.superpowers/
+
+# Dependencies & Build Outputs
+**/node_modules/
+**/dist/
+*.tsbuildinfo
+*.log
+
+# Environment & Secrets (never bake into OCI images)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Docs, Threat Model & References
+docs/
+docs/THREAT_MODEL.md
+docs/references/
+*.md
+
+# Tests (All test trees + local dev test patterns)
+tests/
+**/tests/
+**/tests/dev/
+**/*.dev.config.ts
+**/*.dev.test.ts
+**/*.dev.spec.ts
+**/*.local.test.ts
+**/*.local.spec.ts
+**/*.test.ts
+**/*.spec.ts
+
+# Test & Report Outputs
+reports/
+playwright-report/
+test-results/
+coverage/
+tmp/
+
+# Knowledge Graph Output
+graphify-out/
+
+# Local Dev & Compose Artifacts
+devops/compose*.yaml
+devops/Caddyfile.local
+devops/Caddyfile.prod
+devops/scripts/
+
+# OS / Editor Noise
+.DS_Store
+Thumbs.db

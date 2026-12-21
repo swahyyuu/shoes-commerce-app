@@ -1,1 +1,43 @@
+# Worktrees (PRESERVE)
 .worktrees/
+
+# Dependencies & Build
+node_modules/
+dist/
+build/
+.turbo/
+*.tsbuildinfo
+
+# Environment & Secrets
+.env*
+!.env.example
+!.env.prod.example
+*.pem
+*.key
+secrets/
+
+# Security Threat Model (Strictly local)
+docs/THREAT_MODEL.md
+
+# Local-only Fast Dev Test Configs & Scratch Specs
+**/*.dev.config.ts
+**/tests/dev/
+**/*.dev.test.ts
+**/*.dev.spec.ts
+**/*.local.test.ts
+**/*.local.spec.ts
+
+# Test & Report Outputs
+reports/
+playwright-report/
+test-results/
+coverage/
+tmp/
+
+# Knowledge Graph Output
+graphify-out/
+
+# OS / Editor Noise
+.DS_Store
+Thumbs.db
+*.log

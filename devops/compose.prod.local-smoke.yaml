@@ -1,0 +1,26 @@
+# Local smoke-test override for compiled production images.
+# Binds strictly to 127.0.0.1:8088 (avoids host Envoy on 80/443 and local dev Caddy on 8080).
+services:
+  migrate:
+    image: aus-backend:${IMAGE_TAG:-1.0.0}
+  customer-api:
+    image: aus-backend:${IMAGE_TAG:-1.0.0}
+  admin-dev-api:
+    image: aus-backend:${IMAGE_TAG:-1.0.0}
+  worker:
+    image: aus-backend:${IMAGE_TAG:-1.0.0}
+  customer-web:
+    image: aus-customer-web:${IMAGE_TAG:-1.0.0}
+  admin-dev-web:
+    image: aus-admin-dev-web:${IMAGE_TAG:-1.0.0}
+  caddy:
+    ports: !override
+      - "127.0.0.1:8088:8088"
+    volumes: !override
+      - ./Caddyfile.prod.smoke:/etc/caddy/Caddyfile:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8088/"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s

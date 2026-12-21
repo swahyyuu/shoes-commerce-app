@@ -1,0 +1,1252 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+import type { Product } from "@aus/shared/contracts/catalog";
+import type { Courier } from "@aus/shared/contracts/checkout";
+import type { PaymentChannel } from "@aus/shared/contracts/common";
+import { generateNonSequentialId } from "@aus/shared/utils/ids";
+import {
+  CUSTOMER_CHAT_MESSAGES,
+  CUSTOMER_MOCK_PERSONAS,
+  CUSTOMER_NOTIFICATIONS,
+  CUSTOMER_ORDERS,
+  CUSTOMER_REVIEWS,
+  INITIAL_ACTIVE_DEVICES,
+  INITIAL_ATTACHED_PAYMENTS,
+  INITIAL_SAVED_ADDRESSES,
+  INITIAL_SUPPORT_TICKETS,
+  SEED_COURIERS,
+  SEED_PRODUCTS,
+  type ActiveDevice,
+  type AttachedPaymentRef,
+  type ChatMessage,
+  type CustomerNotification,
+  type CustomerOrder,
+  type ReturnExchangeRequest,
+  type SafeCustomerProfile,
+  type SavedAddress,
+  type SupportTicket,
+  type VerifiedReview,
+} from "../data/mockData";
+import {
+  clearAllCustomerDrafts,
+  readDraft,
+  readMockSessionId,
+  writeDraft,
+  writeMockSessionId,
+} from "../data/draftStorage";
+import { clampCartQty, type CartItem } from "../data/pricing";
+import {
+  PAYMENT_RAIL_LABELS,
+  isMockMode,
+  submitCheckoutMock,
+} from "../services/customerApi";
+import {
+  CustomerApiError,
+  customerLiveApi,
+  openCustomerEventStream,
+  type LiveCartItem,
+  type LiveCustomerProfile,
+  type LiveOrderSummary,
+  type LivePricingBreakdown,
+} from "../services/liveClient";
+
+export type CustomerAuthStatus = "checking" | "authenticated" | "unauthenticated";
+
+export interface CheckoutDraft {
+  addressId: string;
+  courierTierId: string;
+  paymentChannel: PaymentChannel;
+  couponCode: string | null;
+}
+
+const DEFAULT_CART: CartItem[] = [
+  {
+    productId: SEED_PRODUCTS[0]!.id,
+    variantId: SEED_PRODUCTS[0]!.variants[3]!.id,
+    qty: 1,
+    note: "",
+  },
+  {
+    productId: SEED_PRODUCTS[1]!.id,
+    variantId: SEED_PRODUCTS[1]!.variants[1]!.id,
+    qty: 1,
+    note: "Double box please",
+  },
+];
+
+const DEFAULT_CHECKOUT_DRAFT: CheckoutDraft = {
+  addressId: INITIAL_SAVED_ADDRESSES[0]!.id,
+  courierTierId: SEED_COURIERS[0]!.serviceTiers[0]!.id,
+  paymentChannel: "gopay",
+  couponCode: "ALPHA10",
+};
+
+const EMPTY_CHECKOUT_DRAFT: CheckoutDraft = {
+  addressId: "",
+  courierTierId: "",
+  paymentChannel: "gopay",
+  couponCode: null,
+};
+
+const DEFAULT_WISHLIST: string[] = [
+  SEED_PRODUCTS[0]!.id,
+  SEED_PRODUCTS[8]!.id,
+];
+
+function mapLiveProfile(me: LiveCustomerProfile): SafeCustomerProfile {
+  return {
+    id: me.id,
+    fullName: me.fullName,
+    email: me.emailMasked,
+    emailMasked: me.emailMasked,
+    phoneMasked: me.phoneMasked,
+    termsVersion: me.termsVersion,
+    termsAcceptedAt: me.lastActiveAt,
+    passkeyEnabled: false,
+    lastActiveAt: me.lastActiveAt,
+    isDormant30Days: false,
+  };
+}
+
+function mapLiveOrderSummary(o: LiveOrderSummary): CustomerOrder {
+  return {
+    orderToken: o.orderToken,
+    lookupCode: o.lookupCode,
+    status: o.status,
+    bucket: o.bucket,
+    createdAt: o.createdAt,
+    deliveredAt: o.deliveredAt ?? undefined,
+    courierName: o.courierName,
+    courierTier: o.courierTier,
+    awb: o.awbTrackingNumber,
+    paymentChannel: o.paymentChannel,
+    paymentLabel: PAYMENT_RAIL_LABELS[o.paymentChannel] ?? o.paymentChannel,
+    subtotalIdr: o.totalPaymentIdr,
+    discountIdr: 0,
+    shippingFeeIdr: 0,
+    serviceChargeIdr: 0,
+    taxIdr: 0,
+    totalIdr: o.totalPaymentIdr,
+    couponCode: null,
+    items: o.items.map((it) => ({
+      productId: it.productId,
+      name: it.productName,
+      brand: it.brand,
+      colorway: it.colorway,
+      sizeEu: it.sizeEu,
+      qty: it.quantity,
+      unitPriceIdr: it.unitPriceIdr,
+      image: "/images/shoes/compass-gazelle-low.svg",
+    })),
+    timeline: [],
+  };
+}
+
+interface CustomerContextValue {
+  liveMode: boolean;
+  authStatus: CustomerAuthStatus;
+  user: SafeCustomerProfile | null;
+  signInAsPersona: (profile: SafeCustomerProfile) => void;
+  hydrateLiveUser: (me: LiveCustomerProfile) => void;
+  signOut: () => void;
+  updateProfileName: (fullName: string) => void;
+  togglePasskey: () => void;
+
+  products: Product[];
+  couriers: Courier[];
+  liveCartItems: LiveCartItem[];
+  liveCartPricing: LivePricingBreakdown | null;
+  activeResponders: Array<{ displayName: string; roleLabel: "Staff" | "Manager" }>;
+  refreshCart: () => Promise<void>;
+  refreshOrders: () => Promise<void>;
+  refreshAddresses: () => Promise<void>;
+  refreshSessions: () => Promise<void>;
+  refreshTickets: () => Promise<void>;
+
+  wishlist: string[];
+  toggleWishlist: (productId: string) => void;
+  stockAlerts: string[];
+  toggleStockAlert: (variantId: string) => void;
+
+  cart: CartItem[];
+  cartCount: number;
+  addToCart: (productId: string, variantId: string) => void;
+  updateCartQty: (variantId: string, delta: number) => void;
+  removeFromCart: (variantId: string) => void;
+  updateCartNote: (variantId: string, note: string) => void;
+
+  checkoutDraft: CheckoutDraft;
+  updateCheckoutDraft: (patch: Partial<CheckoutDraft>) => void;
+
+  addresses: SavedAddress[];
+  addAddress: (addr: Omit<SavedAddress, "id">) => void;
+  setDefaultAddress: (id: string) => void;
+  removeAddress: (id: string) => void;
+
+  attachedPayments: AttachedPaymentRef[];
+  linkPaymentRef: (channel: PaymentChannel, aliasSuffix: string) => void;
+  unlinkPaymentRef: (id: string) => void;
+
+  devices: ActiveDevice[];
+  revokeDevice: (id: string) => Promise<{ ok: true } | { ok: false; error: string; status?: number }>;
+  revokeOtherDevices: () => void;
+
+  orders: CustomerOrder[];
+  createOrderFromCheckout: (pinCoords?: { lat: number; lng: number }) =>
+    | { ok: true; order: CustomerOrder }
+    | { ok: false; errors: string[] };
+  markOrderPaid: (orderToken: string) => void;
+  cancelUnpaidOrder: (orderToken: string) => void;
+
+  reviews: VerifiedReview[];
+  addReview: (review: VerifiedReview) => void;
+
+  returnRequests: ReturnExchangeRequest[];
+  addReturnRequest: (req: ReturnExchangeRequest) => void;
+
+  chatMessages: ChatMessage[];
+  chatDraft: string;
+  setChatDraft: (val: string) => void;
+  sendChatMessage: (text: string, productContext?: string) => void;
+
+  notifications: CustomerNotification[];
+  unreadNotificationCount: number;
+  markNotificationRead: (id: string) => void;
+  markAllNotificationsRead: () => void;
+
+  supportTickets: SupportTicket[];
+  addSupportTicket: (ticket: SupportTicket) => void;
+
+  lastExportAtMs: number | null;
+  recordDataExport: () => void;
+  anonymizeAndDeleteAccount: () => void;
+}
+
+const CustomerContext = createContext<CustomerContextValue | null>(null);
+
+export function CustomerProvider({ children }: { children: ReactNode }) {
+  const liveMode = !isMockMode();
+  const [user, setUser] = useState<SafeCustomerProfile | null>(() => {
+    if (!isMockMode()) return null;
+    const savedId = readMockSessionId();
+    if (!savedId) return null;
+    return CUSTOMER_MOCK_PERSONAS.find((p) => p.id === savedId) ?? null;
+  });
+  const [liveAuthResolved, setLiveAuthResolved] = useState(!liveMode);
+  const [activeChatThreadId, setActiveChatThreadId] = useState<string | null>(null);
+
+  const [products, setProducts] = useState<Product[]>(liveMode ? [] : SEED_PRODUCTS);
+  const [couriers, setCouriers] = useState<Courier[]>(liveMode ? [] : SEED_COURIERS);
+  const [liveCartItems, setLiveCartItems] = useState<LiveCartItem[]>([]);
+  const [liveCartPricing, setLiveCartPricing] = useState<LivePricingBreakdown | null>(null);
+  const [wishlistIdByProduct, setWishlistIdByProduct] = useState<Record<string, string>>({});
+  const [alertIdByVariant, setAlertIdByVariant] = useState<Record<string, string>>({});
+  const [activeResponders, setActiveResponders] = useState<
+    Array<{ displayName: string; roleLabel: "Staff" | "Manager" }>
+  >([]);
+
+  const authStatus: CustomerAuthStatus = !liveAuthResolved
+    ? "checking"
+    : user
+      ? "authenticated"
+      : "unauthenticated";
+
+  const [wishlist, setWishlist] = useState<string[]>(() =>
+    liveMode ? [] : readDraft<string[]>("wishlist", DEFAULT_WISHLIST)
+  );
+  const [stockAlerts, setStockAlerts] = useState<string[]>(() =>
+    liveMode ? [] : readDraft<string[]>("stockAlerts", [])
+  );
+  const [cart, setCart] = useState<CartItem[]>(() =>
+    liveMode ? [] : readDraft<CartItem[]>("cart", DEFAULT_CART)
+  );
+  const [checkoutDraft, setCheckoutDraft] = useState<CheckoutDraft>(() =>
+    readDraft<CheckoutDraft>(
+      "checkout",
+      liveMode ? EMPTY_CHECKOUT_DRAFT : DEFAULT_CHECKOUT_DRAFT
+    )
+  );
+  const [chatDraft, setChatDraft] = useState<string>(() =>
+    readDraft<string>("chatDraft", "")
+  );
+
+  const [addresses, setAddresses] = useState<SavedAddress[]>(
+    liveMode ? [] : INITIAL_SAVED_ADDRESSES
+  );
+  const [attachedPayments, setAttachedPayments] = useState<AttachedPaymentRef[]>(
+    liveMode ? [] : INITIAL_ATTACHED_PAYMENTS
+  );
+  const [devices, setDevices] = useState<ActiveDevice[]>(
+    liveMode ? [] : INITIAL_ACTIVE_DEVICES
+  );
+  const [orders, setOrders] = useState<CustomerOrder[]>(
+    liveMode ? [] : CUSTOMER_ORDERS
+  );
+  const [reviews, setReviews] = useState<VerifiedReview[]>(
+    liveMode ? [] : CUSTOMER_REVIEWS
+  );
+  const [returnRequests, setReturnRequests] = useState<ReturnExchangeRequest[]>([]);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>(
+    liveMode ? [] : CUSTOMER_CHAT_MESSAGES
+  );
+  const [notifications, setNotifications] = useState<CustomerNotification[]>(
+    liveMode ? [] : CUSTOMER_NOTIFICATIONS
+  );
+  const [supportTickets, setSupportTickets] = useState<SupportTicket[]>(
+    liveMode ? [] : INITIAL_SUPPORT_TICKETS
+  );
+  const [lastExportAtMs, setLastExportAtMs] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!liveMode) writeDraft("wishlist", wishlist);
+  }, [liveMode, wishlist]);
+
+  useEffect(() => {
+    if (!liveMode) writeDraft("stockAlerts", stockAlerts);
+  }, [liveMode, stockAlerts]);
+
+  useEffect(() => {
+    if (!liveMode) writeDraft("cart", cart);
+  }, [liveMode, cart]);
+
+  useEffect(() => {
+    writeDraft("checkout", checkoutDraft);
+  }, [checkoutDraft]);
+
+  useEffect(() => {
+    writeDraft("chatDraft", chatDraft);
+  }, [chatDraft]);
+
+  // Live mode: hydrate public catalog & Indonesian couriers
+  useEffect(() => {
+    if (!liveMode) return;
+    let active = true;
+    customerLiveApi
+      .getCatalog({ pageSize: 48 })
+      .then((res) => {
+        if (active) setProducts(res.items);
+      })
+      .catch(() => undefined);
+    customerLiveApi
+      .getCouriers()
+      .then((res) => {
+        if (!active) return;
+        setCouriers(res.couriers);
+        const firstTierId = res.couriers[0]?.serviceTiers[0]?.id;
+        if (firstTierId) {
+          setCheckoutDraft((prev) =>
+            prev.courierTierId &&
+            res.couriers.some((c) => c.serviceTiers.some((t) => t.id === prev.courierTierId))
+              ? prev
+              : { ...prev, courierTierId: firstTierId }
+          );
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [liveMode]);
+
+  // Live mode: hydrate session from HttpOnly aus_cust cookie (zero flash, zero mock fallback)
+  useEffect(() => {
+    if (!liveMode) return;
+    let active = true;
+    customerLiveApi
+      .getMe()
+      .then((me) => {
+        if (!active) return;
+        setUser(mapLiveProfile(me));
+      })
+      .catch(() => {
+        if (!active) return;
+        setUser(null);
+      })
+      .finally(() => {
+        if (active) setLiveAuthResolved(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [liveMode]);
+
+  const refreshCart = useCallback(async () => {
+    if (!liveMode) return;
+    const res = await customerLiveApi.getCart();
+    setLiveCartItems(res.items);
+    setLiveCartPricing(res.pricing);
+    setCart(
+      res.items.map((it) => ({
+        productId: it.productId,
+        variantId: it.variantId,
+        qty: it.quantity,
+        note: it.itemNote,
+      }))
+    );
+  }, [liveMode]);
+
+  const refreshOrders = useCallback(async () => {
+    if (!liveMode) return;
+    const res = await customerLiveApi.listOrders();
+    setOrders(res.orders.map(mapLiveOrderSummary));
+  }, [liveMode]);
+
+  const refreshAddresses = useCallback(async () => {
+    if (!liveMode) return;
+    const res = await customerLiveApi.listAddresses();
+    setAddresses(res.addresses);
+    const preferred = res.addresses.find((a) => a.isDefault) ?? res.addresses[0];
+    if (preferred) {
+      setCheckoutDraft((prev) =>
+        prev.addressId && res.addresses.some((a) => a.id === prev.addressId)
+          ? prev
+          : { ...prev, addressId: preferred.id }
+      );
+    }
+  }, [liveMode]);
+
+  const refreshSessions = useCallback(async () => {
+    if (!liveMode) return;
+    const res = await customerLiveApi.listSessions();
+    setDevices(
+      res.sessions.map((s) => ({
+        id: s.id,
+        deviceLabel: s.deviceLabel,
+        city: s.ipSummary,
+        lastActiveAt: s.lastActiveAt,
+        isCurrent: s.isCurrent,
+      }))
+    );
+  }, [liveMode]);
+
+  const refreshTickets = useCallback(async () => {
+    if (!liveMode) return;
+    const res = await customerLiveApi.listTickets();
+    setSupportTickets(
+      res.tickets.map((t) => ({
+        id: t.id,
+        lookupCode: t.ticketCode,
+        category: t.category,
+        orderLookupCode: t.orderLookupCode ?? undefined,
+        subject: t.subject,
+        message: t.message,
+        status: t.status === "answered" ? "answered" : t.status === "closed" ? "resolved" : "open",
+        createdAt: t.createdAt,
+      }))
+    );
+  }, [liveMode]);
+
+  // Live mode: hydrate customer-owned resources + SSE stream after auth
+  useEffect(() => {
+    if (!liveMode || !user) return;
+    let cancelled = false;
+
+    const refreshNotifications = () => {
+      customerLiveApi
+        .getNotifications()
+        .then((res) => {
+          if (cancelled) return;
+          setNotifications(
+            res.notifications.map((n) => ({
+              id: n.id,
+              title: n.title,
+              body: n.body,
+              at: n.createdAt,
+              unread: !n.isRead,
+              href: n.linkPath ?? "/orders",
+            }))
+          );
+        })
+        .catch(() => undefined);
+    };
+
+    const refreshChat = () => {
+      customerLiveApi
+        .listChats()
+        .then((res) => {
+          if (cancelled) return;
+          setActiveResponders(res.activeResponders);
+          const first = res.threads[0];
+          if (!first) {
+            setChatMessages([]);
+            return;
+          }
+          setActiveChatThreadId(first.id);
+          return customerLiveApi.getChatThread(first.id).then((detail) => {
+            if (cancelled) return;
+            setActiveResponders(detail.activeResponders);
+            setChatMessages(
+              detail.messages.map((m) => ({
+                id: m.id,
+                senderRole: m.senderType,
+                senderName: m.senderDisplayName,
+                roleLabel: m.senderRoleLabel ?? undefined,
+                at: m.createdAt,
+                text: m.body,
+              }))
+            );
+          });
+        })
+        .catch(() => undefined);
+    };
+
+    void refreshCart().catch(() => undefined);
+    void refreshOrders().catch(() => undefined);
+    void refreshAddresses().catch(() => undefined);
+    void refreshSessions().catch(() => undefined);
+    void refreshTickets().catch(() => undefined);
+    customerLiveApi
+      .listWishlist()
+      .then((res) => {
+        if (cancelled) return;
+        setWishlist(res.items.map((w) => w.productId));
+        setWishlistIdByProduct(
+          Object.fromEntries(res.items.map((w) => [w.productId, w.id]))
+        );
+      })
+      .catch(() => undefined);
+    customerLiveApi
+      .listStockAlerts()
+      .then((res) => {
+        if (cancelled) return;
+        setStockAlerts(res.alerts.map((a) => a.variantId));
+        setAlertIdByVariant(
+          Object.fromEntries(res.alerts.map((a) => [a.variantId, a.id]))
+        );
+      })
+      .catch(() => undefined);
+    customerLiveApi
+      .listReturns()
+      .then((res) => {
+        if (cancelled) return;
+        setReturnRequests(
+          res.returns.map((r) => ({
+            id: r.id,
+            requestCode: r.requestCode,
+            orderToken: r.orderToken,
+            orderLookupCode: r.orderLookupCode,
+            requestType: r.requestType,
+            reason: r.reason,
+            status: "submitted",
+            createdAt: r.createdAt,
+          }))
+        );
+      })
+      .catch(() => undefined);
+
+    refreshNotifications();
+    refreshChat();
+
+    const closeStream = openCustomerEventStream({
+      onNotification: () => refreshNotifications(),
+      onChatMessage: (evt) => {
+        const msg = evt.payload.message as
+          | {
+              id: string;
+              senderType: "customer" | "staff";
+              senderDisplayName: string;
+              senderRoleLabel: "Staff" | "Manager" | null;
+              body: string;
+              createdAt: string;
+            }
+          | undefined;
+        if (msg?.id) {
+          setChatMessages((prev) =>
+            prev.some((m) => m.id === msg.id)
+              ? prev
+              : [
+                  ...prev,
+                  {
+                    id: msg.id,
+                    senderRole: msg.senderType,
+                    senderName: msg.senderDisplayName,
+                    roleLabel: msg.senderRoleLabel ?? undefined,
+                    at: msg.createdAt,
+                    text: msg.body,
+                  },
+                ]
+          );
+        } else {
+          refreshChat();
+        }
+      },
+    });
+
+    return () => {
+      cancelled = true;
+      closeStream();
+    };
+  }, [liveMode, user, refreshCart, refreshOrders, refreshAddresses, refreshSessions, refreshTickets]);
+
+  const signInAsPersona = useCallback(
+    (profile: SafeCustomerProfile) => {
+      setUser(profile);
+      if (!liveMode) {
+        writeMockSessionId(profile.id);
+      }
+    },
+    [liveMode]
+  );
+
+  const hydrateLiveUser = useCallback((me: LiveCustomerProfile) => {
+    setUser(mapLiveProfile(me));
+    setLiveAuthResolved(true);
+  }, []);
+
+  const signOut = useCallback(() => {
+    if (liveMode) {
+      void customerLiveApi.logout().catch(() => undefined);
+      setCart([]);
+      setLiveCartItems([]);
+      setLiveCartPricing(null);
+      setWishlist([]);
+      setStockAlerts([]);
+      setAddresses([]);
+      setOrders([]);
+      setDevices([]);
+      setNotifications([]);
+      setChatMessages([]);
+      setSupportTickets([]);
+    }
+    setUser(null);
+    setActiveChatThreadId(null);
+    if (!liveMode) {
+      writeMockSessionId(null);
+    }
+    clearAllCustomerDrafts();
+    setChatDraft("");
+  }, [liveMode]);
+
+  const updateProfileName = useCallback(
+    (fullName: string) => {
+      const trimmed = fullName.trim();
+      if (trimmed.length < 2) return;
+      if (liveMode) {
+        void customerLiveApi
+          .updateMe({ fullName: trimmed })
+          .then((me) => setUser(mapLiveProfile(me)))
+          .catch(() => undefined);
+        return;
+      }
+      setUser((prev) => (prev ? { ...prev, fullName: trimmed } : prev));
+    },
+    [liveMode]
+  );
+
+  const togglePasskey = useCallback(() => {
+    if (liveMode) return;
+    setUser((prev) =>
+      prev ? { ...prev, passkeyEnabled: !prev.passkeyEnabled } : prev
+    );
+  }, [liveMode]);
+
+  const toggleWishlist = useCallback(
+    (productId: string) => {
+      if (liveMode) {
+        const existingId = wishlistIdByProduct[productId];
+        if (existingId) {
+          void customerLiveApi
+            .removeWishlist(existingId)
+            .then(() => {
+              setWishlist((prev) => prev.filter((id) => id !== productId));
+              setWishlistIdByProduct((prev) => {
+                const next = { ...prev };
+                delete next[productId];
+                return next;
+              });
+            })
+            .catch(() => undefined);
+        } else {
+          void customerLiveApi
+            .addWishlist(productId)
+            .then((res) => {
+              setWishlist((prev) =>
+                prev.includes(productId) ? prev : [...prev, productId]
+              );
+              setWishlistIdByProduct((prev) => ({ ...prev, [productId]: res.id }));
+            })
+            .catch(() => undefined);
+        }
+        return;
+      }
+      setWishlist((prev) =>
+        prev.includes(productId)
+          ? prev.filter((id) => id !== productId)
+          : [...prev, productId]
+      );
+    },
+    [liveMode, wishlistIdByProduct]
+  );
+
+  const toggleStockAlert = useCallback(
+    (variantId: string) => {
+      if (liveMode) {
+        const existingId = alertIdByVariant[variantId];
+        if (existingId) {
+          void customerLiveApi
+            .removeStockAlert(existingId)
+            .then(() => {
+              setStockAlerts((prev) => prev.filter((id) => id !== variantId));
+              setAlertIdByVariant((prev) => {
+                const next = { ...prev };
+                delete next[variantId];
+                return next;
+              });
+            })
+            .catch(() => undefined);
+        } else {
+          void customerLiveApi
+            .addStockAlert(variantId)
+            .then((res) => {
+              setStockAlerts((prev) =>
+                prev.includes(variantId) ? prev : [...prev, variantId]
+              );
+              setAlertIdByVariant((prev) => ({ ...prev, [variantId]: res.id }));
+            })
+            .catch(() => undefined);
+        }
+        return;
+      }
+      setStockAlerts((prev) =>
+        prev.includes(variantId)
+          ? prev.filter((id) => id !== variantId)
+          : [...prev, variantId]
+      );
+    },
+    [liveMode, alertIdByVariant]
+  );
+
+  const addToCart = useCallback(
+    (productId: string, variantId: string) => {
+      if (liveMode) {
+        void customerLiveApi
+          .addCartItem(variantId, 1, "")
+          .then(() => refreshCart())
+          .catch(() => undefined);
+        return;
+      }
+      const product = SEED_PRODUCTS.find((p) => p.id === productId);
+      const variant = product?.variants.find((v) => v.id === variantId);
+      if (!variant || variant.stockAvailable <= 0) return;
+      setCart((prev) => {
+        const existing = prev.find((i) => i.variantId === variantId);
+        if (existing) {
+          return prev.map((i) =>
+            i.variantId === variantId
+              ? { ...i, qty: clampCartQty(i.qty + 1, variant.stockAvailable) }
+              : i
+          );
+        }
+        return [...prev, { productId, variantId, qty: 1, note: "" }];
+      });
+    },
+    [liveMode, refreshCart]
+  );
+
+  const updateCartQty = useCallback(
+    (variantId: string, delta: number) => {
+      if (liveMode) {
+        const current = liveCartItems.find((i) => i.variantId === variantId);
+        if (!current) return;
+        const nextQty = current.quantity + delta;
+        const req =
+          nextQty <= 0
+            ? customerLiveApi.deleteCartItem(variantId)
+            : customerLiveApi.patchCartItem(variantId, { quantity: Math.min(nextQty, 10) });
+        void req.then(() => refreshCart()).catch(() => undefined);
+        return;
+      }
+      setCart((prev) =>
+        prev
+          .map((i) => {
+            const p = SEED_PRODUCTS.find((x) => x.id === i.productId);
+            const v = p?.variants.find((x) => x.id === i.variantId);
+            if (i.variantId !== variantId) return i;
+            const nextQty = i.qty + delta;
+            if (nextQty <= 0) return { ...i, qty: 0 };
+            return {
+              ...i,
+              qty: clampCartQty(nextQty, v?.stockAvailable ?? 10),
+            };
+          })
+          .filter((i) => i.qty > 0)
+      );
+    },
+    [liveMode, liveCartItems, refreshCart]
+  );
+
+  const removeFromCart = useCallback(
+    (variantId: string) => {
+      if (liveMode) {
+        void customerLiveApi
+          .deleteCartItem(variantId)
+          .then(() => refreshCart())
+          .catch(() => undefined);
+        return;
+      }
+      setCart((prev) => prev.filter((i) => i.variantId !== variantId));
+    },
+    [liveMode, refreshCart]
+  );
+
+  const updateCartNote = useCallback(
+    (variantId: string, note: string) => {
+      const sliced = note.slice(0, 200);
+      setCart((prev) =>
+        prev.map((i) => (i.variantId === variantId ? { ...i, note: sliced } : i))
+      );
+      setLiveCartItems((prev) =>
+        prev.map((i) => (i.variantId === variantId ? { ...i, itemNote: sliced } : i))
+      );
+      if (liveMode) {
+        void customerLiveApi
+          .patchCartItem(variantId, { itemNote: sliced })
+          .catch(() => undefined);
+      }
+    },
+    [liveMode]
+  );
+
+  const updateCheckoutDraft = useCallback((patch: Partial<CheckoutDraft>) => {
+    setCheckoutDraft((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const addAddress = useCallback(
+    (addr: Omit<SavedAddress, "id">) => {
+      if (liveMode) {
+        void customerLiveApi
+          .createAddress(addr)
+          .then((created) => {
+            void refreshAddresses();
+            if (created.isDefault) {
+              setCheckoutDraft((prev) => ({ ...prev, addressId: created.id }));
+            }
+          })
+          .catch(() => undefined);
+        return;
+      }
+      const id = `adr_${generateNonSequentialId(16)}`;
+      setAddresses((prev) => {
+        const base = addr.isDefault
+          ? prev.map((a) => ({ ...a, isDefault: false }))
+          : prev;
+        return [{ ...addr, id }, ...base];
+      });
+      if (addr.isDefault) {
+        setCheckoutDraft((prev) => ({ ...prev, addressId: id }));
+      }
+    },
+    [liveMode, refreshAddresses]
+  );
+
+  const setDefaultAddress = useCallback(
+    (id: string) => {
+      if (liveMode) {
+        void customerLiveApi
+          .patchAddress(id, { isDefault: true })
+          .then(() => {
+            void refreshAddresses();
+            setCheckoutDraft((prev) => ({ ...prev, addressId: id }));
+          })
+          .catch(() => undefined);
+        return;
+      }
+      setAddresses((prev) => prev.map((a) => ({ ...a, isDefault: a.id === id })));
+      setCheckoutDraft((prev) => ({ ...prev, addressId: id }));
+    },
+    [liveMode, refreshAddresses]
+  );
+
+  const removeAddress = useCallback(
+    (id: string) => {
+      if (liveMode) {
+        void customerLiveApi
+          .deleteAddress(id)
+          .then(() => refreshAddresses())
+          .catch(() => undefined);
+        return;
+      }
+      setAddresses((prev) => {
+        const next = prev.filter((a) => a.id !== id);
+        if (next.length > 0 && !next.some((a) => a.isDefault)) {
+          next[0] = { ...next[0]!, isDefault: true };
+        }
+        return next;
+      });
+    },
+    [liveMode, refreshAddresses]
+  );
+
+  const linkPaymentRef = useCallback(
+    (channel: PaymentChannel, aliasSuffix: string) => {
+      const cleanDigits = aliasSuffix.replace(/\D/g, "").slice(-4) || "0000";
+      setAttachedPayments((prev) => [
+        {
+          id: `pay_ref_${generateNonSequentialId(16)}`,
+          channel,
+          label: PAYMENT_RAIL_LABELS[channel],
+          maskedRef: `${PAYMENT_RAIL_LABELS[channel]} •••• ${cleanDigits}`,
+          linkedAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+    },
+    []
+  );
+
+  const unlinkPaymentRef = useCallback((id: string) => {
+    setAttachedPayments((prev) => prev.filter((p) => p.id !== id));
+  }, []);
+
+  const revokeDevice = useCallback(
+    async (id: string) => {
+      if (liveMode) {
+        try {
+          await customerLiveApi.revokeSession(id);
+          setDevices((prev) => prev.filter((d) => d.id !== id));
+          return { ok: true as const };
+        } catch (err) {
+          return {
+            ok: false as const,
+            error: err instanceof Error ? err.message : "Unable to revoke device.",
+            status: err instanceof CustomerApiError ? err.status : undefined,
+          };
+        }
+      }
+      setDevices((prev) => prev.filter((d) => d.id !== id || d.isCurrent));
+      return { ok: true as const };
+    },
+    [liveMode]
+  );
+
+  const revokeOtherDevices = useCallback(() => {
+    if (liveMode) {
+      void customerLiveApi
+        .logoutAllSessions()
+        .then(() => {
+          setUser(null);
+          clearAllCustomerDrafts();
+        })
+        .catch(() => undefined);
+      return;
+    }
+    setDevices((prev) => prev.filter((d) => d.isCurrent));
+  }, [liveMode]);
+
+  const createOrderFromCheckout = useCallback(
+    (pinCoords?: { lat: number; lng: number }) => {
+      if (liveMode) {
+        return {
+          ok: false as const,
+          errors: ["Use async live checkout handler in live mode."],
+        };
+      }
+      const result = submitCheckoutMock({
+        addressId: checkoutDraft.addressId,
+        courierServiceId: checkoutDraft.courierTierId,
+        paymentChannel: checkoutDraft.paymentChannel,
+        couponCode: checkoutDraft.couponCode,
+        cart,
+        savedAddresses: addresses,
+        pinCoords,
+      });
+      if (!result.ok) {
+        return { ok: false as const, errors: result.errors };
+      }
+      setOrders((prev) => [result.order, ...prev]);
+      setNotifications((prev) => [
+        {
+          id: `ntf_${generateNonSequentialId(16)}`,
+          title: `Order ${result.order.lookupCode} Placed`,
+          body: `30-minute stock hold active. Complete ${result.order.paymentLabel} payment.`,
+          at: result.order.createdAt,
+          unread: true,
+          href: `/pay/${result.order.orderToken}`,
+        },
+        ...prev,
+      ]);
+      setCart([]);
+      return { ok: true as const, order: result.order };
+    },
+    [liveMode, addresses, cart, checkoutDraft]
+  );
+
+  const markOrderPaid = useCallback(
+    (orderToken: string) => {
+      if (liveMode) {
+        void customerLiveApi
+          .simulatePay(orderToken)
+          .then(() => refreshOrders())
+          .catch(() => undefined);
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      setOrders((prev) =>
+        prev.map((o) => {
+          if (o.orderToken !== orderToken || o.status !== "pending_payment") {
+            return o;
+          }
+          return {
+            ...o,
+            status: "paid",
+            bucket: "ongoing",
+            timeline: [
+              ...o.timeline.map((t) => ({ ...t, done: true })),
+              {
+                label: "Payment Confirmed",
+                detail: `${o.paymentLabel} sandbox payment verified`,
+                at: nowIso,
+                done: true,
+              },
+            ],
+          };
+        })
+      );
+    },
+    [liveMode, refreshOrders]
+  );
+
+  const cancelUnpaidOrder = useCallback(
+    (orderToken: string) => {
+      if (liveMode) {
+        void customerLiveApi
+          .cancelOrder(orderToken)
+          .then(() => refreshOrders())
+          .catch(() => undefined);
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      setOrders((prev) =>
+        prev.map((o) => {
+          if (o.orderToken !== orderToken || o.status !== "pending_payment") {
+            return o;
+          }
+          return {
+            ...o,
+            status: "cancelled",
+            bucket: "cancelled",
+            timeline: [
+              ...o.timeline,
+              {
+                label: "Cancelled",
+                detail: "Cancelled by customer before payment; stock & coupon restored",
+                at: nowIso,
+                done: true,
+              },
+            ],
+          };
+        })
+      );
+    },
+    [liveMode, refreshOrders]
+  );
+
+  const addReview = useCallback((review: VerifiedReview) => {
+    setReviews((prev) => [review, ...prev]);
+  }, []);
+
+  const addReturnRequest = useCallback((req: ReturnExchangeRequest) => {
+    setReturnRequests((prev) => [req, ...prev]);
+    setNotifications((prev) => [
+      {
+        id: `ntf_${generateNonSequentialId(16)}`,
+        title: `Return ${req.requestCode} Submitted`,
+        body: `Your ${req.requestType === "size_exchange" ? "size exchange" : "refund"} request for ${req.orderLookupCode} is logged.`,
+        at: req.createdAt,
+        unread: true,
+        href: `/orders/${req.orderToken}`,
+      },
+      ...prev,
+    ]);
+  }, []);
+
+  const sendChatMessage = useCallback(
+    (text: string, productContext?: string) => {
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      if (liveMode) {
+        const req = activeChatThreadId
+          ? customerLiveApi.sendChatMessage(activeChatThreadId, trimmed)
+          : customerLiveApi
+              .createChat(trimmed, productContext ? "product_inquiry" : "general_help")
+              .then((res) => {
+                setActiveChatThreadId(res.thread.id);
+                return { message: res.message };
+              });
+        void req
+          .then(({ message }) => {
+            setChatMessages((prev) =>
+              prev.some((m) => m.id === message.id)
+                ? prev
+                : [
+                    ...prev,
+                    {
+                      id: message.id,
+                      senderRole: message.senderType,
+                      senderName: message.senderDisplayName,
+                      roleLabel: message.senderRoleLabel ?? undefined,
+                      at: message.createdAt,
+                      text: message.body,
+                      productContext,
+                    },
+                  ]
+            );
+            setChatDraft("");
+          })
+          .catch(() => undefined);
+        return;
+      }
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          id: `msg_${generateNonSequentialId(16)}`,
+          senderRole: "customer",
+          senderName: user?.fullName ?? "Guest",
+          at: new Date().toISOString(),
+          text: trimmed,
+          productContext,
+        },
+      ]);
+      setChatDraft("");
+    },
+    [liveMode, activeChatThreadId, user?.fullName]
+  );
+
+  const markNotificationRead = useCallback(
+    (id: string) => {
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, unread: false } : n))
+      );
+      if (liveMode) {
+        void customerLiveApi.markNotificationRead(id).catch(() => undefined);
+      }
+    },
+    [liveMode]
+  );
+
+  const markAllNotificationsRead = useCallback(() => {
+    setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
+    if (liveMode) {
+      void customerLiveApi.markAllNotificationsRead().catch(() => undefined);
+    }
+  }, [liveMode]);
+
+  const addSupportTicket = useCallback((ticket: SupportTicket) => {
+    setSupportTickets((prev) => [ticket, ...prev]);
+  }, []);
+
+  const recordDataExport = useCallback(() => {
+    setLastExportAtMs(Date.now());
+  }, []);
+
+  const anonymizeAndDeleteAccount = useCallback(() => {
+    setUser(null);
+    if (!liveMode) {
+      writeMockSessionId(null);
+    }
+    clearAllCustomerDrafts();
+    setCart([]);
+    setLiveCartItems([]);
+    setLiveCartPricing(null);
+    setWishlist([]);
+    setStockAlerts([]);
+    setAddresses([]);
+    setAttachedPayments([]);
+    setChatDraft("");
+  }, [liveMode]);
+
+  const cartCount = useMemo(
+    () =>
+      liveMode
+        ? liveCartItems.reduce((sum, i) => sum + i.quantity, 0)
+        : cart.reduce((sum, i) => sum + i.qty, 0),
+    [liveMode, liveCartItems, cart]
+  );
+  const unreadNotificationCount = useMemo(
+    () => notifications.filter((n) => n.unread).length,
+    [notifications]
+  );
+
+  const value: CustomerContextValue = {
+    liveMode,
+    authStatus,
+    user,
+    signInAsPersona,
+    hydrateLiveUser,
+    signOut,
+    updateProfileName,
+    togglePasskey,
+    products,
+    couriers,
+    liveCartItems,
+    liveCartPricing,
+    activeResponders,
+    refreshCart,
+    refreshOrders,
+    refreshAddresses,
+    refreshSessions,
+    refreshTickets,
+    wishlist,
+    toggleWishlist,
+    stockAlerts,
+    toggleStockAlert,
+    cart,
+    cartCount,
+    addToCart,
+    updateCartQty,
+    removeFromCart,
+    updateCartNote,
+    checkoutDraft,
+    updateCheckoutDraft,
+    addresses,
+    addAddress,
+    setDefaultAddress,
+    removeAddress,
+    attachedPayments,
+    linkPaymentRef,
+    unlinkPaymentRef,
+    devices,
+    revokeDevice,
+    revokeOtherDevices,
+    orders,
+    createOrderFromCheckout,
+    markOrderPaid,
+    cancelUnpaidOrder,
+    reviews,
+    addReview,
+    returnRequests,
+    addReturnRequest,
+    chatMessages,
+    chatDraft,
+    setChatDraft,
+    sendChatMessage,
+    notifications,
+    unreadNotificationCount,
+    markNotificationRead,
+    markAllNotificationsRead,
+    supportTickets,
+    addSupportTicket,
+    lastExportAtMs,
+    recordDataExport,
+    anonymizeAndDeleteAccount,
+  };
+
+  return (
+    <CustomerContext.Provider value={value}>{children}</CustomerContext.Provider>
+  );
+}
+
+export function useCustomer(): CustomerContextValue {
+  const ctx = useContext(CustomerContext);
+  if (!ctx) {
+    throw new Error("useCustomer must be used inside <CustomerProvider>");
+  }
+  return ctx;
+}

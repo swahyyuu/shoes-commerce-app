@@ -1,0 +1,304 @@
+import { lazy, Suspense } from "react";
+import { Navigate, Route, Routes } from "react-router-dom";
+import { KpiCardSkeleton, TableSkeleton } from "@common/components/States";
+import { OpsProvider } from "./context/OpsContext";
+import { AdminShell } from "./components/AdminShell";
+import { RequireStaffRole } from "./components/RequireStaffRole";
+
+const AdminLoginPage = lazy(() =>
+  import("./pages/AdminAuthPages").then((m) => ({ default: m.AdminLoginPage }))
+);
+const AdminVerifyEmailPage = lazy(() =>
+  import("./pages/AdminAuthPages").then((m) => ({
+    default: m.AdminVerifyEmailPage,
+  }))
+);
+const AdminTotpSetupPage = lazy(() =>
+  import("./pages/AdminAuthPages").then((m) => ({
+    default: m.AdminTotpSetupPage,
+  }))
+);
+const DashboardPage = lazy(() =>
+  import("./pages/DashboardPage").then((m) => ({ default: m.DashboardPage }))
+);
+const AdminOrdersPage = lazy(() =>
+  import("./pages/OrdersPages").then((m) => ({ default: m.AdminOrdersPage }))
+);
+const AdminOrderDetailPage = lazy(() =>
+  import("./pages/OrdersPages").then((m) => ({
+    default: m.AdminOrderDetailPage,
+  }))
+);
+const AdminProductsPage = lazy(() =>
+  import("./pages/ProductsAndOpsPages").then((m) => ({
+    default: m.AdminProductsPage,
+  }))
+);
+const AdminReturnsPage = lazy(() =>
+  import("./pages/ProductsAndOpsPages").then((m) => ({
+    default: m.AdminReturnsPage,
+  }))
+);
+const AdminCouponsPage = lazy(() =>
+  import("./pages/ProductsAndOpsPages").then((m) => ({
+    default: m.AdminCouponsPage,
+  }))
+);
+const AdminCouriersPage = lazy(() =>
+  import("./pages/ProductsAndOpsPages").then((m) => ({
+    default: m.AdminCouriersPage,
+  }))
+);
+const AdminChatsPage = lazy(() =>
+  import("./pages/ProductsAndOpsPages").then((m) => ({
+    default: m.AdminChatsPage,
+  }))
+);
+const AdminFlashSalesPage = lazy(() =>
+  import("./pages/ProductsAndOpsPages").then((m) => ({
+    default: m.AdminFlashSalesPage,
+  }))
+);
+const AnalyticsPage = lazy(() =>
+  import("./pages/AnalyticsPage").then((m) => ({ default: m.AnalyticsPage }))
+);
+const AdminReportsPage = lazy(() =>
+  import("./pages/GovernancePages").then((m) => ({
+    default: m.AdminReportsPage,
+  }))
+);
+const AdminStaffPage = lazy(() =>
+  import("./pages/GovernancePages").then((m) => ({ default: m.AdminStaffPage }))
+);
+const AuditLogPage = lazy(() =>
+  import("./pages/GovernancePages").then((m) => ({ default: m.AuditLogPage }))
+);
+const DevFeesPage = lazy(() =>
+  import("./pages/GovernancePages").then((m) => ({ default: m.DevFeesPage }))
+);
+const DevCustomersVaultPage = lazy(() =>
+  import("./pages/GovernancePages").then((m) => ({
+    default: m.DevCustomersVaultPage,
+  }))
+);
+
+function OpsRouteSkeleton() {
+  return (
+    <div role="status" className="space-y-5" aria-busy="true" aria-label="Loading operations page">
+      <div className="h-9 w-64 rounded-[var(--radius-md)] skeleton-pulse" />
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        {[0, 1, 2, 3].map((i) => (
+          <KpiCardSkeleton key={i} />
+        ))}
+      </div>
+      <TableSkeleton rows={6} />
+    </div>
+  );
+}
+
+function AuthRouteSkeleton() {
+  return (
+    <div className="min-h-screen flex items-center justify-center p-4 bg-[var(--bg-canvas)]">
+      <div className="w-full max-w-[920px] h-[520px] rounded-[var(--radius-xl)] skeleton-pulse" />
+    </div>
+  );
+}
+
+export function App() {
+  return (
+    <OpsProvider>
+      <Routes>
+        <Route
+          path="/admin/login"
+          element={
+            <Suspense fallback={<AuthRouteSkeleton />}>
+              <AdminLoginPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="/admin/verify"
+          element={
+            <Suspense fallback={<AuthRouteSkeleton />}>
+              <AdminVerifyEmailPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="/admin/totp-setup"
+          element={
+            <Suspense fallback={<AuthRouteSkeleton />}>
+              <AdminTotpSetupPage />
+            </Suspense>
+          }
+        />
+
+        <Route
+          path="/*"
+          element={
+            <RequireStaffRole
+              allowedRoles={["ordinary_admin", "admin_manager", "developer"]}
+            >
+              <AdminShell>
+                <Suspense fallback={<OpsRouteSkeleton />}>
+                  <Routes>
+                    <Route path="/admin/dashboard" element={<DashboardPage />} />
+                    <Route path="/admin/orders" element={<AdminOrdersPage />} />
+                    <Route
+                      path="/admin/orders/:orderToken"
+                      element={<AdminOrderDetailPage />}
+                    />
+                    <Route path="/admin/products" element={<AdminProductsPage />} />
+                    <Route path="/admin/returns" element={<AdminReturnsPage />} />
+                    <Route path="/admin/coupons" element={<AdminCouponsPage />} />
+                    <Route path="/admin/couriers" element={<AdminCouriersPage />} />
+                    <Route path="/admin/chats" element={<AdminChatsPage />} />
+
+                    {/* Manager & Developer Only */}
+                    <Route
+                      path="/admin/flash-sales"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["admin_manager", "developer"]}
+                          title="Flash Sales Restricted"
+                          message="Scheduled Flash Sales & Promo Banners are restricted to Admin Manager and Developer."
+                        >
+                          <AdminFlashSalesPage />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
+                      path="/admin/analytics"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["admin_manager", "developer"]}
+                          title="Manager Analytics Restricted"
+                          message="Full E-Commerce Analytics (/admin/analytics) is restricted to Admin Manager and Developer roles."
+                        >
+                          <AnalyticsPage />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
+                      path="/admin/reports"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["admin_manager", "developer"]}
+                          title="Sales Reports Restricted"
+                          message="Bulk CSV/PDF Sales Reports (/admin/reports) are blocked for Ordinary Admin to prevent bulk scraping."
+                        >
+                          <AdminReportsPage />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
+                      path="/admin/staff"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["admin_manager", "developer"]}
+                          title="Staff Management Restricted"
+                          message="Ordinary Admin account governance is restricted to Admin Manager and Developer."
+                        >
+                          <AdminStaffPage />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
+                      path="/admin/audit/orders"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["admin_manager", "developer"]}
+                          title="Orders Audit Restricted"
+                          message="Orders Audit History requires Admin Manager or Developer clearance."
+                        >
+                          <AuditLogPage scope="orders" />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
+                      path="/admin/audit/products"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["admin_manager", "developer"]}
+                          title="Products Audit Restricted"
+                          message="Products Audit History requires Admin Manager or Developer clearance."
+                        >
+                          <AuditLogPage scope="products" />
+                        </RequireStaffRole>
+                      }
+                    />
+
+                    {/* Developer Only */}
+                    <Route
+                      path="/dev/admins"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["developer"]}
+                          title="Developer Only (/dev/admins)"
+                          message="Managing Admin Manager accounts is strictly restricted to the Developer role."
+                        >
+                          <AdminStaffPage devMode />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
+                      path="/dev/fees"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["developer"]}
+                          title="Developer Governance Only (/dev/fees)"
+                          message="Tax (PPN) and Service Charge configuration is strictly restricted to the Developer role."
+                        >
+                          <DevFeesPage />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
+                      path="/dev/audit"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["developer"]}
+                          title="Full Audit Trail Restricted (/dev/audit)"
+                          message="The full append-only Audit Trail (including Admin Account Audit History) is Developer-only."
+                        >
+                          <AuditLogPage scope="all" />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
+                      path="/dev/customers"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["developer"]}
+                          allowManagerWithPiiGrant
+                          title="Customer PII Vault Restricted (/dev/customers)"
+                          message="Read-only Customer PII Vault requires Developer role or an active Triple-Confirmed Manager break-glass grant."
+                        >
+                          <DevCustomersVaultPage />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
+                      path="/dev/customers/:customerId"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["developer"]}
+                          allowManagerWithPiiGrant
+                          title="Customer PII Vault Restricted (/dev/customers)"
+                          message="Read-only Customer PII Vault requires Developer role or an active Triple-Confirmed Manager break-glass grant."
+                        >
+                          <DevCustomersVaultPage />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route path="*" element={<Navigate to="/admin/dashboard" replace />} />
+                  </Routes>
+                </Suspense>
+              </AdminShell>
+            </RequireStaffRole>
+          }
+        />
+      </Routes>
+    </OpsProvider>
+  );
+}

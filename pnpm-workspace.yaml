@@ -1,0 +1,10 @@
+packages:
+  - "shared"
+  - "frontend"
+  - "backend"
+
+allowBuilds:
+  esbuild: true
+
+overrides:
+  tinypool: "2.2.0"

@@ -1,0 +1,33 @@
+{
+  "name": "alpha-universal-sneakers",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "packageManager": "pnpm@12.30.1",
+  "scripts": {
+    "build": "pnpm --filter @aus/shared build && pnpm --filter @aus/backend build && pnpm --filter @aus/frontend build",
+    "typecheck": "pnpm --filter @aus/shared build && pnpm --filter @aus/shared typecheck && pnpm --filter @aus/frontend typecheck && pnpm --filter @aus/backend typecheck",
+    "lint": "eslint .",
+    "test": "pnpm --filter @aus/shared test",
+    "test:dev": "pnpm --filter @aus/backend test:dev && pnpm --filter @aus/frontend test:dev",
+    "test:prod": "pnpm --filter @aus/shared test && pnpm --filter @aus/backend test && pnpm --filter @aus/frontend test:prod",
+    "test:live": "pnpm --filter @aus/frontend test:live",
+    "test:report": "pnpm --filter @aus/shared test && pnpm --filter @aus/backend test && pnpm --filter @aus/frontend test:report",
+    "db:up": "docker compose --env-file .env -f devops/compose.local.yaml up -d --wait",
+    "db:down": "docker compose --env-file .env -f devops/compose.local.yaml down",
+    "db:migrate": "pnpm --filter @aus/backend db:migrate",
+    "db:seed": "pnpm --filter @aus/backend db:seed",
+    "dev:customer-api": "pnpm --filter @aus/backend dev:customer-api",
+    "start:customer-api": "pnpm --filter @aus/backend start:customer-api",
+    "dev:admin-dev-api": "pnpm --filter @aus/backend dev:admin-dev-api",
+    "start:admin-dev-api": "pnpm --filter @aus/backend start:admin-dev-api",
+    "dev:worker": "pnpm --filter @aus/backend dev:worker",
+    "start:worker": "pnpm --filter @aus/backend start:worker"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.21.0",
+    "eslint": "^9.21.0",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.26.0"
+  }
+}

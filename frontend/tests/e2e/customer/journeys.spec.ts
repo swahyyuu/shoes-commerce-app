@@ -1,0 +1,283 @@
+import { expect, test } from "@playwright/test";
+import { StorefrontPage } from "../../pages/customer/StorefrontPage";
+import { CustomerAuthPage } from "../../pages/customer/CustomerAuthPage";
+import { CheckoutAndOrdersPage } from "../../pages/customer/CheckoutAndOrdersPage";
+import {
+  CUSTOMER_BASE_URL,
+  assertZeroSensitiveStorage,
+  stubExternalMapTiles,
+} from "../../pages/urls";
+
+const SLASH_DATE_PATTERN = /\b\d{1,2}\/\d{1,2}\/\d{4}\b/;
+const DD_MON_YYYY_PATTERN = /\b\d{2}\s(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s\d{4}\b/;
+
+test.describe("Customer Web Journeys (J-01 to J-06)", () => {
+  test("J-01 @mock browse, quick search, URL-synced filters, valid PDP vs +1 tampered 404, and Help FAQ", async ({
+    page,
+  }) => {
+    const storefront = new StorefrontPage(page);
+
+    await storefront.gotoHome();
+    await expect(
+      page.getByRole("heading", { name: /Everyday pairs/i })
+    ).toBeVisible();
+
+    await storefront.openQuickSearch("comp");
+    await expect(page.getByText("Brand: Compass")).toBeVisible();
+
+    await storefront.gotoCatalog();
+    await storefront.filterCatalog({
+      origin: "local",
+      gender: "unisex",
+      sizeEu: "42",
+    });
+    await expect(page).toHaveURL(/origin=local/);
+    await expect(page).toHaveURL(/gender=unisex/);
+    await expect(page).toHaveURL(/sizeEu=42/);
+
+    // Filters persist across reload
+    await page.reload();
+    await expect(page.getByLabel("Filter by origin")).toHaveValue("local");
+    await expect(page.getByLabel("Filter by gender")).toHaveValue("unisex");
+    await expect(page.getByLabel("Filter by EU size")).toHaveValue("42");
+
+    // Navigate to valid two-layer PDP via card link
+    const firstCardLink = page.locator("article a").first();
+    await firstCardLink.click();
+    await expect(page).toHaveURL(/\/(local|imported)\/.+-\d+-\d+$/);
+    await expect(page.getByText("Select Size (EU)")).toBeVisible();
+    const validPdpUrl = new URL(page.url());
+    const bodyText = await page.locator("main").innerText();
+    expect(bodyText).toMatch(DD_MON_YYYY_PATTERN);
+    expect(bodyText).not.toMatch(SLASH_DATE_PATTERN);
+
+    // Increment trailing digit by +1 -> must render HTTP 404
+    const tamperedPath = validPdpUrl.pathname.replace(/(\d)$/, (d) =>
+      String((Number(d) + 1) % 10)
+    );
+    await storefront.gotoProductPath(tamperedPath);
+    await expect(page.getByTestId("product-not-found")).toBeVisible();
+    await expect(page.getByText(/HTTP 404/i)).toBeVisible();
+
+    // Help & Support FAQ search & category filter
+    await storefront.gotoHelp();
+    await storefront.filterHelp("exchange", "returns_exchanges");
+    await expect(page).toHaveURL(/category=returns_exchanges/);
+    await expect(page.getByText(/7-day/i).first()).toBeVisible();
+  });
+
+  test("J-02 @mock register T&C/OTP, 6-digit PIN 5-attempt 423 lockout, and 30-day dormant Email OTP", async ({
+    page,
+  }) => {
+    const auth = new CustomerAuthPage(page);
+
+    // Register blocks unchecked Terms & Conditions
+    await auth.gotoRegister();
+    await auth.fillAndSubmitRegister({
+      fullName: "Dina Wijaya",
+      email: "dina@aus.local",
+      phone: "081299998888",
+      channel: "whatsapp",
+      acceptTerms: false,
+    });
+    await expect(page.getByRole("alert")).toContainText(/Terms/i);
+
+    // Register succeeds with T&C checked -> OTP -> authenticated
+    await auth.fillAndSubmitRegister({
+      fullName: "Dina Wijaya",
+      email: "dina@aus.local",
+      phone: "081299998888",
+      channel: "whatsapp",
+      acceptTerms: true,
+    });
+    await expect(page).toHaveURL(/\/verify-otp\?reason=register/);
+    await auth.submitOtp("482917");
+    await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/`);
+    await assertZeroSensitiveStorage(page);
+
+    // Clear session for lockout check
+    await page.evaluate(() => window.localStorage.clear());
+
+    // 5 consecutive failed PIN attempts trigger HTTP 423 lockout
+    await auth.gotoLogin();
+    for (let i = 0; i < 5; i++) {
+      await auth.submitPinLogin({ email: "budi@aus.local", pin: "999999" });
+    }
+    await expect(page.getByText(/Locked \(HTTP 423\)/i)).toBeVisible();
+    await expect(auth.loginPinInput).toBeDisabled();
+    await expect(
+      page.getByRole("link", { name: /Recover locked PIN via 6-digit OTP/i })
+    ).toBeVisible();
+
+    // Fresh load for 30-day dormant persona (sari@aus.local)
+    await auth.gotoLogin();
+    await auth.submitPinLogin({ email: "sari@aus.local", pin: "482917" });
+    await expect(page).toHaveURL(/\/verify-otp\?reason=dormant30d/);
+    await expect(
+      page.getByRole("heading", { name: /30-Day Security Verification/i })
+    ).toBeVisible();
+    await auth.submitOtp("482917");
+    await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/`);
+    await assertZeroSensitiveStorage(page);
+  });
+
+  test("J-03 @mock theme persistence, notifications bell, device revoke, and privacy export/deletion guard", async ({
+    page,
+  }) => {
+    const storefront = new StorefrontPage(page);
+    const auth = new CustomerAuthPage(page);
+
+    await auth.loginAsBudi();
+    await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/`);
+
+    // Light -> Warm Obsidian Dark toggle persists across reload
+    await storefront.toggleTheme();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+    // Notification bell (desktop)
+    const bellBtn = page.getByRole("button", { name: /Notifications \(/i });
+    if (await bellBtn.isVisible()) {
+      await bellBtn.click();
+      const markAll = page.getByRole("button", { name: "Mark all read" });
+      if (await markAll.isVisible()) {
+        await markAll.click();
+      }
+      await bellBtn.click();
+    }
+
+    // Device revocation
+    await auth.gotoSettings("security");
+    await expect(page.getByText("Safari on iPhone")).toBeVisible();
+    await auth.revokeOtherDevice();
+    await expect(page.getByText("Safari on iPhone")).toHaveCount(0);
+
+    // Privacy export cooldown & HTTP 409 active-order deletion guard
+    await auth.gotoSettings("privacy");
+    await auth.triggerDataExport("json");
+    await expect(page.getByText(/Prepared JSON export/i)).toBeVisible();
+    await auth.attemptAccountDelete("DELETE-MY-ACCOUNT");
+    await expect(page.getByText(/Deletion blocked \(HTTP 409\)/i).first()).toBeVisible();
+  });
+
+  test("J-04 @mock wishlist, named-staff ChatDrawer draft persistence, and Help support ticket", async ({
+    page,
+  }) => {
+    const storefront = new StorefrontPage(page);
+    const auth = new CustomerAuthPage(page);
+    const flow = new CheckoutAndOrdersPage(page);
+
+    await auth.loginAsBudi();
+    await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/`);
+
+    // Wishlist route renders saved items
+    await page.goto(`${CUSTOMER_BASE_URL}/wishlist`);
+    await expect(
+      page.getByRole("heading", { name: "Wishlist" })
+    ).toBeVisible();
+
+    // Named-staff ChatDrawer persists unsent draft across reload
+    await flow.openChatDrawer();
+    await expect(
+      page.getByText(/Active: Budi Santoso, Rina Putri/i)
+    ).toBeVisible();
+    await flow.typeChatDraft("Does EU 42 fit wide feet?");
+    await page.reload();
+    await flow.openChatDrawer();
+    await expect(flow.chatDraftInput).toHaveValue("Does EU 42 fit wide feet?");
+    await flow.sendChat();
+    await expect(page.getByText("Does EU 42 fit wide feet?")).toBeVisible();
+    await flow.closeChatDrawer();
+
+    // Help support inquiry ticket submission
+    await storefront.gotoHelp();
+    await storefront.submitSupportTicket({
+      orderCode: "AUS-8K4P2M",
+      subject: "Need exchange advice for EU 42",
+      message: "Checking if I can swap to EU 43 within seven days.",
+    });
+    await expect(page.getByText(/Ticket TKT-.* submitted/i)).toBeVisible();
+  });
+
+  test("J-05 @mock cart single-coupon rule, hidden chat on checkout/pay, moved Leaflet pinCoords, and Confirm Order fallback", async ({
+    page,
+  }) => {
+    await stubExternalMapTiles(page);
+    const auth = new CustomerAuthPage(page);
+    const flow = new CheckoutAndOrdersPage(page);
+
+    await auth.loginAsBudi();
+    await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/`);
+
+    // Cart coupon validation & single non-stackable replacement
+    await flow.gotoCart();
+    await flow.applyCoupon("BADCODE");
+    await expect(page.getByRole("alert")).toBeVisible();
+    await flow.applyCoupon("LOCAL50K");
+    await expect(page.getByText(/Applied 1 coupon:/i)).toBeVisible();
+    await expect(page.getByText("LOCAL50K").first()).toBeVisible();
+
+    // Client-side navigation to checkout keeps cart state
+    await page.getByRole("link", { name: "Proceed to Checkout" }).click();
+    await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/checkout`);
+    await expect(flow.chatPill).toBeHidden();
+
+    // Move Leaflet pinCoords off default (-6.2297, 106.8091)
+    const movedCoords = await flow.moveMapPin();
+    expect(movedCoords).toMatch(/^-?\d+\.\d{4},\s*-?\d+\.\d{4}$/);
+    expect(movedCoords).not.toBe("-6.2297, 106.8091");
+
+    // Accessible button fallback Confirm Order
+    await flow.confirmOrderFallback();
+    await expect(page).toHaveURL(/\/pay\/ord_tkn_/);
+    await expect(flow.chatPill).toBeHidden();
+
+    // Complete sandbox payment & verify moved pinCoords survived
+    await flow.simulatePaymentSuccess();
+    await expect(page).toHaveURL(/\/orders\/ord_tkn_/);
+    await expect(page.getByText(/^paid$/i).first()).toBeVisible();
+    await expect(page.getByTestId("order-shipping-coords")).toHaveText(
+      movedCoords
+    );
+    await assertZeroSensitiveStorage(page);
+  });
+
+  test("J-06 @mock orders tabs, cancel unpaid order, verified 5-star review, and 7-day size exchange", async ({
+    page,
+  }) => {
+    const auth = new CustomerAuthPage(page);
+    const flow = new CheckoutAndOrdersPage(page);
+
+    await auth.loginAsBudi();
+    await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/`);
+
+    await flow.gotoOrders();
+    await flow.selectOrderTab("On-Going");
+    await expect(page.getByText("AUS-7N2Q8X")).toBeVisible();
+    await flow.selectOrderTab("cancelled");
+    await expect(page.getByText("AUS-5M1K9Z")).toBeVisible();
+
+    // Cancel pending_payment order
+    await flow.selectOrderTab("On-Going");
+    await flow.openOrder("AUS-7N2Q8X");
+    await flow.cancelPendingOrder();
+    await expect(page.getByText(/^cancelled$/i).first()).toBeVisible();
+
+    // Delivered order -> 5-star review & 7-day size exchange
+    await page.getByRole("link", { name: /Back to Orders/i }).click();
+    await flow.selectOrderTab("succeed");
+    await flow.openOrder("AUS-3R9W5T");
+    await flow.submitVerifiedReview(
+      5,
+      "Crisp leather finish, comfortable cushioning, double-boxed."
+    );
+    await expect(page.getByText(/5-Star Review Posted/i)).toBeVisible();
+
+    await flow.submitReturnExchange(
+      "Size Exchange",
+      "Unworn pair feels slightly snug; requesting EU 43."
+    );
+    await expect(page.getByText(/Return RET-.* Submitted/i)).toBeVisible();
+  });
+});

@@ -14,7 +14,7 @@
 ## Stage-to-Skill Routing (Load Only Active Stage Skills)
 - **Always-On:** `/ponytail full` (`lite` in 0C), `/verification-before-completion`, `/systematic-debugging` (on bugs), `/ponytail-review` (pre-handoff)
 - **0B Init:** `/using-git-worktrees`, `/using-superpowers`, `/brand`, `/design-system`, `/writing-plans`
-- **0C.1 UI Build:** `figcraft` MCP *(port `7979`)*, `/design`, `/ui-ux-pro-max`, `/ui-styling`, `/animate`, `/banner-design`
+- **0C.1 UI Build:** `/design`, `/ui-ux-pro-max`, `/ui-styling`, `/animate`, `/banner-design`
 - **0C.2 UI Gate:** `/impeccable`, `/chrome-devtools`, `/a11y-debugging`
 - **Stage 1 (`@mock`):** `/executing-plans`, `/subagent-driven-development`, `/playwright-core`, `/playwright-pom`, `/playwright-frontend`, `/a11y-debugging`, `/debug-optimize-lcp`, `/memory-leak-debugging`
 - **Stage 2 (Live):** `/executing-plans`, `/test-driven-development`, `/create-auth`, `/better-auth-best-practices`, `/better-auth-security-best-practices`, `/two-factor-authentication-best-practices`, `/email-and-password-best-practices`, `/playwright-qa`, `/cookie-debugging`, `/graphify`, `/ponytail-audit`, `/ponytail-debt`, `/requesting-code-review`

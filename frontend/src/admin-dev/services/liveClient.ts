@@ -1,0 +1,634 @@
+import type { OrderStatus, PiiAccessScope, StaffRole } from "@aus/shared/contracts/common";
+
+/**
+ * Live HTTP + SSE client for admin-dev-api (/api/ops/*).
+ * Activated when VITE_USE_MOCKS=false. Always sends HttpOnly aus_staff cookies via credentials: "include".
+ */
+const DEFAULT_OPS_BASE = "/api/ops";
+
+export function getOpsApiBase(): string {
+  const configured = import.meta.env.VITE_OPS_API_BASE_URL;
+  return (configured && configured.trim().length > 0 ? configured : DEFAULT_OPS_BASE).replace(/\/$/, "");
+}
+
+export class OpsApiError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "OpsApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function opsJson<T>(
+  path: string,
+  init?: RequestInit & { typedConfirmationToken?: string }
+): Promise<T> {
+  const { typedConfirmationToken, ...rest } = init ?? {};
+  const headers: Record<string, string> = {
+    ...(rest.body ? { "Content-Type": "application/json" } : {}),
+    ...(typedConfirmationToken ? { "x-typed-confirmation-token": typedConfirmationToken } : {}),
+    ...((rest.headers as Record<string, string> | undefined) ?? {}),
+  };
+  const res = await fetch(`${getOpsApiBase()}${path}`, {
+    ...rest,
+    credentials: "include",
+    headers,
+  });
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => null)) as {
+      message?: string;
+      error?: string;
+    } | null;
+    throw new OpsApiError(
+      errBody?.message ?? `Request failed (${res.status})`,
+      res.status,
+      errBody?.error
+    );
+  }
+  return (await res.json()) as T;
+}
+
+export interface LiveStaffProfile {
+  id: string;
+  fullName: string;
+  email: string;
+  role: StaffRole;
+  status: "pending_verification" | "active" | "suspended";
+  emailVerified: boolean;
+  totpEnabled: boolean;
+  themePreference: "light" | "dark" | "system";
+  presenceStatus: "online" | "idle" | "offline";
+  idleTimeoutMinutes: number;
+  lastSeenAt: string | null;
+}
+
+export interface LiveOpsNotification {
+  id: string;
+  eventType: string;
+  title: string;
+  body: string;
+  linkPath: string | null;
+  isRead: boolean;
+  createdAt: string;
+  createdAtWib: string;
+}
+
+export interface LiveOpsChatThreadSummary {
+  id: string;
+  customerId: string;
+  customerName: string;
+  topic: string;
+  productId: string | null;
+  orderLookupCode: string | null;
+  assignedStaffId: string | null;
+  status: string;
+  lastMessage: string | null;
+  lastSenderName: string | null;
+  lastSenderType: string | null;
+  lastMessageAt: string;
+  lastMessageAtWib: string;
+}
+
+export interface LiveOpsChatMessage {
+  id: string;
+  threadId?: string;
+  senderType: "customer" | "staff";
+  senderDisplayName: string;
+  senderRoleLabel: string | null;
+  body: string;
+  createdAt: string;
+  createdAtWib: string;
+}
+
+export interface LivePiiGrant {
+  id: string;
+  requestedByManagerId: string;
+  approvedByDeveloperId: string | null;
+  scope: PiiAccessScope;
+  targetCustomerId: string | null;
+  reason: string;
+  status: "pending" | "active" | "revoked" | "expired";
+  durationMinutes: number;
+  grantedAt: string | null;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface LiveAuditEntry {
+  id: string;
+  actorId: string;
+  actorRole: string;
+  eventType: string;
+  targetType: string;
+  targetId: string;
+  beforeJson: Record<string, unknown> | null;
+  afterJson: Record<string, unknown> | null;
+  reason: string | null;
+  createdAt: string;
+  createdAtWib: string;
+}
+
+function toQueryString(params: Record<string, string | number | boolean | undefined | null>): string {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && String(v).length > 0) {
+      qs.set(k, String(v));
+    }
+  }
+  const s = qs.toString();
+  return s ? `?${s}` : "";
+}
+
+export interface LiveAnalyticsOverview {
+  dateRange: {
+    startDate: string;
+    endDate: string;
+    startDateWib: string;
+    endDateWib: string;
+    days: number;
+  };
+  revenueSeries: Array<{
+    date: string;
+    labelWib: string;
+    orderCount: number;
+    paidOrderCount: number;
+    grossIdr: number;
+    netIdr: number;
+  }>;
+  revenueTotals: {
+    orderCount: number;
+    paidOrderCount: number;
+    grossIdr: number;
+    netIdr: number;
+    previousNetIdr: number;
+    deltaPercent: number | null;
+  };
+  provinces: Array<{
+    province: string;
+    orderCount: number;
+    netIdr: number;
+    grossIdr: number;
+  }>;
+  topProducts: Array<{
+    productId: string;
+    productName: string;
+    brand: string;
+    brandOrigin: string;
+    gender: string;
+    unitsSold: number;
+    netIdr: number;
+  }>;
+  originSplit: Array<{
+    origin: string;
+    unitsSold: number;
+    netIdr: number;
+    sharePercent: number;
+  }>;
+  euSizeDemand: Array<{
+    sizeEu: number;
+    unitsSold: number;
+    netIdr: number;
+  }>;
+  genderFunnel: Array<{
+    gender: string;
+    views: number;
+    addToCart: number;
+    paidOrders: number;
+    sharePercent: number;
+  }>;
+  impressionsConversion: Array<{
+    date: string;
+    labelWib: string;
+    impressions: number;
+    uniqueVisitors: number;
+    paidOrders: number;
+    conversionRatePercent: number;
+  }>;
+  paymentRails: Array<{
+    channel: string;
+    count: number;
+    totalIdr: number;
+    sharePercent: number;
+  }>;
+  orderHealth: {
+    daily: Array<{
+      date: string;
+      labelWib: string;
+      pendingPayment: number;
+      paid: number;
+      packing: number;
+      shipped: number;
+      delivered: number;
+      cancelled: number;
+      refunded: number;
+    }>;
+    returnStats: {
+      totalRequests: number;
+      refundRequests: number;
+      exchangeRequests: number;
+      approvedRequests: number;
+    };
+  };
+  couponImpact: {
+    withCoupon: {
+      orderCount: number;
+      netSalesIdr: number;
+      discountTotalIdr: number;
+      aovIdr: number;
+    };
+    withoutCoupon: {
+      orderCount: number;
+      netSalesIdr: number;
+      aovIdr: number;
+    };
+    coupons: Array<{
+      code: string;
+      usageCount: number;
+      discountTotalIdr: number;
+      netSalesIdr: number;
+      aovIdr: number;
+    }>;
+  };
+}
+
+export const opsLiveApi = {
+  // Auth & Onboarding (FR-05)
+  getMe: () => opsJson<{ sessionId: string; staff: LiveStaffProfile }>("/auth/me"),
+  login: (email: string, password: string, code: string) =>
+    opsJson<{ sessionId: string; expiresAt: string; staff: LiveStaffProfile }>("/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password, code }),
+    }),
+  verifyEmail: (token: string, password: string) =>
+    opsJson<{
+      emailVerified: boolean;
+      totpSetupRequired: boolean;
+      sessionId: string;
+      staff: LiveStaffProfile;
+    }>("/auth/verify-email", {
+      method: "POST",
+      body: JSON.stringify({ token, password }),
+    }),
+  provisionTotp: () =>
+    opsJson<{ secret: string; otpauthUri: string; backupCodes: string[] }>("/auth/totp/provision", {
+      method: "POST",
+    }),
+  setupTotp: (totpCode: string) =>
+    opsJson<{ totpEnabled: boolean; status: string; staff: LiveStaffProfile }>("/auth/totp/setup", {
+      method: "POST",
+      body: JSON.stringify({ totpCode }),
+    }),
+  heartbeat: (status: "online" | "idle" = "online") =>
+    opsJson<{ status: string; presenceStatus: string }>("/auth/heartbeat", {
+      method: "POST",
+      body: JSON.stringify({ status }),
+    }),
+  logout: () => opsJson<{ loggedOut: boolean }>("/auth/logout", { method: "POST" }),
+  getOnlineStaff: () => opsJson<{ staff: LiveStaffProfile[] }>("/staff/online"),
+
+  // Dashboard Overview
+  getDashboard: (bucket = "active_all") =>
+    opsJson<{
+      bucket: string;
+      bucketCounts: Record<string, number>;
+      todaysOrdersCount: number;
+      unreadChatsCount: number;
+      lowStockAlerts: Array<{
+        variantId: string;
+        productId: string;
+        skuBaseCode: string;
+        productName: string;
+        brand: string;
+        colorway: string;
+        sizeEu: number;
+        stockAvailable: number;
+        lowStockThreshold: number;
+      }>;
+      recentOrders: Array<Record<string, unknown>>;
+    }>(`/dashboard/overview${toQueryString({ bucket })}`),
+
+  // Orders (FR-10)
+  listOrders: (params?: { bucket?: string; status?: string; q?: string }) =>
+    opsJson<{ orders: Array<Record<string, unknown>> }>(`/orders${toQueryString(params ?? {})}`),
+  getOrderDetail: (orderToken: string) =>
+    opsJson<{ order: Record<string, unknown> }>(`/orders/${encodeURIComponent(orderToken)}`),
+  transitionOrderStatus: (
+    orderToken: string,
+    payload: {
+      targetStatus: OrderStatus;
+      trackingNumber?: string;
+      cancelReason?: string;
+      typedConfirmationToken: string;
+    }
+  ) =>
+    opsJson<{ order: Record<string, unknown> }>(`/orders/${encodeURIComponent(orderToken)}/status`, {
+      method: "PATCH",
+      typedConfirmationToken: payload.typedConfirmationToken,
+      body: JSON.stringify(payload),
+    }),
+  getShippingLabel: (orderToken: string) =>
+    opsJson<Record<string, unknown>>(`/orders/${encodeURIComponent(orderToken)}/label`),
+
+  // Products & Bulk CSV (FR-19, FR-23)
+  listProducts: (params?: { q?: string; origin?: string; gender?: string }) =>
+    opsJson<{ products: Array<Record<string, unknown>> }>(`/products${toQueryString(params ?? {})}`),
+  createProduct: (payload: Record<string, unknown>, typedConfirmationToken: string) =>
+    opsJson<{ product: Record<string, unknown> }>("/products", {
+      method: "POST",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...payload, typedConfirmationToken }),
+    }),
+  updateProduct: (productId: string, payload: Record<string, unknown>, typedConfirmationToken: string) =>
+    opsJson<{ product: Record<string, unknown> }>(`/products/${encodeURIComponent(productId)}`, {
+      method: "PATCH",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...payload, typedConfirmationToken }),
+    }),
+  archiveProduct: (productId: string, typedConfirmationToken: string, restore = false) =>
+    opsJson<{ product: Record<string, unknown> }>(`/products/${encodeURIComponent(productId)}`, {
+      method: "DELETE",
+      typedConfirmationToken,
+      body: JSON.stringify({ typedConfirmationToken, restore }),
+    }),
+  bulkCsvDryRun: (csvText: string) =>
+    opsJson<Record<string, unknown>>("/products/bulk-csv/dry-run", {
+      method: "POST",
+      body: JSON.stringify({ csvText }),
+    }),
+  bulkCsvCommit: (csvText: string, typedConfirmationToken: string) =>
+    opsJson<Record<string, unknown>>("/products/bulk-csv/commit", {
+      method: "POST",
+      typedConfirmationToken,
+      body: JSON.stringify({ csvText, typedConfirmationToken }),
+    }),
+
+  // Couriers, Coupons, Returns, Flash Sales (FR-08, FR-11, FR-13, FR-22)
+  listCouriers: () => opsJson<{ couriers: Array<Record<string, unknown>> }>("/couriers"),
+  updateCourier: (courierId: string, payload: Record<string, unknown>, typedConfirmationToken: string) =>
+    opsJson<{ courier: Record<string, unknown> }>(`/couriers/${encodeURIComponent(courierId)}`, {
+      method: "PATCH",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...payload, typedConfirmationToken }),
+    }),
+  listCoupons: () => opsJson<{ coupons: Array<Record<string, unknown>> }>("/coupons"),
+  updateCoupon: (couponId: string, payload: Record<string, unknown>, typedConfirmationToken: string) =>
+    opsJson<{ coupon: Record<string, unknown> }>(`/coupons/${encodeURIComponent(couponId)}`, {
+      method: "PATCH",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...payload, typedConfirmationToken }),
+    }),
+  listReturns: () => opsJson<{ returns: Array<Record<string, unknown>> }>("/returns"),
+  decideReturn: (returnId: string, status: string, typedConfirmationToken: string, note?: string) =>
+    opsJson<{ returnRequest: Record<string, unknown> }>(`/returns/${encodeURIComponent(returnId)}`, {
+      method: "PATCH",
+      typedConfirmationToken,
+      body: JSON.stringify({ status, note, typedConfirmationToken }),
+    }),
+  listFlashSales: () => opsJson<{ flashSales: Array<Record<string, unknown>> }>("/flash-sales"),
+  saveFlashSale: (payload: Record<string, unknown>, typedConfirmationToken: string, id?: string) =>
+    opsJson<{ flashSale: Record<string, unknown> }>(
+      id ? `/flash-sales/${encodeURIComponent(id)}` : "/flash-sales",
+      {
+        method: id ? "PATCH" : "POST",
+        typedConfirmationToken,
+        body: JSON.stringify({ ...payload, typedConfirmationToken }),
+      }
+    ),
+
+  // Analytics & Reports (FR-17, FR-18 — Manager/Dev only)
+  getAnalyticsOverview: (
+    startDate: string,
+    endDate: string,
+    filters?: {
+      gender?: string;
+      origin?: string;
+      brand?: string;
+      province?: string;
+      paymentChannel?: string;
+    }
+  ) =>
+    opsJson<LiveAnalyticsOverview>(
+      `/analytics/overview${toQueryString({ startDate, endDate, ...(filters ?? {}) })}`
+    ),
+  getReportPreview: (startDate: string, endDate: string) =>
+    opsJson<{
+      dateRange: { startDate: string; endDate: string; startDateWib: string; endDateWib: string };
+      summary: {
+        orderCount: number;
+        merchandiseSubtotalIdr: number;
+        netMerchandiseIdr: number;
+        taxAmountIdr: number;
+        totalPaymentIdr: number;
+      };
+    }>(`/reports/preview${toQueryString({ startDate, endDate })}`),
+  exportReportBinary: async (startDate: string, endDate: string, format: "csv" | "pdf") => {
+    const res = await fetch(`${getOpsApiBase()}/reports/export`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ startDate, endDate, format }),
+    });
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => null)) as { message?: string; error?: string } | null;
+      throw new OpsApiError(
+        errBody?.message ?? `Export failed (${res.status})`,
+        res.status,
+        errBody?.error
+      );
+    }
+    const blob = await res.blob();
+    const contentDisposition = res.headers.get("content-disposition") ?? "";
+    const match = /filename="?([^"]+)"?/i.exec(contentDisposition);
+    const filename = match?.[1] ?? `aus-sales-report-${startDate}-to-${endDate}.${format}`;
+    return { blob, filename, contentType: res.headers.get("content-type") ?? "" };
+  },
+
+  // Staff Lifecycle, Audits, Fees & PII Break-Glass (FR-20, FR-24)
+  listStaff: (devMode = false) =>
+    opsJson<{ staff: LiveStaffProfile[] }>(devMode ? "/dev/admins" : "/staff"),
+  createStaff: (
+    payload: { fullName: string; email: string; role?: StaffRole; typedConfirmationToken: string },
+    devMode = false
+  ) =>
+    opsJson<{ staff: LiveStaffProfile }>(devMode ? "/dev/admins" : "/staff", {
+      method: "POST",
+      typedConfirmationToken: payload.typedConfirmationToken,
+      body: JSON.stringify(payload),
+    }),
+  mutateStaff: (
+    staffId: string,
+    payload: Record<string, unknown>,
+    typedConfirmationToken: string,
+    devMode = false
+  ) =>
+    opsJson<{ staff: LiveStaffProfile }>(
+      `${devMode ? "/dev/admins" : "/staff"}/${encodeURIComponent(staffId)}`,
+      {
+        method: "PATCH",
+        typedConfirmationToken,
+        body: JSON.stringify({ ...payload, typedConfirmationToken }),
+      }
+    ),
+  getAuditLogs: (scope: "orders" | "products" | "all", params?: { q?: string; eventType?: string }) =>
+    opsJson<{ logs: LiveAuditEntry[] }>(
+      `${scope === "all" ? "/dev/audit" : `/audit/${scope}`}${toQueryString(params ?? {})}`
+    ),
+  getFeeConfig: () =>
+    opsJson<{
+      feeConfig: {
+        taxEnabled: boolean;
+        taxRatePercent: number;
+        taxMode: "exclusive" | "inclusive";
+        serviceChargeEnabled: boolean;
+        serviceChargeType: "flat_idr" | "percentage";
+        serviceChargeValue: number;
+        serviceChargeLabel: string;
+        serviceChargeTaxable: boolean;
+      };
+    }>("/dev/fees"),
+  updateFeeConfig: (
+    payload: {
+      taxEnabled: boolean;
+      taxRatePercent: number;
+      taxMode: "exclusive" | "inclusive";
+      serviceChargeEnabled: boolean;
+      serviceChargeType: "flat_idr" | "percentage";
+      serviceChargeValue: number;
+      serviceChargeLabel: string;
+      serviceChargeTaxable: boolean;
+      changeReason: string;
+      typedConfirmationToken: "CONFIRM-FEES";
+    }
+  ) =>
+    opsJson<{ feeConfig: Record<string, unknown> }>("/dev/fees", {
+      method: "PATCH",
+      typedConfirmationToken: payload.typedConfirmationToken,
+      body: JSON.stringify(payload),
+    }),
+  listCustomersVault: () =>
+    opsJson<{
+      readOnly: boolean;
+      scopedGrantId: string | null;
+      customers: Array<{
+        id: string;
+        fullName: string;
+        email: string;
+        phone: string;
+        emailMasked: string;
+        phoneMasked: string;
+        termsVersion: string;
+        termsAcceptedAt: string;
+        lastActiveAt: string;
+        isDormant30Days: boolean;
+        status: string;
+      }>;
+    }>("/dev/customers"),
+  getCustomerVaultDetail: (customerId: string) =>
+    opsJson<{
+      readOnly: boolean;
+      customer: Record<string, unknown>;
+      addresses: Array<Record<string, unknown>>;
+      sessions: Array<Record<string, unknown>>;
+      ordersCount: number;
+    }>(`/dev/customers/${encodeURIComponent(customerId)}`),
+  requestPiiAccess: (payload: {
+    scope: PiiAccessScope;
+    targetCustomerId?: string;
+    reason: string;
+    durationMinutes: number;
+  }) =>
+    opsJson<{ grant: LivePiiGrant }>("/pii/request", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listPiiGrants: (devMode = false) =>
+    opsJson<{ grants: LivePiiGrant[] }>(devMode ? "/dev/pii/grants" : "/pii/grants"),
+  grantPiiAccess: (payload: {
+    grantId: string;
+    scope: PiiAccessScope;
+    durationMinutes: number;
+    typedConfirmationToken: "GRANT-PII-ACCESS";
+    totpCode: string;
+  }) =>
+    opsJson<{ grant: LivePiiGrant }>("/dev/pii/toggle", {
+      method: "POST",
+      typedConfirmationToken: payload.typedConfirmationToken,
+      body: JSON.stringify(payload),
+    }),
+  revokePiiGrant: (grantId: string) =>
+    opsJson<{ grant: LivePiiGrant }>(`/dev/pii/grants/${encodeURIComponent(grantId)}/revoke`, {
+      method: "POST",
+    }),
+
+  // Notifications & Named-Admin Chat (FR-15, FR-26)
+  getNotifications: () =>
+    opsJson<{ unreadCount: number; notifications: LiveOpsNotification[] }>("/notifications"),
+  markNotificationRead: (notificationId: string) =>
+    opsJson<{ updated: boolean }>("/notifications/read", {
+      method: "PATCH",
+      body: JSON.stringify({ mode: "single", notificationId }),
+    }),
+  markAllNotificationsRead: () =>
+    opsJson<{ updated: boolean }>("/notifications/read", {
+      method: "PATCH",
+      body: JSON.stringify({ mode: "all" }),
+    }),
+  listChats: () => opsJson<{ threads: LiveOpsChatThreadSummary[] }>("/chats"),
+  getChatThread: (threadId: string) =>
+    opsJson<{ thread: LiveOpsChatThreadSummary; messages: LiveOpsChatMessage[] }>(
+      `/chats/${encodeURIComponent(threadId)}`
+    ),
+  replyToChat: (threadId: string, body: string) =>
+    opsJson<{ message: LiveOpsChatMessage }>(`/chats/${encodeURIComponent(threadId)}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ body }),
+    }),
+};
+
+/**
+ * Opens an authenticated EventSource to /api/ops/events/stream with clean teardown.
+ */
+export function openOpsEventStream(handlers: {
+  onNotification?: (evt: { type: string; payload: Record<string, unknown>; occurredAt: string }) => void;
+  onChatMessage?: (evt: { type: string; payload: Record<string, unknown>; occurredAt: string }) => void;
+  onPresence?: (evt: { type: string; payload: Record<string, unknown>; occurredAt: string }) => void;
+}): () => void {
+  const es = new EventSource(`${getOpsApiBase()}/events/stream`, { withCredentials: true });
+  const parse = (e: Event) => {
+    try {
+      return JSON.parse((e as MessageEvent<string>).data) as {
+        type: string;
+        payload: Record<string, unknown>;
+        occurredAt: string;
+      };
+    } catch {
+      return null;
+    }
+  };
+  const onNotif = (e: Event) => {
+    const data = parse(e);
+    if (data) handlers.onNotification?.(data);
+  };
+  const onChat = (e: Event) => {
+    const data = parse(e);
+    if (data) handlers.onChatMessage?.(data);
+  };
+  const onPres = (e: Event) => {
+    const data = parse(e);
+    if (data) handlers.onPresence?.(data);
+  };
+  es.addEventListener("notification", onNotif);
+  es.addEventListener("chat_message", onChat);
+  es.addEventListener("presence", onPres);
+  return () => {
+    es.removeEventListener("notification", onNotif);
+    es.removeEventListener("chat_message", onChat);
+    es.removeEventListener("presence", onPres);
+    es.close();
+  };
+}
