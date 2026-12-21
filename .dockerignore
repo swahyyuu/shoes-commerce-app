@@ -5,6 +5,7 @@
 .worktrees/
 .agents/
 .superpowers/
+.impeccable/
 
 # Dependencies & Build Outputs
 **/node_modules/
@@ -13,12 +14,17 @@
 *.log
 
 # Environment & Secrets (never bake into OCI images)
-.env
-.env.*
+**/.env
+**/.env.*
 !.env.example
-*.pem
-*.key
-secrets/
+!.env.prod.example
+**/*.pem
+**/*.key
+**/secrets/
+**/*.pgdump
+**/*.gpg
+**/*.age
+**/*.sql.gz
 
 # Docs, Threat Model & References
 docs/
