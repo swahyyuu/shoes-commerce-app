@@ -20,7 +20,7 @@ concurrency:
 
 env:
   NODE_VERSION: "26"
-  PNPM_VERSION: "12.30.1"
+  TRIVY_VERSION: "v0.76.2"
 
 jobs:
   quality-and-build:
@@ -29,7 +29,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Enforce Git untracked OpSec guard
         run: |
@@ -46,12 +46,10 @@ jobs:
           "
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: ${{ env.PNPM_VERSION }}
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
@@ -156,15 +154,13 @@ jobs:
       ADMIN_DEV_API_PORT: "3002"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: ${{ env.PNPM_VERSION }}
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
@@ -236,15 +232,13 @@ jobs:
       VITE_APP_ENV: "ci"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: ${{ env.PNPM_VERSION }}
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
@@ -263,7 +257,7 @@ jobs:
 
       - name: Upload Playwright report on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: playwright-report
           path: playwright-report/
@@ -276,17 +270,17 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Checkout repository (full history for gitleaks)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
       - name: Run gitleaks secret scan
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Build hardened production OCI images
         run: |
@@ -296,8 +290,9 @@ jobs:
           docker build -f devops/docker/frontend-admin-dev.Dockerfile -t aus-admin-dev-web:ci .
 
       - name: Trivy FS scan (HIGH,CRITICAL)
-        uses: aquasecurity/trivy-action@0.30.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: ${{ env.TRIVY_VERSION }}
           scan-type: fs
           scan-ref: .
           scanners: vuln,misconfig,secret
@@ -306,32 +301,36 @@ jobs:
           exit-code: "1"
 
       - name: Trivy config scan (devops/)
-        uses: aquasecurity/trivy-action@0.30.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: ${{ env.TRIVY_VERSION }}
           scan-type: config
           scan-ref: devops/
           severity: HIGH,CRITICAL
           exit-code: "1"
 
       - name: Trivy image scan (aus-backend:ci)
-        uses: aquasecurity/trivy-action@0.30.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: ${{ env.TRIVY_VERSION }}
           image-ref: aus-backend:ci
           scanners: vuln,misconfig,secret
           severity: HIGH,CRITICAL
           exit-code: "1"
 
       - name: Trivy image scan (aus-customer-web:ci)
-        uses: aquasecurity/trivy-action@0.30.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: ${{ env.TRIVY_VERSION }}
           image-ref: aus-customer-web:ci
           scanners: vuln,misconfig,secret
           severity: HIGH,CRITICAL
           exit-code: "1"
 
       - name: Trivy image scan (aus-admin-dev-web:ci)
-        uses: aquasecurity/trivy-action@0.30.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: ${{ env.TRIVY_VERSION }}
           image-ref: aus-admin-dev-web:ci
           scanners: vuln,misconfig,secret
           severity: HIGH,CRITICAL
@@ -347,13 +346,13 @@ jobs:
       packages: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Log in to ghcr.io
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -371,9 +370,9 @@ jobs:
           for spec in "aus-backend:devops/docker/backend.Dockerfile" "aus-customer-web:devops/docker/frontend-customer.Dockerfile" "aus-admin-dev-web:devops/docker/frontend-admin-dev.Dockerfile"; do
             NAME="${spec%%:*}"
             DOCKERFILE="${spec##*:}"
-            TAGS="-t ghcr.io/${LC_OWNER}/${NAME}:${SHA_TAG}"
+            TAGS=(-t "ghcr.io/${LC_OWNER}/${NAME}:${SHA_TAG}")
             if [ "$IS_TAG" = "true" ]; then
-              TAGS="${TAGS} -t ghcr.io/${LC_OWNER}/${NAME}:${REF_NAME}"
+              TAGS+=(-t "ghcr.io/${LC_OWNER}/${NAME}:${REF_NAME}")
             fi
-            docker buildx build --push -f "$DOCKERFILE" $TAGS .
+            docker buildx build --push -f "$DOCKERFILE" "${TAGS[@]}" .
           done
