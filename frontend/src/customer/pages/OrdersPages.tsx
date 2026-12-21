@@ -49,7 +49,7 @@ export function OrdersPage() {
   });
 
   return (
-    <div className="mx-auto max-w-[1320px] px-4 sm:px-6 space-y-6 pb-10">
+    <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-6 sm:py-8 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-[28px] sm:text-[32px] font-bold tracking-[-0.02em]">
           My Orders
@@ -389,140 +389,273 @@ export function OrderDetailPage() {
   };
 
   return (
-    <div className="mx-auto max-w-[1100px] px-4 sm:px-6 space-y-6 pb-12">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <Link to="/orders" className="text-[12px] brand-link font-semibold hover:underline">
-            ← Back to Orders
-          </Link>
-          <div className="flex flex-wrap items-center gap-2.5 mt-1">
-            <h1 className="font-mono-num text-[26px] font-bold">{order.lookupCode}</h1>
-            <StatusBadge tone={STATUS_TONE[order.status]}>
-              {order.status.replace("_", " ")}
-            </StatusBadge>
+    <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+      <div className="space-y-2 border-b border-[var(--border-subtle)] pb-5">
+        <nav aria-label="Breadcrumb" className="text-[12px] text-[var(--text-muted)] flex items-center gap-1.5">
+          <Link to="/" className="hover:text-[var(--text-primary)]">Home</Link>
+          <span>/</span>
+          <Link to="/orders" className="hover:text-[var(--text-primary)]">Orders</Link>
+          <span>/</span>
+          <span className="font-mono text-[var(--text-primary)]">{order.lookupCode}</span>
+        </nav>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <Link to="/orders" className="text-[12px] brand-link font-semibold hover:underline">
+              ← Back to Orders
+            </Link>
+            <div className="flex flex-wrap items-center gap-2.5 mt-1">
+              <h1 className="font-display text-[26px] sm:text-[30px] font-extrabold tracking-[-0.02em]">
+                Order <span className="font-mono-num">{order.lookupCode}</span>
+              </h1>
+              <StatusBadge tone={STATUS_TONE[order.status]}>
+                {order.status.replace("_", " ")}
+              </StatusBadge>
+            </div>
+            <p className="text-[12px] font-mono text-[var(--text-muted)] mt-0.5">
+              Placed {formatDateWib(order.createdAt, true)}
+              {order.awb ? ` · AWB ${order.awb}` : ""}
+            </p>
           </div>
-          <p className="text-[12px] font-mono text-[var(--text-muted)]">
-            Placed {formatDateWib(order.createdAt, true)}
-            {order.awb ? ` · AWB ${order.awb}` : ""}
-          </p>
-        </div>
-        <div className="no-print flex flex-wrap gap-2">
-          {order.status === "pending_payment" && (
-            <>
-              <Link
-                to={`/pay/${order.orderToken}`}
-                className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center"
-              >
-                Complete Payment
-              </Link>
-              <button
-                type="button"
-                onClick={async () => {
-                  if (liveMode) {
-                    await customerLiveApi.cancelOrder(order.orderToken);
-                    await refreshOrders();
-                    loadLiveOrder();
-                    return;
-                  }
-                  cancelUnpaidOrder(order.orderToken);
-                }}
-                className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] font-medium text-[var(--status-danger-ink)] cursor-pointer"
-              >
-                Cancel Order
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Printer className="w-4 h-4" aria-hidden="true" />
-            Print Receipt
-          </button>
+          <div className="no-print flex flex-wrap gap-2">
+            {order.status === "pending_payment" && (
+              <>
+                <Link
+                  to={`/pay/${order.orderToken}`}
+                  className="h-9 px-4 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center"
+                >
+                  Complete Payment
+                </Link>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (liveMode) {
+                      await customerLiveApi.cancelOrder(order.orderToken);
+                      await refreshOrders();
+                      loadLiveOrder();
+                      return;
+                    }
+                    cancelUnpaidOrder(order.orderToken);
+                  }}
+                  className="h-9 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] font-medium text-[var(--status-danger-ink)] cursor-pointer"
+                >
+                  Cancel Order
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="h-9 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Printer className="w-4 h-4" aria-hidden="true" />
+              Print Receipt
+            </button>
+          </div>
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-7 space-y-5">
-          <section className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-4">
-            <h2 className="text-[16px] font-bold">Tracking Timeline</h2>
-            <ol className="space-y-4">
-              {order.timeline.map((step, i) => (
-                <li key={i} className="flex items-start gap-3">
-                  {step.done ? (
-                    <CheckCircle2 className="w-5 h-5 text-[var(--status-success-ink)] shrink-0 mt-0.5" />
-                  ) : (
-                    <Clock className="w-5 h-5 text-[var(--text-muted)] shrink-0 mt-0.5" />
-                  )}
-                  <div>
-                    <p className="text-[14px] font-semibold text-[var(--text-primary)]">
-                      {step.label}
-                    </p>
-                    <p className="text-[12px] text-[var(--text-secondary)]">{step.detail}</p>
-                    <p className="text-[11px] font-mono text-[var(--text-muted)]">
-                      {formatDateWib(step.at, true)}
-                    </p>
+        {/* Account Quick-Nav Sidebar (05_order_tracking.jpeg — zero loyalty points/locker) */}
+        <aside className="no-print hidden lg:block lg:col-span-3 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 space-y-1">
+          {[
+            { label: "Profile Information", to: "/settings/profile" },
+            { label: "Order History & Tracking", to: "/orders", active: true },
+            { label: "My Wishlist", to: "/wishlist" },
+            { label: "Delivery Addresses", to: "/settings/addresses" },
+            { label: "Live Staff Chat", to: "/chat" },
+            { label: "Help & Support", to: "/help" },
+            { label: "Settings & Privacy", to: "/settings/privacy" },
+          ].map((item) => (
+            <Link
+              key={item.to}
+              to={item.to}
+              className={`block px-3.5 py-2.5 rounded-[var(--radius-md)] text-[13px] font-medium transition-colors ${
+                item.active
+                  ? "bg-[var(--bg-peach)] text-[var(--text-primary)] font-semibold border-l-[3px] border-l-[var(--brand-primary-aa)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {item.label}
+            </Link>
+          ))}
+        </aside>
+
+        <div className="lg:col-span-9 space-y-5">
+          {/* Active Order Card w/ Horizontal Progress Stepper (05_order_tracking.jpeg) */}
+          <section className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
+            <div className="px-5 py-3.5 bg-[var(--bg-peach-soft)] border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-[13px]">
+              <span className="font-bold text-[var(--text-primary)]">
+                Tracking Status · <span className="font-mono-num">{order.lookupCode}</span>
+              </span>
+              <span className="font-mono-num text-[var(--text-secondary)]">
+                Total: <strong className="text-[var(--text-primary)]">{formatIdr(order.totalIdr)}</strong>
+              </span>
+            </div>
+
+            <div className="p-5 space-y-6">
+              {/* 5-Stage Horizontal Progress Stepper */}
+              <div className="overflow-x-auto pb-1">
+                <ol className="flex items-start justify-between min-w-[520px] gap-2">
+                  {[
+                    { key: "placed", label: "Order Confirmed", done: true },
+                    { key: "paid", label: "Payment Verified", done: ["paid", "packing", "shipped", "delivered"].includes(order.status) },
+                    { key: "packing", label: "Processed & Packed", done: ["packing", "shipped", "delivered"].includes(order.status) },
+                    { key: "shipped", label: `Shipped · ${order.courierName}`, done: ["shipped", "delivered"].includes(order.status) },
+                    { key: "delivered", label: "Delivered", done: order.status === "delivered" },
+                  ].map((st, idx, arr) => (
+                    <li key={st.key} className="flex-1 flex flex-col items-center text-center relative">
+                      {idx < arr.length - 1 && (
+                        <span
+                          aria-hidden="true"
+                          className={`absolute top-[13px] left-[calc(50%+14px)] right-[calc(-50%+14px)] h-[2px] ${
+                            st.done && arr[idx + 1]?.done ? "bg-[var(--brand-primary-aa)]" : "bg-[var(--border-subtle)]"
+                          }`}
+                        />
+                      )}
+                      <span
+                        className={`relative z-10 w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-bold border-2 ${
+                          st.done
+                            ? "bg-[var(--brand-primary-aa)] border-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
+                            : "bg-[var(--bg-canvas)] border-[var(--border-strong)] text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {st.done ? "✓" : idx + 1}
+                      </span>
+                      <span className="mt-2 text-[11px] font-semibold text-[var(--text-primary)] leading-tight">
+                        {st.label}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+
+              {/* Courier + AWB + Items Block */}
+              <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-[13px]">
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)] font-semibold">Courier</p>
+                      <p className="font-semibold text-[var(--text-primary)]">{order.courierName} {order.courierTier}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)] font-semibold">Tracking Number (AWB)</p>
+                      <p className="font-mono-num font-semibold text-[var(--text-primary)]">{order.awb ?? "Pending dispatch"}</p>
+                    </div>
                   </div>
-                </li>
-              ))}
-            </ol>
+                  {order.shippingCoordinates && (
+                    <div>
+                      <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)] font-semibold">Delivery Pinpoint</p>
+                      <p data-testid="order-shipping-coords" className="font-mono-num text-[var(--text-secondary)]">
+                        {order.shippingCoordinates.lat.toFixed(4)}, {order.shippingCoordinates.lng.toFixed(4)}
+                      </p>
+                    </div>
+                  )}
+                </div>
+                <div className="space-y-2">
+                  <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)] font-semibold">Order Items</p>
+                  {order.items.map((it, idx) => (
+                    <div key={idx} className="flex items-center gap-3">
+                      <img src={it.image} alt="" className="w-11 h-11 rounded-[var(--radius-sm)] bg-[var(--bg-surface)] object-contain p-1 shrink-0" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[13px] font-semibold text-[var(--text-primary)] truncate">{it.name}</p>
+                        <p className="text-[11px] text-[var(--text-muted)]">EU {it.sizeEu} · Qty {it.qty} · {formatIdr(it.unitPriceIdr)}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="no-print flex flex-wrap gap-2">
+                <Link
+                  to="/chat"
+                  className="h-9 px-3.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-peach)] text-[12px] font-semibold inline-flex items-center"
+                >
+                  Chat With Staff
+                </Link>
+                <Link
+                  to="/help"
+                  className="h-9 px-3.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold inline-flex items-center"
+                >
+                  Need Help?
+                </Link>
+              </div>
+            </div>
           </section>
 
-          {order.status === "delivered" && (
-            <section className="no-print rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
-              <div className="flex flex-wrap gap-3">
-                <button
-                  type="button"
-                  disabled={Boolean(existingReview)}
-                  onClick={() => setReviewModalOpen(true)}
-                  className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                >
-                  <Star className="w-4 h-4" />
-                  {existingReview
-                    ? `${existingReview.rating}-Star Review Posted ✓`
-                    : "Write Verified Review"}
-                </button>
-                <button
-                  type="button"
-                  disabled={!returnEligible || Boolean(existingReturn)}
-                  onClick={() => setReturnModalOpen(true)}
-                  className="h-10 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  <RotateCcw className="w-4 h-4" />
-                  {existingReturn
-                    ? `Return ${existingReturn.requestCode} Submitted`
-                    : "Request 7-Day Return / Exchange"}
-                </button>
-              </div>
-              {!returnEligible && !existingReturn && (
-                <p className="text-[12px] text-[var(--text-muted)]">
-                  The 7-day return &amp; size-exchange window from delivery has closed.
-                </p>
-              )}
-            </section>
-          )}
-        </div>
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+            <div className="xl:col-span-7 space-y-5">
+              <section className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-4">
+                <h2 className="text-[16px] font-bold">Tracking Timeline</h2>
+                <ol className="space-y-4">
+                  {order.timeline.map((step, i) => (
+                    <li key={i} className="flex items-start gap-3">
+                      {step.done ? (
+                        <CheckCircle2 className="w-5 h-5 text-[var(--status-success-ink)] shrink-0 mt-0.5" />
+                      ) : (
+                        <Clock className="w-5 h-5 text-[var(--text-muted)] shrink-0 mt-0.5" />
+                      )}
+                      <div>
+                        <p className="text-[14px] font-semibold text-[var(--text-primary)]">
+                          {step.label}
+                        </p>
+                        <p className="text-[12px] text-[var(--text-secondary)]">{step.detail}</p>
+                        <p className="text-[11px] font-mono text-[var(--text-muted)]">
+                          {formatDateWib(step.at, true)}
+                        </p>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </section>
 
-        <aside className="lg:col-span-5 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
-          <h2 className="text-[16px] font-bold">Payment Receipt</h2>
-          <dl className="space-y-2 text-[13px]">
-            <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Subtotal</dt><dd className="font-mono-num">{formatIdr(order.subtotalIdr)}</dd></div>
-            <div className="flex justify-between text-[var(--status-success-ink)]"><dt>Discount</dt><dd className="font-mono-num">-{formatIdr(order.discountIdr)}</dd></div>
-            <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Shipping ({order.courierName} {order.courierTier})</dt><dd className="font-mono-num">{formatIdr(order.shippingFeeIdr)}</dd></div>
-            <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Service Charge</dt><dd className="font-mono-num">{formatIdr(order.serviceChargeIdr)}</dd></div>
-            <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Tax (PPN)</dt><dd className="font-mono-num">{formatIdr(order.taxIdr)}</dd></div>
-            <div className="flex justify-between border-t border-[var(--border-strong)] pt-3 text-[15px] font-bold"><dt>Total {order.status === "pending_payment" ? "Due" : "Paid"}</dt><dd className="font-mono-num">{formatIdr(order.totalIdr)}</dd></div>
-            {order.shippingCoordinates && (
-              <div className="flex justify-between pt-1 text-[12px] text-[var(--text-secondary)]">
-                <dt>Delivery Pinpoint</dt>
-                <dd data-testid="order-shipping-coords" className="font-mono-num">
-                  {order.shippingCoordinates.lat.toFixed(4)}, {order.shippingCoordinates.lng.toFixed(4)}
-                </dd>
-              </div>
-            )}
-          </dl>
-        </aside>
+              {order.status === "delivered" && (
+                <section className="no-print rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
+                  <div className="flex flex-wrap gap-3">
+                    <button
+                      type="button"
+                      disabled={Boolean(existingReview)}
+                      onClick={() => setReviewModalOpen(true)}
+                      className="h-10 px-4 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      <Star className="w-4 h-4" />
+                      {existingReview
+                        ? `${existingReview.rating}-Star Review Posted ✓`
+                        : "Write Verified Review"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!returnEligible || Boolean(existingReturn)}
+                      onClick={() => setReturnModalOpen(true)}
+                      className="h-10 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      {existingReturn
+                        ? `Return ${existingReturn.requestCode} Submitted`
+                        : "Request 7-Day Return / Exchange"}
+                    </button>
+                  </div>
+                  {!returnEligible && !existingReturn && (
+                    <p className="text-[12px] text-[var(--text-muted)]">
+                      The 7-day return &amp; size-exchange window from delivery has closed.
+                    </p>
+                  )}
+                </section>
+              )}
+            </div>
+
+            <aside className="xl:col-span-5 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-peach)] p-5 space-y-3">
+              <h2 className="text-[16px] font-bold">Payment Receipt</h2>
+              <dl className="space-y-2 text-[13px]">
+                <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Subtotal</dt><dd className="font-mono-num">{formatIdr(order.subtotalIdr)}</dd></div>
+                <div className="flex justify-between text-[var(--status-success-ink)]"><dt>Discount</dt><dd className="font-mono-num">-{formatIdr(order.discountIdr)}</dd></div>
+                <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Shipping ({order.courierName} {order.courierTier})</dt><dd className="font-mono-num">{formatIdr(order.shippingFeeIdr)}</dd></div>
+                <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Service Charge</dt><dd className="font-mono-num">{formatIdr(order.serviceChargeIdr)}</dd></div>
+                <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Tax (PPN)</dt><dd className="font-mono-num">{formatIdr(order.taxIdr)}</dd></div>
+                <div className="flex justify-between border-t border-[var(--border-strong)] pt-3 text-[15px] font-bold"><dt>Total {order.status === "pending_payment" ? "Due" : "Paid"}</dt><dd className="font-mono-num">{formatIdr(order.totalIdr)}</dd></div>
+              </dl>
+            </aside>
+          </div>
+        </div>
       </div>
 
       {/* Verified Review Modal (FR-12) */}

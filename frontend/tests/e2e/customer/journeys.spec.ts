@@ -19,7 +19,7 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
 
     await storefront.gotoHome();
     await expect(
-      page.getByRole("heading", { name: /Everyday pairs/i })
+      page.getByRole("heading", { name: /Step up your everyday/i })
     ).toBeVisible();
 
     await storefront.openQuickSearch("comp");

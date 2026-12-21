@@ -282,10 +282,10 @@ export function DashboardPage() {
               : kpis.map((k) => (
                   <div
                     key={k.title}
-                    className="h-[108px] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 flex flex-col justify-between"
+                    className="h-[112px] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4 flex flex-col justify-between"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12px] font-medium text-[var(--text-secondary)]">
+                      <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
                         {k.title}
                       </span>
                       <InfoTooltip
@@ -295,7 +295,7 @@ export function DashboardPage() {
                       />
                     </div>
                     <div className="flex items-baseline justify-between gap-1.5 min-w-0">
-                      <span className="font-mono-num text-[20px] xl:text-[19px] font-bold text-[var(--text-primary)] whitespace-nowrap">
+                      <span className="font-mono-num text-[21px] xl:text-[20px] font-extrabold text-[var(--text-primary)] whitespace-nowrap">
                         {k.value}
                       </span>
                       <StatusBadge tone={k.positive ? "success" : "warning"}>
@@ -478,13 +478,13 @@ export function DashboardPage() {
               ) : (
                 <div tabIndex={0} role="region" aria-label="Order status quick-tracker table" className="overflow-x-auto">
                   <table className="w-full text-[13px]">
-                    <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left">
+                    <thead className="bg-[var(--bg-peach-soft)] text-[var(--text-secondary)] text-left border-b border-[var(--border-subtle)]">
                       <tr>
-                        <th className="py-2.5 px-4 font-medium whitespace-nowrap">Order Code</th>
-                        <th className="py-2.5 px-4 font-medium">Footwear</th>
-                        <th className="py-2.5 px-4 font-medium">Placed (WIB)</th>
-                        <th className="py-2.5 px-4 font-medium text-right">Total</th>
-                        <th className="py-2.5 px-4 font-medium">Status</th>
+                        <th className="py-3 px-4 font-semibold whitespace-nowrap">Order Code</th>
+                        <th className="py-3 px-4 font-semibold">Footwear</th>
+                        <th className="py-3 px-4 font-semibold">Placed (WIB)</th>
+                        <th className="py-3 px-4 font-semibold text-right">Total</th>
+                        <th className="py-3 px-4 font-semibold">Status</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-subtle)]">

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - Unreleased (Branch Preview: `feat/v1.1.0-frontend-ui`)
+
+### Changed
+- **Full Frontend UI Redesign (`customer-web` + `admin-dev-web`):**
+  - Sampled exact 4-band palette from `color-palette.png` (`#FFFAF3` Warm Ivory, `#FFF2DB` Soft Cream, `#FFE5BF` Warm Peach, `#F62440` Signal Crimson) and documented full WCAG 2.1 AA contrast calibration (`#C41630` primary fill / `#FF5C72` dark link text), Warm Obsidian dark theme companion, and homepage reconciliation (`01_homepage` + `Landing page` + `Landing page 2`) in `docs/releases/v1.1.0-frontend-ui.md`.
+  - Redesigned `customer-web` header/footer (`ALPHA` sneaker wordmark, pill search + autocomplete, trust strip w/ `7-day` easy exchange, honest sandbox newsletter signup, `© 2026 Alpha Universal Sneakers`), reconciled Home (asymmetric hero, active `ALPHA10` promo banner, 3-col category strip, `LATEST RELEASES` w/ AA status pills, filterable `EXPLORE ALL SNEAKERS` grid w/ `+` quick-add, peach `FLASH SALE` band w/ live countdown & real integer `IDR` math, community reviews), Catalog (warm cream sidebar + mobile drawer + grid/list toggle), PDP (editorial studio stage + SVG watermark + pill sizes), Checkout (warm peach summary rail + Leaflet pin + courier/payment rails), and Order Tracking (account quick-nav + 5-step horizontal stepper).
+  - Redesigned `admin-dev-web` shell & dashboards matching `06_admin_dashboard` (warm cream sidebar w/ active crimson accent bar, pill search top bar, `--bg-kpi` cards, `--bg-peach-soft` table headers) while preserving all RBAC boundaries, TOTP/idle timeouts, `TypedConfirmCrudModal`, `ORDER_PII_VIEWED`, 11 analytics charts, and 3-step PII break-glass flows.
+  - Preserved strict bundle isolation (`0` forbidden Admin/Dev/PII/Recharts strings in `frontend/dist/customer/assets/*.js`), `0` FigCraft hits, `0` diffs on immutable V1.0 kickoff specs / `backend/` / `devops/`, and unbroken `Caddyfile.prod` CSP inline script hash (`sha256-VnqAg7qsSiI9JMvLs1RM9UIcVK/IcZRfmdPIZQVn7Ps=`).
+
 ## [1.0.0] - 2026-12-21
 
 ### Added
