@@ -60,7 +60,10 @@ export function ProductCard({
   compact = false,
 }: ProductCardProps) {
   const firstVariant = product.variants[0];
-  const minPrice = Math.min(...product.variants.map((v) => v.salePriceIdr ?? v.priceIdr));
+  const minPrice =
+    product.variants.length > 0
+      ? Math.min(...product.variants.map((v) => v.salePriceIdr ?? v.priceIdr))
+      : 0;
   const matchingVariant = product.variants.find((v) => (v.salePriceIdr ?? v.priceIdr) === minPrice) ?? firstVariant;
   const originalPrice = matchingVariant?.priceIdr ?? minPrice;
   const isOnSale = Boolean(matchingVariant?.salePriceIdr && matchingVariant.salePriceIdr < originalPrice);

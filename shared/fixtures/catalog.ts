@@ -120,7 +120,7 @@ export const SEED_PRODUCTS: Product[] = [
     ratingAvg: 4.9,
     ratingCount: 164,
     variants: makeVariants(
-      "ascKyn",
+      "kynSl",
       "Metallic Silver/Blue",
       2599000,
       { 40: 5, 41: 7, 42: 9, 43: 3, 44: 4 },
@@ -223,7 +223,7 @@ export const SEED_PRODUCTS: Product[] = [
     images: gallery("puma-suede-classic"),
     ratingAvg: 4.7,
     ratingCount: 92,
-    variants: makeVariants("pmaSde", "Navy/Off-White", 799000, { 36: 12, 37: 8, 38: 10, 40: 5 }),
+    variants: makeVariants("pmaCl", "Navy/Off-White", 799000, { 36: 12, 37: 8, 38: 10, 40: 5 }),
     archivedAt: null,
   },
   {
