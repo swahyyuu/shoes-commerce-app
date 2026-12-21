@@ -41,3 +41,24 @@ graphify-out/
 .DS_Store
 Thumbs.db
 *.log
+
+# Local Agent & IDE State
+.impeccable/
+.vscode/
+.cursor/
+.idea/
+
+# Backups, Scratch & Design Artifacts
+*.pgdump
+*.gpg
+*.age
+*.sql.gz
+*.bak
+*.old
+*.orig
+*.tmp
+*.figcraft
+
+# Legacy Design Mockups (keep color-palette.png tracked)
+docs/references/*
+!docs/references/color-palette.png
