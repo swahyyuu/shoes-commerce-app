@@ -6,7 +6,6 @@ import {
   ApiErrorBanner,
   PermissionGuardCard,
   StatusBadge,
-  UiStatePreviewBar,
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
@@ -569,9 +568,6 @@ export function ProductDetailPage({
           </>
         )}
       </AnimatePresence>
-      <div className="flex justify-end pt-2">
-        <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
-      </div>
     </div>
   );
 }

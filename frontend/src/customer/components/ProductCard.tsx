@@ -86,11 +86,12 @@ export function ProductCard({
     <motion.article
       whileHover={{ y: -2 }}
       transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-      className="group relative flex flex-col rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] transition-colors overflow-hidden"
+      className="group relative flex flex-col rounded-[var(--radius-lg)] border border-[var(--border-subtle)] card-caption-tint hover:border-[var(--border-strong)] transition-colors overflow-hidden"
     >
       <Link
         to={path}
-        className={`relative w-full overflow-hidden shoe-mat flex items-center justify-center ${
+        data-testid="product-card-image-well"
+        className={`relative w-full overflow-hidden shoe-mat border-b border-[var(--border-subtle)] flex items-center justify-center ${
           compact ? "aspect-[4/3] p-4" : "aspect-square p-5"
         }`}
       >
@@ -119,7 +120,10 @@ export function ProductCard({
         )}
       </Link>
 
-      <div className="p-3.5 flex-1 flex flex-col justify-between gap-2.5">
+      <div
+        data-testid="product-card-caption"
+        className="card-caption-tint p-3.5 flex-1 flex flex-col justify-between gap-2.5"
+      >
         <div className="space-y-0.5">
           <div className="flex items-center justify-between gap-2">
             <p className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)] truncate">

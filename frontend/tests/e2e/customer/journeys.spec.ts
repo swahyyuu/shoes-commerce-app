@@ -22,21 +22,68 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       page.getByRole("heading", { name: /Step up your everyday/i })
     ).toBeVisible();
 
-    // Verify FLASH SALE sits directly beneath the ALPHA10 crimson promo banner
-    const promoBox = await page.getByText(/ALPHA10/i).first().boundingBox();
-    const flashBox = await page.getByTestId("flash-sale-band").boundingBox();
-    expect(promoBox).toBeTruthy();
-    expect(flashBox).toBeTruthy();
-    expect(flashBox!.y).toBeGreaterThanOrEqual(promoBox!.y + promoBox!.height - 4);
+    // Verify sticky header, pruned controls (no K badge, no Shop the Drop), and zero debug UI State bar
+    const header = page.getByTestId("sticky-navbar");
+    await expect(header).toHaveCSS("position", "sticky");
+    await expect(header.getByText("⌘K")).toHaveCount(0);
+    await expect(header.getByRole("link", { name: /Shop the Drop/i })).toHaveCount(0);
+    await expect(page.getByText(/UI State:/i)).toHaveCount(0);
+    await expect(page.getByText(/Stay in the Drop/i)).toHaveCount(0);
+    await expect(page.getByText(/Support: 09:00/i)).toHaveCount(0);
 
-    // Verify interactive fanned review cards lift cleanly on focus/hover
+    // Verify automated promo carousel sits above FLASH SALE & controls work
+    const carousel = page.getByTestId("promo-carousel");
+    const flashBand = page.getByTestId("flash-sale-band");
+    const carouselBox = await carousel.boundingBox();
+    const flashBox = await flashBand.boundingBox();
+    expect(carouselBox).toBeTruthy();
+    expect(flashBox).toBeTruthy();
+    expect(flashBox!.y).toBeGreaterThanOrEqual(carouselBox!.y + carouselBox!.height - 4);
+    await expect(flashBand.getByRole("heading", { name: /Flash Sale/i })).toContainText("⚡");
+    await carousel.getByTestId("carousel-dot-1").click();
+    await expect(carousel.locator('[data-active="true"]').first()).toContainText(/Fresh Silhouettes Weekly/i);
+    await carousel.getByTestId("carousel-next").click();
+    await expect(carousel.locator('[data-active="true"]').first()).toContainText(/Built For Every Mile/i);
+    await carousel.getByTestId("carousel-prev").click();
+    await expect(carousel.locator('[data-active="true"]').first()).toContainText(/Fresh Silhouettes Weekly/i);
+
+    // Verify category fanned accordion expansion
+    const womenStrip = page.getByTestId("category-strip-women");
+    await womenStrip.hover();
+    await expect(womenStrip).toHaveAttribute("data-active", "true");
+
+    // Verify white product-card image well polarity & tinted caption footer
+    const firstWell = page.getByTestId("product-card-image-well").first();
+    await expect(firstWell).toHaveCSS("background-color", "rgb(255, 255, 255)");
+
+    // Verify Customer Experience heading & zero public customer cities/regions
     const reviewDeck = page.getByTestId("fanned-reviews-section");
     await expect(reviewDeck).toBeVisible();
+    await expect(reviewDeck.getByRole("heading", { name: "Customer Experience" })).toBeVisible();
+    const reviewText = await reviewDeck.innerText();
+    expect(reviewText).not.toMatch(/Jakarta Selatan|Bandung|Surabaya|Yogyakarta|Medan/);
     const desktopFanCard = reviewDeck.locator(".review-fan-card").first();
     if (await desktopFanCard.isVisible()) {
       await desktopFanCard.hover();
       await expect(desktopFanCard).toHaveAttribute("data-active", "true");
     }
+
+    // Verify crimson trust strip & centered copyright (no Bank Transfer / JNE pill row)
+    await expect(page.getByTestId("footer-trust-strip")).toContainText(/7-DAY EASY EXCHANGE/i);
+    await expect(page.locator("footer")).toContainText("© 2026 Alpha Universal Sneakers");
+    await expect(page.locator("footer span", { hasText: /^JNE$/ })).toHaveCount(0);
+    await expect(page.locator("footer span", { hasText: /^Bank Transfer$/ })).toHaveCount(0);
+
+    // Verify Back-to-Top fades in after scrolling
+    await page.evaluate(() => window.scrollTo(0, 900));
+    await expect(page.getByTestId("back-to-top-button")).toHaveCSS("opacity", "1");
+    await page.evaluate(() => window.scrollTo(0, 0));
+
+    // Verify zero "sandbox" text on Home/Footer
+    const homeMainText = await page.locator("main").innerText();
+    const footerText = await page.locator("footer").innerText();
+    expect(homeMainText.toLowerCase()).not.toContain("sandbox");
+    expect(footerText.toLowerCase()).not.toContain("sandbox");
 
     // Verify zero broken images across homepage
     const brokenImgs = await page.evaluate(() =>
@@ -45,6 +92,14 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
         .map((img) => img.src)
     );
     expect(brokenImgs).toEqual([]);
+
+    // Verify dedicated /support FAQ accordion toggle
+    await page.goto(`${CUSTOMER_BASE_URL}/support`);
+    await expect(page.getByRole("heading", { name: /Support & FAQ/i })).toBeVisible();
+    const secondSummary = page.locator("details summary").nth(1);
+    await secondSummary.click();
+    await expect(page.locator("details").nth(1)).toHaveAttribute("open", "");
+    await page.goto(`${CUSTOMER_BASE_URL}/`);
 
     await storefront.openQuickSearch("vans");
     await expect(page.getByText("Brand: Vans")).toBeVisible();

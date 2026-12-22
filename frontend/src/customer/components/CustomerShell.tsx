@@ -1,6 +1,6 @@
 import {
-  Bell,
-  Heart,
+  ArrowRight,
+  ArrowUp,
   LogOut,
   Menu,
   RefreshCw,
@@ -12,16 +12,19 @@ import {
   Zap,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { BrandMark } from "@common/components/BrandMark";
-import { ThemeToggle } from "@common/components/ThemeToggle";
-import { buildProductPath, formatDateWib, formatIdr } from "@common/format";
+import { buildProductPath, formatIdr } from "@common/format";
 import { getQuickSearchSuggestions } from "../data/catalogHelpers";
 import { SEED_PRODUCTS } from "../data/mockData";
 import { useCustomer } from "../context/CustomerContext";
 import { customerLiveApi } from "../services/liveClient";
 import { ChatDrawer } from "./ChatDrawer";
+import {
+  STOREFRONT_FAQS,
+  SupportFaqAccordion,
+} from "./SupportFaqAccordion";
 
 interface CustomerShellProps {
   children: ReactNode;
@@ -39,7 +42,7 @@ const NAV_LINKS = [
   { label: "Kids", to: "/catalog?gender=kids" },
 ];
 
-const FOOTER_PAYMENT_PILLS = ["Bank Transfer", "QRIS", "GoPay", "OVO", "DANA", "JNE"];
+const FOOTER_FAQS = STOREFRONT_FAQS.slice(0, 4);
 
 export function CustomerShell({
   children,
@@ -54,28 +57,25 @@ export function CustomerShell({
     signOut,
     cartCount,
     wishlist,
-    notifications,
-    unreadNotificationCount,
-    markNotificationRead,
-    markAllNotificationsRead,
   } = useCustomer();
   const wishlistCount = wishlist.length;
   const location = useLocation();
   const navigate = useNavigate();
   const [scrolled, setScrolled] = useState(false);
+  const [showBackToTop, setShowBackToTop] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(-1);
-  const [bellOpen, setBellOpen] = useState(false);
-  const [newsletterEmail, setNewsletterEmail] = useState("");
-  const [newsletterState, setNewsletterState] = useState<"idle" | "error" | "subscribed">("idle");
   const searchRef = useRef<HTMLDivElement>(null);
-  const bellRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 16);
+    const onScroll = () => {
+      const y = window.scrollY;
+      setScrolled(y > 16);
+      setShowBackToTop(y > 400);
+    };
     onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
@@ -84,22 +84,15 @@ export function CustomerShell({
   useEffect(() => {
     setMobileMenuOpen(false);
     setSearchOpen(false);
-    setBellOpen(false);
   }, [location.pathname, location.search]);
 
   useEffect(() => {
     const onOutside = (e: MouseEvent) => {
       if (!searchRef.current?.contains(e.target as Node)) setSearchOpen(false);
-      if (!bellRef.current?.contains(e.target as Node)) setBellOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setSearchOpen(true);
-      }
       if (e.key === "Escape") {
         setSearchOpen(false);
-        setBellOpen(false);
         setMobileMenuOpen(false);
       }
     };
@@ -179,7 +172,6 @@ export function CustomerShell({
   }, [liveMode, liveSuggestions, debouncedQuery]);
 
   const suggestions = suggestionBundle.products;
-  const unreadCount = authStatus === "authenticated" ? unreadNotificationCount : 0;
 
   const submitSearch = (q: string) => {
     const trimmed = q.trim();
@@ -187,30 +179,25 @@ export function CustomerShell({
     setSearchOpen(false);
   };
 
-  const handleNewsletter = (e: FormEvent) => {
-    e.preventDefault();
-    const cleaned = newsletterEmail.trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned)) {
-      setNewsletterState("error");
-      return;
-    }
-    setNewsletterState("subscribed");
-    setNewsletterEmail("");
+  const scrollToTop = () => {
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
   };
 
   return (
     <div className="min-h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-x-clip">
-      {/* Editorial Header Bar (Reconciled 01_homepage + Landing page) */}
+      {/* Sticky Centered Header Bar */}
       <header
+        data-testid="sticky-navbar"
         className={`no-print sticky top-0 z-40 border-b transition-colors duration-200 ${
           scrolled
-            ? "bg-[var(--bg-elevated)]/98 backdrop-blur-md border-[var(--border-subtle)]"
-            : "bg-[var(--bg-canvas)]/96 backdrop-blur-sm border-[var(--border-subtle)]"
+            ? "bg-[var(--bg-elevated)]/95 backdrop-blur-md border-[var(--border-strong)]"
+            : "bg-[var(--bg-canvas)]/92 backdrop-blur-sm border-[var(--border-subtle)]"
         }`}
         style={{ boxShadow: scrolled ? "var(--shadow-float)" : "none" }}
       >
-        <div className="mx-auto max-w-[1320px] h-[64px] sm:h-[72px] px-4 sm:px-6 flex items-center justify-between gap-3">
-          <Link to="/" className="shrink-0 focus-visible:rounded-md">
+        <div className="mx-auto max-w-[1320px] h-[64px] sm:h-[72px] px-4 sm:px-6 flex items-center justify-between lg:grid lg:grid-cols-[1fr_auto_1fr] gap-3">
+          <Link to="/" className="shrink-0 justify-self-start focus-visible:rounded-md">
             <span className="hidden sm:inline-flex">
               <BrandMark />
             </span>
@@ -221,7 +208,7 @@ export function CustomerShell({
 
           <nav
             aria-label="Primary categories"
-            className="hidden lg:flex items-center gap-0.5"
+            className="hidden lg:flex items-center justify-center gap-1"
           >
             {NAV_LINKS.map((link) => {
               const active =
@@ -233,7 +220,7 @@ export function CustomerShell({
                 <Link
                   key={link.label}
                   to={link.to}
-                  className={`px-3 py-1.5 rounded-full text-[13px] font-medium transition-colors whitespace-nowrap ${
+                  className={`px-3.5 py-1.5 rounded-full text-[13px] font-medium transition-colors whitespace-nowrap ${
                     active
                       ? "bg-[var(--bg-peach)] text-[var(--text-primary)] font-semibold"
                       : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
@@ -245,24 +232,18 @@ export function CustomerShell({
             })}
           </nav>
 
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex items-center justify-end gap-1.5 sm:gap-2 justify-self-end">
             <div ref={searchRef} className="relative">
               <button
                 type="button"
                 onClick={() => setSearchOpen((v) => !v)}
                 data-testid="navbar-search-trigger"
-                className="inline-flex items-center justify-center sm:justify-start gap-2 h-9 w-9 sm:w-auto xl:w-[190px] sm:px-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center sm:justify-start gap-2 h-9 w-9 sm:w-auto xl:w-[180px] sm:px-3.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
               >
                 <Search className="w-4 h-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-                <span className="sr-only xl:not-sr-only text-[12px] text-[var(--text-muted)] truncate flex-1 text-left">
-                  Search
+                <span className="sr-only xl:not-sr-only text-[12.5px] text-[var(--text-muted)] truncate flex-1 text-left">
+                  Search sneakers
                 </span>
-                <kbd
-                  aria-hidden="true"
-                  className="hidden xl:inline font-mono text-[10px] px-1 rounded border border-[var(--border-subtle)] text-[var(--text-muted)]"
-                >
-                  ⌘K
-                </kbd>
               </button>
 
               <AnimatePresence>
@@ -371,101 +352,8 @@ export function CustomerShell({
             </div>
 
             <Link
-              to="/wishlist"
-              className="hidden sm:inline-flex relative items-center justify-center w-9 h-9 rounded-full text-[var(--text-secondary)] hover:text-[var(--brand-primary)] hover:bg-[var(--bg-surface)] transition-colors"
-            >
-              <Heart className="w-[18px] h-[18px]" aria-hidden="true" />
-              <span className="sr-only">Wishlist</span>
-              {wishlistCount > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[10px] font-mono-num flex items-center justify-center">
-                  {wishlistCount}
-                </span>
-              )}
-            </Link>
-
-            <div ref={bellRef} className="relative hidden sm:block">
-              <button
-                type="button"
-                onClick={() => setBellOpen((v) => !v)}
-                aria-label={`Notifications (${unreadCount} unread)`}
-                className="relative inline-flex items-center justify-center w-9 h-9 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)] transition-colors cursor-pointer"
-              >
-                <Bell className="w-[18px] h-[18px]" aria-hidden="true" />
-                {unreadCount > 0 && (
-                  <span
-                    className="absolute top-1.5 right-2 w-2 h-2 rounded-full bg-[var(--brand-primary)]"
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
-              <AnimatePresence>
-                {bellOpen && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: 6 }}
-                    transition={{ duration: 0.14 }}
-                    className="absolute right-0 mt-2 w-[320px] rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 z-50"
-                    style={{ boxShadow: "var(--shadow-modal)" }}
-                  >
-                    <div className="flex items-center justify-between mb-2">
-                      <p className="text-[13px] font-semibold text-[var(--text-primary)]">
-                        Notifications
-                      </p>
-                      {authStatus === "authenticated" && unreadCount > 0 && (
-                        <button
-                          type="button"
-                          onClick={markAllNotificationsRead}
-                          className="text-[11px] font-semibold brand-link hover:underline cursor-pointer"
-                        >
-                          Mark all read
-                        </button>
-                      )}
-                    </div>
-                    {authStatus !== "authenticated" ? (
-                      <div className="py-4 text-center space-y-2">
-                        <p className="text-[12px] text-[var(--text-muted)]">
-                          Sign in to view order, chat, and restock notifications.
-                        </p>
-                        <Link
-                          to="/login"
-                          className="inline-flex items-center h-8 px-3 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12px] font-semibold"
-                        >
-                          Sign In
-                        </Link>
-                      </div>
-                    ) : (
-                      <div className="divide-y divide-[var(--border-subtle)] max-h-[300px] overflow-y-auto">
-                        {notifications.map((n) => (
-                          <Link
-                            key={n.id}
-                            to={n.href}
-                            onClick={() => markNotificationRead(n.id)}
-                            className="block py-2.5 hover:bg-[var(--bg-surface)] -mx-1.5 px-1.5 rounded-[var(--radius-md)]"
-                          >
-                            <p className="text-[13px] font-medium text-[var(--text-primary)] flex items-center gap-1.5">
-                              {n.unread && (
-                                <span className="w-1.5 h-1.5 rounded-full bg-[var(--brand-primary)] shrink-0" />
-                              )}
-                              {n.title}
-                            </p>
-                            <p className="text-[12px] text-[var(--text-secondary)] mt-0.5 line-clamp-2">
-                              {n.body}
-                            </p>
-                            <p className="text-[11px] font-mono text-[var(--text-muted)] mt-1">
-                              {formatDateWib(n.at, true)}
-                            </p>
-                          </Link>
-                        ))}
-                      </div>
-                    )}
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-
-            <Link
               to="/cart"
+              data-testid="navbar-cart-link"
               className="relative inline-flex items-center justify-center w-9 h-9 rounded-full text-[var(--text-primary)] hover:bg-[var(--bg-surface)] transition-colors"
             >
               <ShoppingBag className="w-[18px] h-[18px]" aria-hidden="true" />
@@ -477,19 +365,15 @@ export function CustomerShell({
               )}
             </Link>
 
-            <span className="hidden sm:inline-flex">
-              <ThemeToggle compact />
-            </span>
-
             {authStatus === "authenticated" && user ? (
               <div className="hidden sm:inline-flex items-center gap-1">
                 <Link
                   to="/settings/profile"
                   aria-label={`Account settings for ${user.fullName}`}
-                  className="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[12px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-muted)] transition-colors"
+                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[12px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-muted)] transition-colors"
                 >
                   <User className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
-                  <span className="max-w-[80px] truncate">{user.fullName.split(" ")[0]}</span>
+                  <span className="max-w-[88px] truncate">{user.fullName.split(" ")[0]}</span>
                 </Link>
                 <button
                   type="button"
@@ -508,18 +392,12 @@ export function CustomerShell({
               <Link
                 to="/login"
                 aria-label="Account & Sign In"
+                data-testid="navbar-account-link"
                 className="hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-muted)] transition-colors"
               >
                 <User className="w-4 h-4" aria-hidden="true" />
               </Link>
             )}
-
-            <Link
-              to="/catalog?onSaleOnly=true"
-              className="hidden md:inline-flex items-center h-9 px-4 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12px] font-bold tracking-[0.04em] uppercase whitespace-nowrap transition-colors"
-            >
-              Shop the Drop
-            </Link>
 
             <button
               type="button"
@@ -569,12 +447,6 @@ export function CustomerShell({
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              <Link
-                to="/catalog?onSaleOnly=true"
-                className="h-10 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12px] font-bold tracking-[0.05em] uppercase flex items-center justify-center"
-              >
-                Shop the Drop
-              </Link>
               <nav className="flex flex-col gap-1">
                 {NAV_LINKS.map((l) => (
                   <Link
@@ -596,8 +468,8 @@ export function CustomerShell({
                 <Link to="/chat" className="h-10 px-3 rounded-[var(--radius-md)] flex items-center text-[14px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]">
                   Live Chat Staff
                 </Link>
-                <Link to="/help" className="h-10 px-3 rounded-[var(--radius-md)] flex items-center text-[14px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]">
-                  Help &amp; Support
+                <Link to="/support" className="h-10 px-3 rounded-[var(--radius-md)] flex items-center text-[14px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]">
+                  Support &amp; FAQ
                 </Link>
                 <Link to="/settings/profile" className="h-10 px-3 rounded-[var(--radius-md)] flex items-center text-[14px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]">
                   Settings
@@ -620,10 +492,6 @@ export function CustomerShell({
                   </Link>
                 )}
               </div>
-              <div className="mt-auto border-t border-[var(--border-subtle)] pt-4 flex items-center justify-between">
-                <span className="text-[13px] text-[var(--text-muted)]">Appearance</span>
-                <ThemeToggle />
-              </div>
             </motion.aside>
           </>
         )}
@@ -632,40 +500,46 @@ export function CustomerShell({
       {/* Main Content */}
       <main className="flex-1">{children}</main>
 
-      {/* Trust Strip (PRD 7-Day Exchange — Corrected from Reference 14-Day) */}
-      <section className="no-print mt-12 border-y border-[var(--border-subtle)] bg-[var(--bg-peach-soft)]">
-        <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-4 flex flex-wrap items-center justify-center gap-x-8 gap-y-2.5 text-[11px] sm:text-[12px] font-semibold tracking-[0.06em] uppercase text-[var(--text-primary)]">
+      {/* Crimson Trust Strip (#17 — 7-Day Easy Exchange) */}
+      <section
+        data-testid="footer-trust-strip"
+        className="no-print mt-12 px-4 sm:px-6"
+      >
+        <div
+          className="mx-auto max-w-[1320px] rounded-[var(--radius-lg)] px-5 sm:px-7 py-4 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-[11px] sm:text-[12px] font-bold tracking-[0.06em] uppercase"
+          style={{
+            backgroundColor: "var(--trust-strip-bg)",
+            color: "var(--trust-strip-ink)",
+          }}
+        >
           <span className="inline-flex items-center gap-2">
-            <Truck className="w-4 h-4 text-[var(--brand-primary-aa)]" aria-hidden="true" />
+            <Truck className="w-4 h-4 shrink-0" aria-hidden="true" />
             Free Shipping Across Indonesia
           </span>
-          <span className="hidden sm:inline text-[var(--border-strong)]" aria-hidden="true">|</span>
+          <span className="hidden sm:inline opacity-60" aria-hidden="true">|</span>
           <span className="inline-flex items-center gap-2">
-            <Zap className="w-4 h-4 text-[var(--brand-primary-aa)]" aria-hidden="true" />
+            <Zap className="w-4 h-4 shrink-0" aria-hidden="true" />
             Same-Day Delivery Jakarta
           </span>
-          <span className="hidden sm:inline text-[var(--border-strong)]" aria-hidden="true">|</span>
+          <span className="hidden sm:inline opacity-60" aria-hidden="true">|</span>
           <span className="inline-flex items-center gap-2">
-            <RefreshCw className="w-4 h-4 text-[var(--brand-primary-aa)]" aria-hidden="true" />
+            <RefreshCw className="w-4 h-4 shrink-0" aria-hidden="true" />
             7-Day Easy Exchange
           </span>
         </div>
       </section>
 
-      {/* 4-Column Storefront Footer (Reconciled Landing page + PRD) */}
-      <footer className="no-print bg-[var(--bg-surface)]">
-        <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-12 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8">
-          <div className="space-y-3">
+      {/* 3-Column Storefront Footer */}
+      <footer className="no-print mt-6 bg-[var(--bg-surface)] border-t border-[var(--border-subtle)]">
+        <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-12 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-8">
+          <div className="lg:col-span-4 space-y-3">
             <BrandMark />
             <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed max-w-xs">
               Curated Indonesian craft and authentic imported sneakers, shipped nationwide from Jakarta in integer Rupiah.
             </p>
-            <p className="text-[12px] font-mono text-[var(--text-muted)]">
-              Support: 09:00–21:00 WIB daily
-            </p>
           </div>
 
-          <div>
+          <div className="lg:col-span-3">
             <h2 className="text-[12px] font-bold uppercase tracking-[0.08em] text-[var(--text-primary)] mb-3.5">
               Shop
             </h2>
@@ -679,78 +553,51 @@ export function CustomerShell({
             </ul>
           </div>
 
-          <div>
-            <h2 className="text-[12px] font-bold uppercase tracking-[0.08em] text-[var(--text-primary)] mb-3.5">
-              Support
-            </h2>
-            <ul className="space-y-2 text-[13px] text-[var(--text-secondary)]">
-              <li><Link to="/help?category=sizing" className="hover:text-[var(--text-primary)]">Size Guide (EU/US/UK/CM)</Link></li>
-              <li><Link to="/orders" className="hover:text-[var(--text-primary)]">Order Tracking</Link></li>
-              <li><Link to="/help?category=returns_exchanges" className="hover:text-[var(--text-primary)]">7-Day Returns &amp; Exchanges</Link></li>
-              <li><Link to="/help" className="hover:text-[var(--text-primary)]">Help &amp; Support</Link></li>
-              <li><Link to="/settings/privacy" className="hover:text-[var(--text-primary)]">Privacy &amp; Data Export</Link></li>
-            </ul>
-          </div>
-
-          <div className="space-y-3">
-            <h2 className="text-[12px] font-bold uppercase tracking-[0.08em] text-[var(--text-primary)]">
-              Stay in the Drop
-            </h2>
-            <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
-              Get drop reminders and restock alerts for local &amp; imported pairs.
-            </p>
-            <form onSubmit={handleNewsletter} noValidate className="space-y-2">
-              <div className="flex gap-2">
-                <input
-                  type="email"
-                  value={newsletterEmail}
-                  onChange={(e) => {
-                    setNewsletterEmail(e.target.value);
-                    if (newsletterState !== "idle") setNewsletterState("idle");
-                  }}
-                  placeholder="Your inbox for drop alerts"
-                  aria-label="Newsletter drop updates"
-                  className="flex-1 min-w-0 h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-                />
-                <button
-                  type="submit"
-                  className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12px] font-semibold shrink-0 cursor-pointer transition-colors"
-                >
-                  Subscribe
-                </button>
-              </div>
-              {newsletterState === "error" && (
-                <p className="text-[12px] text-[var(--status-danger-ink)]">
-                  Enter a valid email address.
-                </p>
-              )}
-              {newsletterState === "subscribed" && (
-                <p className="text-[12px] text-[var(--status-success-ink)]">
-                  Drop alerts are saved in sandbox preview — create an account for live back-in-stock emails.
-                </p>
-              )}
-            </form>
+          <div className="lg:col-span-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-[12px] font-bold uppercase tracking-[0.08em] text-[var(--text-primary)]">
+                Support
+              </h2>
+              <Link
+                to="/support"
+                className="inline-flex items-center gap-1 text-[12px] font-semibold brand-link hover:underline"
+              >
+                All FAQs
+                <ArrowRight className="w-3 h-3" aria-hidden="true" />
+              </Link>
+            </div>
+            <SupportFaqAccordion items={FOOTER_FAQS} compact />
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-[12px] text-[var(--text-secondary)]">
+              <Link to="/orders" className="hover:text-[var(--text-primary)] hover:underline">Order Tracking</Link>
+              <Link to="/help" className="hover:text-[var(--text-primary)] hover:underline">Submit Inquiry</Link>
+              <Link to="/settings/privacy" className="hover:text-[var(--text-primary)] hover:underline">Privacy &amp; Data Export</Link>
+            </div>
           </div>
         </div>
 
         <div className="border-t border-[var(--border-subtle)] py-4 px-4 sm:px-6">
-          <div className="mx-auto max-w-[1320px] flex flex-col sm:flex-row items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5">
-              {FOOTER_PAYMENT_PILLS.map((label) => (
-                <span
-                  key={label}
-                  className="inline-flex items-center px-2.5 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono text-[11px] font-semibold text-[var(--text-secondary)]"
-                >
-                  {label}
-                </span>
-              ))}
-            </div>
-            <p className="text-[12px] text-[var(--text-muted)] text-center sm:text-right">
-              © 2026 Alpha Universal Sneakers · Indonesia
-            </p>
-          </div>
+          <p className="mx-auto max-w-[1320px] text-[12px] text-[var(--text-muted)] text-center">
+            © 2026 Alpha Universal Sneakers
+          </p>
         </div>
       </footer>
+
+      {/* Back to Top Button (fades in after ~400px, positioned cleanly above Chat launcher) */}
+      <button
+        type="button"
+        onClick={scrollToTop}
+        aria-label="Back to top"
+        data-testid="back-to-top-button"
+        tabIndex={showBackToTop ? 0 : -1}
+        className={`no-print fixed bottom-[72px] right-5 z-40 inline-flex items-center justify-center w-10 h-10 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-muted)] transition-opacity transition-transform duration-200 cursor-pointer ${
+          showBackToTop
+            ? "opacity-100 translate-y-0 pointer-events-auto"
+            : "opacity-0 translate-y-2 pointer-events-none"
+        }`}
+        style={{ boxShadow: "var(--shadow-float)" }}
+      >
+        <ArrowUp className="w-4 h-4" aria-hidden="true" />
+      </button>
 
       <ChatDrawer
         open={chatOpen}

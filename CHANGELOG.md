@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-22 (In Progress — Wave 1)
+
+### Changed
+- **Wave 1 — Visual System, WebP Media, Fonts, Sticky Navbar, Landing & Footer (`feat/v1.2.0-wave1-visual-shell`):**
+  - Documented Wave 1 scope and locked decisions (`1A`, `3A`, `7A`, `8A`) in `docs/releases/v1.2.0-production-storefront.md`.
+  - Compressed landing and staged auth photos to WebP under `frontend/public/customer/media/{landing,auth}/` without modifying `.worktrees/aus-v1-foundation/public/`.
+  - Applied `Space Grotesk` (display) + `Plus Jakarta Sans` (body/UI, `tabular-nums` on `IDR` amounts) across `tokens.css` and both apps while preserving `Caddyfile.prod` CSP hash.
+  - Updated `CustomerShell` with sticky centered navbar, pruned header controls, Back-to-Top button, red trust strip, FAQ accordion footer column, centered copyright, and dedicated `/support` route.
+  - Overhauled `HomePage` with `/media/landing/hero-1.webp` hero, automated sliding `ALPHA10` carousel (`hero-2..4.webp`), `⚡ Flash Sale 🔥` band, fanned accordion category strips, `Customer Experience` review deck (without public city/region), shared `ProductCard` white-well/tinted-footer polarity swap, and `StorefrontSkeleton` loaders.
+
 ## [1.1.0] - 2026-12-21 (tag `v1.1.0`, commit `df2a89a`)
 
 ### Changed

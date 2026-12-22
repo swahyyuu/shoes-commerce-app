@@ -4,7 +4,6 @@ import { Link, useLocation, useNavigate, useSearchParams } from "react-router-do
 import type { PaymentChannel } from "@aus/shared/contracts/common";
 import {
   StatusBadge,
-  UiStatePreviewBar,
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
@@ -39,7 +38,7 @@ export function WishlistPage({
   onToggleWishlist: (id: string) => void;
 }) {
   const { liveMode, products, stockAlerts, toggleStockAlert, addToCart } = useCustomer();
-  const [stateMode, setStateMode] = useUiStateMode("populated");
+  const [stateMode] = useUiStateMode("populated");
   const sourceProducts = liveMode ? products : SEED_PRODUCTS;
   const saved = sourceProducts.filter((p) => wishlist.includes(p.id));
 
@@ -53,7 +52,6 @@ export function WishlistPage({
     <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-6 sm:py-8 space-y-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-[28px] sm:text-[32px] font-bold">Wishlist</h1>
-        <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
       </div>
       {stateMode === "empty" || saved.length === 0 ? (
         <SneakerEmptyState
@@ -226,7 +224,7 @@ export function HelpPage() {
       <div>
         <h1 className="text-[28px] sm:text-[32px] font-bold">Help &amp; Support</h1>
         <p className="text-[14px] text-[var(--text-secondary)] mt-1">
-          Answers on sizing, Indonesian couriers, sandbox payments, 7-day exchanges, and security.
+          Answers on sizing, Indonesian couriers, online payments, 7-day exchanges, and security.
         </p>
       </div>
 

@@ -7,7 +7,6 @@ import {
   ApiErrorBanner,
   PermissionGuardCard,
   ProductCardSkeleton,
-  UiStatePreviewBar,
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
@@ -585,10 +584,6 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
           </>
         )}
       </AnimatePresence>
-
-      <div className="flex justify-end pt-2">
-        <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
-      </div>
     </div>
   );
 }

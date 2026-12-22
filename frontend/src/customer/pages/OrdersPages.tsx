@@ -7,7 +7,6 @@ import {
   PermissionGuardCard,
   StatusBadge,
   TableSkeleton,
-  UiStatePreviewBar,
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
@@ -54,7 +53,6 @@ export function OrdersPage() {
         <h1 className="text-[28px] sm:text-[32px] font-bold tracking-[-0.02em]">
           My Orders
         </h1>
-        <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">

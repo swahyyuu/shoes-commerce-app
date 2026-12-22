@@ -1,8 +1,11 @@
 import { lazy, Suspense, useState } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
-import { ProductCardSkeleton } from "@common/components/States";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { CustomerShell } from "./components/CustomerShell";
 import { RequireCustomerAuth } from "./components/RequireCustomerAuth";
+import {
+  StorefrontSkeleton,
+  type StorefrontSkeletonVariant,
+} from "./components/StorefrontSkeleton";
 import { CustomerProvider, useCustomer } from "./context/CustomerContext";
 
 const HomePage = lazy(() =>
@@ -45,6 +48,9 @@ const OrderDetailPage = lazy(() =>
 const HelpPage = lazy(() =>
   import("./pages/UtilityPages").then((m) => ({ default: m.HelpPage }))
 );
+const SupportPage = lazy(() =>
+  import("./pages/SupportPage").then((m) => ({ default: m.SupportPage }))
+);
 const ChatPage = lazy(() =>
   import("./pages/UtilityPages").then((m) => ({ default: m.ChatPage }))
 );
@@ -55,26 +61,16 @@ const SettingsPage = lazy(() =>
   import("./pages/UtilityPages").then((m) => ({ default: m.SettingsPage }))
 );
 
-function RouteSkeleton() {
-  return (
-    <div
-      role="status"
-      className="mx-auto max-w-[1320px] min-h-screen px-4 sm:px-6 py-6 space-y-6"
-      aria-busy="true"
-      aria-label="Loading page"
-    >
-      <div className="h-9 w-64 rounded-[var(--radius-md)] skeleton-pulse" />
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
-        {[0, 1, 2, 3].map((i) => (
-          <ProductCardSkeleton key={i} />
-        ))}
-      </div>
-    </div>
-  );
+function pickSkeletonVariant(pathname: string): StorefrontSkeletonVariant {
+  if (pathname === "/") return "home";
+  if (pathname.startsWith("/support") || pathname.startsWith("/help")) return "support";
+  if (pathname.startsWith("/catalog") || pathname.startsWith("/search")) return "catalog";
+  return "pdp";
 }
 
 function CustomerRoutes() {
   const { wishlist, toggleWishlist, addToCart } = useCustomer();
+  const location = useLocation();
   const [chatOpen, setChatOpen] = useState(false);
   const [chatContextProduct, setChatContextProduct] = useState<string | null>(
     null
@@ -86,53 +82,55 @@ function CustomerRoutes() {
       onChatOpenChange={setChatOpen}
       chatContextProduct={chatContextProduct}
     >
-      <Suspense fallback={<RouteSkeleton />}>
-        <Routes>
-          <Route
-            path="/"
-            element={
-              <HomePage
-                wishlist={wishlist}
-                onToggleWishlist={toggleWishlist}
-              />
-            }
-          />
-          <Route
-            path="/catalog"
-            element={
-              <CatalogPage
-                wishlist={wishlist}
-                onToggleWishlist={toggleWishlist}
-              />
-            }
-          />
-          <Route
-            path="/search"
-            element={
-              <CatalogPage
-                wishlist={wishlist}
-                onToggleWishlist={toggleWishlist}
-              />
-            }
-          />
-          <Route
-            path="/:origin/:slugWithIds"
-            element={
-              <ProductDetailPage
-                wishlist={wishlist}
-                onToggleWishlist={toggleWishlist}
-                onAddToCart={addToCart}
-                onAskStaff={(name) => {
-                  setChatContextProduct(name);
-                  setChatOpen(true);
-                }}
-              />
-            }
-          />
-          <Route path="/register" element={<RegisterPage />} />
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/verify-otp" element={<VerifyOtpPage />} />
-          <Route path="/help" element={<HelpPage />} />
+      <Suspense fallback={<StorefrontSkeleton variant={pickSkeletonVariant(location.pathname)} />}>
+        <div key={location.pathname} className="route-fade-in">
+          <Routes>
+            <Route
+              path="/"
+              element={
+                <HomePage
+                  wishlist={wishlist}
+                  onToggleWishlist={toggleWishlist}
+                />
+              }
+            />
+            <Route
+              path="/catalog"
+              element={
+                <CatalogPage
+                  wishlist={wishlist}
+                  onToggleWishlist={toggleWishlist}
+                />
+              }
+            />
+            <Route
+              path="/search"
+              element={
+                <CatalogPage
+                  wishlist={wishlist}
+                  onToggleWishlist={toggleWishlist}
+                />
+              }
+            />
+            <Route
+              path="/:origin/:slugWithIds"
+              element={
+                <ProductDetailPage
+                  wishlist={wishlist}
+                  onToggleWishlist={toggleWishlist}
+                  onAddToCart={addToCart}
+                  onAskStaff={(name) => {
+                    setChatContextProduct(name);
+                    setChatOpen(true);
+                  }}
+                />
+              }
+            />
+            <Route path="/register" element={<RegisterPage />} />
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/verify-otp" element={<VerifyOtpPage />} />
+            <Route path="/support" element={<SupportPage />} />
+            <Route path="/help" element={<HelpPage />} />
 
           {/* Protected Customer Routes (Zero-Flash RequireCustomerAuth) */}
           <Route
@@ -210,8 +208,9 @@ function CustomerRoutes() {
               </RequireCustomerAuth>
             }
           />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </div>
       </Suspense>
     </CustomerShell>
   );

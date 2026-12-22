@@ -79,11 +79,13 @@ export class StorefrontPage {
       await this.themeToggle.first().click();
       return;
     }
-    await this.mobileMenuButton.click();
-    const drawer = this.page.getByRole("dialog", { name: "Mobile Navigation" });
-    await drawer.waitFor({ state: "visible" });
-    await drawer.getByTestId("theme-toggle").click();
-    await drawer.getByRole("button", { name: "Close navigation menu" }).click();
+    const prevUrl = this.page.url();
+    await this.page.goto(`${CUSTOMER_BASE_URL}/settings/appearance`);
+    await this.themeToggle.first().waitFor({ state: "visible" });
+    await this.themeToggle.first().click();
+    if (prevUrl.startsWith(CUSTOMER_BASE_URL)) {
+      await this.page.goto(prevUrl);
+    }
   }
 
   async gotoHelp(): Promise<void> {

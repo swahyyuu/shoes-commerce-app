@@ -7,7 +7,6 @@ import {
   ApiErrorBanner,
   PermissionGuardCard,
   StatusBadge,
-  UiStatePreviewBar,
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
@@ -156,7 +155,6 @@ export function CartPage() {
         <h1 className="text-[28px] sm:text-[32px] font-bold tracking-[-0.02em]">
           Shopping Bag
         </h1>
-        <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
       </div>
 
       {stateMode === "guard" ? (
@@ -850,9 +848,6 @@ export function CheckoutPage() {
           </aside>
         </div>
       )}
-      <div className="flex justify-end pt-2">
-        <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
-      </div>
     </div>
   );
 }
