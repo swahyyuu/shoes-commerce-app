@@ -589,7 +589,7 @@ export function CustomerShell({
         aria-label="Back to top"
         data-testid="back-to-top-button"
         tabIndex={showBackToTop ? 0 : -1}
-        className={`no-print fixed bottom-[72px] right-5 z-40 inline-flex items-center justify-center w-10 h-10 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-muted)] transition-opacity transition-transform duration-200 cursor-pointer ${
+        className={`no-print fixed bottom-[72px] right-5 z-40 inline-flex items-center justify-center w-10 h-10 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-muted)] transition-[opacity,transform] duration-200 cursor-pointer ${
           showBackToTop
             ? "opacity-100 translate-y-0 pointer-events-auto"
             : "opacity-0 translate-y-2 pointer-events-none"

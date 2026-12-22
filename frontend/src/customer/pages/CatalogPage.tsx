@@ -501,9 +501,9 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
                     return (
                       <article
                         key={p.id}
-                        className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 flex items-center gap-4 hover:border-[var(--border-strong)] transition-colors"
+                        className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] card-caption-tint p-3.5 flex items-center gap-4 hover:border-[var(--border-strong)] transition-colors"
                       >
-                        <Link to={path} className="w-24 h-24 rounded-[var(--radius-md)] shoe-mat flex items-center justify-center p-2 shrink-0">
+                        <Link to={path} className="w-24 h-24 rounded-[var(--radius-md)] shoe-mat border border-[var(--border-subtle)] flex items-center justify-center p-2 shrink-0">
                           <img src={p.images[0]} alt={p.name} className="w-full h-full object-contain shoe-cutout-img" />
                         </Link>
                         <div className="flex-1 min-w-0">
