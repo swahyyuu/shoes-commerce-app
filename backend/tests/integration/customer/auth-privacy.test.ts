@@ -244,7 +244,7 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
     expect(dbUser.rows[0]?.email_enc).not.toContain(email);
     expect(dbUser.rows[0]?.phone_enc.startsWith("v1:")).toBe(true);
     expect(dbUser.rows[0]?.email_hmac).toBe(computeBlindIndex(email, env.PII_HMAC_KEY_HEX));
-    expect(dbUser.rows[0]?.terms_version).toBe("v1.0");
+    expect(dbUser.rows[0]?.terms_version).toBe("v1.2");
     expect(dbUser.rows[0]?.terms_accepted_at).toBeTruthy();
 
     // Duplicate email returns 409 Conflict
