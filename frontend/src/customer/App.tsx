@@ -28,6 +28,12 @@ const LoginPage = lazy(() =>
 const VerifyOtpPage = lazy(() =>
   import("./pages/AuthPages").then((m) => ({ default: m.VerifyOtpPage }))
 );
+const TermsPage = lazy(() =>
+  import("./pages/AuthPages").then((m) => ({ default: m.TermsPage }))
+);
+const PrivacyPage = lazy(() =>
+  import("./pages/AuthPages").then((m) => ({ default: m.PrivacyPage }))
+);
 const CartPage = lazy(() =>
   import("./pages/CartCheckoutPages").then((m) => ({ default: m.CartPage }))
 );
@@ -129,6 +135,8 @@ function CustomerRoutes() {
             <Route path="/register" element={<RegisterPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/verify-otp" element={<VerifyOtpPage />} />
+            <Route path="/terms" element={<TermsPage />} />
+            <Route path="/privacy" element={<PrivacyPage />} />
             <Route path="/support" element={<SupportPage />} />
             <Route path="/help" element={<HelpPage />} />
 

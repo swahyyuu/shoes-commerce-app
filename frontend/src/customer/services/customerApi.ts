@@ -1,5 +1,8 @@
 import {
+  CustomerPasswordSchema,
   CustomerPinSchema,
+  CustomerRegisterCompleteSchema,
+  CustomerRegisterRequestOtpSchema,
   CustomerRegisterSchema,
   OtpCodeSchema,
 } from "@aus/shared/contracts/auth";
@@ -63,8 +66,8 @@ const ONGOING_LOCK_STATUSES = new Set([
 export function registerCustomerMock(input: {
   fullName: string;
   email: string;
-  phone: string;
-  otpChannel: "email" | "sms" | "whatsapp";
+  phone?: string;
+  otpChannel: "email";
   acceptedTerms: boolean;
 }):
   | {
@@ -72,10 +75,9 @@ export function registerCustomerMock(input: {
       data: {
         email: string;
         fullName: string;
-        otpChannel: "email" | "sms" | "whatsapp";
-        termsVersion: "v1.0";
+        otpChannel: "email";
+        termsVersion: "v1.2";
         acceptedAt: string;
-        sandboxHint: string;
       };
     }
   | { ok: false; status: 422; errors: string[] } {
@@ -92,11 +94,62 @@ export function registerCustomerMock(input: {
     data: {
       email: parsed.data.email,
       fullName: parsed.data.fullName,
-      otpChannel: parsed.data.otpChannel,
-      termsVersion: "v1.0",
+      otpChannel: "email",
+      termsVersion: "v1.2",
       acceptedAt: new Date().toISOString(),
-      sandboxHint: "Use any 6-digit numeric code in the sandbox inbox below.",
     },
+  };
+}
+
+export function requestRegisterEmailOtpMock(email: string):
+  | { ok: true; email: string }
+  | { ok: false; errors: string[] } {
+  const parsed = CustomerRegisterRequestOtpSchema.safeParse({ email });
+  if (!parsed.success) {
+    return { ok: false, errors: parsed.error.issues.map((i) => i.message) };
+  }
+  return { ok: true, email: parsed.data.email };
+}
+
+export function completeRegisterMock(input: {
+  fullName: string;
+  password: string;
+  confirmPassword: string;
+  acceptedTerms: boolean;
+}): { ok: true } | { ok: false; errors: string[] } {
+  const parsed = CustomerRegisterCompleteSchema.safeParse({
+    ...input,
+    registrationToken: "mock_reg_token_1234567890123456",
+  });
+  if (!parsed.success) {
+    return { ok: false, errors: parsed.error.issues.map((i) => i.message) };
+  }
+  return { ok: true };
+}
+
+export function loginPasswordMock(email: string, password: string):
+  | { ok: true; email: string; profile: SafeCustomerProfile }
+  | { ok: false; error: string } {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return { ok: false, error: "Enter a valid email address." };
+  }
+  if (!password.trim()) {
+    return { ok: false, error: "Enter your password." };
+  }
+  const profile =
+    CUSTOMER_MOCK_PERSONAS.find((p) => p.email === cleanEmail) ??
+    CUSTOMER_MOCK_PERSONAS[0]!;
+  return { ok: true, email: cleanEmail, profile };
+}
+
+export function validatePasswordRules(password: string) {
+  return {
+    minLength: password.length >= 8,
+    hasLower: /[a-z]/.test(password),
+    hasUpper: /[A-Z]/.test(password),
+    hasDigit: /\d/.test(password),
+    allValid: CustomerPasswordSchema.safeParse(password).success,
   };
 }
 
@@ -164,7 +217,7 @@ export function loginWithPinMock(input: {
     return {
       ok: false,
       status: 401,
-      error: `Incorrect PIN. Demo sandbox PIN is ${SANDBOX_DEMO_PIN}. ${MAX_PIN_ATTEMPTS - nextAttempts} attempt(s) remaining before 15-minute lockout.`,
+      error: `Incorrect PIN. ${MAX_PIN_ATTEMPTS - nextAttempts} attempt(s) remaining before 15-minute lockout.`,
       failedAttempts: nextAttempts,
       attemptsRemaining: MAX_PIN_ATTEMPTS - nextAttempts,
     };
@@ -179,22 +232,6 @@ export function loginWithPinMock(input: {
     };
   }
 
-  return { ok: true, status: 200, profile };
-}
-
-export function loginWithPasskeyMock(
-  email: string,
-  forceDormant = false
-):
-  | { ok: true; status: 200; profile: SafeCustomerProfile }
-  | { ok: false; status: 202; reason: "dormant30d"; profile: SafeCustomerProfile } {
-  const normalized = email.trim().toLowerCase();
-  const profile =
-    CUSTOMER_MOCK_PERSONAS.find((p) => p.email === normalized) ??
-    CUSTOMER_MOCK_PERSONAS[0]!;
-  if (forceDormant || profile.isDormant30Days) {
-    return { ok: false, status: 202, reason: "dormant30d", profile };
-  }
   return { ok: true, status: 200, profile };
 }
 

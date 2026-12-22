@@ -180,6 +180,10 @@ test.describe("Production Quality Gates: LCP/CLS, WCAG 2.1 AA, and CDP Leak Chec
       await setTheme(page, theme);
       await expect(page.getByRole("heading", { name: /Welcome Back/i })).toBeVisible();
       await assertNoSeriousAxeViolations(page, "customer:/login", theme);
+      await page.goto(`${CUSTOMER_BASE_URL}/register`);
+      await setTheme(page, theme);
+      await expect(page.getByRole("heading", { name: /Create Your Account/i })).toBeVisible();
+      await assertNoSeriousAxeViolations(page, "customer:/register", theme);
       await custAuth.loginAsBudi();
       await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/`);
     }

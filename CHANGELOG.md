@@ -7,9 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.2.0] - 2026-12-22 (In Progress — Waves 1–2)
+## [1.2.0] - 2026-12-22 (In Progress — Waves 1–3)
 
 ### Changed
+- **Wave 3 — Split-Screen Auth v2, Google OAuth, 3-Step Email OTP Register & 2-Step Password → PIN Login (`feat/v1.2.0-wave3-auth-v2`):**
+  - Added backward-compatible migration `005_v120_auth_google_and_email_otp.sql` adding nullable unique `google_sub`, nullable `password_hash`, `pin_setup_required boolean not null default false` (seeded accounts stay `false`), and nullable `phone_*` columns for email-only/Google accounts.
+  - Added optional `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_CALLBACK_URL` env config in `env.ts`, `.env.example`, and `.env.prod.example` (app boots cleanly when unset locally; zero hardcoded/committed secrets), plus `isGoogleOAuthConfigured` helper and logger secret redactions.
+  - Enforced **email-only OTP** across `shared/contracts`, `MailpitAndSandboxOtpAdapter`, and customer auth routes (`sms`/`whatsapp` rejected with `422`), removing SMS/WhatsApp delivery channel UI.
+  - Implemented **3-step email OTP Registration** (`/api/store/auth/register/{request-otp,verify-otp,complete}`) with anti-enumeration on Step 1, Mailpit/SMTP 6-digit code, 60s resend cooldown, atomic single-use OTP & Redis `GETDEL` registration token, Argon2id password hashing, live validation rules, show/hide eye toggles (`aria-pressed`), required Terms & Conditions (`/terms`) & Privacy Policy (`/privacy`) links/checkbox, and `pin_setup_required = true` on account creation.
+  - Implemented **2-step Login** (`Email + Password` → short-lived single-use HttpOnly `aus_cust_mfa` cookie → `6-digit PIN` or first-time `pin_setup_required` PIN creation, Argon2id-hashed) and explicitly disabled legacy single-step `POST /api/store/auth/pin/login` (`410 TWO_STEP_LOGIN_REQUIRED`) to prevent Step 1 bypass.
+  - Implemented hardened **Google OAuth** routes (`GET /api/store/auth/google`, `/callback`, `/status`) returning clean `503` when unset, using `state` double-submit cookie + `nonce` + PKCE `S256` + JWKS RS256 verification + strict relative `next` sanitization + safe anti-hijack linking (never auto-links unverified local email) + first-time PIN setup (`4A`).
+  - Rebuilt `AuthPages.tsx` with split-screen WebP hero layouts (`login-hero.webp` / `register-hero.webp`), reusable `FloatingInput` (CSS floating label centered cleanly on top border, outside-below `aria-describedby` examples, Tailwind v4 `translate`/`transform` conflict fixed), `"Don't have an account?"`, Google-only social button (honest unconfigured state locally), removed `"Sign in with Passkey"`, `"Argon2id..."`, `"...verified reviews"`, and `"sandbox mode"` copy.
 - **Wave 2 — Categories, Catalog Slider, PDP Tabs, Filterable Reviews & Product-Only `Chat Admin` (`feat/v1.2.0-wave2-catalog-pdp-chat`):**
   - Added backward-compatible migration `004_v120_categories_and_review_facets.sql` adding `activity_category` on `commerce.products`, `topics text[]` & `media_urls text[]` on `commerce.reviews`, and filter/pagination indexes.
   - Mapped all 20 existing sneakers accurately across 8 Activity/Silhouette categories (`Running`, `Hiking & Trail`, `Casual & Lifestyle`, `Court & Tennis`, `Basketball & High-Top`, `Skate & Street`, `Boots`, `Slip-On, Clogs & Sandals`) separate from Fit (`Men`, `Women`, `Unisex`, `Kids`) across `shared/`, idempotent `seed.ts`, `customer-web`, and `admin-dev-web`.

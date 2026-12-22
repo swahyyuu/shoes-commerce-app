@@ -31,6 +31,10 @@ const DUMMY_CUSTOMER_PINS: Record<string, string> = {
   "budi@aus.local": "482917",
   "sari@aus.local": "593821",
 };
+const DUMMY_CUSTOMER_PASSWORDS: Record<string, string> = {
+  "budi@aus.local": "CustLocal!Pass2026", // gitleaks:allow
+  "sari@aus.local": "CustLocal!Pass2026", // gitleaks:allow
+};
 const DUMMY_TOTP_BASE32 = "JBSWY3DPEHPK3PXP"; // gitleaks:allow
 const DUMMY_BACKUP_CODES = [
   "AUS1-AA01", "AUS1-BB02", "AUS1-CC03", "AUS1-DD04",
@@ -116,18 +120,23 @@ async function runSeed() {
       const emailHmac = computeBlindIndex(cust.email, env.PII_HMAC_KEY_HEX);
       const phoneEnc = encryptPii(cust.phone, env.PII_ENCRYPTION_KEY_HEX);
       const phoneHmac = computeBlindIndex(cust.phone, env.PII_HMAC_KEY_HEX);
+      const custPasswordHash = await hashSecret(
+        DUMMY_CUSTOMER_PASSWORDS[cust.email] ?? "CustLocal!Pass2026" // gitleaks:allow
+      );
       const lastActiveSql = cust.isDormant30Days ? "NOW() - INTERVAL '45 days'" : "NOW() - INTERVAL '1 hour'";
 
       await client.query(
         `INSERT INTO auth_customer.users (
            id, full_name, email_enc, email_hmac, email_masked,
-           phone_enc, phone_hmac, phone_masked, email_verified, phone_verified,
+           phone_enc, phone_hmac, phone_masked, password_hash, pin_setup_required,
+           email_verified, phone_verified,
            terms_version, terms_accepted_at, theme_preference, status, last_active_at, created_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE,TRUE,$9,$10,$11,'active',${lastActiveSql},$12)
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,FALSE,TRUE,TRUE,$10,$11,$12,'active',${lastActiveSql},$13)
          ON CONFLICT (id) DO UPDATE SET
            full_name = EXCLUDED.full_name,
            email_masked = EXCLUDED.email_masked,
            phone_masked = EXCLUDED.phone_masked,
+           password_hash = COALESCE(auth_customer.users.password_hash, EXCLUDED.password_hash),
            last_active_at = ${lastActiveSql},
            updated_at = NOW()`,
         [
@@ -139,6 +148,7 @@ async function runSeed() {
           phoneEnc,
           phoneHmac,
           cust.phoneMasked,
+          custPasswordHash,
           cust.termsVersion,
           cust.termsAcceptedAt,
           cust.themePreference,

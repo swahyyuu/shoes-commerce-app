@@ -2,19 +2,26 @@ import { describe, expect, it } from "vitest";
 import {
   AddressSchema,
   CustomerPinSchema,
+  CustomerPinSetupConfirmSchema,
+  CustomerRegisterCompleteSchema,
+  CustomerRegisterRequestOtpSchema,
   CustomerRegisterSchema,
   FeeConfigUpdateSchema,
+  OtpChannelSchema,
   PiiBreakGlassGrantSchema,
   PublicProductIdPairSchema,
 } from "../contracts/index.js";
 
 describe("shared/contracts", () => {
-  it("accepts valid Customer registration and rejects unchecked T&C", () => {
+  it("enforces email-only OTP and rejects SMS/WhatsApp channels", () => {
+    expect(OtpChannelSchema.safeParse("email").success).toBe(true);
+    expect(OtpChannelSchema.safeParse("sms").success).toBe(false);
+    expect(OtpChannelSchema.safeParse("whatsapp").success).toBe(false);
+
     const valid = CustomerRegisterSchema.safeParse({
       fullName: "Budi Hartono",
       email: "BUDI@Example.com",
-      phone: "081234567890",
-      otpChannel: "whatsapp",
+      otpChannel: "email",
       acceptedTerms: true,
     });
     expect(valid.success).toBe(true);
@@ -22,14 +29,60 @@ describe("shared/contracts", () => {
       expect(valid.data.email).toBe("budi@example.com");
     }
 
+    const rejectedWa = CustomerRegisterSchema.safeParse({
+      fullName: "Budi Hartono",
+      email: "budi@example.com",
+      otpChannel: "whatsapp",
+      acceptedTerms: true,
+    });
+    expect(rejectedWa.success).toBe(false);
+
     const unchecked = CustomerRegisterSchema.safeParse({
       fullName: "Budi Hartono",
       email: "budi@example.com",
-      phone: "+6281234567890",
       otpChannel: "email",
       acceptedTerms: false,
     });
     expect(unchecked.success).toBe(false);
+  });
+
+  it("validates 3-step email registration & password/PIN confirmation rules", () => {
+    expect(CustomerRegisterRequestOtpSchema.safeParse({ email: "USER@Example.com" }).success).toBe(true);
+    expect(CustomerRegisterRequestOtpSchema.safeParse({ email: "not-an-email" }).success).toBe(false);
+
+    expect(
+      CustomerRegisterCompleteSchema.safeParse({
+        registrationToken: "a".repeat(24),
+        fullName: "Dina Wijaya",
+        password: "StrongPassword1",
+        confirmPassword: "StrongPassword1",
+        acceptedTerms: true,
+      }).success
+    ).toBe(true);
+
+    expect(
+      CustomerRegisterCompleteSchema.safeParse({
+        registrationToken: "a".repeat(24),
+        fullName: "Dina Wijaya",
+        password: "weak",
+        confirmPassword: "weak",
+        acceptedTerms: true,
+      }).success
+    ).toBe(false);
+
+    expect(
+      CustomerRegisterCompleteSchema.safeParse({
+        registrationToken: "a".repeat(24),
+        fullName: "Dina Wijaya",
+        password: "StrongPassword1",
+        confirmPassword: "MismatchPassword2",
+        acceptedTerms: true,
+      }).success
+    ).toBe(false);
+
+    expect(CustomerPinSetupConfirmSchema.safeParse({ pin: "482917", confirmPin: "482917" }).success).toBe(true);
+    expect(CustomerPinSetupConfirmSchema.safeParse({ pin: "123456", confirmPin: "123456" }).success).toBe(false);
+    expect(CustomerPinSetupConfirmSchema.safeParse({ pin: "482917", confirmPin: "482918" }).success).toBe(false);
   });
 
   it("rejects trivial 6-digit PINs and accepts non-trivial PINs", () => {

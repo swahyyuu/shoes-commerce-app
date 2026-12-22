@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
+import type { OutgoingHttpHeaders } from "node:http";
+import type { FastifyInstance } from "fastify";
 import type { Redis } from "ioredis";
 import { computeTotpAtStep, decodeBase32, TOTP_PERIOD_SECONDS } from "../../src/admin-dev/totp.js";
 import { parseEnv, type AppEnv } from "../../src/common/env.js";
@@ -49,6 +51,51 @@ export function extractCookiePair(
 ): string {
   const found = extractSetCookieRaw(setCookieHeader, cookiePrefix);
   return found ? (found.split(";")[0]?.trim() ?? "") : "";
+}
+
+/** Shared helper for v1.2.0 Wave 3 2-step customer login (Email + Password -> 6-digit PIN). */
+export async function loginCustomerTwoStep(
+  app: FastifyInstance,
+  input: { email: string; password: string; pin: string; userAgent?: string }
+): Promise<{
+  statusCode: number;
+  cookie: string;
+  mfaCookie: string;
+  headers: OutgoingHttpHeaders;
+  body: Record<string, unknown>;
+}> {
+  const headers: Record<string, string> = {};
+  if (input.userAgent) headers["user-agent"] = input.userAgent;
+
+  const step1 = await app.inject({
+    method: "POST",
+    url: "/api/store/auth/login/password",
+    headers,
+    payload: { email: input.email, password: input.password },
+  });
+  if (step1.statusCode !== 200) {
+    return {
+      statusCode: step1.statusCode,
+      cookie: "",
+      mfaCookie: "",
+      headers: step1.headers,
+      body: step1.json() as Record<string, unknown>,
+    };
+  }
+  const mfaCookie = extractCookiePair(step1.headers["set-cookie"], "aus_cust_mfa=");
+  const step2 = await app.inject({
+    method: "POST",
+    url: "/api/store/auth/login/pin",
+    headers: { ...headers, cookie: mfaCookie },
+    payload: { pin: input.pin },
+  });
+  return {
+    statusCode: step2.statusCode,
+    cookie: extractCookiePair(step2.headers["set-cookie"], "aus_cust.session_token="),
+    mfaCookie,
+    headers: step2.headers,
+    body: step2.json() as Record<string, unknown>,
+  };
 }
 
 export async function resetRedisKeys(redis: Redis, prefixes: readonly string[]): Promise<void> {

@@ -30,9 +30,12 @@ export interface CustomerUserRow {
   email_enc: string;
   email_hmac: string;
   email_masked: string;
-  phone_enc: string;
-  phone_hmac: string;
-  phone_masked: string;
+  phone_enc: string | null;
+  phone_hmac: string | null;
+  phone_masked: string | null;
+  google_sub: string | null;
+  password_hash: string | null;
+  pin_setup_required: boolean;
   email_verified: boolean;
   phone_verified: boolean;
   terms_version: string;

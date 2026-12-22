@@ -12,6 +12,7 @@ const STAFF_PW: Record<string, string> = {
   "manager@aus.local": "MgrLocal!Pass2026", // gitleaks:allow
   "staff1@aus.local": "AdmLocal!Pass2026", // gitleaks:allow
 };
+const CUSTOMER_PASSWORD = "CustLocal!Pass2026"; // gitleaks:allow
 const CUSTOMER_PIN: Record<string, string> = {
   "budi@aus.local": "482917",
   "sari@aus.local": "593821",
@@ -132,19 +133,23 @@ test.describe("Live Full-Stack E2E (@live — Real Postgres, Redis, Mailpit & Ca
     await page.goto(`${SHOP_URL}${tamperedHref}`);
     await expect(page.getByTestId("product-not-found")).toBeVisible();
 
-    // 2. Dormant customer sari@aus.local triggers real 202 + Email OTP fetched from Mailpit
+    // 2. Dormant customer sari@aus.local: 2-step Password -> PIN triggers real 202 + Email OTP fetched from Mailpit
     const otpStartMs = Date.now();
     await page.goto(`${SHOP_URL}/login`);
     await page.getByLabel("Email Address").fill("sari@aus.local");
-    await page.getByLabel("6-Digit Customer PIN").fill(CUSTOMER_PIN["sari@aus.local"]!);
-    const dormantRespPromise = page.waitForResponse((r) => r.url().includes("/api/store/auth/pin/login"));
-    await page.getByRole("button", { name: "Sign In with PIN" }).click();
+    await page.getByLabel("Password", { exact: true }).fill(CUSTOMER_PASSWORD);
+    const sariPwResp = page.waitForResponse((r) => r.url().includes("/api/store/auth/login/password"));
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    expect((await sariPwResp).status()).toBe(200);
+    await page.getByLabel("6-Digit Security PIN").fill(CUSTOMER_PIN["sari@aus.local"]!);
+    const dormantRespPromise = page.waitForResponse((r) => r.url().includes("/api/store/auth/login/pin"));
+    await page.getByRole("button", { name: /Verify PIN & Sign In/i }).click();
     const dormantResp = await dormantRespPromise;
     expect(dormantResp.status()).toBe(202);
     await expect(page).toHaveURL(/\/verify-otp\?reason=dormant30d/);
 
     const otpCode = await fetchLatestOtpFromMailpit("sari@aus.local", otpStartMs);
-    await page.getByLabel("6-digit OTP code").fill(otpCode);
+    await page.getByLabel("6-Digit OTP Code").fill(otpCode);
     await page.getByRole("button", { name: /Verify/i }).click();
     await expect(page).toHaveURL(`${SHOP_URL}/`);
     await assertNoSecretsInStorage(page);
@@ -167,12 +172,16 @@ test.describe("Live Full-Stack E2E (@live — Real Postgres, Redis, Mailpit & Ca
     await page.getByTestId("navbar-sign-out").click();
     await expect(page).toHaveURL(`${SHOP_URL}/`);
 
-    // 3. Active customer budi@aus.local -> PDP -> Add to Bag -> Checkout -> Sandbox Pay -> Order Receipt
+    // 3. Active customer budi@aus.local -> 2-step Password -> PIN -> PDP -> Add to Cart -> Checkout
     await page.goto(`${SHOP_URL}/login`);
     await page.getByLabel("Email Address").fill("budi@aus.local");
-    await page.getByLabel("6-Digit Customer PIN").fill(CUSTOMER_PIN["budi@aus.local"]!);
-    const loginResp = page.waitForResponse((r) => r.url().includes("/api/store/auth/pin/login"));
-    await page.getByRole("button", { name: "Sign In with PIN" }).click();
+    await page.getByLabel("Password", { exact: true }).fill(CUSTOMER_PASSWORD);
+    const budiPwResp = page.waitForResponse((r) => r.url().includes("/api/store/auth/login/password"));
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    expect((await budiPwResp).status()).toBe(200);
+    await page.getByLabel("6-Digit Security PIN").fill(CUSTOMER_PIN["budi@aus.local"]!);
+    const loginResp = page.waitForResponse((r) => r.url().includes("/api/store/auth/login/pin"));
+    await page.getByRole("button", { name: /Verify PIN & Sign In/i }).click();
     expect((await loginResp).status()).toBe(200);
     await expect(page).toHaveURL(`${SHOP_URL}/`);
     await assertNoSecretsInStorage(page);

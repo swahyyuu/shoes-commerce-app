@@ -199,52 +199,76 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page.getByText(/7-day/i).first()).toBeVisible();
   });
 
-  test("J-02 @mock register T&C/OTP, 6-digit PIN 5-attempt 423 lockout, and 30-day dormant Email OTP", async ({
+  test("J-02 @mock v1.2.0 Wave 3 split-screen auth, 3-step email OTP register, 2-step Password-PIN login, 423 lockout & dormant OTP", async ({
     page,
   }) => {
     const auth = new CustomerAuthPage(page);
 
-    // Register blocks unchecked Terms & Conditions
+    // Register split-screen image, no SMS/WhatsApp, no Argon2id/sandbox copy, accessible progress steps
     await auth.gotoRegister();
-    await auth.fillAndSubmitRegister({
+    await expect(page.locator('img[src="/media/auth/register-hero.webp"]')).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Registration progress" })).toBeVisible();
+    await expect(page.getByText(/WhatsApp|SMS|OTP Delivery Channel|Argon2id|sandbox mode/i)).toHaveCount(0);
+    await expect(page.getByText("Example: name@example.com")).toBeVisible();
+
+    // Google-only button renders honestly without faking login
+    await expect(page.getByTestId("google-oauth-button")).toBeVisible();
+    await page.getByTestId("google-oauth-button").click();
+    await expect(page.getByTestId("google-oauth-unavailable")).toBeVisible();
+
+    // Step 1: Email -> Step 2: 6-digit email OTP -> Step 3: Name + Password + Confirm + Terms/Privacy links
+    await auth.registerStep1Email("dina@aus.local");
+    await expect(page.getByLabel("6-Digit Email Verification Code")).toBeVisible();
+    await auth.registerStep2Otp("482917");
+    await expect(page.getByLabel("Full Name")).toBeVisible();
+    await expect(page.getByRole("link", { name: "Terms & Conditions" })).toHaveAttribute("href", "/terms");
+    await expect(page.getByRole("link", { name: "Privacy Policy" })).toHaveAttribute("href", "/privacy");
+
+    // Eye toggle aria-pressed works
+    const showPwBtn = page.getByRole("button", { name: "Show password" });
+    await showPwBtn.click();
+    await expect(page.getByRole("button", { name: "Hide password" })).toHaveAttribute("aria-pressed", "true");
+
+    // Unchecked Terms blocks completion
+    await auth.registerStep3Details({
       fullName: "Dina Wijaya",
-      email: "dina@aus.local",
-      phone: "081299998888",
-      channel: "whatsapp",
+      password: "StrongPassword1",
+      confirmPassword: "StrongPassword1",
       acceptTerms: false,
     });
     await expect(page.getByRole("alert")).toContainText(/Terms/i);
 
-    // Register succeeds with T&C checked -> OTP -> authenticated
-    await auth.fillAndSubmitRegister({
+    // Checked Terms succeeds -> redirects to /login?registered=1
+    await auth.registerStep3Details({
       fullName: "Dina Wijaya",
-      email: "dina@aus.local",
-      phone: "081299998888",
-      channel: "whatsapp",
+      password: "StrongPassword1",
+      confirmPassword: "StrongPassword1",
       acceptTerms: true,
     });
-    await expect(page).toHaveURL(/\/verify-otp\?reason=register/);
-    await auth.submitOtp("482917");
-    await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/`);
-    await assertZeroSensitiveStorage(page);
+    await expect(page).toHaveURL(/\/login\?registered=1/);
 
-    // Clear session for lockout check
-    await page.evaluate(() => window.localStorage.clear());
+    // Login split-screen assertions (#28, #32, #33, #34, #41)
+    await expect(page.locator('img[src="/media/auth/login-hero.webp"]')).toBeVisible();
+    await expect(page.getByText("Don't have an account?")).toBeVisible();
+    await expect(page.getByText(/New shopper|Passkey|Argon2id|sandbox mode|verified reviews/i)).toHaveCount(0);
+    await expect(auth.loginPinInput).toHaveCount(0); // Step 1 has ZERO PIN input
 
-    // 5 consecutive failed PIN attempts trigger HTTP 423 lockout
-    await auth.gotoLogin();
+    // 2-step Password -> PIN with 5 consecutive failed attempts triggering HTTP 423 lockout
+    await auth.submitPasswordStep("budi@aus.local", "CustLocal!Pass2026");
+    await expect(auth.loginPinInput).toBeVisible();
     for (let i = 0; i < 5; i++) {
-      await auth.submitPinLogin({ email: "budi@aus.local", pin: "999999" });
+      await auth.submitPinStep("999999");
     }
     await expect(page.getByText(/Locked \(HTTP 423\)/i)).toBeVisible();
     await expect(auth.loginPinInput).toBeDisabled();
     await expect(
-      page.getByRole("link", { name: /Recover locked PIN via 6-digit OTP/i })
+      page.getByRole("link", { name: /Recover locked PIN via Email OTP/i })
     ).toBeVisible();
 
     // Fresh load for 30-day dormant persona (sari@aus.local)
     await auth.gotoLogin();
-    await auth.submitPinLogin({ email: "sari@aus.local", pin: "482917" });
+    await auth.submitPasswordStep("sari@aus.local", "CustLocal!Pass2026");
+    await auth.submitPinStep("482917");
     await expect(page).toHaveURL(/\/verify-otp\?reason=dormant30d/);
     await expect(
       page.getByRole("heading", { name: /30-Day Security Verification/i })
@@ -252,6 +276,12 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await auth.submitOtp("482917");
     await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/`);
     await assertZeroSensitiveStorage(page);
+
+    // Terms & Privacy routes never 404
+    await page.goto(`${CUSTOMER_BASE_URL}/terms`);
+    await expect(page.getByRole("heading", { name: /Terms & Conditions/i })).toBeVisible();
+    await page.goto(`${CUSTOMER_BASE_URL}/privacy`);
+    await expect(page.getByRole("heading", { name: /Privacy Policy/i })).toBeVisible();
   });
 
   test("J-03 @mock theme persistence, notifications bell, device revoke, and privacy export/deletion guard", async ({

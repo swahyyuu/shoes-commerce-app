@@ -134,8 +134,8 @@ interface CustomerVaultRow {
   full_name: string;
   email_enc: string;
   email_masked: string;
-  phone_enc: string;
-  phone_masked: string;
+  phone_enc: string | null;
+  phone_masked: string | null;
   email_verified: boolean;
   phone_verified: boolean;
   terms_version: string;
@@ -751,8 +751,8 @@ export async function registerGovernanceAndPiiRoutes(
       fullName: c.full_name,
       email: safeDecrypt(c.email_enc, keyHex),
       emailMasked: c.email_masked,
-      phone: safeDecrypt(c.phone_enc, keyHex),
-      phoneMasked: c.phone_masked,
+      phone: c.phone_enc ? safeDecrypt(c.phone_enc, keyHex) : null,
+      phoneMasked: c.phone_masked ?? "",
       emailVerified: c.email_verified,
       phoneVerified: c.phone_verified,
       termsVersion: c.terms_version,

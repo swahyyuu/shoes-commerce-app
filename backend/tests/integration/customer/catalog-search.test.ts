@@ -9,6 +9,7 @@ import {
   extractCookiePair,
   fetchLatestMailpitOtp,
   loadTestEnv,
+  loginCustomerTwoStep,
 } from "../../helpers/integration.js";
 
 const BUDI = SEED_CUSTOMER_PERSONAS[0]!;
@@ -45,12 +46,13 @@ describe("customer-api catalog, two-layer URLs, FTS search, impressions & wishli
     await ctx.app.ready();
 
     // Login Budi
-    const budiLogin = await ctx.app.inject({
-      method: "POST",
-      url: "/api/store/auth/pin/login",
-      payload: { email: BUDI.email, pin: BUDI_PIN },
+    const budiLogin = await loginCustomerTwoStep(ctx.app, {
+      email: BUDI.email,
+      password: "CustLocal!Pass2026", // gitleaks:allow
+      pin: BUDI_PIN,
     });
-    budiCookie = extractCookieValue(budiLogin.headers["set-cookie"]);
+    expect(budiLogin.statusCode).toBe(200);
+    budiCookie = budiLogin.cookie;
     expect(budiCookie).toContain("aus_cust.");
 
     // Register a second customer for Anti-IDOR checks

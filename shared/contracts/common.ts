@@ -63,7 +63,7 @@ export const REVIEW_TOPIC_LABELS: Record<ReviewTopic, string> = {
   delivery: "Delivery",
 };
 export const BrandOriginSchema = z.enum(["local", "imported"]);
-export const OtpChannelSchema = z.enum(["email", "sms", "whatsapp"]);
+export const OtpChannelSchema = z.literal("email");
 export const PaymentChannelSchema = z.enum([
   "gopay",
   "ovo",
