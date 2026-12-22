@@ -503,13 +503,7 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
     expect(repeatCancel.statusCode).toBe(409);
 
     // 6. Clamping when live stock dropped or cart limit exceeded (max 10)
-    await ctx.app.inject({
-      method: "POST",
-      url: "/api/store/cart/items",
-      headers: { cookie: shopper.cookie },
-      payload: { variantId: varA2.id, quantity: 9 },
-    });
-    // Temporarily ensure varA2 live stock is plenty so max_cart_limit triggers cleanly, then restore
+    // Temporarily ensure varA2 live stock is plenty BEFORE adding 9 so max_cart_limit triggers cleanly
     const curVarA2 = (
       await migrator.query<{ stock_available: number }>(
         "SELECT stock_available FROM commerce.product_variants WHERE id = $1",
@@ -522,6 +516,13 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
         [varA2.id]
       );
     }
+    const addNine = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/cart/items",
+      headers: { cookie: shopper.cookie },
+      payload: { variantId: varA2.id, quantity: 9 },
+    });
+    expect(addNine.statusCode).toBe(201);
     const cancelOrd2 = await ctx.app.inject({
       method: "POST",
       url: `/api/store/orders/${ord2.orderToken}/cancel`,

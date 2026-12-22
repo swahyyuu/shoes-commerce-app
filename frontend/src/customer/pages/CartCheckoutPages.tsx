@@ -86,7 +86,14 @@ export function CartPage() {
   const [couponErr, setCouponErr] = useState<string | null>(null);
   const [liveDiscountIdr, setLiveDiscountIdr] = useState(0);
   const [notesOpen, setNotesOpen] = useState(() => Boolean(cartNotes.trim()));
+  const notesToggledRef = useRef(false);
   const [wishlistToast, setWishlistToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!notesToggledRef.current && cartNotes.trim()) {
+      setNotesOpen(true);
+    }
+  }, [cartNotes]);
 
   const handleAddToWishlist = (productId: string, productName: string) => {
     const res = addToWishlist(productId);
@@ -184,7 +191,10 @@ export function CartPage() {
           data-testid="cart-notes-toggle"
           aria-expanded={notesOpen}
           aria-controls="cart-order-notes-section"
-          onClick={() => setNotesOpen((v) => !v)}
+          onClick={() => {
+            notesToggledRef.current = true;
+            setNotesOpen((v) => !v);
+          }}
           className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border text-[12.5px] font-semibold transition-colors cursor-pointer ${
             notesOpen || cartNotes.trim()
               ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)] text-[var(--brand-link-aa)]"
