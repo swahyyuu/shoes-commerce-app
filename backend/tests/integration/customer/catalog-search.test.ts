@@ -150,12 +150,75 @@ describe("customer-api catalog, two-layer URLs, FTS search, impressions & wishli
       (await ctx.app.inject({ method: "GET", url: "/api/store/catalog?origin=mars" })).statusCode
     ).toBe(422);
     expect(
+      (await ctx.app.inject({ method: "GET", url: "/api/store/catalog?activityCategory=golf" })).statusCode
+    ).toBe(422);
+
+    // 8-category activity filter works independently from Fit (gender)
+    const hikingRes = await ctx.app.inject({
+      method: "GET",
+      url: "/api/store/catalog?activityCategory=hiking_trail",
+    });
+    expect(hikingRes.statusCode).toBe(200);
+    const hikingItems = (hikingRes.json() as { items: Array<{ seoSlug: string; activityCategory: string }> }).items;
+    expect(hikingItems.length).toBeGreaterThanOrEqual(1);
+    expect(hikingItems.every((i) => i.activityCategory === "hiking_trail")).toBe(true);
+    expect(
       (await ctx.app.inject({ method: "GET", url: "/api/store/catalog?sizeEu=99" })).statusCode
     ).toBe(422);
     expect(
       (await ctx.app.inject({ method: "GET", url: "/api/store/catalog?priceMin=500000&priceMax=100000" }))
         .statusCode
     ).toBe(422);
+  });
+
+  it("PRIV-120-01 / #23-#24 filters PDP reviews by rating/media/topic, paginates 7/page, and strips city/region publicly", async () => {
+    const featuredRes = await ctx.app.inject({
+      method: "GET",
+      url: "/api/store/reviews/featured",
+    });
+    expect(featuredRes.statusCode).toBe(200);
+    const featured = featuredRes.json() as { reviews: Array<Record<string, unknown>> };
+    expect(featured.reviews.length).toBeGreaterThan(0);
+    for (const r of featured.reviews) {
+      expect(r).not.toHaveProperty("city");
+      expect(r).not.toHaveProperty("region");
+      expect(String(r.comment ?? "")).not.toMatch(/jakarta/i);
+    }
+
+    const flagship = SEED_PRODUCTS[0]!;
+    const basePath = `/api/store/products/${flagship.brandOrigin}/${flagship.seoSlug}-${flagship.publicIds.idA}-${flagship.publicIds.idB}`;
+    const p1Res = await ctx.app.inject({ method: "GET", url: `${basePath}?page=1&pageSize=7` });
+    expect(p1Res.statusCode).toBe(200);
+    const p1 = p1Res.json() as {
+      reviewsBreakdown: { total: number; counts: Record<string, number> };
+      reviewsPagination: { page: number; pageSize: number; total: number; totalPages: number };
+      reviews: Array<Record<string, unknown>>;
+    };
+    expect(p1.reviewsBreakdown.total).toBeGreaterThanOrEqual(12);
+    expect(p1.reviews).toHaveLength(7);
+    expect(p1.reviewsPagination.totalPages).toBeGreaterThanOrEqual(2);
+    for (const r of p1.reviews) {
+      expect(r).not.toHaveProperty("city");
+      expect(r).not.toHaveProperty("region");
+    }
+
+    const mediaRes = await ctx.app.inject({ method: "GET", url: `${basePath}?hasMedia=true&page=1&pageSize=7` });
+    expect(mediaRes.statusCode).toBe(200);
+    const mediaBody = mediaRes.json() as { reviews: Array<{ mediaUrls: string[] }> };
+    expect(mediaBody.reviews.length).toBeGreaterThan(0);
+    expect(mediaBody.reviews.every((r) => r.mediaUrls.length > 0)).toBe(true);
+
+    const star1Res = await ctx.app.inject({ method: "GET", url: `${basePath}?rating=1&page=1&pageSize=7` });
+    expect(star1Res.statusCode).toBe(200);
+    const star1Body = star1Res.json() as { reviews: Array<{ rating: number }> };
+    expect(star1Body.reviews.length).toBeGreaterThanOrEqual(1);
+    expect(star1Body.reviews.every((r) => r.rating === 1)).toBe(true);
+
+    const topicRes = await ctx.app.inject({ method: "GET", url: `${basePath}?topic=comfort&page=1&pageSize=7` });
+    expect(topicRes.statusCode).toBe(200);
+    const topicBody = topicRes.json() as { reviews: Array<{ topics: string[] }> };
+    expect(topicBody.reviews.length).toBeGreaterThanOrEqual(1);
+    expect(topicBody.reviews.every((r) => r.topics.includes("comfort"))).toBe(true);
   });
 
   it("FR-01 resolves valid two-layer product URLs, logs impressions, and returns 404 on +1 digit tampering, wrong origin/slug, or sequential IDs", async () => {

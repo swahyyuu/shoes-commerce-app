@@ -271,11 +271,11 @@ test.describe("Production Quality Gates: LCP/CLS, WCAG 2.1 AA, and CDP Leak Chec
       "ChatDrawer",
       async () => {
         await page.getByTestId("chat-staff-pill").click();
-        await expect(page.getByRole("dialog", { name: "Live Staff Chat" })).toBeVisible();
+        await expect(page.getByRole("dialog", { name: "Chat Admin" })).toBeVisible();
       },
       async () => {
         await page.getByRole("button", { name: "Close chat drawer" }).click();
-        await expect(page.getByRole("dialog", { name: "Live Staff Chat" })).toBeHidden();
+        await expect(page.getByRole("dialog", { name: "Chat Admin" })).toBeHidden();
       }
     );
 

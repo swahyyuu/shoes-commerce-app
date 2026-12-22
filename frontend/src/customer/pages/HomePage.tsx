@@ -599,7 +599,7 @@ function ReviewCardBody({
                 onClick={(e) => e.stopPropagation()}
                 className="text-[11.5px] font-semibold brand-link hover:underline line-clamp-1"
               >
-                {review.productName ?? "View Pair"}
+                {review.productName ?? "View Product"}
               </Link>
             ) : (
               <span className="text-[11.5px] font-semibold text-[var(--text-secondary)] line-clamp-1">
@@ -658,7 +658,6 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
             productImage: r.productImage,
             productPath: r.productPath,
             author: r.author,
-            city: "",
             rating: r.rating,
             dateIso: r.dateIso,
             verified: r.verified,

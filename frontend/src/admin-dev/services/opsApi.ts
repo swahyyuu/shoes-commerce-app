@@ -359,6 +359,7 @@ export function upsertProductMock(input: {
         brand: input.draft.brand.trim(),
         brandOrigin: input.draft.brandOrigin,
         gender: input.draft.gender,
+        activityCategory: input.draft.activityCategory,
         description: input.draft.description.trim(),
         weightGrams,
         variants: input.existing.variants.map((v, idx) =>
@@ -383,6 +384,7 @@ export function upsertProductMock(input: {
         brand: input.draft.brand.trim(),
         brandOrigin: input.draft.brandOrigin,
         gender: input.draft.gender,
+        activityCategory: input.draft.activityCategory,
         description: input.draft.description.trim(),
         weightGrams,
         images: ["/shoes-catalog/nike-air-force-1-low/01-hero.webp"],
@@ -654,6 +656,7 @@ export function commitBulkCsvMock(input: {
     brand: row.brand,
     brandOrigin: row.brandOrigin,
     gender: row.gender,
+    activityCategory: "casual_lifestyle",
     description: `${row.brand} ${row.name} imported via verified Bulk CSV batch.`,
     weightGrams: 950,
     images: ["/shoes-catalog/nike-air-force-1-low/01-hero.webp"],

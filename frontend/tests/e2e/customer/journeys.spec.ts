@@ -105,6 +105,24 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page.getByText("Brand: Vans")).toBeVisible();
 
     await storefront.gotoCatalog();
+    // Wave 2: 8 activity categories + Price Range Slider + "View Product" in list mode
+    const categoryPills = page.getByTestId("activity-category-pills");
+    await expect(categoryPills).toBeVisible();
+    await expect(categoryPills.getByRole("button", { name: "Hiking & Trail" })).toBeVisible();
+    await expect(categoryPills.getByRole("button", { name: "Boots" })).toBeVisible();
+    await expect(categoryPills.getByRole("button", { name: "Slip-On, Clogs & Sandals" })).toBeVisible();
+    const listViewBtn = page.getByRole("button", { name: "List view" });
+    if (await listViewBtn.isVisible()) {
+      await listViewBtn.click();
+      await expect(page.getByRole("link", { name: "View Product" }).first()).toBeVisible();
+      await page.getByRole("button", { name: "Grid view" }).click();
+    }
+    const minSlider = page.getByTestId("price-slider-min");
+    if (await minSlider.isVisible()) {
+      await minSlider.fill("1000000");
+      await expect(page).toHaveURL(/priceMin=1000000/);
+      await page.getByRole("button", { name: /Reset Filters/i }).click();
+    }
     await storefront.filterCatalog({
       origin: "local",
       gender: "unisex",
@@ -129,6 +147,42 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     const bodyText = await page.locator("main").innerText();
     expect(bodyText).toMatch(DD_MON_YYYY_PATTERN);
     expect(bodyText).not.toMatch(SLASH_DATE_PATTERN);
+
+    // Verify PDP clean thumbnails (no visible angle caption text), WAI-ARIA tabs & Chat Admin CTA
+    await expect(page.getByTestId("pdp-thumbnails")).not.toContainText(/Side View|Rear Angle|Top View/);
+    await expect(page.getByRole("main").getByRole("button", { name: "Chat Admin" })).toBeVisible();
+    await page.getByRole("tab", { name: "Product Details" }).focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.getByRole("tab", { name: "Specifications" })).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("ArrowRight");
+    await expect(page.getByRole("tab", { name: "Share" })).toHaveAttribute("aria-selected", "true");
+    await page.getByTestId("pdp-copy-link").click();
+    await expect(page.getByText("Link copied")).toBeVisible();
+
+    // Verify flagship PDP Reviews breakdown, filters & 7/page pagination
+    await storefront.gotoProductPath("/imported/nike-air-force-1-low-9018273645102938475-5162738495016273849");
+    await expect(page.getByRole("heading", { name: /^Reviews \(/ })).toBeVisible();
+    await expect(page.getByTestId("pdp-review-card")).toHaveCount(7);
+    await page.getByTestId("reviews-next-page").click();
+    await expect(page.getByTestId("reviews-pagination")).toContainText("Page 2 of");
+    await page.getByTestId("review-filter-photo").click();
+    await expect(page.getByTestId("pdp-review-card").first()).toBeVisible();
+    await page.getByTestId("review-reset-filters").click();
+    await page.getByTestId("review-star-filter-1").click();
+    await expect(page.getByTestId("pdp-review-card")).toHaveCount(1);
+    await page.getByTestId("review-reset-filters").click();
+
+    // Verify Add-to-Cart confirmation popup (signed in or redirect safely)
+    await page.goto(`${CUSTOMER_BASE_URL}${validPdpUrl.pathname}`);
+    await page.evaluate(() => window.localStorage.setItem("aus:customer:mock-session-id", "cst_act_M8pK4tYqL2xN7wRz"));
+    await page.reload();
+    await page.getByRole("button", { name: /^(3[5-9]|4[0-8])$/ }).first().click();
+    await page.getByRole("button", { name: "Add to Cart" }).click();
+    await expect(page.getByTestId("add-to-cart-popup")).toBeVisible();
+    await expect(page.getByTestId("add-to-cart-popup").getByRole("link", { name: "View Cart" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("add-to-cart-popup")).toBeHidden();
+    await page.evaluate(() => window.localStorage.removeItem("aus:customer:mock-session-id"));
 
     // Increment trailing digit by +1 -> must render HTTP 404
     const tamperedPath = validPdpUrl.pathname.replace(/(\d)$/, (d) =>

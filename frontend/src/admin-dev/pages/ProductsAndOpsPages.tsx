@@ -3,7 +3,13 @@ import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import type { Product } from "@aus/shared/contracts/catalog";
 import type { Coupon, Courier } from "@aus/shared/contracts/checkout";
-import type { BrandOrigin, Gender } from "@aus/shared/contracts/common";
+import {
+  ACTIVITY_CATEGORIES,
+  ACTIVITY_CATEGORY_LABELS,
+  type ActivityCategory,
+  type BrandOrigin,
+  type Gender,
+} from "@aus/shared/contracts/common";
 import { generateNonSequentialId } from "@aus/shared/utils/ids";
 import {
   PermissionGuardCard,
@@ -55,6 +61,7 @@ export function AdminProductsPage() {
   const q = searchParams.get("q") || "";
   const origin = searchParams.get("origin") || "";
   const genderFilter = searchParams.get("gender") || "";
+  const categoryFilter = searchParams.get("activityCategory") || "";
   const stockStatus = searchParams.get("stockStatus") || "";
 
   const [showForm, setShowForm] = useState(
@@ -84,6 +91,7 @@ export function AdminProductsPage() {
   const filtered = products.filter((p) => {
     if (origin && p.brandOrigin !== origin) return false;
     if (genderFilter && p.gender !== genderFilter) return false;
+    if (categoryFilter && p.activityCategory !== categoryFilter) return false;
     const isLow = p.variants.some((v) => v.stockAvailable <= v.lowStockThreshold);
     if (stockStatus === "low" && !isLow) return false;
     if (stockStatus === "archived" && !p.archivedAt) return false;
@@ -98,7 +106,7 @@ export function AdminProductsPage() {
   });
 
   const canWrite = role !== "developer";
-  const hasFilters = Boolean(q || origin || genderFilter || stockStatus);
+  const hasFilters = Boolean(q || origin || genderFilter || categoryFilter || stockStatus);
   const activeEditingProduct = productDraft.editingProductId
     ? products.find((p) => p.id === productDraft.editingProductId)
     : undefined;
@@ -245,12 +253,20 @@ export function AdminProductsPage() {
               </select>
             </div>
             <div>
-              <label htmlFor="prod-gender" className="block text-[12px] font-medium mb-1">Gender</label>
+              <label htmlFor="prod-gender" className="block text-[12px] font-medium mb-1">Fit</label>
               <select id="prod-gender" value={productDraft.gender} onChange={(e) => updateProductDraft({ gender: e.target.value as Gender })} className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]">
                 <option value="men">Men</option>
                 <option value="women">Women</option>
                 <option value="unisex">Unisex</option>
                 <option value="kids">Kids</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="prod-activity" className="block text-[12px] font-medium mb-1">Activity Category</label>
+              <select id="prod-activity" value={productDraft.activityCategory} onChange={(e) => updateProductDraft({ activityCategory: e.target.value as ActivityCategory })} className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]">
+                {ACTIVITY_CATEGORIES.map((c) => (
+                  <option key={c.value} value={c.value}>{c.label}</option>
+                ))}
               </select>
             </div>
             <div>
@@ -329,11 +345,17 @@ export function AdminProductsPage() {
           <option value="imported">Imported Global</option>
         </select>
         <select aria-label="Filter product gender" value={genderFilter} onChange={(e) => setParam("gender", e.target.value)} className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]">
-          <option value="">All Genders</option>
+          <option value="">All Fits</option>
           <option value="men">Men</option>
           <option value="women">Women</option>
           <option value="unisex">Unisex</option>
           <option value="kids">Kids</option>
+        </select>
+        <select aria-label="Filter product category" value={categoryFilter} onChange={(e) => setParam("activityCategory", e.target.value)} className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]">
+          <option value="">All Categories</option>
+          {ACTIVITY_CATEGORIES.map((c) => (
+            <option key={c.value} value={c.value}>{c.label}</option>
+          ))}
         </select>
         <select aria-label="Filter stock alert" value={stockStatus} onChange={(e) => setParam("stockStatus", e.target.value)} className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]">
           <option value="">All Stock</option>
@@ -360,7 +382,7 @@ export function AdminProductsPage() {
               <tr>
                 <th className="py-3 px-4 font-medium">SKU</th>
                 <th className="py-3 px-4 font-medium">Model</th>
-                <th className="py-3 px-4 font-medium">Origin / Gender</th>
+                <th className="py-3 px-4 font-medium">Origin / Fit / Category</th>
                 <th className="py-3 px-4 font-medium text-right">Base Price</th>
                 <th className="py-3 px-4 font-medium">Stock Alert</th>
                 {canWrite && <th className="py-3 px-4 font-medium text-right">Actions</th>}
@@ -380,8 +402,11 @@ export function AdminProductsPage() {
                         {p.archivedAt && <StatusBadge tone="neutral">Archived</StatusBadge>}
                       </div>
                     </td>
-                    <td className="px-4 capitalize text-[var(--text-secondary)]">
-                      {p.brandOrigin} · {p.gender}
+                    <td className="px-4 text-[var(--text-secondary)]">
+                      <span className="capitalize">{p.brandOrigin} · {p.gender}</span>
+                      <span className="block text-[11px] text-[var(--text-muted)]">
+                        {ACTIVITY_CATEGORY_LABELS[p.activityCategory] ?? p.activityCategory}
+                      </span>
                     </td>
                     <td className="px-4 font-mono-num text-right">
                       {formatIdr(p.variants[0]?.priceIdr ?? 0)}
@@ -403,6 +428,7 @@ export function AdminProductsPage() {
                               brand: p.brand,
                               brandOrigin: p.brandOrigin,
                               gender: p.gender,
+                              activityCategory: p.activityCategory,
                               skuBaseCode: p.skuBaseCode,
                               description: p.description,
                               weightGrams: String(p.weightGrams),
@@ -454,6 +480,7 @@ export function AdminProductsPage() {
                 brand: productDraft.brand.trim(),
                 brandOrigin: productDraft.brandOrigin,
                 gender: productDraft.gender,
+                activityCategory: productDraft.activityCategory,
                 description: productDraft.description.trim(),
                 weightGrams: Number(productDraft.weightGrams) || 700,
                 variants: [

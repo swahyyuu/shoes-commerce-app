@@ -678,14 +678,40 @@ describe("US-022: Realtime SSE, Named-Admin Chat, Notification Bell & Worker Cro
     }
   });
 
+  it("CHAT-120-04 rejects POST /api/store/chats without valid productId (422)", async () => {
+    const missingRes = await customerApp.app.inject({
+      method: "POST",
+      url: "/api/store/chats",
+      headers: { cookie: budiCookie },
+      payload: { topic: "general_help", body: "General question without product" },
+    });
+    expect([400, 422]).toContain(missingRes.statusCode);
+
+    const invalidRes = await customerApp.app.inject({
+      method: "POST",
+      url: "/api/store/chats",
+      headers: { cookie: budiCookie },
+      payload: {
+        topic: "product_inquiry",
+        productId: "prd_nonexistent_0000000",
+        body: "Question about missing product",
+      },
+    });
+    expect([400, 404, 422]).toContain(invalidRes.statusCode);
+  });
+
   it("rate-limits excessive customer chat thread creation (429 RATE_LIMITED)", async () => {
+    const productRes = await migrator.query<{ id: string }>(
+      "SELECT id FROM commerce.products WHERE archived_at IS NULL LIMIT 1"
+    );
+    const productId = productRes.rows[0]!.id;
     let hit429 = false;
     for (let i = 0; i < 12; i++) {
       const res = await customerApp.app.inject({
         method: "POST",
         url: "/api/store/chats",
         headers: { cookie: sariCookie },
-        payload: { topic: "general_help", body: `Rate limit probe #${i}` },
+        payload: { topic: "product_inquiry", productId, body: `Rate limit probe #${i}` },
       });
       if (res.statusCode === 201) {
         createdIds.threads.push((res.json() as { thread: { id: string } }).thread.id);

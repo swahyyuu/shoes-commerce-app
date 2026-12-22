@@ -52,6 +52,7 @@ export interface CatalogFilterInput {
   q?: string;
   origin?: string;
   gender?: string;
+  activityCategory?: string;
   brand?: string;
   sizeEu?: string | number;
   priceMin?: string | number;
@@ -71,6 +72,7 @@ export function filterCatalogProducts(
   if (rawInput.q?.trim()) cleaned.q = rawInput.q.trim();
   if (rawInput.origin) cleaned.origin = rawInput.origin;
   if (rawInput.gender) cleaned.gender = rawInput.gender;
+  if (rawInput.activityCategory) cleaned.activityCategory = rawInput.activityCategory;
   if (rawInput.brand) cleaned.brand = rawInput.brand;
   if (rawInput.sizeEu !== undefined && rawInput.sizeEu !== "")
     cleaned.sizeEu = rawInput.sizeEu;
@@ -111,6 +113,7 @@ export function filterCatalogProducts(
     if (p.archivedAt) return false;
     if (query.origin && p.brandOrigin !== query.origin) return false;
     if (query.gender && p.gender !== query.gender) return false;
+    if (query.activityCategory && p.activityCategory !== query.activityCategory) return false;
     if (query.brand && p.brand.toLowerCase() !== query.brand.toLowerCase())
       return false;
     if (query.minRating && p.ratingAvg < query.minRating) return false;

@@ -18,7 +18,7 @@ import { BrandMark } from "@common/components/BrandMark";
 import { buildProductPath, formatIdr } from "@common/format";
 import { getQuickSearchSuggestions } from "../data/catalogHelpers";
 import { SEED_PRODUCTS } from "../data/mockData";
-import { useCustomer } from "../context/CustomerContext";
+import { useCustomer, type ChatProductContext } from "../context/CustomerContext";
 import { customerLiveApi } from "../services/liveClient";
 import { ChatDrawer } from "./ChatDrawer";
 import {
@@ -30,7 +30,7 @@ interface CustomerShellProps {
   children: ReactNode;
   chatOpen: boolean;
   onChatOpenChange: (open: boolean) => void;
-  chatContextProduct?: string | null;
+  chatContextProduct?: ChatProductContext | null;
 }
 
 const NAV_LINKS = [
@@ -466,7 +466,7 @@ export function CustomerShell({
                   My Orders &amp; Tracking
                 </Link>
                 <Link to="/chat" className="h-10 px-3 rounded-[var(--radius-md)] flex items-center text-[14px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]">
-                  Live Chat Staff
+                  Chat Admin
                 </Link>
                 <Link to="/support" className="h-10 px-3 rounded-[var(--radius-md)] flex items-center text-[14px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]">
                   Support &amp; FAQ
@@ -602,7 +602,7 @@ export function CustomerShell({
       <ChatDrawer
         open={chatOpen}
         onOpenChange={onChatOpenChange}
-        contextProductName={chatContextProduct}
+        contextProduct={chatContextProduct}
       />
     </div>
   );

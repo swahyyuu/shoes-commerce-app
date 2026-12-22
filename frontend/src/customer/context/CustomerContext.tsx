@@ -52,10 +52,32 @@ import {
   customerLiveApi,
   openCustomerEventStream,
   type LiveCartItem,
+  type LiveCustomerChatThread,
   type LiveCustomerProfile,
   type LiveOrderSummary,
   type LivePricingBreakdown,
 } from "../services/liveClient";
+
+export interface ChatProductContext {
+  id: string;
+  name: string;
+  image?: string | null;
+}
+
+const DEFAULT_MOCK_CHAT_THREADS: LiveCustomerChatThread[] = [
+  {
+    id: "cht_mock_vns_osk",
+    topic: "product_inquiry",
+    productId: SEED_PRODUCTS[3]!.id,
+    productName: SEED_PRODUCTS[3]!.name,
+    productImage: SEED_PRODUCTS[3]!.images[0] ?? null,
+    productPath: `/local/${SEED_PRODUCTS[3]!.seoSlug}-${SEED_PRODUCTS[3]!.publicIds.idA}-${SEED_PRODUCTS[3]!.publicIds.idB}`,
+    orderLookupCode: null,
+    status: "open",
+    lastMessageAt: "2026-12-20T11:19:00.000Z",
+    lastMessageAtWib: "20 Dec 2026, 18:19 WIB",
+  },
+];
 
 export type CustomerAuthStatus = "checking" | "authenticated" | "unauthenticated";
 
@@ -211,10 +233,13 @@ interface CustomerContextValue {
   returnRequests: ReturnExchangeRequest[];
   addReturnRequest: (req: ReturnExchangeRequest) => void;
 
+  chatThreads: LiveCustomerChatThread[];
+  activeChatThreadId: string | null;
+  selectChatThread: (threadId: string | null) => void;
   chatMessages: ChatMessage[];
   chatDraft: string;
   setChatDraft: (val: string) => void;
-  sendChatMessage: (text: string, productContext?: string) => void;
+  sendChatMessage: (text: string, productContext?: ChatProductContext | null) => void;
 
   notifications: CustomerNotification[];
   unreadNotificationCount: number;
@@ -240,7 +265,12 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     return CUSTOMER_MOCK_PERSONAS.find((p) => p.id === savedId) ?? null;
   });
   const [liveAuthResolved, setLiveAuthResolved] = useState(!liveMode);
-  const [activeChatThreadId, setActiveChatThreadId] = useState<string | null>(null);
+  const [chatThreads, setChatThreads] = useState<LiveCustomerChatThread[]>(
+    liveMode ? [] : DEFAULT_MOCK_CHAT_THREADS
+  );
+  const [activeChatThreadId, setActiveChatThreadId] = useState<string | null>(
+    liveMode ? null : DEFAULT_MOCK_CHAT_THREADS[0]!.id
+  );
 
   const [products, setProducts] = useState<Product[]>(liveMode ? [] : SEED_PRODUCTS);
   const [couriers, setCouriers] = useState<Courier[]>(liveMode ? [] : SEED_COURIERS);
@@ -473,8 +503,10 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
         .then((res) => {
           if (cancelled) return;
           setActiveResponders(res.activeResponders);
+          setChatThreads(res.threads);
           const first = res.threads[0];
           if (!first) {
+            setActiveChatThreadId(null);
             setChatMessages([]);
             return;
           }
@@ -612,6 +644,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       setOrders([]);
       setDevices([]);
       setNotifications([]);
+      setChatThreads([]);
       setChatMessages([]);
       setSupportTickets([]);
     }
@@ -1001,7 +1034,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
               ...o.timeline.map((t) => ({ ...t, done: true })),
               {
                 label: "Payment Confirmed",
-                detail: `${o.paymentLabel} sandbox payment verified`,
+                detail: `${o.paymentLabel} payment verified`,
                 at: nowIso,
                 done: true,
               },
@@ -1067,19 +1100,58 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     ]);
   }, []);
 
+  const selectChatThread = useCallback(
+    (threadId: string | null) => {
+      setActiveChatThreadId(threadId);
+      if (!threadId) {
+        return;
+      }
+      if (liveMode) {
+        void customerLiveApi
+          .getChatThread(threadId)
+          .then((detail) => {
+            setActiveResponders(detail.activeResponders);
+            setChatMessages(
+              detail.messages.map((m) => ({
+                id: m.id,
+                senderRole: m.senderType,
+                senderName: m.senderDisplayName,
+                roleLabel: m.senderRoleLabel ?? undefined,
+                at: m.createdAt,
+                text: m.body,
+              }))
+            );
+          })
+          .catch(() => undefined);
+      }
+    },
+    [liveMode]
+  );
+
   const sendChatMessage = useCallback(
-    (text: string, productContext?: string) => {
+    (text: string, productContext?: ChatProductContext | null) => {
       const trimmed = text.trim();
       if (!trimmed) return;
       if (liveMode) {
-        const req = activeChatThreadId
-          ? customerLiveApi.sendChatMessage(activeChatThreadId, trimmed)
-          : customerLiveApi
-              .createChat(trimmed, productContext ? "product_inquiry" : "general_help")
-              .then((res) => {
-                setActiveChatThreadId(res.thread.id);
-                return { message: res.message };
-              });
+        const matchingProductThread = productContext
+          ? chatThreads.find((t) => t.productId === productContext.id)
+          : undefined;
+        const targetThreadId = productContext
+          ? matchingProductThread?.id ?? null
+          : activeChatThreadId;
+        if (!targetThreadId && !productContext?.id) {
+          // Product-only initiation: never create a general non-product thread.
+          return;
+        }
+        const req = targetThreadId
+          ? customerLiveApi.sendChatMessage(targetThreadId, trimmed)
+          : customerLiveApi.createChat(trimmed, productContext!.id).then((res) => {
+              setActiveChatThreadId(res.thread.id);
+              setChatThreads((prev) =>
+                prev.some((t) => t.id === res.thread.id) ? prev : [res.thread, ...prev]
+              );
+              return { message: res.message };
+            });
         void req
           .then(({ message }) => {
             setChatMessages((prev) =>
@@ -1094,7 +1166,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
                       roleLabel: message.senderRoleLabel ?? undefined,
                       at: message.createdAt,
                       text: message.body,
-                      productContext,
+                      productContext: productContext?.name,
                     },
                   ]
             );
@@ -1102,6 +1174,25 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
           })
           .catch(() => undefined);
         return;
+      }
+      if (!activeChatThreadId && !productContext?.id) return;
+      if (productContext?.id && !chatThreads.some((t) => t.productId === productContext.id)) {
+        const newThreadId = `cht_mock_${generateNonSequentialId(16)}`;
+        setChatThreads((prev) => [
+          {
+            id: newThreadId,
+            topic: "product_inquiry",
+            productId: productContext.id,
+            productName: productContext.name,
+            productImage: productContext.image ?? null,
+            orderLookupCode: null,
+            status: "open",
+            lastMessageAt: new Date().toISOString(),
+            lastMessageAtWib: "Just now",
+          },
+          ...prev,
+        ]);
+        setActiveChatThreadId(newThreadId);
       }
       setChatMessages((prev) => [
         ...prev,
@@ -1111,12 +1202,12 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
           senderName: user?.fullName ?? "Guest",
           at: new Date().toISOString(),
           text: trimmed,
-          productContext,
+          productContext: productContext?.name,
         },
       ]);
       setChatDraft("");
     },
-    [liveMode, activeChatThreadId, user?.fullName]
+    [liveMode, activeChatThreadId, chatThreads, user?.fullName]
   );
 
   const markNotificationRead = useCallback(
@@ -1223,6 +1314,9 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     addReview,
     returnRequests,
     addReturnRequest,
+    chatThreads,
+    activeChatThreadId,
+    selectChatThread,
     chatMessages,
     chatDraft,
     setChatDraft,

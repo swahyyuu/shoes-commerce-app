@@ -7,9 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.2.0] - 2026-12-22 (In Progress — Wave 1)
+## [1.2.0] - 2026-12-22 (In Progress — Waves 1–2)
 
 ### Changed
+- **Wave 2 — Categories, Catalog Slider, PDP Tabs, Filterable Reviews & Product-Only `Chat Admin` (`feat/v1.2.0-wave2-catalog-pdp-chat`):**
+  - Added backward-compatible migration `004_v120_categories_and_review_facets.sql` adding `activity_category` on `commerce.products`, `topics text[]` & `media_urls text[]` on `commerce.reviews`, and filter/pagination indexes.
+  - Mapped all 20 existing sneakers accurately across 8 Activity/Silhouette categories (`Running`, `Hiking & Trail`, `Casual & Lifestyle`, `Court & Tennis`, `Basketball & High-Top`, `Skate & Street`, `Boots`, `Slip-On, Clogs & Sandals`) separate from Fit (`Men`, `Women`, `Unisex`, `Kids`) across `shared/`, idempotent `seed.ts`, `customer-web`, and `admin-dev-web`.
+  - Renamed `"View Pair"` → `"View Product"` and added an accessible linked dual-thumb integer-`IDR` Price Range Slider (`step=50_000`, `min <= max` clamp, Light/Dark AA contrast) synced two-way with numeric inputs in `CatalogPage`.
+  - Upgraded `ProductDetailPage`: removed visible angle captions below thumbnails (`alt`/`aria-label` preserved), added WAI-ARIA tabs (`Product Details`, `Specifications`, `Share` with copy link + `navigator.share` fallback), renamed `"Verified 5-Star Reviews"` → `"Reviews"` with clickable `5★`–`1★` breakdown counts, combinable Rating/With Photo/Topics filters, 7/page pagination (12 idempotent flagship reviews), and Add-to-Cart confirmation popup (`Escape` close).
+  - Stripped `city`/`region` from public review API serializers (`/api/store/reviews/featured`, PDP GET) and removed `"Jakarta"` location text from seeded review comments (`PRIV-120-01`).
+  - Renamed `"Ask Staff"` / `"Chat Staff"` → `"Chat Admin"` across customer UI and enforced product-only thread creation on `POST /api/store/chats` (requiring valid active `productId`, `422` if missing/invalid) while keeping Anti-IDOR, read-only Dev, SSE, and existing thread replies intact (`CHAT-120-04`).
 - **Wave 1 — Visual System, WebP Media, Fonts, Sticky Navbar, Landing & Footer (`feat/v1.2.0-wave1-visual-shell`):**
   - Documented Wave 1 scope and locked decisions (`1A`, `3A`, `7A`, `8A`) in `docs/releases/v1.2.0-production-storefront.md`.
   - Compressed landing and staged auth photos to WebP under `frontend/public/customer/media/{landing,auth}/` without modifying `.worktrees/aus-v1-foundation/public/`.

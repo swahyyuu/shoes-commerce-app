@@ -208,8 +208,10 @@ test.describe("Live Full-Stack E2E (@live — Real Postgres, Redis, Mailpit & Ca
     const addResp = page.waitForResponse(
       (r) => r.url().includes("/api/store/cart/items") && r.request().method() === "POST"
     );
-    await page.getByRole("button", { name: "Add to Bag" }).click();
+    await page.getByRole("button", { name: "Add to Cart" }).click();
     expect((await addResp).status()).toBe(201);
+    await expect(page.getByTestId("add-to-cart-popup")).toBeVisible();
+    await page.keyboard.press("Escape");
 
     await page.goto(`${SHOP_URL}/checkout`);
     await expect(page.getByRole("heading", { name: "Checkout" })).toBeVisible();
@@ -227,9 +229,9 @@ test.describe("Live Full-Stack E2E (@live — Real Postgres, Redis, Mailpit & Ca
     await expect(page).toHaveURL(/\/orders\//);
     await expect(page.getByText("Payment Receipt")).toBeVisible();
 
-    // Open named-admin live chat drawer
+    // Open named-admin Chat Admin drawer
     await page.getByTestId("chat-staff-pill").click();
-    await expect(page.getByRole("dialog", { name: "Live Staff Chat" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Chat Admin" })).toBeVisible();
   });
 
   test("J-07/J-08/J-09/J-10: Staff TOTP logins, HttpOnly SameSite=Strict cookie isolation, ordinary_admin 403 guards, CSV/PDF export, typed confirmation 422 & PII break-glass", async ({

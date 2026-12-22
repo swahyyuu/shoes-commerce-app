@@ -1,8 +1,13 @@
 import { LayoutGrid, List, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import type { Product } from "@aus/shared/contracts/catalog";
+import {
+  ACTIVITY_CATEGORIES,
+  ACTIVITY_CATEGORY_LABELS,
+  type ActivityCategory,
+} from "@aus/shared/contracts/common";
 import {
   ApiErrorBanner,
   PermissionGuardCard,
@@ -24,6 +29,9 @@ interface CatalogPageProps {
 }
 
 const EU_SIZES = [36, 38, 39, 40, 41, 42, 43, 44];
+const PRICE_SLIDER_MIN = 0;
+const PRICE_SLIDER_MAX = 4_000_000;
+const PRICE_SLIDER_STEP = 50_000;
 const ALL_BRANDS_FALLBACK = Array.from(new Set(SEED_PRODUCTS.map((p) => p.brand))).sort();
 
 export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
@@ -39,6 +47,7 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
   const q = params.get("q") ?? "";
   const origin = params.get("origin") ?? "";
   const gender = params.get("gender") ?? "";
+  const activityCategory = params.get("activityCategory") ?? "";
   const brand = params.get("brand") ?? "";
   const sizeEu = params.get("sizeEu") ?? "";
   const priceMin = params.get("priceMin") ?? "";
@@ -47,6 +56,41 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
   const onSaleOnly = params.get("onSaleOnly") === "true";
   const inStockOnly = params.get("inStockOnly") === "true";
   const sort = params.get("sort") ?? "newest";
+
+  const [sliderMin, setSliderMin] = useState<number>(() => {
+    const parsed = Number(priceMin);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, PRICE_SLIDER_MAX) : PRICE_SLIDER_MIN;
+  });
+  const [sliderMax, setSliderMax] = useState<number>(() => {
+    const parsed = Number(priceMax);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, PRICE_SLIDER_MAX) : PRICE_SLIDER_MAX;
+  });
+  const priceDebounceRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const parsedMin = priceMin ? Number(priceMin) : PRICE_SLIDER_MIN;
+    const parsedMax = priceMax ? Number(priceMax) : PRICE_SLIDER_MAX;
+    setSliderMin(Number.isFinite(parsedMin) ? Math.max(PRICE_SLIDER_MIN, Math.min(parsedMin, PRICE_SLIDER_MAX)) : PRICE_SLIDER_MIN);
+    setSliderMax(Number.isFinite(parsedMax) ? Math.max(PRICE_SLIDER_MIN, Math.min(parsedMax, PRICE_SLIDER_MAX)) : PRICE_SLIDER_MAX);
+  }, [priceMin, priceMax]);
+
+  useEffect(() => {
+    return () => {
+      if (priceDebounceRef.current !== null) window.clearTimeout(priceDebounceRef.current);
+    };
+  }, []);
+
+  const commitPriceRange = (nextMin: number, nextMax: number) => {
+    if (priceDebounceRef.current !== null) window.clearTimeout(priceDebounceRef.current);
+    priceDebounceRef.current = window.setTimeout(() => {
+      const next = new URLSearchParams(window.location.search);
+      if (nextMin <= PRICE_SLIDER_MIN) next.delete("priceMin");
+      else next.set("priceMin", String(nextMin));
+      if (nextMax >= PRICE_SLIDER_MAX) next.delete("priceMax");
+      else next.set("priceMax", String(nextMax));
+      setParams(next, { replace: true });
+    }, 160);
+  };
 
   const updateParam = (key: string, val: string) => {
     const next = new URLSearchParams(window.location.search);
@@ -71,6 +115,7 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
         q,
         origin,
         gender,
+        activityCategory,
         brand,
         sizeEu,
         priceMin,
@@ -93,7 +138,7 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
     return () => {
       active = false;
     };
-  }, [liveMode, q, origin, gender, brand, sizeEu, priceMin, priceMax, minRating, inStockOnly, onSaleOnly, sort]);
+  }, [liveMode, q, origin, gender, activityCategory, brand, sizeEu, priceMin, priceMax, minRating, inStockOnly, onSaleOnly, sort]);
 
   const allBrands = useMemo(() => {
     const src = liveMode ? liveItems : ctxProducts.length > 0 ? ctxProducts : SEED_PRODUCTS;
@@ -110,6 +155,7 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
       q,
       origin,
       gender,
+      activityCategory,
       brand,
       sizeEu,
       priceMin,
@@ -119,16 +165,20 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
       onSaleOnly,
       sort,
     });
-  }, [liveMode, liveItems, ctxProducts, q, origin, gender, brand, sizeEu, priceMin, priceMax, minRating, inStockOnly, onSaleOnly, sort]);
+  }, [liveMode, liveItems, ctxProducts, q, origin, gender, activityCategory, brand, sizeEu, priceMin, priceMax, minRating, inStockOnly, onSaleOnly, sort]);
 
   const activeChips: Array<{ label: string; clear: () => void }> = [];
   if (q) activeChips.push({ label: `Search: "${q}"`, clear: () => updateParam("q", "") });
   if (origin) activeChips.push({ label: `Origin: ${origin}`, clear: () => updateParam("origin", "") });
-  if (gender) activeChips.push({ label: `Gender: ${gender}`, clear: () => updateParam("gender", "") });
+  if (gender) activeChips.push({ label: `Fit: ${gender}`, clear: () => updateParam("gender", "") });
+  if (activityCategory) {
+    const label = ACTIVITY_CATEGORY_LABELS[activityCategory as ActivityCategory] ?? activityCategory;
+    activeChips.push({ label: `Category: ${label}`, clear: () => updateParam("activityCategory", "") });
+  }
   if (brand) activeChips.push({ label: `Brand: ${brand}`, clear: () => updateParam("brand", "") });
   if (sizeEu) activeChips.push({ label: `EU ${sizeEu}`, clear: () => updateParam("sizeEu", "") });
-  if (priceMin) activeChips.push({ label: `Min Rp ${priceMin}`, clear: () => updateParam("priceMin", "") });
-  if (priceMax) activeChips.push({ label: `Max Rp ${priceMax}`, clear: () => updateParam("priceMax", "") });
+  if (priceMin) activeChips.push({ label: `Min ${formatIdr(Number(priceMin) || 0)}`, clear: () => updateParam("priceMin", "") });
+  if (priceMax) activeChips.push({ label: `Max ${formatIdr(Number(priceMax) || 0)}`, clear: () => updateParam("priceMax", "") });
   if (minRating) activeChips.push({ label: `${minRating}+ Stars`, clear: () => updateParam("minRating", "") });
   if (inStockOnly) activeChips.push({ label: "In Stock", clear: () => updateParam("inStockOnly", "") });
   if (onSaleOnly) activeChips.push({ label: "Flash Sale", clear: () => updateParam("onSaleOnly", "") });
@@ -166,10 +216,10 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
         </select>
       </div>
 
-      {/* Gender */}
+      {/* Fit (Gender) */}
       <div className="space-y-2">
         <label htmlFor="catalog-filter-gender" className="block text-[12px] font-bold uppercase tracking-[0.05em] text-[var(--text-secondary)]">
-          Gender
+          Fit
         </label>
         <select
           id="catalog-filter-gender"
@@ -178,11 +228,30 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
           aria-label="Filter by gender"
           className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)]"
         >
-          <option value="">All Genders</option>
+          <option value="">All Fits</option>
           <option value="men">Men</option>
           <option value="women">Women</option>
           <option value="unisex">Unisex</option>
           <option value="kids">Kids</option>
+        </select>
+      </div>
+
+      {/* 8 Activity / Silhouette Categories */}
+      <div className="space-y-2">
+        <label htmlFor="catalog-filter-activity" className="block text-[12px] font-bold uppercase tracking-[0.05em] text-[var(--text-secondary)]">
+          Category
+        </label>
+        <select
+          id="catalog-filter-activity"
+          value={activityCategory}
+          onChange={(e) => updateParam("activityCategory", e.target.value)}
+          aria-label="Filter by activity category"
+          className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)]"
+        >
+          <option value="">All Categories</option>
+          {ACTIVITY_CATEGORIES.map((c) => (
+            <option key={c.value} value={c.value}>{c.label}</option>
+          ))}
         </select>
       </div>
 
@@ -244,17 +313,73 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
         </select>
       </div>
 
-      {/* Price Range */}
-      <div className="space-y-2">
-        <span className="block text-[12px] font-bold uppercase tracking-[0.05em] text-[var(--text-secondary)]">
-          Price Range (IDR)
-        </span>
+      {/* Price Range Slider + Synced Numeric Inputs */}
+      <div className="space-y-2.5">
+        <div className="flex flex-col gap-0.5">
+          <span className="block text-[12px] font-bold uppercase tracking-[0.05em] text-[var(--text-secondary)]">
+            Price Range (IDR)
+          </span>
+          <span className="font-mono-num text-[11.5px] font-medium text-[var(--text-primary)]">
+            {formatIdr(sliderMin)} – {formatIdr(sliderMax)}
+          </span>
+        </div>
+        <div className="aus-range-slider" data-testid="price-range-slider">
+          <div className="aus-range-track" aria-hidden="true" />
+          <div
+            className="aus-range-fill"
+            aria-hidden="true"
+            style={{
+              left: `${(Math.min(sliderMin, sliderMax) / PRICE_SLIDER_MAX) * 100}%`,
+              right: `${100 - (Math.max(sliderMin, sliderMax) / PRICE_SLIDER_MAX) * 100}%`,
+            }}
+          />
+          <input
+            type="range"
+            min={PRICE_SLIDER_MIN}
+            max={PRICE_SLIDER_MAX}
+            step={PRICE_SLIDER_STEP}
+            value={sliderMin}
+            onChange={(e) => {
+              const clamped = Math.min(Number(e.target.value), sliderMax);
+              setSliderMin(clamped);
+              commitPriceRange(clamped, sliderMax);
+            }}
+            aria-label="Minimum price slider"
+            data-testid="price-slider-min"
+            className="aus-range-input"
+            style={{ zIndex: sliderMin > PRICE_SLIDER_MAX - 200_000 ? 5 : 3 }}
+          />
+          <input
+            type="range"
+            min={PRICE_SLIDER_MIN}
+            max={PRICE_SLIDER_MAX}
+            step={PRICE_SLIDER_STEP}
+            value={sliderMax}
+            onChange={(e) => {
+              const clamped = Math.max(Number(e.target.value), sliderMin);
+              setSliderMax(clamped);
+              commitPriceRange(sliderMin, clamped);
+            }}
+            aria-label="Maximum price slider"
+            data-testid="price-slider-max"
+            className="aus-range-input"
+            style={{ zIndex: 4 }}
+          />
+        </div>
         <div className="grid grid-cols-2 gap-2">
           <input
             type="number"
             min={0}
+            max={PRICE_SLIDER_MAX}
+            step={PRICE_SLIDER_STEP}
             value={priceMin}
-            onChange={(e) => updateParam("priceMin", e.target.value)}
+            onChange={(e) => {
+              const raw = e.target.value;
+              updateParam("priceMin", raw);
+              const parsed = Number(raw);
+              if (raw === "") setSliderMin(PRICE_SLIDER_MIN);
+              else if (Number.isFinite(parsed)) setSliderMin(Math.max(PRICE_SLIDER_MIN, Math.min(parsed, PRICE_SLIDER_MAX)));
+            }}
             placeholder="Min Rp"
             aria-label="Minimum price IDR"
             className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono-num text-[12px]"
@@ -262,8 +387,16 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
           <input
             type="number"
             min={0}
+            max={PRICE_SLIDER_MAX}
+            step={PRICE_SLIDER_STEP}
             value={priceMax}
-            onChange={(e) => updateParam("priceMax", e.target.value)}
+            onChange={(e) => {
+              const raw = e.target.value;
+              updateParam("priceMax", raw);
+              const parsed = Number(raw);
+              if (raw === "") setSliderMax(PRICE_SLIDER_MAX);
+              else if (Number.isFinite(parsed)) setSliderMax(Math.max(PRICE_SLIDER_MIN, Math.min(parsed, PRICE_SLIDER_MAX)));
+            }}
             placeholder="Max Rp"
             aria-label="Maximum price IDR"
             className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono-num text-[12px]"
@@ -410,6 +543,45 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
         </aside>
 
         <div className="lg:col-span-9 space-y-4">
+          {/* Quick Activity/Silhouette Category Chips (horizontal wrap, 0px mobile overflow) */}
+          <div
+            className="flex flex-wrap gap-1.5"
+            role="group"
+            aria-label="Activity categories"
+            data-testid="activity-category-pills"
+          >
+            <button
+              type="button"
+              onClick={() => updateParam("activityCategory", "")}
+              aria-pressed={!activityCategory}
+              className={`h-8 px-3 rounded-full text-[12px] font-semibold border transition-colors cursor-pointer ${
+                !activityCategory
+                  ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
+                  : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              All Categories
+            </button>
+            {ACTIVITY_CATEGORIES.map((c) => {
+              const active = activityCategory === c.value;
+              return (
+                <button
+                  key={c.value}
+                  type="button"
+                  onClick={() => updateParam("activityCategory", active ? "" : c.value)}
+                  aria-pressed={active}
+                  className={`h-8 px-3 rounded-full text-[12px] font-medium border transition-colors cursor-pointer ${
+                    active
+                      ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold"
+                      : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {c.label}
+                </button>
+              );
+            })}
+          </div>
+
           {activeChips.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
               {activeChips.map((chip) => (
@@ -527,7 +699,7 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
                             to={path}
                             className="inline-flex items-center h-8 px-3 rounded-full bg-[var(--bg-peach)] text-[12px] font-semibold text-[var(--text-primary)] hover:bg-[var(--brand-primary-aa)] hover:text-[var(--text-on-brand)] transition-colors"
                           >
-                            View Pair
+                            View Product
                           </Link>
                         </div>
                       </article>

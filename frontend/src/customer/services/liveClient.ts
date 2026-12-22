@@ -1,6 +1,6 @@
 import type { Product } from "@aus/shared/contracts/catalog";
 import type { Courier } from "@aus/shared/contracts/checkout";
-import type { OrderStatus, PaymentChannel } from "@aus/shared/contracts/common";
+import type { OrderStatus, PaymentChannel, ReviewTopic } from "@aus/shared/contracts/common";
 import { toQueryString } from "@common/utils/http";
 
 /**
@@ -100,10 +100,37 @@ export interface LiveCustomerChatThread {
   id: string;
   topic: string;
   productId: string | null;
+  productName?: string | null;
+  productImage?: string | null;
+  productPath?: string | null;
   orderLookupCode: string | null;
   status: string;
   lastMessageAt: string;
   lastMessageAtWib: string;
+}
+
+export interface LiveProductReview {
+  id: string;
+  rating: number;
+  comment: string;
+  photos: string[];
+  mediaUrls?: string[];
+  topics?: ReviewTopic[];
+  authorName: string;
+  verified: boolean;
+  createdAt: string;
+}
+
+export interface LiveReviewsBreakdown {
+  total: number;
+  counts: Record<"1" | "2" | "3" | "4" | "5", number>;
+}
+
+export interface LiveReviewsPagination {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
 }
 
 export interface LiveProduct extends Product {
@@ -111,15 +138,9 @@ export interface LiveProduct extends Product {
   minPriceIdr?: number;
   maxPriceIdr?: number;
   unavailable?: boolean;
-  reviews?: Array<{
-    id: string;
-    rating: number;
-    comment: string;
-    photos: string[];
-    authorName: string;
-    verified: boolean;
-    createdAt: string;
-  }>;
+  reviewsBreakdown?: LiveReviewsBreakdown;
+  reviewsPagination?: LiveReviewsPagination;
+  reviews?: LiveProductReview[];
 }
 
 export interface LiveFlashSale {
@@ -139,7 +160,6 @@ export interface LiveFeaturedReview {
   rating: number;
   comment: string;
   author: string;
-  city: string;
   dateIso: string;
   verified: boolean;
   productId: string;
@@ -383,9 +403,19 @@ export const customerLiveApi = {
       items: LiveProduct[];
       pagination: { page: number; pageSize: number; total: number; totalPages: number };
     }>(`/catalog${toQueryString(params)}`),
-  getProduct: (origin: string, slugWithIds: string) =>
+  getProduct: (
+    origin: string,
+    slugWithIds: string,
+    reviewParams?: {
+      rating?: number;
+      hasMedia?: boolean;
+      topic?: ReviewTopic;
+      page?: number;
+      pageSize?: number;
+    }
+  ) =>
     apiJson<LiveProduct>(
-      `/products/${encodeURIComponent(origin)}/${encodeURIComponent(slugWithIds)}`
+      `/products/${encodeURIComponent(origin)}/${encodeURIComponent(slugWithIds)}${reviewParams ? toQueryString(reviewParams) : ""}`
     ),
   getActiveFlashSale: () =>
     apiJson<{ flashSale: LiveFlashSale | null }>("/flash-sales/active"),
@@ -675,10 +705,13 @@ export const customerLiveApi = {
       thread: LiveCustomerChatThread;
       messages: LiveCustomerChatMessage[];
     }>(`/chats/${encodeURIComponent(threadId)}`),
-  createChat: (body: string, topic: "product_inquiry" | "order_support" | "general_help" = "general_help") =>
+  createChat: (
+    body: string,
+    productId: string
+  ) =>
     apiJson<{ thread: LiveCustomerChatThread; message: LiveCustomerChatMessage }>("/chats", {
       method: "POST",
-      body: JSON.stringify({ topic, body }),
+      body: JSON.stringify({ topic: "product_inquiry", productId, body }),
     }),
   sendChatMessage: (threadId: string, body: string) =>
     apiJson<{ message: LiveCustomerChatMessage }>(`/chats/${encodeURIComponent(threadId)}/messages`, {

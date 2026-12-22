@@ -38,13 +38,31 @@ describe("shared/fixtures", () => {
     }
   });
 
-  it("seeds 20 valid local/imported shoes covering all 4 genders with unique ID pairs & SKUs", () => {
+  it("seeds 20 valid local/imported shoes covering all 4 genders and all 8 activity categories with unique ID pairs & SKUs", () => {
     expect(SEED_PRODUCTS).toHaveLength(20);
     expect(SEED_PRODUCTS.filter((p) => p.brandOrigin === "local")).toHaveLength(6);
     expect(SEED_PRODUCTS.filter((p) => p.brandOrigin === "imported")).toHaveLength(14);
 
     const genders = new Set(SEED_PRODUCTS.map((p) => p.gender));
     expect(genders).toEqual(new Set(["men", "women", "unisex", "kids"]));
+
+    const categories = new Set(SEED_PRODUCTS.map((p) => p.activityCategory));
+    expect(categories).toEqual(
+      new Set([
+        "running",
+        "hiking_trail",
+        "casual_lifestyle",
+        "court_tennis",
+        "basketball_hightop",
+        "skate_street",
+        "boots",
+        "slipon_clogs_sandals",
+      ])
+    );
+    expect(SEED_PRODUCTS.find((p) => p.seoSlug === "salomon-xt-6")?.activityCategory).toBe("hiking_trail");
+    expect(SEED_PRODUCTS.find((p) => p.seoSlug === "dr-martens-1460")?.activityCategory).toBe("boots");
+    expect(SEED_PRODUCTS.find((p) => p.seoSlug === "birkenstock-boston-clog")?.activityCategory).toBe("slipon_clogs_sandals");
+    expect(SEED_PRODUCTS.find((p) => p.seoSlug === "nike-air-force-1-low")?.activityCategory).toBe("court_tennis");
 
     const pairs = new Set<string>();
     const skus = new Set<string>();

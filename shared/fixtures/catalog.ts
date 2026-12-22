@@ -65,6 +65,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "Nike",
     brandOrigin: "imported",
     gender: "unisex",
+    activityCategory: "court_tennis",
     description:
       "Classic streetwear court sneaker inspired by the AF1 silhouette. Full white tumbled leather, perforated toe box, and stitched cupsole built for daily rotation.",
     weightGrams: 1120,
@@ -89,6 +90,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "Adidas",
     brandOrigin: "imported",
     gender: "unisex",
+    activityCategory: "court_tennis",
     description:
       "Heritage basketball lifestyle sneaker style featuring the signature rubber shell-toe cap, serrated three-stripe side design, and gold foil detailing.",
     weightGrams: 980,
@@ -113,6 +115,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "ASICS",
     brandOrigin: "imported",
     gender: "men",
+    activityCategory: "running",
     description:
       "Performance technical running sneaker style with silver metallic and blue mesh overlays, visible GEL cushioning, and a supportive TPU heel counter.",
     weightGrams: 910,
@@ -137,6 +140,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "Vans",
     brandOrigin: "local",
     gender: "unisex",
+    activityCategory: "skate_street",
     description:
       "Classic skate and casual sneaker style stocked locally. Durable suede and canvas upper, crisp white wave side stripe, and vulcanized foxing tape.",
     weightGrams: 960,
@@ -163,6 +167,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "Converse",
     brandOrigin: "local",
     gender: "unisex",
+    activityCategory: "basketball_hightop",
     description:
       "Heritage canvas high-top sneaker style featuring contrast white stitching, classic rubber toe cap, ankle patch detail, and vulcanized outsole.",
     weightGrams: 1040,
@@ -181,6 +186,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "Jordan",
     brandOrigin: "imported",
     gender: "men",
+    activityCategory: "basketball_hightop",
     description:
       "Retro basketball high-top sneaker inspired by the iconic Chicago red, black, and white colorway with ankle wings panel and classic leather construction.",
     weightGrams: 1210,
@@ -199,6 +205,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "New Balance",
     brandOrigin: "imported",
     gender: "men",
+    activityCategory: "running",
     description:
       "Premium lifestyle and heritage running sneaker style pairing grey suede with breathable mesh panels, layered ENCAP cushioning, and reflective 'N' mark.",
     weightGrams: 1080,
@@ -217,6 +224,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "Puma",
     brandOrigin: "local",
     gender: "kids",
+    activityCategory: "skate_street",
     description:
       "Retro casual terrace sneaker style in rich navy blue suede with textured off-white formstrip and gold foil branding. Comfortable everyday junior sizing.",
     weightGrams: 640,
@@ -235,6 +243,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "Reebok",
     brandOrigin: "local",
     gender: "women",
+    activityCategory: "court_tennis",
     description:
       "Vintage court and minimalist casual sneaker style crafted in soft chalk garment leather with vintage stitching, perforated toe, and textured cupsole.",
     weightGrams: 860,
@@ -253,6 +262,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "Salomon",
     brandOrigin: "imported",
     gender: "men",
+    activityCategory: "hiking_trail",
     description:
       "Technical trail and gorpcore running sneaker style built with rugged black/charcoal upper, Quicklace cord system, and Agile Chassis System sole.",
     weightGrams: 920,
@@ -271,6 +281,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "Hoka",
     brandOrigin: "imported",
     gender: "women",
+    activityCategory: "running",
     description:
       "Maximalist road running trainer style with oversized gradient blue-orange foam cushioning, breathable engineered knit upper, and ultra-plush collar.",
     weightGrams: 720,
@@ -289,6 +300,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "On",
     brandOrigin: "imported",
     gender: "women",
+    activityCategory: "running",
     description:
       "Lightweight Swiss-inspired road and travel running sneaker style with slate grey mesh, speed-lacing elastic cords, and hollow pod midsole.",
     weightGrams: 610,
@@ -307,6 +319,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "Balenciaga",
     brandOrigin: "imported",
     gender: "unisex",
+    activityCategory: "casual_lifestyle",
     description:
       "Statement chunky lifestyle sneaker style with an oversized triple-layered sculpted sole, multi-panel ecru/grey mesh, nubuck overlays, and hiking laces.",
     weightGrams: 1480,
@@ -325,6 +338,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "Adidas",
     brandOrigin: "imported",
     gender: "unisex",
+    activityCategory: "casual_lifestyle",
     description:
       "Modern knit lifestyle slip-on sneaker style with woven Primeknit upper, translucent monofilament side stripe, and ribbed cushioned midsole cage.",
     weightGrams: 790,
@@ -343,6 +357,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "Dr. Martens",
     brandOrigin: "imported",
     gender: "men",
+    activityCategory: "boots",
     description:
       "Heritage leather work and punk boot style featuring polished black leather, 8 brass eyelets, yellow welt stitching, and grooved air-cushioned sole.",
     weightGrams: 1520,
@@ -361,6 +376,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "Timberland",
     brandOrigin: "imported",
     gender: "men",
+    activityCategory: "boots",
     description:
       "Outdoor heritage work boot style built with wheat nubuck leather, dark brown padded collar, taslan laces, and a rugged lug rubber outsole.",
     weightGrams: 1640,
@@ -379,6 +395,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "Crocs",
     brandOrigin: "local",
     gender: "kids",
+    activityCategory: "slipon_clogs_sandals",
     description:
       "Lightweight molded foam slip-on clog for casual everyday wear. Ventilated navy blue upper, pivotable heel strap, and easy-rinse textured footbed.",
     weightGrams: 460,
@@ -397,6 +414,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "Birkenstock",
     brandOrigin: "imported",
     gender: "women",
+    activityCategory: "slipon_clogs_sandals",
     description:
       "Soft taupe suede slip-on comfort clog style featuring an antiqued brass adjustable buckle and contoured cork-and-latex cushioned footbed.",
     weightGrams: 740,
@@ -415,6 +433,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "Vans",
     brandOrigin: "local",
     gender: "unisex",
+    activityCategory: "slipon_clogs_sandals",
     description:
       "Iconic skate and casual slip-on sneaker style stocked locally. Black-and-white canvas checkerboard pattern, elastic side gussets, and white vulcanized sole.",
     weightGrams: 840,
@@ -433,6 +452,7 @@ export const SEED_PRODUCTS: Product[] = [
     brand: "Lacoste",
     brandOrigin: "imported",
     gender: "women",
+    activityCategory: "court_tennis",
     description:
       "Minimalist tennis court sneaker style in smooth white leather with subtle side perforations and classic green embroidered logo accent.",
     weightGrams: 880,

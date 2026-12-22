@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  ActivityCategorySchema,
   BrandOriginSchema,
   GenderSchema,
   IdrIntSchema,
@@ -30,6 +31,7 @@ export const ProductSchema = z.object({
   brand: z.string().min(2).max(60),
   brandOrigin: BrandOriginSchema,
   gender: GenderSchema,
+  activityCategory: ActivityCategorySchema.default("casual_lifestyle"),
   description: z.string().min(10).max(2000),
   weightGrams: z.number().int().min(100).max(5000),
   images: z.array(z.string().min(1)).max(6).default([]),
@@ -43,6 +45,7 @@ export const CatalogFilterQuerySchema = z.object({
   q: z.string().trim().max(80).optional(),
   origin: BrandOriginSchema.optional(),
   gender: GenderSchema.optional(),
+  activityCategory: ActivityCategorySchema.optional(),
   brand: z.string().trim().max(60).optional(),
   sizeEu: z.coerce.number().min(35).max(48).optional(),
   colorway: z.string().trim().max(60).optional(),

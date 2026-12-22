@@ -6,7 +6,7 @@ import {
   StorefrontSkeleton,
   type StorefrontSkeletonVariant,
 } from "./components/StorefrontSkeleton";
-import { CustomerProvider, useCustomer } from "./context/CustomerContext";
+import { CustomerProvider, useCustomer, type ChatProductContext } from "./context/CustomerContext";
 
 const HomePage = lazy(() =>
   import("./pages/HomePage").then((m) => ({ default: m.HomePage }))
@@ -72,7 +72,7 @@ function CustomerRoutes() {
   const { wishlist, toggleWishlist, addToCart } = useCustomer();
   const location = useLocation();
   const [chatOpen, setChatOpen] = useState(false);
-  const [chatContextProduct, setChatContextProduct] = useState<string | null>(
+  const [chatContextProduct, setChatContextProduct] = useState<ChatProductContext | null>(
     null
   );
 
@@ -119,8 +119,8 @@ function CustomerRoutes() {
                   wishlist={wishlist}
                   onToggleWishlist={toggleWishlist}
                   onAddToCart={addToCart}
-                  onAskStaff={(name) => {
-                    setChatContextProduct(name);
+                  onChatAdmin={(prod) => {
+                    setChatContextProduct(prod);
                     setChatOpen(true);
                   }}
                 />

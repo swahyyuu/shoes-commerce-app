@@ -1,7 +1,27 @@
-import { Bell, Heart, MessageCircle, Ruler, Star, X } from "lucide-react";
+import {
+  Bell,
+  Camera,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Heart,
+  MessageCircle,
+  RotateCcw,
+  Ruler,
+  Share2,
+  Star,
+  X,
+} from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import {
+  ACTIVITY_CATEGORY_LABELS,
+  REVIEW_TOPICS,
+  REVIEW_TOPIC_LABELS,
+  type ReviewTopic,
+} from "@aus/shared/contracts/common";
 import {
   ApiErrorBanner,
   PermissionGuardCard,
@@ -13,7 +33,7 @@ import { formatDateWib, formatIdr } from "@common/format";
 import { useUiStateMode } from "@common/useUiStateMode";
 import { resolveProductByRouteParams } from "../data/catalogHelpers";
 import { SEED_PRODUCTS, SIZE_GUIDE_ROWS } from "../data/mockData";
-import { useCustomer } from "../context/CustomerContext";
+import { useCustomer, type ChatProductContext } from "../context/CustomerContext";
 import { customerLiveApi, type LiveProduct } from "../services/liveClient";
 import { buildLoginRedirectPath } from "../components/RequireCustomerAuth";
 
@@ -21,7 +41,7 @@ interface ProductDetailPageProps {
   wishlist: string[];
   onToggleWishlist: (id: string) => void;
   onAddToCart: (productId: string, variantId: string) => void;
-  onAskStaff: (productName: string) => void;
+  onChatAdmin: (product: ChatProductContext) => void;
 }
 
 const ANGLE_LABELS = [
@@ -33,11 +53,20 @@ const ANGLE_LABELS = [
   "Detail",
 ];
 
+type PdpTabId = "details" | "specs" | "share";
+const PDP_TABS: Array<{ id: PdpTabId; label: string }> = [
+  { id: "details", label: "Product Details" },
+  { id: "specs", label: "Specifications" },
+  { id: "share", label: "Share" },
+];
+
+const REVIEWS_PER_PAGE = 7;
+
 export function ProductDetailPage({
   wishlist,
   onToggleWishlist,
   onAddToCart,
-  onAskStaff,
+  onChatAdmin,
 }: ProductDetailPageProps) {
   const { origin, slugWithIds } = useParams();
   const location = useLocation();
@@ -48,10 +77,39 @@ export function ProductDetailPage({
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
   const [sizeGuideOpen, setSizeGuideOpen] = useState(false);
   const [sizeError, setSizeError] = useState<string | null>(null);
-  const [addedToast, setAddedToast] = useState(false);
+  const [activeTab, setActiveTab] = useState<PdpTabId>("details");
+  const [linkCopied, setLinkCopied] = useState(false);
+
+  // Add-to-cart confirmation popup (#35)
+  const [cartPopup, setCartPopup] = useState<{
+    title: string;
+    image: string;
+    sizeEu: number;
+    priceIdr: number;
+    qty: number;
+  } | null>(null);
+
+  // Review filters & pagination (#23, #24)
+  const [reviewRatingFilter, setReviewRatingFilter] = useState<number | null>(null);
+  const [reviewWithPhoto, setReviewWithPhoto] = useState(false);
+  const [reviewTopicFilter, setReviewTopicFilter] = useState<ReviewTopic | null>(null);
+  const [reviewPage, setReviewPage] = useState(1);
+
   const [liveProduct, setLiveProduct] = useState<LiveProduct | null>(null);
   const [liveLoading, setLiveLoading] = useState(liveMode);
   const [liveNotFound, setLiveNotFound] = useState(false);
+
+  // Escape closes modals cleanly
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent | globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setCartPopup(null);
+        setSizeGuideOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   useEffect(() => {
     if (!liveMode) return;
@@ -62,18 +120,26 @@ export function ProductDetailPage({
       return;
     }
     let active = true;
-    setLiveLoading(true);
+    setLiveLoading((prev) => prev || !liveProduct);
     setLiveNotFound(false);
     customerLiveApi
-      .getProduct(origin, slugWithIds)
+      .getProduct(origin, slugWithIds, {
+        rating: reviewRatingFilter ?? undefined,
+        hasMedia: reviewWithPhoto ? true : undefined,
+        topic: reviewTopicFilter ?? undefined,
+        page: reviewPage,
+        pageSize: REVIEWS_PER_PAGE,
+      })
       .then((p) => {
         if (!active) return;
         setLiveProduct(p);
       })
       .catch(() => {
         if (!active) return;
-        setLiveProduct(null);
-        setLiveNotFound(true);
+        if (!liveProduct) {
+          setLiveProduct(null);
+          setLiveNotFound(true);
+        }
       })
       .finally(() => {
         if (active) setLiveLoading(false);
@@ -81,11 +147,41 @@ export function ProductDetailPage({
     return () => {
       active = false;
     };
-  }, [liveMode, origin, slugWithIds]);
+  }, [liveMode, origin, slugWithIds, reviewRatingFilter, reviewWithPhoto, reviewTopicFilter, reviewPage]);
 
   const product = liveMode
     ? liveProduct
     : resolveProductByRouteParams(origin, slugWithIds, SEED_PRODUCTS);
+
+  const allMockProductReviews = useMemo(() => {
+    if (liveMode || !product) return [];
+    return reviews.filter((r) => !r.productId || r.productId === product.id);
+  }, [liveMode, product, reviews]);
+
+  const mockBreakdown = useMemo(() => {
+    const counts: Record<"1" | "2" | "3" | "4" | "5", number> = {
+      "1": 0,
+      "2": 0,
+      "3": 0,
+      "4": 0,
+      "5": 0,
+    };
+    for (const r of allMockProductReviews) {
+      const k = String(r.rating) as "1" | "2" | "3" | "4" | "5";
+      if (k in counts) counts[k] += 1;
+    }
+    return { total: allMockProductReviews.length, counts };
+  }, [allMockProductReviews]);
+
+  const mockFilteredReviews = useMemo(() => {
+    return allMockProductReviews.filter((r) => {
+      if (reviewRatingFilter !== null && r.rating !== reviewRatingFilter) return false;
+      const media = r.mediaUrls ?? r.photos ?? [];
+      if (reviewWithPhoto && media.length === 0) return false;
+      if (reviewTopicFilter && !(r.topics ?? []).includes(reviewTopicFilter)) return false;
+      return true;
+    });
+  }, [allMockProductReviews, reviewRatingFilter, reviewWithPhoto, reviewTopicFilter]);
 
   if (liveMode && liveLoading) {
     return (
@@ -144,21 +240,58 @@ export function ProductDetailPage({
   const activeImgSrc = galleryImages[safeAngleIdx]!;
   const activeImgLabel = ANGLE_LABELS[safeAngleIdx] ?? `View ${safeAngleIdx + 1}`;
 
-  const productReviews =
+  const breakdown =
+    liveMode && liveProduct?.reviewsBreakdown
+      ? liveProduct.reviewsBreakdown
+      : mockBreakdown;
+
+  const totalFilteredReviews =
+    liveMode && liveProduct?.reviewsPagination
+      ? liveProduct.reviewsPagination.total
+      : mockFilteredReviews.length;
+
+  const totalReviewPages =
+    liveMode && liveProduct?.reviewsPagination
+      ? liveProduct.reviewsPagination.totalPages
+      : Math.max(1, Math.ceil(mockFilteredReviews.length / REVIEWS_PER_PAGE));
+
+  const safeReviewPage = Math.min(reviewPage, totalReviewPages);
+
+  const visibleReviews =
     liveMode && liveProduct?.reviews
       ? liveProduct.reviews.map((r) => ({
           id: r.id,
-          productId: product.id,
-          orderToken: "",
           author: r.authorName,
-          city: "Indonesia",
           rating: r.rating,
           dateIso: r.createdAt,
           verified: r.verified,
-          sizeBought: "Verified",
           comment: r.comment,
+          mediaUrls: r.mediaUrls ?? r.photos ?? [],
+          topics: r.topics ?? [],
         }))
-      : reviews.filter((r) => !r.productId || r.productId === product.id);
+      : mockFilteredReviews
+          .slice((safeReviewPage - 1) * REVIEWS_PER_PAGE, safeReviewPage * REVIEWS_PER_PAGE)
+          .map((r) => ({
+            id: r.id,
+            author: r.author,
+            rating: r.rating,
+            dateIso: r.dateIso,
+            verified: r.verified,
+            comment: r.comment,
+            mediaUrls: r.mediaUrls ?? r.photos ?? [],
+            topics: r.topics ?? [],
+          }));
+
+  const hasActiveReviewFilters =
+    reviewRatingFilter !== null || reviewWithPhoto || reviewTopicFilter !== null;
+
+  const resetReviewFilters = () => {
+    setReviewRatingFilter(null);
+    setReviewWithPhoto(false);
+    setReviewTopicFilter(null);
+    setReviewPage(1);
+  };
+
   const activeVariant =
     product.variants.find((v) => v.id === selectedVariantId) ?? null;
   const alertSaved = activeVariant ? stockAlerts.includes(activeVariant.id) : false;
@@ -176,6 +309,8 @@ export function ProductDetailPage({
       activeVariant.stockAvailable <= activeVariant.lowStockThreshold
     : false;
   const isWishlisted = wishlist.includes(product.id);
+  const categoryLabel =
+    ACTIVITY_CATEGORY_LABELS[product.activityCategory] ?? product.activityCategory;
 
   const requireLoginOr = (fn: () => void) => {
     if (authStatus !== "authenticated") {
@@ -187,16 +322,63 @@ export function ProductDetailPage({
 
   const handleAdd = () => {
     if (!activeVariant) {
-      setSizeError("Select an EU shoe size before adding to your bag.");
+      setSizeError("Select an EU shoe size before adding to your cart.");
       return;
     }
     if (isOutOfStock) return;
     setSizeError(null);
     requireLoginOr(() => {
       onAddToCart(product.id, activeVariant.id);
-      setAddedToast(true);
-      setTimeout(() => setAddedToast(false), 2200);
+      setCartPopup({
+        title: product.name,
+        image: galleryImages[0]!,
+        sizeEu: activeVariant.sizeEu,
+        priceIdr: activeVariant.salePriceIdr ?? activeVariant.priceIdr,
+        qty: 1,
+      });
     });
+  };
+
+  const handleTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx = idx;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % PDP_TABS.length;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + PDP_TABS.length) % PDP_TABS.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = PDP_TABS.length - 1;
+    else return;
+    e.preventDefault();
+    const nextTab = PDP_TABS[nextIdx]!;
+    setActiveTab(nextTab.id);
+    document.getElementById(`pdp-tab-${nextTab.id}`)?.focus();
+  };
+
+  const handleShare = async () => {
+    const shareUrl = window.location.href;
+    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      try {
+        await navigator.share({ title: product.name, url: shareUrl });
+        return;
+      } catch {
+        // Fallback to copy link if user cancels or share unavailable
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+    } catch {
+      // Clipboard fallback ignored safely
+    }
+    setLinkCopied(true);
+    window.setTimeout(() => setLinkCopied(false), 2200);
+  };
+
+  const handleCopyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+    } catch {
+      // Ignore permission failure cleanly
+    }
+    setLinkCopied(true);
+    window.setTimeout(() => setLinkCopied(false), 2200);
   };
 
   return (
@@ -205,8 +387,8 @@ export function ProductDetailPage({
         <nav aria-label="Breadcrumb" className="text-[12px] text-[var(--text-muted)] flex items-center gap-1.5">
           <Link to="/" className="hover:text-[var(--text-primary)]">Home</Link>
           <span>/</span>
-          <Link to={`/catalog?origin=${product.brandOrigin}`} className="hover:text-[var(--text-primary)] capitalize">
-            {product.brandOrigin}
+          <Link to={`/catalog?activityCategory=${product.activityCategory}`} className="hover:text-[var(--text-primary)]">
+            {categoryLabel}
           </Link>
           <span>/</span>
           <span className="text-[var(--text-secondary)] truncate max-w-[240px]">{product.name}</span>
@@ -216,7 +398,7 @@ export function ProductDetailPage({
       {stateMode === "guard" ? (
         <PermissionGuardCard
           title="Sign in to complete purchase or chat"
-          message="Public visitors can view specs and reviews; Cart, Wishlist, and Chat Staff require a Customer session."
+          message="Public visitors can view specs and reviews; Cart, Wishlist, and Chat Admin require a Customer session."
           actionLabel="Continue Viewing Product"
           onAction={() => setStateMode("populated")}
         />
@@ -238,7 +420,7 @@ export function ProductDetailPage({
             />
           )}
 
-          {/* Editorial Studio Sneaker Stage + Sticky Size & Buy Rail (03_product_detail.jpeg) */}
+          {/* Editorial Studio Sneaker Stage + Sticky Buy Rail */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
             <div className="lg:col-span-7 space-y-4">
               <div className="relative aspect-[4/3] sm:aspect-[16/11] w-full overflow-hidden rounded-[var(--radius-xl)] border border-[var(--border-subtle)] shoe-mat flex items-center justify-center p-6 sm:p-10">
@@ -271,8 +453,9 @@ export function ProductDetailPage({
                 />
               </div>
 
-              {/* Bottom Horizontal Angle Thumbnails w/ 2px Crimson Active Underline */}
+              {/* Clean Angle Thumbnails (#22 — no visible angle captions, keep aria-label/alt) */}
               <div
+                data-testid="pdp-thumbnails"
                 className={`grid gap-2.5 max-w-2xl mx-auto ${
                   galleryImages.length <= 4
                     ? "grid-cols-4"
@@ -281,28 +464,29 @@ export function ProductDetailPage({
                       : "grid-cols-3 sm:grid-cols-6"
                 }`}
               >
-                {galleryImages.map((imgUrl, idx) => (
-                  <button
-                    key={imgUrl}
-                    type="button"
-                    onClick={() => setAngleIdx(idx)}
-                    aria-pressed={idx === safeAngleIdx}
-                    className={`rounded-[var(--radius-md)] shoe-mat border p-2 flex flex-col items-center gap-1 transition-colors cursor-pointer ${
-                      idx === safeAngleIdx
-                        ? "border-[var(--border-strong)] border-b-2 border-b-[var(--brand-primary)]"
-                        : "border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
-                    }`}
-                  >
-                    <img
-                      src={imgUrl}
-                      alt=""
-                      className="w-12 h-11 object-contain shoe-cutout-img"
-                    />
-                    <span className="text-[11px] font-medium text-[#473D36] truncate max-w-full">
-                      {ANGLE_LABELS[idx] ?? `View ${idx + 1}`}
-                    </span>
-                  </button>
-                ))}
+                {galleryImages.map((imgUrl, idx) => {
+                  const angleLabel = ANGLE_LABELS[idx] ?? `View ${idx + 1}`;
+                  return (
+                    <button
+                      key={imgUrl}
+                      type="button"
+                      onClick={() => setAngleIdx(idx)}
+                      aria-pressed={idx === safeAngleIdx}
+                      aria-label={`${product.name} ${angleLabel}`}
+                      className={`aspect-square rounded-[var(--radius-md)] shoe-mat border p-2 flex items-center justify-center transition-colors cursor-pointer ${
+                        idx === safeAngleIdx
+                          ? "border-[var(--border-strong)] border-b-2 border-b-[var(--brand-primary)]"
+                          : "border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
+                      }`}
+                    >
+                      <img
+                        src={imgUrl}
+                        alt=""
+                        className="w-full h-full object-contain shoe-cutout-img"
+                      />
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -315,6 +499,7 @@ export function ProductDetailPage({
                 <StatusBadge tone="info">
                   {product.gender.charAt(0).toUpperCase() + product.gender.slice(1)}
                 </StatusBadge>
+                <StatusBadge tone="neutral">{categoryLabel}</StatusBadge>
                 {isSale && <StatusBadge tone="brand">Flash Sale</StatusBadge>}
               </div>
 
@@ -332,7 +517,7 @@ export function ProductDetailPage({
                   </span>
                   <span>·</span>
                   <a href="#reviews" className="brand-link hover:underline">
-                    {product.ratingCount} verified reviews
+                    {breakdown.total > 0 ? breakdown.total : product.ratingCount} reviews
                   </a>
                 </div>
               </div>
@@ -428,7 +613,7 @@ export function ProductDetailPage({
                     onClick={handleAdd}
                     className="w-full h-12 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-bold transition-colors cursor-pointer"
                   >
-                    {addedToast ? "Added to Bag ✓" : "Add to Cart"}
+                    Add to Cart
                   </button>
                 )}
 
@@ -449,63 +634,477 @@ export function ProductDetailPage({
                   </button>
                   <button
                     type="button"
-                    onClick={() => requireLoginOr(() => onAskStaff(product.name))}
+                    onClick={() =>
+                      requireLoginOr(() =>
+                        onChatAdmin({
+                          id: product.id,
+                          name: product.name,
+                          image: galleryImages[0],
+                        })
+                      )
+                    }
                     className="h-10 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] text-[13px] font-medium text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <MessageCircle className="w-4 h-4 text-[var(--brand-primary)]" aria-hidden="true" />
-                    Ask Staff
+                    Chat Admin
                   </button>
                 </div>
               </div>
 
-              <div className="border-t border-[var(--border-subtle)] pt-4 space-y-2 text-[13px] text-[var(--text-secondary)]">
-                <p>{product.description}</p>
-                <p className="text-[12px] font-mono text-[var(--text-muted)]">
-                  Weight: {product.weightGrams} g · Ships from Jakarta · 7-day size exchange
-                </p>
+              {/* Right-Column WAI-ARIA Description Tabs (#25) */}
+              <div className="border-t border-[var(--border-subtle)] pt-4 space-y-3">
+                <div
+                  role="tablist"
+                  aria-label="Product information"
+                  className="flex border-b border-[var(--border-subtle)] gap-1"
+                >
+                  {PDP_TABS.map((tab, idx) => {
+                    const selected = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        id={`pdp-tab-${tab.id}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        aria-controls={`pdp-panel-${tab.id}`}
+                        tabIndex={selected ? 0 : -1}
+                        onClick={() => setActiveTab(tab.id)}
+                        onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                        className={`px-3 py-2 text-[12.5px] font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+                          selected
+                            ? "border-[var(--brand-primary-aa)] text-[var(--text-primary)]"
+                            : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {activeTab === "details" && (
+                  <div
+                    id="pdp-panel-details"
+                    role="tabpanel"
+                    aria-labelledby="pdp-tab-details"
+                    className="space-y-2 text-[13px] text-[var(--text-secondary)] leading-relaxed"
+                  >
+                    <p>{product.description}</p>
+                    <p className="text-[12px] text-[var(--text-muted)]">
+                      Ships double-boxed · 7-day easy size exchange for unworn pairs.
+                    </p>
+                  </div>
+                )}
+
+                {activeTab === "specs" && (
+                  <div
+                    id="pdp-panel-specs"
+                    role="tabpanel"
+                    aria-labelledby="pdp-tab-specs"
+                    className="space-y-2 text-[12.5px]"
+                  >
+                    <dl className="divide-y divide-[var(--border-subtle)]">
+                      <div className="py-1.5 flex justify-between gap-4">
+                        <dt className="text-[var(--text-muted)]">SKU Base Code</dt>
+                        <dd className="font-mono font-medium text-[var(--text-primary)]">{product.skuBaseCode}</dd>
+                      </div>
+                      <div className="py-1.5 flex justify-between gap-4">
+                        <dt className="text-[var(--text-muted)]">Fit</dt>
+                        <dd className="capitalize font-medium text-[var(--text-primary)]">{product.gender}</dd>
+                      </div>
+                      <div className="py-1.5 flex justify-between gap-4">
+                        <dt className="text-[var(--text-muted)]">Activity Category</dt>
+                        <dd className="font-medium text-[var(--text-primary)]">{categoryLabel}</dd>
+                      </div>
+                      <div className="py-1.5 flex justify-between gap-4">
+                        <dt className="text-[var(--text-muted)]">Brand Origin</dt>
+                        <dd className="capitalize font-medium text-[var(--text-primary)]">
+                          {product.brandOrigin === "local" ? "Local Indonesian" : "Imported Global"}
+                        </dd>
+                      </div>
+                      <div className="py-1.5 flex justify-between gap-4">
+                        <dt className="text-[var(--text-muted)]">Weight (Pair)</dt>
+                        <dd className="font-mono-num font-medium text-[var(--text-primary)]">{product.weightGrams} g</dd>
+                      </div>
+                      <div className="py-1.5 flex justify-between gap-4">
+                        <dt className="text-[var(--text-muted)]">Construction</dt>
+                        <dd className="text-right font-medium text-[var(--text-primary)]">Quality-checked upper &amp; cushioned sole</dd>
+                      </div>
+                    </dl>
+                    <button
+                      type="button"
+                      onClick={() => setSizeGuideOpen(true)}
+                      className="inline-flex items-center gap-1.5 text-[12px] font-semibold brand-link hover:underline cursor-pointer pt-1"
+                    >
+                      <Ruler className="w-3.5 h-3.5" aria-hidden="true" />
+                      Open EU Size Guide
+                    </button>
+                  </div>
+                )}
+
+                {activeTab === "share" && (
+                  <div
+                    id="pdp-panel-share"
+                    role="tabpanel"
+                    aria-labelledby="pdp-tab-share"
+                    className="space-y-3"
+                  >
+                    <p className="text-[12.5px] text-[var(--text-secondary)]">
+                      Share a clean, tracker-free link to {product.name}.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyLink()}
+                        data-testid="pdp-copy-link"
+                        className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] text-[12.5px] font-semibold text-[var(--text-primary)] cursor-pointer"
+                      >
+                        {linkCopied ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-[var(--status-success-ink)]" aria-hidden="true" />
+                            Link copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                            Copy Link
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleShare()}
+                        className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] text-[12.5px] font-semibold text-[var(--text-primary)] cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        Share
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>
 
-          {/* Verified Reviews Section */}
-          <section id="reviews" className="space-y-5 pt-4 border-t border-[var(--border-subtle)]">
-            <h2 className="text-[24px] font-bold text-[var(--text-primary)]">
-              Verified 5-Star Reviews ({product.ratingCount})
-            </h2>
-            {stateMode === "empty" ? (
+          {/* Reviews Section (#23, #24, #16 — Zero public city/region, 1–5 breakdown, filters, 7/page) */}
+          <section id="reviews" data-testid="pdp-reviews-section" className="space-y-6 pt-6 border-t border-[var(--border-subtle)]">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="font-display text-[24px] font-bold text-[var(--text-primary)]">
+                Reviews ({breakdown.total})
+              </h2>
+              <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-secondary)] tabular-nums">
+                <Star className="w-4 h-4 text-[#C98212]" fill="#C98212" aria-hidden="true" />
+                {product.ratingAvg.toFixed(1)} average rating
+              </span>
+            </div>
+
+            {stateMode === "empty" || breakdown.total === 0 ? (
               <SneakerEmptyState
                 title="No reviews yet"
                 description="Verified buyers who receive this pair can post a review within their Order Detail page."
               />
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {productReviews.map((r) => (
-                  <article
-                    key={r.id}
-                    className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-0.5">
-                        {Array.from({ length: r.rating }).map((_, i) => (
-                          <Star key={i} className="w-3.5 h-3.5 text-[#C98212]" fill="#C98212" aria-hidden="true" />
-                        ))}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                {/* Per-Star Clickable Breakdown */}
+                <div className="lg:col-span-4 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-2.5">
+                  <p className="text-[12px] font-bold uppercase tracking-[0.05em] text-[var(--text-secondary)] mb-1">
+                    Rating Breakdown
+                  </p>
+                  {([5, 4, 3, 2, 1] as const).map((stars) => {
+                    const count = breakdown.counts[String(stars) as "1" | "2" | "3" | "4" | "5"] ?? 0;
+                    const pct = breakdown.total > 0 ? Math.round((count / breakdown.total) * 100) : 0;
+                    const active = reviewRatingFilter === stars;
+                    return (
+                      <button
+                        key={stars}
+                        type="button"
+                        onClick={() => {
+                          setReviewRatingFilter(active ? null : stars);
+                          setReviewPage(1);
+                        }}
+                        aria-pressed={active}
+                        data-testid={`review-star-filter-${stars}`}
+                        className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[var(--radius-md)] border text-left transition-colors cursor-pointer ${
+                          active
+                            ? "border-[var(--brand-primary-aa)] bg-[var(--bg-elevated)]"
+                            : "border-transparent hover:bg-[var(--bg-elevated)]/70"
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-1 w-9 shrink-0 font-mono-num text-[12px] font-semibold text-[var(--text-primary)]">
+                          {stars}
+                          <Star className="w-3 h-3 text-[#C98212]" fill="#C98212" aria-hidden="true" />
+                        </span>
+                        <span className="flex-1 h-2 rounded-full bg-[var(--bg-muted)] overflow-hidden" aria-hidden="true">
+                          <span
+                            className="block h-full rounded-full bg-[var(--brand-primary-aa)]"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </span>
+                        <span className="w-7 text-right font-mono-num text-[12px] text-[var(--text-secondary)]">
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Filters + Paginated Review List (7 per page) */}
+                <div className="lg:col-span-8 space-y-4">
+                  <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Review filters">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReviewWithPhoto((v) => !v);
+                        setReviewPage(1);
+                      }}
+                      aria-pressed={reviewWithPhoto}
+                      data-testid="review-filter-photo"
+                      className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-semibold border transition-colors cursor-pointer ${
+                        reviewWithPhoto
+                          ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
+                          : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                      With Photo
+                    </button>
+                    {REVIEW_TOPICS.map((topic) => {
+                      const active = reviewTopicFilter === topic.value;
+                      return (
+                        <button
+                          key={topic.value}
+                          type="button"
+                          onClick={() => {
+                            setReviewTopicFilter(active ? null : topic.value);
+                            setReviewPage(1);
+                          }}
+                          aria-pressed={active}
+                          data-testid={`review-topic-${topic.value}`}
+                          className={`h-8 px-3 rounded-full text-[12px] font-medium border transition-colors cursor-pointer ${
+                            active
+                              ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold"
+                              : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {topic.label}
+                        </button>
+                      );
+                    })}
+                    {hasActiveReviewFilters && (
+                      <button
+                        type="button"
+                        onClick={resetReviewFilters}
+                        data-testid="review-reset-filters"
+                        className="inline-flex items-center gap-1 h-8 px-2.5 text-[12px] font-semibold brand-link hover:underline cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                        Reset Filters
+                      </button>
+                    )}
+                  </div>
+
+                  {visibleReviews.length === 0 ? (
+                    <SneakerEmptyState
+                      title="No reviews match those filters"
+                      description="Try clearing a star rating, photo, or topic filter."
+                      action={
+                        <button
+                          type="button"
+                          onClick={resetReviewFilters}
+                          className="h-9 px-4 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
+                        >
+                          Reset Filters
+                        </button>
+                      }
+                    />
+                  ) : (
+                    <div className="space-y-3" data-testid="pdp-reviews-list">
+                      {visibleReviews.map((r) => (
+                        <article
+                          key={r.id}
+                          data-testid="pdp-review-card"
+                          className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span
+                              role="img"
+                              className="inline-flex items-center gap-0.5"
+                              aria-label={`${r.rating} out of 5 stars`}
+                            >
+                              {Array.from({ length: r.rating }).map((_, i) => (
+                                <Star key={i} className="w-3.5 h-3.5 text-[#C98212]" fill="#C98212" aria-hidden="true" />
+                              ))}
+                              {Array.from({ length: Math.max(0, 5 - r.rating) }).map((_, i) => (
+                                <Star key={`e-${i}`} className="w-3.5 h-3.5 text-[var(--border-strong)]" aria-hidden="true" />
+                              ))}
+                            </span>
+                            <StatusBadge tone="success">Verified Purchase</StatusBadge>
+                          </div>
+                          <p className="text-[13.5px] text-[var(--text-primary)] leading-relaxed">
+                            {r.comment}
+                          </p>
+                          {r.topics.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {r.topics.map((t) => (
+                                <span
+                                  key={t}
+                                  className="px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-secondary)]"
+                                >
+                                  {REVIEW_TOPIC_LABELS[t] ?? t}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {r.mediaUrls.length > 0 && (
+                            <div className="flex flex-wrap gap-2 pt-1">
+                              {r.mediaUrls.map((src) => (
+                                <div
+                                  key={src}
+                                  className="w-16 h-16 rounded-[var(--radius-md)] shoe-mat border border-[var(--border-subtle)] p-1 flex items-center justify-center"
+                                >
+                                  <img
+                                    src={src}
+                                    alt={`Customer photo for ${product.name}`}
+                                    loading="lazy"
+                                    className="w-full h-full object-contain shoe-cutout-img"
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between text-[12px] text-[var(--text-muted)] pt-1">
+                            <span className="font-semibold text-[var(--text-primary)]">{r.author}</span>
+                            <span className="font-mono">{formatDateWib(r.dateIso)}</span>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+
+                  {totalFilteredReviews > REVIEWS_PER_PAGE && (
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[var(--border-subtle)]"
+                      data-testid="reviews-pagination"
+                    >
+                      <span className="text-[12px] text-[var(--text-muted)] font-mono-num">
+                        Page {safeReviewPage} of {totalReviewPages} · {totalFilteredReviews} review{totalFilteredReviews === 1 ? "" : "s"}
                       </span>
-                      <StatusBadge tone="success">Verified · {r.sizeBought}</StatusBadge>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={safeReviewPage <= 1}
+                          onClick={() => setReviewPage((p) => Math.max(1, p - 1))}
+                          className="inline-flex items-center gap-1 h-8 px-3 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px] font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                          Previous
+                        </button>
+                        <button
+                          type="button"
+                          disabled={safeReviewPage >= totalReviewPages}
+                          onClick={() => setReviewPage((p) => Math.min(totalReviewPages, p + 1))}
+                          data-testid="reviews-next-page"
+                          className="inline-flex items-center gap-1 h-8 px-3 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px] font-semibold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          Next
+                          <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
-                    <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
-                      {r.comment}
-                    </p>
-                    <div className="flex items-center justify-between text-[12px] text-[var(--text-muted)]">
-                      <span className="font-medium text-[var(--text-primary)]">{r.author}</span>
-                      <span className="font-mono">{formatDateWib(r.dateIso)}</span>
-                    </div>
-                  </article>
-                ))}
+                  )}
+                </div>
               </div>
             )}
           </section>
         </>
       )}
+
+      {/* Add-to-Cart Confirmation Popup (#35) */}
+      <AnimatePresence>
+        {cartPopup && (
+          <>
+            <motion.div
+              key="cart-pop-bg"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setCartPopup(null)}
+              className="fixed inset-0 z-50 bg-[#15110F]/45"
+            />
+            <motion.div
+              key="cart-pop-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Added to Cart"
+              data-testid="add-to-cart-popup"
+              initial={{ opacity: 0, scale: 0.96, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 10 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 w-[92vw] max-w-[420px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-6 space-y-5"
+              style={{ boxShadow: "var(--shadow-modal)" }}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <span className="w-7 h-7 rounded-full bg-[var(--status-success-bg)] text-[var(--status-success-ink)] flex items-center justify-center shrink-0">
+                    <Check className="w-4 h-4" aria-hidden="true" />
+                  </span>
+                  <h3 className="font-display text-[17px] font-bold text-[var(--text-primary)]">
+                    Added to Cart
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCartPopup(null)}
+                  aria-label="Close added to cart popup"
+                  className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-3.5 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+                <div className="w-16 h-16 rounded-[var(--radius-md)] shoe-mat border border-[var(--border-subtle)] p-1.5 shrink-0 flex items-center justify-center">
+                  <img
+                    src={cartPopup.image}
+                    alt={cartPopup.title}
+                    className="w-full h-full object-contain shoe-cutout-img"
+                  />
+                </div>
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <p className="text-[13.5px] font-bold text-[var(--text-primary)] line-clamp-2">
+                    {cartPopup.title}
+                  </p>
+                  <p className="text-[12px] text-[var(--text-secondary)]">
+                    Size EU {cartPopup.sizeEu} · Qty {cartPopup.qty}
+                  </p>
+                  <p className="font-mono-num text-[13.5px] font-bold text-[var(--text-primary)]">
+                    {formatIdr(cartPopup.priceIdr)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setCartPopup(null)}
+                  className="h-10 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] text-[13px] font-semibold text-[var(--text-primary)] cursor-pointer"
+                >
+                  Continue Shopping
+                </button>
+                <Link
+                  to="/cart"
+                  onClick={() => setCartPopup(null)}
+                  className="h-10 px-4 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-bold inline-flex items-center justify-center"
+                >
+                  View Cart
+                </Link>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
 
       {/* EU/US/UK/CM Size Guide Modal */}
       <AnimatePresence>

@@ -204,6 +204,81 @@
   }
 }
 
+/* Accessible Dual-Thumb Price Range Slider (Light & Dark AA contrast) */
+.aus-range-slider {
+  position: relative;
+  height: 28px;
+  display: flex;
+  align-items: center;
+}
+
+.aus-range-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 4px;
+  border-radius: 9999px;
+  background-color: var(--border-strong);
+}
+
+.aus-range-fill {
+  position: absolute;
+  height: 4px;
+  border-radius: 9999px;
+  background-color: var(--brand-primary-aa);
+}
+
+.aus-range-input {
+  position: absolute;
+  left: 0;
+  right: 0;
+  width: 100%;
+  height: 28px;
+  margin: 0;
+  background: transparent;
+  pointer-events: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.aus-range-input::-webkit-slider-thumb {
+  pointer-events: auto;
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background-color: var(--bg-elevated);
+  border: 2.5px solid var(--brand-primary-aa);
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+.aus-range-input::-moz-range-thumb {
+  pointer-events: auto;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background-color: var(--bg-elevated);
+  border: 2.5px solid var(--brand-primary-aa);
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+.aus-range-input:focus-visible {
+  outline: none;
+}
+
+.aus-range-input:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.aus-range-input:focus-visible::-moz-range-thumb {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
 @media print {
   .no-print {
     display: none !important;

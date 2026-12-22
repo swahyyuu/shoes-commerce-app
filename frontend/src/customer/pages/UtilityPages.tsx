@@ -380,72 +380,103 @@ export function HelpPage() {
 }
 
 export function ChatPage() {
-  const { chatMessages, chatDraft, setChatDraft, sendChatMessage } = useCustomer();
+  const { chatThreads, activeChatThreadId, selectChatThread, chatMessages, chatDraft, setChatDraft, sendChatMessage } = useCustomer();
+  const activeThread = chatThreads.find((t) => t.id === activeChatThreadId) ?? null;
 
   return (
     <div className="mx-auto max-w-[900px] px-4 sm:px-6 py-6 sm:py-8 space-y-5">
       <div>
-        <h1 className="text-[28px] font-bold">My Support Conversations</h1>
+        <h1 className="text-[28px] font-bold">Chat Admin Conversations</h1>
         <p className="text-[13px] text-[var(--text-secondary)]">
-          Every staff reply displays the responder&apos;s real display name &amp; role.
+          Product-linked threads with real admin display names &amp; roles.
         </p>
       </div>
-      <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between">
-          <div>
-            <p className="text-[14px] font-semibold">Sizing: Old Skool Skate Style — Black White</p>
-            <p className="text-[12px] text-[var(--text-secondary)]">
-              Active Staff: Budi Santoso (Staff), Rina Putri (Manager)
-            </p>
-          </div>
-          <StatusBadge tone="success">Open</StatusBadge>
-        </div>
-        <div className="p-5 space-y-3">
-          {chatMessages.map((m) => {
-            const isMe = m.senderRole === "customer";
-            return (
-              <div key={m.id} className={`flex flex-col ${isMe ? "items-end" : "items-start"}`}>
-                <span className="text-[11px] text-[var(--text-muted)] mb-1">
-                  {isMe
-                    ? `You · ${formatDateWib(m.at, true)}`
-                    : `${m.senderName} · ${m.roleLabel ?? "Staff"} · ${formatDateWib(m.at, true)}`}
-                </span>
-                <div
-                  className={`max-w-[80%] rounded-[var(--radius-lg)] px-4 py-2.5 text-[13px] ${
-                    isMe
-                      ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
-                      : "bg-[var(--bg-surface)]"
-                  }`}
-                >
-                  {m.text}
+      {chatThreads.length === 0 ? (
+        <SneakerEmptyState
+          title="No product chat threads yet"
+          description="Open any sneaker page and click Chat Admin to ask about sizing, stock, or fit."
+          action={
+            <Link
+              to="/catalog"
+              className="inline-flex items-center h-10 px-5 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold"
+            >
+              Browse Catalog
+            </Link>
+          }
+        />
+      ) : (
+        <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-[14px] font-semibold">{activeThread?.productName ?? "Product Inquiry"}</p>
+              {chatThreads.length > 1 && (
+                <div className="flex flex-wrap gap-1.5 mt-1.5">
+                  {chatThreads.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => selectChatThread(t.id)}
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] border cursor-pointer ${
+                        t.id === activeChatThreadId
+                          ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
+                          : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                      }`}
+                    >
+                      {t.productName ?? "Thread"}
+                    </button>
+                  ))}
                 </div>
-              </div>
-            );
-          })}
+              )}
+            </div>
+            <StatusBadge tone="success">Open</StatusBadge>
+          </div>
+          <div className="p-5 space-y-3">
+            {chatMessages.map((m) => {
+              const isMe = m.senderRole === "customer";
+              return (
+                <div key={m.id} className={`flex flex-col ${isMe ? "items-end" : "items-start"}`}>
+                  <span className="text-[11px] text-[var(--text-muted)] mb-1">
+                    {isMe
+                      ? `You · ${formatDateWib(m.at, true)}`
+                      : `${m.senderName} · ${m.roleLabel ?? "Staff"} · ${formatDateWib(m.at, true)}`}
+                  </span>
+                  <div
+                    className={`max-w-[80%] rounded-[var(--radius-lg)] px-4 py-2.5 text-[13px] ${
+                      isMe
+                        ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
+                        : "bg-[var(--bg-surface)]"
+                    }`}
+                  >
+                    {m.text}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="p-4 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center gap-2">
+            <input
+              type="text"
+              value={chatDraft}
+              onChange={(e) => setChatDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") sendChatMessage(chatDraft);
+              }}
+              placeholder="Write a message (draft persists across refresh)..."
+              aria-label="Conversation message draft"
+              className="flex-1 h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
+            />
+            <button
+              type="button"
+              onClick={() => sendChatMessage(chatDraft)}
+              aria-label="Send message"
+              className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] inline-flex items-center gap-1.5 text-[13px] font-semibold cursor-pointer"
+            >
+              <Send className="w-4 h-4" aria-hidden="true" />
+              Send
+            </button>
+          </div>
         </div>
-        <div className="p-4 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center gap-2">
-          <input
-            type="text"
-            value={chatDraft}
-            onChange={(e) => setChatDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") sendChatMessage(chatDraft);
-            }}
-            placeholder="Write a message (draft persists across refresh)..."
-            aria-label="Conversation message draft"
-            className="flex-1 h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
-          />
-          <button
-            type="button"
-            onClick={() => sendChatMessage(chatDraft)}
-            aria-label="Send message"
-            className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] inline-flex items-center gap-1.5 text-[13px] font-semibold cursor-pointer"
-          >
-            <Send className="w-4 h-4" aria-hidden="true" />
-            Send
-          </button>
-        </div>
-      </div>
+      )}
     </div>
   );
 }
