@@ -337,7 +337,7 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     // Wishlist route renders saved items
     await page.goto(`${CUSTOMER_BASE_URL}/wishlist`);
     await expect(
-      page.getByRole("heading", { name: "Wishlist" })
+      page.getByRole("heading", { name: /My Wish List/i })
     ).toBeVisible();
 
     // Named-staff ChatDrawer persists unsent draft across reload
@@ -363,7 +363,7 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page.getByText(/Ticket TKT-.* submitted/i)).toBeVisible();
   });
 
-  test("J-05 @mock cart single-coupon rule, hidden chat on checkout/pay, moved Leaflet pinCoords, and Confirm Order fallback", async ({
+  test("J-05 @mock cart wishlist heart, persisted notes, single-coupon rule, hidden chat, moved Leaflet pinCoords, and Swipe-to-Confirm ONLY", async ({
     page,
   }) => {
     await stubExternalMapTiles(page);
@@ -373,40 +373,66 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await auth.loginAsBudi();
     await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/`);
 
-    // Cart coupon validation & single non-stackable replacement
+    // Cart coupon validation, wishlist heart, Notes section & single non-stackable replacement
     await flow.gotoCart();
+    await expect(page.getByRole("heading", { name: /Shopping Cart/i })).toBeVisible();
+    await expect(page.getByText(/Shopping Bag/i)).toHaveCount(0);
+
+    // Add to wishlist heart button per cart item
+    const wlBtn = page.getByRole("button", { name: /wishlist/i }).first();
+    await wlBtn.click();
+    await expect(page.getByRole("status")).toContainText(/wishlist/i);
+
+    // Cart Notes toggle & persisted order note carried into Checkout
+    await page.getByTestId("cart-notes-toggle").click();
+    await expect(page.getByTestId("cart-notes-section")).toBeVisible();
+    await page
+      .getByLabel("Order Notes")
+      .fill("Double box please — leave with lobby security");
+
     await flow.applyCoupon("BADCODE");
     await expect(page.getByRole("alert")).toBeVisible();
     await flow.applyCoupon("LOCAL50K");
     await expect(page.getByText(/Applied 1 coupon:/i)).toBeVisible();
     await expect(page.getByText("LOCAL50K").first()).toBeVisible();
 
-    // Client-side navigation to checkout keeps cart state
+    // Client-side navigation to checkout keeps cart & notes state
     await page.getByRole("link", { name: "Proceed to Checkout" }).click();
     await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/checkout`);
     await expect(flow.chatPill).toBeHidden();
+    await expect(page.getByTestId("checkout-order-notes")).toContainText(
+      "Double box please — leave with lobby security"
+    );
+
+    // ZERO "Confirm Order" button & ZERO "Sandbox Mode" label
+    await expect(page.getByRole("button", { name: /^Confirm Order$/i })).toHaveCount(0);
+    await expect(page.getByText(/sandbox/i)).toHaveCount(0);
 
     // Move Leaflet pinCoords off default (-6.2297, 106.8091)
     const movedCoords = await flow.moveMapPin();
     expect(movedCoords).toMatch(/^-?\d+\.\d{4},\s*-?\d+\.\d{4}$/);
     expect(movedCoords).not.toBe("-6.2297, 106.8091");
 
-    // Accessible button fallback Confirm Order
-    await flow.confirmOrderFallback();
+    // Swipe-to-Confirm via mouse drag
+    await flow.confirmBySwipe();
     await expect(page).toHaveURL(/\/pay\/ord_tkn_/);
     await expect(flow.chatPill).toBeHidden();
+    await expect(page.getByText(/sandbox/i)).toHaveCount(0);
 
-    // Complete sandbox payment & verify moved pinCoords survived
+    // Complete payment & verify moved pinCoords + order notes survived
     await flow.simulatePaymentSuccess();
     await expect(page).toHaveURL(/\/orders\/ord_tkn_/);
     await expect(page.getByText(/^paid$/i).first()).toBeVisible();
     await expect(page.getByTestId("order-shipping-coords")).toHaveText(
       movedCoords
     );
+    await expect(page.getByTestId("order-detail-notes")).toContainText(
+      "Double box please — leave with lobby security"
+    );
     await assertZeroSensitiveStorage(page);
   });
 
-  test("J-06 @mock orders tabs, cancel unpaid order, verified 5-star review, and 7-day size exchange", async ({
+  test("J-06 @mock orders tabs, cancel unpaid order restores cart, verified 5-star review, and 7-day size exchange", async ({
     page,
   }) => {
     const auth = new CustomerAuthPage(page);
@@ -421,11 +447,13 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await flow.selectOrderTab("cancelled");
     await expect(page.getByText("AUS-5M1K9Z")).toBeVisible();
 
-    // Cancel pending_payment order
+    // Cancel pending_payment order -> restores items to Cart with View Cart banner
     await flow.selectOrderTab("On-Going");
     await flow.openOrder("AUS-7N2Q8X");
     await flow.cancelPendingOrder();
     await expect(page.getByText(/^cancelled$/i).first()).toBeVisible();
+    await expect(page.getByTestId("cancel-restore-banner")).toBeVisible();
+    await expect(page.getByTestId("cancel-restore-banner").getByRole("link", { name: /View Cart/i })).toBeVisible();
 
     // Delivered order -> 5-star review & 7-day size exchange
     await page.getByRole("link", { name: /Back to Orders/i }).click();
@@ -442,5 +470,86 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       "Unworn pair feels slightly snug; requesting EU 43."
     );
     await expect(page.getByText(/Return RET-.* Submitted/i)).toBeVisible();
+  });
+
+  test("J-07 @mock Wave 4 wishlist CTA, 7-tab right-pane Profile dashboard, Order History pagination, theme toggle, and zero sandbox strings", async ({
+    page,
+  }) => {
+    const auth = new CustomerAuthPage(page);
+    await auth.loginAsBudi();
+    await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/`);
+
+    const clickProfileTab = async (testId: string, labelRegex: RegExp) => {
+      const mobileToggle = page.getByTestId("profile-mobile-nav-toggle");
+      if (await mobileToggle.isVisible()) {
+        await mobileToggle.click();
+        await page.locator("#profile-mobile-nav").getByRole("link", { name: labelRegex }).click();
+      } else {
+        await page.getByTestId(testId).click();
+      }
+    };
+
+    // 1. All 7 Profile left tabs render right-side panel (+ 0px overflow on mobile)
+    await page.goto(`${CUSTOMER_BASE_URL}/settings/profile`);
+    await expect(page.getByTestId("profile-panel-profile")).toBeVisible();
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+
+    const tabs = [
+      { testId: "profile-tab-orders", label: /Order History & Tracking/i, panel: "profile-panel-orders", heading: /Order History & Tracking/i },
+      { testId: "profile-tab-wishlist", label: /My Wish List/i, panel: "profile-panel-wishlist", heading: /My Wish List/i },
+      { testId: "profile-tab-addresses", label: /Delivery Address/i, panel: "profile-panel-addresses", heading: /Delivery Address/i },
+      { testId: "profile-tab-chat", label: /Live Staff Chat/i, panel: "profile-panel-chat", heading: /Live Staff Chat/i },
+      { testId: "profile-tab-support", label: /Help & Support/i, panel: "profile-panel-support", heading: /Help & Support/i },
+      { testId: "profile-tab-privacy", label: /Settings & Privacy/i, panel: "profile-panel-privacy", heading: /Settings & Privacy/i },
+      { testId: "profile-tab-profile", label: /Profile Information/i, panel: "profile-panel-profile", heading: /Profile Information/i },
+    ];
+
+    for (const t of tabs) {
+      await clickProfileTab(t.testId, t.label);
+      await expect(page.getByTestId(t.panel)).toBeVisible();
+      await expect(page.getByRole("heading", { level: 1, name: t.heading })).toBeVisible();
+    }
+
+    // 2. Wishlist CTA renamed to "Add to cart"
+    await clickProfileTab("profile-tab-wishlist", /My Wish List/i);
+    await expect(page.getByText(/Move .* to Bag/i)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /to cart/i }).first()).toBeVisible();
+
+    // 3. Order History & Tracking pagination
+    await clickProfileTab("profile-tab-orders", /Order History & Tracking/i);
+    const pag = page.getByTestId("orders-pagination");
+    await expect(pag).toBeVisible();
+    await pag.getByRole("button", { name: "2", exact: true }).click();
+    await expect(pag).toContainText("Page 2 of 2");
+
+    // 4. Relocated Theme Toggle inside Settings & Privacy persists across reload
+    await clickProfileTab("profile-tab-privacy", /Settings & Privacy/i);
+    const themeToggle = page.getByTestId("theme-toggle");
+    await expect(themeToggle).toBeVisible();
+    const beforeTheme = await page.evaluate(() => document.documentElement.getAttribute("data-theme"));
+    await themeToggle.click();
+    await themeToggle.click();
+    const changedTheme = await page.evaluate(() => window.localStorage.getItem("aus-theme"));
+    expect(changedTheme).toBeTruthy();
+    await page.reload();
+    await expect(page.getByTestId("profile-panel-privacy")).toBeVisible();
+    const afterReloadPref = await page.evaluate(() => window.localStorage.getItem("aus-theme"));
+    expect(afterReloadPref).toBe(changedTheme);
+    expect(beforeTheme === null || typeof beforeTheme === "string").toBe(true);
+
+    // 5. Storefront zero visible "sandbox" sweep
+    for (const route of ["/", "/catalog", "/cart", "/checkout", "/orders", "/wishlist", "/settings/profile", "/settings/privacy"]) {
+      await page.goto(`${CUSTOMER_BASE_URL}${route}`);
+      await expect(page.locator("body")).not.toContainText(/\bsandbox\b/i);
+    }
+
+    // 6. Swipe-to-Confirm also works via keyboard Enter
+    await page.goto(`${CUSTOMER_BASE_URL}/checkout`);
+    await page.getByTestId("swipe-to-confirm").focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/pay\/ord_tkn_/);
   });
 });

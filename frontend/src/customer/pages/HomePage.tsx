@@ -725,7 +725,7 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
       return;
     }
     addToCart(product.id, inStockVariant.id);
-    setQuickToast(`Added ${product.name} (EU ${inStockVariant.sizeEu}) to bag.`);
+    setQuickToast(`Added ${product.name} (EU ${inStockVariant.sizeEu}) to cart.`);
     window.setTimeout(() => setQuickToast(null), 2400);
   };
 

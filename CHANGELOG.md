@@ -7,9 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.2.0] - 2026-12-22 (In Progress — Waves 1–3)
+## [1.2.0] - 2026-12-22 (Verified — Waves 1–4; pending `master` merge)
 
 ### Changed
+- **Wave 4 — Cart Wishlist/Notes, Swipe-to-Confirm Checkout, Cancel-to-Cart & Unified Right-Pane Profile Dashboard (`feat/v1.2.0-wave4-cart-checkout-profile`):**
+  - Added backward-compatible migration `006_v120_cart_notes_and_cancel_restore.sql` adding nullable `cart_notes text` on `auth_customer.users`, nullable `order_notes text` and `restored_to_cart_at timestamptz` on `commerce.orders` (single-time restore guard `CONC-120-05`; zero destructive drops).
+  - Standardized `"Bag"` → `"Cart"` across storefront labels, buttons, empty states, `aria-label`s, toasts, and backend error messages; renamed Wishlist CTA `"Move ... to Bag"` → `"Add to cart"`; added per-item `"Add to wishlist"` heart button (idempotent, duplicate-safe) and `"Notes"` button opening persisted Order Notes in Cart (`PUT /api/store/cart/notes`) carried into Checkout & Orders.
+  - Completed `#41` storefront `"sandbox"` UI sweep (`0` visible `"sandbox"` strings across storefront routes, including removing `Sandbox Mode` badges from Checkout & Payment pages).
+  - Removed the `"Confirm Order"` button completely from Checkout (`#39`, `6A`), replacing it with an accessible `role="slider"` Swipe-to-Confirm track supporting touch swipe, desktop mouse drag, keyboard `ArrowRight`/`End`/`Enter`/`Space`, visual progress fill, `>= 85%` lock, double-submit guard, reset on failure, and `prefers-reduced-motion: reduce`.
+  - Upgraded `POST /api/store/orders/:orderToken/cancel` (`#40`, `CONC-120-05`) into a single DB transaction (`FOR UPDATE` + Anti-IDOR + `restored_to_cart_at IS NULL`) that restores stock/coupon, atomically upserts line items back into the customer's cart clamped to live stock/max 10 (returning adjustment notices), restores `cart_notes` if empty, and prevents double-restore under concurrent/repeat cancels.
+  - Built reusable `ProfileDashboardLayout` (`#42–#45`, `8A`) with persistent 7-tab left sidebar (collapsible on `390x844` mobile, `0px` horizontal overflow): `Profile Information`, `Order History & Tracking` (Order-Detail-styled cards + `page`/`pageSize` pagination), `My Wish List`, `Delivery Address`, `Live Staff Chat` (product-linked threads only), `Help & Support` (shared `SupportFaqAccordion`), and `Settings & Privacy` (houses the relocated Light/Dark/System theme switch persisting across reloads).
+  - Updated `orders-reviews-returns.test.ts` (cart notes flow, pagination, concurrent cancel single-restore, clamping, Anti-IDOR) and `@mock` Playwright E2E (`J-05`, `J-06`, `J-07`, light/dark `axe-core` across new routes, `ThemeToggle` & `OrderStepper` accessibility fixes).
 - **Wave 3 — Split-Screen Auth v2, Google OAuth, 3-Step Email OTP Register & 2-Step Password → PIN Login (`feat/v1.2.0-wave3-auth-v2`):**
   - Added backward-compatible migration `005_v120_auth_google_and_email_otp.sql` adding nullable unique `google_sub`, nullable `password_hash`, `pin_setup_required boolean not null default false` (seeded accounts stay `false`), and nullable `phone_*` columns for email-only/Google accounts.
   - Added optional `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_CALLBACK_URL` env config in `env.ts`, `.env.example`, and `.env.prod.example` (app boots cleanly when unset locally; zero hardcoded/committed secrets), plus `isGoogleOAuthConfigured` helper and logger secret redactions.

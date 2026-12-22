@@ -248,12 +248,13 @@ export function submitCheckoutMock(input: {
   courierServiceId: string;
   paymentChannel: PaymentChannel;
   couponCode?: string | null;
+  orderNotes?: string;
   cart: CartItem[];
   savedAddresses: SavedAddress[];
   pinCoords?: { lat: number; lng: number };
 }): { ok: true; order: CustomerOrder } | { ok: false; status: 422; errors: string[] } {
   if (input.cart.length === 0) {
-    return { ok: false, status: 422, errors: ["Your bag is empty."] };
+    return { ok: false, status: 422, errors: ["Your cart is empty."] };
   }
   const address = input.savedAddresses.find((a) => a.id === input.addressId);
   if (!address) {
@@ -314,6 +315,7 @@ export function submitCheckoutMock(input: {
       if (!p || !v) return null;
       return {
         productId: p.id,
+        variantId: v.id,
         name: p.name,
         brand: p.brand,
         colorway: v.colorway,
@@ -343,6 +345,7 @@ export function submitCheckoutMock(input: {
     taxIdr: pricing.tax,
     totalIdr: pricing.total,
     couponCode: pricing.appliedCoupon,
+    orderNotes: input.orderNotes?.trim() || null,
     shippingCoordinates: {
       lat: effectiveAddress.latitude,
       lng: effectiveAddress.longitude,

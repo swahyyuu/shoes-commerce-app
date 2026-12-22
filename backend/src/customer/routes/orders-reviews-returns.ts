@@ -25,12 +25,16 @@ const ProofPhotoSchema = z.object({
   dataBase64: z.string().min(4).max(3_200_000),
 });
 
+const MAX_CART_QTY = 10;
+
 const OrdersQuerySchema = z.object({
   tab: z.enum(["all", "ongoing", "succeed", "cancelled"]).default("all"),
   paymentChannel: PaymentChannelSchema.optional(),
   q: z.string().trim().max(80).optional(),
   dateFrom: z.string().optional(),
   dateTo: z.string().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).default(10),
 });
 
 const CancelOrderSchema = z.object({
@@ -93,7 +97,9 @@ interface OrderRow {
   awb_tracking_number: string | null;
   shipping_province: string;
   shipping_snapshot_enc: string;
+  order_notes: string | null;
   cancel_reason: string | null;
+  restored_to_cart_at: Date | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -112,6 +118,7 @@ interface OrderItemRow {
   unit_price_idr: string | number;
   quantity: number;
   item_note: string;
+  first_image?: string | null;
 }
 
 interface ReturnRow {
@@ -293,8 +300,7 @@ export async function registerOrdersReviewsReturnsRoutes(
     const ordersRes = await deps.pool.query<OrderRow>(
       `SELECT o.* FROM commerce.orders o
        WHERE ${conds.join(" AND ")}
-       ORDER BY o.created_at DESC
-       LIMIT 100`,
+       ORDER BY o.created_at DESC`,
       params
     );
 
@@ -309,7 +315,11 @@ export async function registerOrdersReviewsReturnsRoutes(
           [orderIds]
         ),
         deps.pool.query<OrderItemRow>(
-          "SELECT * FROM commerce.order_items WHERE order_id = ANY($1::text[]) ORDER BY id ASC",
+          `SELECT oi.*, p.images_json->>0 AS first_image
+           FROM commerce.order_items oi
+           LEFT JOIN commerce.products p ON p.id = oi.product_id
+           WHERE oi.order_id = ANY($1::text[])
+           ORDER BY oi.id ASC`,
           [orderIds]
         ),
       ]);
@@ -323,7 +333,7 @@ export async function registerOrdersReviewsReturnsRoutes(
       }
     }
 
-    const formatted = ordersRes.rows
+    const filtered = ordersRes.rows
       .map((o) => {
         const bucket = orderBucket(o.status, activeReturnOrderIds.has(o.id));
         return {
@@ -337,6 +347,9 @@ export async function registerOrdersReviewsReturnsRoutes(
           courierName: o.courier_name_snapshot,
           courierTier: o.courier_tier_snapshot,
           awbTrackingNumber: o.awb_tracking_number,
+          orderNotes: o.order_notes ?? null,
+          cancelReason: o.cancel_reason ?? null,
+          restoredToCartAt: o.restored_to_cart_at ? o.restored_to_cart_at.toISOString() : null,
           totalPaymentIdr: Number(o.total_payment_idr),
           itemCount: (itemsByOrder.get(o.id) ?? []).reduce((s, i) => s + i.quantity, 0),
           items: (itemsByOrder.get(o.id) ?? []).map((i) => ({
@@ -350,14 +363,31 @@ export async function registerOrdersReviewsReturnsRoutes(
             unitPriceIdr: Number(i.unit_price_idr),
             quantity: i.quantity,
             itemNote: i.item_note,
+            image: i.first_image ?? null,
           })),
+          timeline: buildTimeline(o),
+          paidAt: o.paid_at ? o.paid_at.toISOString() : null,
           deliveredAt: o.delivered_at ? o.delivered_at.toISOString() : null,
           createdAt: o.created_at.toISOString(),
         };
       })
       .filter((o) => q.tab === "all" || o.bucket === q.tab);
 
-    return { orders: formatted };
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / q.pageSize));
+    const safePage = Math.min(q.page, totalPages);
+    const start = (safePage - 1) * q.pageSize;
+    const formatted = filtered.slice(start, start + q.pageSize);
+
+    return {
+      orders: formatted,
+      pagination: {
+        page: safePage,
+        pageSize: q.pageSize,
+        total,
+        totalPages,
+      },
+    };
   });
 
   // FR-10: Strict owner-only order detail / receipt / tracking (:orderToken Anti-IDOR)
@@ -374,7 +404,11 @@ export async function registerOrdersReviewsReturnsRoutes(
 
     const [itemsRes, returnsRes] = await Promise.all([
       deps.pool.query<OrderItemRow>(
-        "SELECT * FROM commerce.order_items WHERE order_id = $1 ORDER BY id ASC",
+        `SELECT oi.*, p.images_json->>0 AS first_image
+         FROM commerce.order_items oi
+         LEFT JOIN commerce.products p ON p.id = oi.product_id
+         WHERE oi.order_id = $1
+         ORDER BY oi.id ASC`,
         [order.id]
       ),
       deps.pool.query<ReturnRow>(
@@ -422,7 +456,9 @@ export async function registerOrdersReviewsReturnsRoutes(
       shippingProvince: order.shipping_province,
       shippingCoordinates,
       shippingAddress,
+      orderNotes: order.order_notes ?? null,
       cancelReason: order.cancel_reason,
+      restoredToCartAt: order.restored_to_cart_at ? order.restored_to_cart_at.toISOString() : null,
       items: itemsRes.rows.map((i) => ({
         id: i.id,
         productId: i.product_id,
@@ -436,6 +472,7 @@ export async function registerOrdersReviewsReturnsRoutes(
         unitPriceIdr: Number(i.unit_price_idr),
         quantity: i.quantity,
         itemNote: i.item_note,
+        image: i.first_image ?? null,
       })),
       returns: returnsRes.rows.map((r) => ({
         id: r.id,
@@ -457,7 +494,8 @@ export async function registerOrdersReviewsReturnsRoutes(
     };
   });
 
-  // FR-10: Manual cancel strictly while unpaid (restores stock + coupon atomically)
+  // FR-10 / Wave 4 (#40, CONC-120-05): Manual cancel strictly while unpaid —
+  // atomically restores stock, coupon, and cart items exactly once via FOR UPDATE + restored_to_cart_at guard.
   app.post<{ Params: { orderToken: string } }>(
     "/api/store/orders/:orderToken/cancel",
     async (req) => {
@@ -478,7 +516,11 @@ export async function registerOrdersReviewsReturnsRoutes(
         if (!order) {
           throw new AppError(404, "ORDER_NOT_FOUND", "Order not found");
         }
-        if (order.status !== "pending_payment" || order.payment_status !== "unpaid") {
+        if (
+          order.status !== "pending_payment" ||
+          order.payment_status !== "unpaid" ||
+          order.restored_to_cart_at !== null
+        ) {
           throw new AppError(
             409,
             "ORDER_NOT_CANCELLABLE",
@@ -487,13 +529,122 @@ export async function registerOrdersReviewsReturnsRoutes(
         }
 
         await restoreUnpaidOrderResources(client, order.id, order.coupon_id);
+
+        // Fetch order line items sorted by variant_id ASC for deadlock-free upsert into cart
+        const orderItemsRes = await client.query<{
+          product_id: string;
+          variant_id: string;
+          product_name_snapshot: string;
+          quantity: number;
+          item_note: string;
+        }>(
+          `SELECT product_id, variant_id, product_name_snapshot, quantity, item_note
+           FROM commerce.order_items
+           WHERE order_id = $1
+           ORDER BY variant_id ASC`,
+          [order.id]
+        );
+
+        const adjustments: Array<{
+          variantId: string;
+          productName: string;
+          requestedQty: number;
+          restoredQty: number;
+          reason: "out_of_stock" | "stock_clamped" | "max_cart_limit";
+        }> = [];
+        let restoredItemCount = 0;
+
+        for (const item of orderItemsRes.rows) {
+          const liveVarRes = await client.query<{
+            stock_available: number;
+            archived_at: Date | null;
+          }>(
+            `SELECT pv.stock_available, p.archived_at
+             FROM commerce.product_variants pv
+             JOIN commerce.products p ON p.id = pv.product_id
+             WHERE pv.id = $1
+             LIMIT 1`,
+            [item.variant_id]
+          );
+          const liveVar = liveVarRes.rows[0];
+          const liveStock = !liveVar || liveVar.archived_at !== null ? 0 : Math.max(0, liveVar.stock_available);
+
+          if (liveStock <= 0) {
+            adjustments.push({
+              variantId: item.variant_id,
+              productName: item.product_name_snapshot,
+              requestedQty: item.quantity,
+              restoredQty: 0,
+              reason: "out_of_stock",
+            });
+            continue;
+          }
+
+          const existingCartRes = await client.query<{ id: string; quantity: number }>(
+            "SELECT id, quantity FROM commerce.cart_items WHERE user_id = $1 AND variant_id = $2 LIMIT 1 FOR UPDATE",
+            [user.id, item.variant_id]
+          );
+          const existingQty = existingCartRes.rows[0]?.quantity ?? 0;
+          const targetTotal = Math.min(existingQty + item.quantity, liveStock, MAX_CART_QTY);
+          const addedQty = Math.max(0, targetTotal - existingQty);
+
+          if (targetTotal > 0 && addedQty > 0) {
+            const cartItemId = existingCartRes.rows[0]?.id ?? `crt_${generateNonSequentialId(16)}`;
+            await client.query(
+              `INSERT INTO commerce.cart_items (id, user_id, variant_id, quantity, item_note, updated_at)
+               VALUES ($1,$2,$3,$4,$5,NOW())
+               ON CONFLICT (user_id, variant_id) DO UPDATE SET
+                 quantity = EXCLUDED.quantity,
+                 item_note = CASE WHEN commerce.cart_items.item_note = '' THEN EXCLUDED.item_note ELSE commerce.cart_items.item_note END,
+                 updated_at = NOW()`,
+              [cartItemId, user.id, item.variant_id, targetTotal, item.item_note ?? ""]
+            );
+            restoredItemCount += addedQty;
+          }
+
+          if (addedQty < item.quantity) {
+            adjustments.push({
+              variantId: item.variant_id,
+              productName: item.product_name_snapshot,
+              requestedQty: item.quantity,
+              restoredQty: addedQty,
+              reason:
+                existingQty + item.quantity > MAX_CART_QTY && MAX_CART_QTY <= liveStock
+                  ? "max_cart_limit"
+                  : liveStock <= 0
+                    ? "out_of_stock"
+                    : "stock_clamped",
+            });
+          }
+        }
+
+        // Restore carried order note to customer cart notes if none currently saved
+        if (order.order_notes) {
+          await client.query(
+            `UPDATE auth_customer.users
+             SET cart_notes = CASE WHEN COALESCE(cart_notes, '') = '' THEN $2 ELSE cart_notes END,
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [user.id, order.order_notes]
+          );
+        }
+
         const reason = parsed.data.reason || "Cancelled by customer before payment";
-        await client.query(
+        const updRes = await client.query<{ restored_to_cart_at: Date }>(
           `UPDATE commerce.orders
-           SET status = 'cancelled', payment_status = 'expired', cancel_reason = $2, updated_at = NOW()
-           WHERE id = $1`,
+           SET status = 'cancelled',
+               payment_status = 'expired',
+               cancel_reason = $2,
+               restored_to_cart_at = NOW(),
+               updated_at = NOW()
+           WHERE id = $1 AND restored_to_cart_at IS NULL
+           RETURNING restored_to_cart_at`,
           [order.id, reason]
         );
+        if (!updRes.rows[0]) {
+          throw new AppError(409, "ORDER_NOT_CANCELLABLE", "Order was already cancelled");
+        }
+
         await client.query(
           `INSERT INTO ops.audit_logs (
              id, actor_id, actor_role, event_type, target_type, target_id, before_json, after_json, ip_summary, reason
@@ -503,7 +654,12 @@ export async function registerOrdersReviewsReturnsRoutes(
             user.id,
             order.id,
             JSON.stringify({ status: "pending_payment", paymentStatus: "unpaid" }),
-            JSON.stringify({ status: "cancelled", paymentStatus: "expired" }),
+            JSON.stringify({
+              status: "cancelled",
+              paymentStatus: "expired",
+              restoredItemCount,
+              adjustmentsCount: adjustments.length,
+            }),
             summarizeIp(req.ip),
             reason,
           ]
@@ -516,6 +672,11 @@ export async function registerOrdersReviewsReturnsRoutes(
           lookupCode: order.lookup_code,
           status: "cancelled",
           paymentStatus: "expired",
+          restoredToCart: {
+            itemCount: restoredItemCount,
+            restoredAt: updRes.rows[0].restored_to_cart_at.toISOString(),
+            adjustments,
+          },
         };
       } catch (err) {
         await client.query("ROLLBACK").catch(() => undefined);

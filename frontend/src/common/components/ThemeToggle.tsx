@@ -18,7 +18,7 @@ export function ThemeToggle({ compact = false }: { compact?: boolean }) {
       type="button"
       onClick={cycleTheme}
       data-testid="theme-toggle"
-      aria-label={`Switch theme (current: ${label})`}
+      aria-label={`${label} — switch theme`}
       title={`Theme: ${label} (click to switch)`}
       className="inline-flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-muted)] transition-colors cursor-pointer text-[12px] font-medium"
     >

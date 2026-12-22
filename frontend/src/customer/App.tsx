@@ -182,6 +182,14 @@ function CustomerRoutes() {
             }
           />
           <Route
+            path="/account"
+            element={
+              <RequireCustomerAuth>
+                <Navigate to="/settings/profile" replace />
+              </RequireCustomerAuth>
+            }
+          />
+          <Route
             path="/settings"
             element={
               <RequireCustomerAuth>

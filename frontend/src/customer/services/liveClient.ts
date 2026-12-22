@@ -215,6 +215,9 @@ export interface LiveOrderSummary {
   courierName: string;
   courierTier: string;
   awbTrackingNumber: string | null;
+  orderNotes?: string | null;
+  cancelReason?: string | null;
+  restoredToCartAt?: string | null;
   totalPaymentIdr: number;
   itemCount: number;
   items: Array<{
@@ -228,9 +231,31 @@ export interface LiveOrderSummary {
     unitPriceIdr: number;
     quantity: number;
     itemNote: string;
+    image?: string | null;
   }>;
+  timeline?: Array<{ label: string; detail: string; at: string; done: boolean }>;
+  paidAt?: string | null;
   deliveredAt: string | null;
   createdAt: string;
+}
+
+export interface LiveOrdersPagination {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface LiveCancelRestoreSummary {
+  itemCount: number;
+  restoredAt: string;
+  adjustments: Array<{
+    variantId: string;
+    productName: string;
+    requestedQty: number;
+    restoredQty: number;
+    reason: "out_of_stock" | "stock_clamped" | "max_cart_limit";
+  }>;
 }
 
 export interface LiveOrderDetail {
@@ -262,7 +287,9 @@ export interface LiveOrderDetail {
     province?: string;
     postalCode?: string;
   } | null;
+  orderNotes?: string | null;
   cancelReason: string | null;
+  restoredToCartAt?: string | null;
   items: Array<{
     id: string;
     productId: string;
@@ -276,6 +303,7 @@ export interface LiveOrderDetail {
     unitPriceIdr: number;
     quantity: number;
     itemNote: string;
+    image?: string | null;
   }>;
   returns: Array<{
     id: string;
@@ -550,8 +578,14 @@ export const customerLiveApi = {
       method: "DELETE",
     }),
 
-  // Cart, Coupon, Checkout & Sandbox Pay (FR-08, FR-09)
-  getCart: () => apiJson<{ items: LiveCartItem[]; pricing: LivePricingBreakdown }>("/cart"),
+  // Cart, Coupon, Checkout & Payment (FR-08, FR-09)
+  getCart: () =>
+    apiJson<{ items: LiveCartItem[]; cartNotes?: string; pricing: LivePricingBreakdown }>("/cart"),
+  updateCartNotes: (notes: string) =>
+    apiJson<{ cartNotes: string }>("/cart/notes", {
+      method: "PUT",
+      body: JSON.stringify({ notes }),
+    }),
   addCartItem: (variantId: string, quantity = 1, itemNote = "") =>
     apiJson<{ id: string; variantId: string; quantity: number; itemNote: string }>("/cart/items", {
       method: "POST",
@@ -583,6 +617,7 @@ export const customerLiveApi = {
       paymentChannel: PaymentChannel;
       couponCode?: string;
       itemNotes?: Record<string, string>;
+      orderNotes?: string;
     },
     idempotencyKey: string
   ) =>
@@ -592,6 +627,7 @@ export const customerLiveApi = {
       lookupCode: string;
       status: OrderStatus;
       paymentStatus: string;
+      orderNotes?: string | null;
       pricing: LivePricingBreakdown;
       payment: { referenceCode: string; expiresAt: string; channel: PaymentChannel };
       shippingCoordinates: { lat: number; lng: number } | null;
@@ -623,12 +659,26 @@ export const customerLiveApi = {
     }>(`/pay/${encodeURIComponent(orderToken)}/simulate`, { method: "POST" }),
 
   // Orders, Reviews, Returns & Help (FR-10, FR-12–FR-14)
-  listOrders: (params?: { tab?: string; paymentChannel?: string; q?: string }) =>
-    apiJson<{ orders: LiveOrderSummary[] }>(`/orders${toQueryString(params ?? {})}`),
+  listOrders: (params?: {
+    tab?: string;
+    paymentChannel?: string;
+    q?: string;
+    page?: number;
+    pageSize?: number;
+  }) =>
+    apiJson<{ orders: LiveOrderSummary[]; pagination?: LiveOrdersPagination }>(
+      `/orders${toQueryString(params ?? {})}`
+    ),
   getOrderDetail: (orderToken: string) =>
     apiJson<LiveOrderDetail>(`/orders/${encodeURIComponent(orderToken)}`),
   cancelOrder: (orderToken: string, reason?: string) =>
-    apiJson<{ orderId: string; orderToken: string; lookupCode: string; status: OrderStatus }>(
+    apiJson<{
+      orderId: string;
+      orderToken: string;
+      lookupCode: string;
+      status: OrderStatus;
+      restoredToCart?: LiveCancelRestoreSummary;
+    }>(
       `/orders/${encodeURIComponent(orderToken)}/cancel`,
       { method: "POST", body: JSON.stringify({ reason }) }
     ),

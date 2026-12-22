@@ -7,7 +7,7 @@ export class CheckoutAndOrdersPage {
   readonly chatDraftInput: Locator;
   readonly chatSendButton: Locator;
   readonly mapContainer: Locator;
-  readonly confirmOrderFallbackButton: Locator;
+  readonly swipeToConfirmSlider: Locator;
 
   constructor(page: Page) {
     this.page = page;
@@ -15,9 +15,7 @@ export class CheckoutAndOrdersPage {
     this.chatDraftInput = this.page.getByLabel("Chat message draft");
     this.chatSendButton = this.page.getByLabel("Send chat message");
     this.mapContainer = this.page.getByTestId("leaflet-address-map");
-    this.confirmOrderFallbackButton = this.page.getByTestId(
-      "confirm-order-fallback"
-    );
+    this.swipeToConfirmSlider = this.page.getByTestId("swipe-to-confirm");
   }
 
   async openChatDrawer(): Promise<void> {
@@ -61,8 +59,20 @@ export class CheckoutAndOrdersPage {
     return (await coordsLocator.textContent())?.trim() ?? "";
   }
 
-  async confirmOrderFallback(): Promise<void> {
-    await this.confirmOrderFallbackButton.click();
+  async confirmByKeyboard(): Promise<void> {
+    await this.swipeToConfirmSlider.focus();
+    await this.page.keyboard.press("Enter");
+  }
+
+  async confirmBySwipe(): Promise<void> {
+    await this.swipeToConfirmSlider.scrollIntoViewIfNeeded();
+    const box = await this.swipeToConfirmSlider.boundingBox();
+    if (!box) throw new Error("Swipe-to-Confirm slider boundingBox is null");
+    const y = box.y + box.height / 2;
+    await this.page.mouse.move(box.x + 24, y);
+    await this.page.mouse.down();
+    await this.page.mouse.move(box.x + box.width - 10, y, { steps: 12 });
+    await this.page.mouse.up();
   }
 
   async simulatePaymentSuccess(): Promise<void> {

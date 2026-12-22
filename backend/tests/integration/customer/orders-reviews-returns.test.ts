@@ -351,6 +351,193 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
     expect(allList.orders).toHaveLength(2);
   });
 
+  it("Wave 4 (CONC-120-05): persists cart notes into order, paginates order history, clamps/restores cart atomically once on concurrent cancel", async () => {
+    const shopper = await createCustomerWithAddress("w4shop");
+    const intruder = await createCustomerWithAddress("w4intr");
+
+    // 1. Cart notes persist via PUT /api/store/cart/notes and return in GET /api/store/cart
+    const putNotes = await ctx.app.inject({
+      method: "PUT",
+      url: "/api/store/cart/notes",
+      headers: { cookie: shopper.cookie },
+      payload: { notes: "Double box + leave with lobby security" },
+    });
+    expect(putNotes.statusCode).toBe(200);
+    expect((putNotes.json() as { cartNotes: string }).cartNotes).toBe(
+      "Double box + leave with lobby security"
+    );
+
+    const addCart1 = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/cart/items",
+      headers: { cookie: shopper.cookie },
+      payload: { variantId: varA1.id, quantity: 2 },
+    });
+    expect(addCart1.statusCode).toBe(201);
+
+    const cartBefore = await ctx.app.inject({
+      method: "GET",
+      url: "/api/store/cart",
+      headers: { cookie: shopper.cookie },
+    });
+    expect(cartBefore.statusCode).toBe(200);
+    expect((cartBefore.json() as { cartNotes: string }).cartNotes).toBe(
+      "Double box + leave with lobby security"
+    );
+
+    // 2. Checkout carries cartNotes into order_notes and clears users.cart_notes
+    const co1 = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/checkout",
+      headers: {
+        cookie: shopper.cookie,
+        "idempotency-key": `idem-w4-1-${generateNonSequentialId(16)}`,
+      },
+      payload: {
+        addressId: shopper.addressId,
+        courierServiceId: jneRegTierId,
+        paymentChannel: "gopay",
+      },
+    });
+    expect(co1.statusCode).toBe(201);
+    const ord1 = co1.json() as { orderId: string; orderToken: string; orderNotes: string | null };
+    expect(ord1.orderNotes).toBe("Double box + leave with lobby security");
+
+    const cartAfterCo = await ctx.app.inject({
+      method: "GET",
+      url: "/api/store/cart",
+      headers: { cookie: shopper.cookie },
+    });
+    expect((cartAfterCo.json() as { cartNotes: string; items: unknown[] }).cartNotes).toBe("");
+    expect((cartAfterCo.json() as { items: unknown[] }).items).toHaveLength(0);
+
+    // Place 2 more orders for pagination verification (total 3 orders)
+    const ord2 = await placeOrder(shopper, varA2.id);
+    const ord3 = await placeOrder(shopper, varB1.id);
+
+    const page1Res = await ctx.app.inject({
+      method: "GET",
+      url: "/api/store/orders?page=1&pageSize=2",
+      headers: { cookie: shopper.cookie },
+    });
+    const page2Res = await ctx.app.inject({
+      method: "GET",
+      url: "/api/store/orders?page=2&pageSize=2",
+      headers: { cookie: shopper.cookie },
+    });
+    expect(page1Res.statusCode).toBe(200);
+    expect(page2Res.statusCode).toBe(200);
+    const p1 = page1Res.json() as {
+      orders: Array<{ orderToken: string }>;
+      pagination: { page: number; pageSize: number; total: number; totalPages: number };
+    };
+    const p2 = page2Res.json() as {
+      orders: Array<{ orderToken: string }>;
+      pagination: { page: number; pageSize: number; total: number; totalPages: number };
+    };
+    expect(p1.pagination).toEqual({ page: 1, pageSize: 2, total: 3, totalPages: 2 });
+    expect(p2.pagination).toEqual({ page: 2, pageSize: 2, total: 3, totalPages: 2 });
+    expect(p1.orders).toHaveLength(2);
+    expect(p2.orders).toHaveLength(1);
+    const p1Tokens = new Set(p1.orders.map((o) => o.orderToken));
+    expect(p1Tokens.has(p2.orders[0]!.orderToken)).toBe(false);
+    expect(new Set([ord1.orderToken, ord2.orderToken, ord3.orderToken]).size).toBe(3);
+
+    // 3. Anti-IDOR: intruder cannot cancel shopper's order
+    const idorCancel = await ctx.app.inject({
+      method: "POST",
+      url: `/api/store/orders/${ord1.orderToken}/cancel`,
+      headers: { cookie: intruder.cookie },
+      payload: { reason: "Unauthorized cancel" },
+    });
+    expect(idorCancel.statusCode).toBe(404);
+
+    // 4. Concurrent repeat cancel on ord1 -> EXACTLY one 200 and one 409, NO double-restore
+    const [cA, cB] = await Promise.all([
+      ctx.app.inject({
+        method: "POST",
+        url: `/api/store/orders/${ord1.orderToken}/cancel`,
+        headers: { cookie: shopper.cookie },
+        payload: { reason: "Race cancel A" },
+      }),
+      ctx.app.inject({
+        method: "POST",
+        url: `/api/store/orders/${ord1.orderToken}/cancel`,
+        headers: { cookie: shopper.cookie },
+        payload: { reason: "Race cancel B" },
+      }),
+    ]);
+    const codes = [cA.statusCode, cB.statusCode].sort();
+    expect(codes).toEqual([200, 409]);
+    const winner = cA.statusCode === 200 ? cA : cB;
+    const winBody = winner.json() as {
+      status: string;
+      restoredToCart: { itemCount: number; restoredAt: string; adjustments: unknown[] };
+    };
+    expect(winBody.status).toBe("cancelled");
+    expect(winBody.restoredToCart.itemCount).toBe(2);
+    expect(winBody.restoredToCart.restoredAt).toBeTruthy();
+
+    // Verify cart holds quantity 2 (NOT 4!) and cartNotes was restored
+    const cartRestored = (
+      await ctx.app.inject({
+        method: "GET",
+        url: "/api/store/cart",
+        headers: { cookie: shopper.cookie },
+      })
+    ).json() as {
+      cartNotes: string;
+      items: Array<{ variantId: string; quantity: number }>;
+    };
+    expect(cartRestored.cartNotes).toBe("Double box + leave with lobby security");
+    const restoredItem = cartRestored.items.find((i) => i.variantId === varA1.id);
+    expect(restoredItem?.quantity).toBe(2);
+
+    // 5. Repeat cancel after completion still returns 409 (single-restore guard)
+    const repeatCancel = await ctx.app.inject({
+      method: "POST",
+      url: `/api/store/orders/${ord1.orderToken}/cancel`,
+      headers: { cookie: shopper.cookie },
+      payload: { reason: "Third cancel attempt" },
+    });
+    expect(repeatCancel.statusCode).toBe(409);
+
+    // 6. Clamping when live stock dropped or cart limit exceeded (max 10)
+    await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/cart/items",
+      headers: { cookie: shopper.cookie },
+      payload: { variantId: varA2.id, quantity: 9 },
+    });
+    // Temporarily ensure varA2 live stock is plenty so max_cart_limit triggers cleanly, then restore
+    const curVarA2 = (
+      await migrator.query<{ stock_available: number }>(
+        "SELECT stock_available FROM commerce.product_variants WHERE id = $1",
+        [varA2.id]
+      )
+    ).rows[0]!.stock_available;
+    if (curVarA2 < 12) {
+      await migrator.query(
+        "UPDATE commerce.product_variants SET stock_available = 12 WHERE id = $1",
+        [varA2.id]
+      );
+    }
+    const cancelOrd2 = await ctx.app.inject({
+      method: "POST",
+      url: `/api/store/orders/${ord2.orderToken}/cancel`,
+      headers: { cookie: shopper.cookie },
+    });
+    expect(cancelOrd2.statusCode).toBe(200);
+    const cartAfterOrd2 = (
+      await ctx.app.inject({
+        method: "GET",
+        url: "/api/store/cart",
+        headers: { cookie: shopper.cookie },
+      })
+    ).json() as { items: Array<{ variantId: string; quantity: number }> };
+    expect(cartAfterOrd2.items.find((i) => i.variantId === varA2.id)?.quantity).toBe(10);
+  });
+
   it("allows 5-star reviews only for verified delivered buyers (403 unverified, 409 duplicate, 422 bad rating)", async () => {
     const buyer = await createCustomerWithAddress("rev");
     const nonBuyer = await createCustomerWithAddress("nonrev");

@@ -357,7 +357,7 @@ export function CustomerShell({
               className="relative inline-flex items-center justify-center w-9 h-9 rounded-full text-[var(--text-primary)] hover:bg-[var(--bg-surface)] transition-colors"
             >
               <ShoppingBag className="w-[18px] h-[18px]" aria-hidden="true" />
-              <span className="sr-only">Shopping bag</span>
+              <span className="sr-only">Shopping cart</span>
               {cartCount > 0 && (
                 <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[10px] font-mono-num flex items-center justify-center">
                   {cartCount}

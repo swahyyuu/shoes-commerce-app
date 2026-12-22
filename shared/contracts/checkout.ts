@@ -78,6 +78,7 @@ export const CheckoutSubmitSchema = z.object({
   paymentChannel: PaymentChannelSchema,
   couponCode: z.string().trim().toUpperCase().min(3).max(32).optional(),
   itemNotes: z.record(NonSequentialIdSchema, z.string().max(200)).optional(),
+  orderNotes: z.string().trim().max(500).optional(),
 });
 
 export type Courier = z.infer<typeof CourierSchema>;

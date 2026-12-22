@@ -227,7 +227,8 @@ test.describe("Live Full-Stack E2E (@live — Real Postgres, Redis, Mailpit & Ca
     const chkResp = page.waitForResponse(
       (r) => r.url().includes("/api/store/checkout") && r.request().method() === "POST"
     );
-    await page.getByTestId("confirm-order-fallback").click();
+    await page.getByTestId("swipe-to-confirm").focus();
+    await page.keyboard.press("Enter");
     expect((await chkResp).status()).toBe(201);
     await expect(page).toHaveURL(/\/pay\//);
 

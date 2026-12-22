@@ -51,6 +51,7 @@ import {
   CustomerApiError,
   customerLiveApi,
   openCustomerEventStream,
+  type LiveCancelRestoreSummary,
   type LiveCartItem,
   type LiveCustomerChatThread,
   type LiveCustomerProfile,
@@ -157,17 +158,20 @@ function mapLiveOrderSummary(o: LiveOrderSummary): CustomerOrder {
     taxIdr: 0,
     totalIdr: o.totalPaymentIdr,
     couponCode: null,
+    orderNotes: o.orderNotes ?? null,
+    restoredToCartAt: o.restoredToCartAt ?? null,
     items: o.items.map((it) => ({
       productId: it.productId,
+      variantId: it.variantId,
       name: it.productName,
       brand: it.brand,
       colorway: it.colorway,
       sizeEu: it.sizeEu,
       qty: it.quantity,
       unitPriceIdr: it.unitPriceIdr,
-      image: "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+      image: it.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
     })),
-    timeline: [],
+    timeline: o.timeline ?? [],
   };
 }
 
@@ -194,15 +198,18 @@ interface CustomerContextValue {
 
   wishlist: string[];
   toggleWishlist: (productId: string) => void;
+  addToWishlist: (productId: string) => "added" | "exists";
   stockAlerts: string[];
   toggleStockAlert: (variantId: string) => void;
 
   cart: CartItem[];
+  cartNotes: string;
   cartCount: number;
   addToCart: (productId: string, variantId: string) => void;
   updateCartQty: (variantId: string, delta: number) => void;
   removeFromCart: (variantId: string) => void;
   updateCartNote: (variantId: string, note: string) => void;
+  updateCartNotes: (notes: string) => void;
 
   checkoutDraft: CheckoutDraft;
   updateCheckoutDraft: (patch: Partial<CheckoutDraft>) => void;
@@ -225,7 +232,7 @@ interface CustomerContextValue {
     | { ok: true; order: CustomerOrder }
     | { ok: false; errors: string[] };
   markOrderPaid: (orderToken: string) => void;
-  cancelUnpaidOrder: (orderToken: string) => void;
+  cancelUnpaidOrder: (orderToken: string) => Promise<LiveCancelRestoreSummary | null>;
 
   reviews: VerifiedReview[];
   addReview: (review: VerifiedReview) => void;
@@ -297,6 +304,9 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   const [cart, setCart] = useState<CartItem[]>(() =>
     liveMode ? [] : readDraft<CartItem[]>("cart", DEFAULT_CART)
   );
+  const [cartNotes, setCartNotes] = useState<string>(() =>
+    liveMode ? "" : readDraft<string>("cartNotes", "")
+  );
   const [checkoutDraft, setCheckoutDraft] = useState<CheckoutDraft>(() =>
     readDraft<CheckoutDraft>(
       "checkout",
@@ -345,6 +355,10 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!liveMode) writeDraft("cart", cart);
   }, [liveMode, cart]);
+
+  useEffect(() => {
+    if (!liveMode) writeDraft("cartNotes", cartNotes);
+  }, [liveMode, cartNotes]);
 
   useEffect(() => {
     writeDraft("checkout", checkoutDraft);
@@ -412,6 +426,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     const res = await customerLiveApi.getCart();
     setLiveCartItems(res.items);
     setLiveCartPricing(res.pricing);
+    setCartNotes(res.cartNotes ?? "");
     setCart(
       res.items.map((it) => ({
         productId: it.productId,
@@ -636,6 +651,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     if (liveMode) {
       void customerLiveApi.logout().catch(() => undefined);
       setCart([]);
+      setCartNotes("");
       setLiveCartItems([]);
       setLiveCartPricing(null);
       setWishlist([]);
@@ -716,6 +732,31 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       );
     },
     [liveMode, wishlistIdByProduct]
+  );
+
+  const addToWishlist = useCallback(
+    (productId: string): "added" | "exists" => {
+      if (wishlist.includes(productId)) {
+        return "exists";
+      }
+      if (liveMode) {
+        void customerLiveApi
+          .addWishlist(productId)
+          .then((res) => {
+            setWishlist((prev) =>
+              prev.includes(productId) ? prev : [...prev, productId]
+            );
+            setWishlistIdByProduct((prev) => ({ ...prev, [productId]: res.id }));
+          })
+          .catch(() => undefined);
+      } else {
+        setWishlist((prev) =>
+          prev.includes(productId) ? prev : [...prev, productId]
+        );
+      }
+      return "added";
+    },
+    [liveMode, wishlist]
   );
 
   const toggleStockAlert = useCallback(
@@ -842,6 +883,17 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
         void customerLiveApi
           .patchCartItem(variantId, { itemNote: sliced })
           .catch(() => undefined);
+      }
+    },
+    [liveMode]
+  );
+
+  const updateCartNotes = useCallback(
+    (notes: string) => {
+      const sliced = notes.slice(0, 500);
+      setCartNotes(sliced);
+      if (liveMode) {
+        void customerLiveApi.updateCartNotes(sliced).catch(() => undefined);
       }
     },
     [liveMode]
@@ -986,6 +1038,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
         courierServiceId: checkoutDraft.courierTierId,
         paymentChannel: checkoutDraft.paymentChannel,
         couponCode: checkoutDraft.couponCode,
+        orderNotes: cartNotes,
         cart,
         savedAddresses: addresses,
         pinCoords,
@@ -1006,9 +1059,10 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
         ...prev,
       ]);
       setCart([]);
+      setCartNotes("");
       return { ok: true as const, order: result.order };
     },
-    [liveMode, addresses, cart, checkoutDraft]
+    [liveMode, addresses, cart, cartNotes, checkoutDraft]
   );
 
   const markOrderPaid = useCallback(
@@ -1047,15 +1101,68 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   );
 
   const cancelUnpaidOrder = useCallback(
-    (orderToken: string) => {
+    async (orderToken: string): Promise<LiveCancelRestoreSummary | null> => {
       if (liveMode) {
-        void customerLiveApi
-          .cancelOrder(orderToken)
-          .then(() => refreshOrders())
-          .catch(() => undefined);
-        return;
+        const res = await customerLiveApi.cancelOrder(orderToken);
+        await Promise.all([refreshOrders(), refreshCart()]);
+        return res.restoredToCart ?? null;
+      }
+      const target = orders.find((o) => o.orderToken === orderToken);
+      if (!target || target.status !== "pending_payment" || target.restoredToCartAt) {
+        return null;
       }
       const nowIso = new Date().toISOString();
+      const adjustments: LiveCancelRestoreSummary["adjustments"] = [];
+      let restoredItemCount = 0;
+
+      // Restore order items atomically back into cart (single-time guard + stock clamp)
+      setCart((prevCart) => {
+        const nextCart = [...prevCart];
+        for (const item of target.items) {
+          const prod = SEED_PRODUCTS.find((p) => p.id === item.productId);
+          const variant =
+            prod?.variants.find((v) => v.id === item.variantId) ??
+            prod?.variants.find((v) => v.sizeEu === item.sizeEu) ??
+            prod?.variants[0];
+          if (!prod || !variant || variant.stockAvailable <= 0) {
+            adjustments.push({
+              variantId: item.variantId ?? item.productId,
+              productName: item.name,
+              requestedQty: item.qty,
+              restoredQty: 0,
+              reason: "out_of_stock",
+            });
+            continue;
+          }
+          const idx = nextCart.findIndex((ci) => ci.variantId === variant.id);
+          const existingQty = idx >= 0 ? nextCart[idx]!.qty : 0;
+          const nextQty = Math.min(existingQty + item.qty, variant.stockAvailable, 10);
+          const added = Math.max(0, nextQty - existingQty);
+          if (added > 0) {
+            if (idx >= 0) {
+              nextCart[idx] = { ...nextCart[idx]!, qty: nextQty };
+            } else {
+              nextCart.push({ productId: prod.id, variantId: variant.id, qty: nextQty, note: "" });
+            }
+            restoredItemCount += added;
+          }
+          if (added < item.qty) {
+            adjustments.push({
+              variantId: variant.id,
+              productName: item.name,
+              requestedQty: item.qty,
+              restoredQty: added,
+              reason: existingQty + item.qty > 10 ? "max_cart_limit" : "stock_clamped",
+            });
+          }
+        }
+        return nextCart;
+      });
+
+      if (target.orderNotes && !cartNotes.trim()) {
+        setCartNotes(target.orderNotes);
+      }
+
       setOrders((prev) =>
         prev.map((o) => {
           if (o.orderToken !== orderToken || o.status !== "pending_payment") {
@@ -1065,11 +1172,12 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
             ...o,
             status: "cancelled",
             bucket: "cancelled",
+            restoredToCartAt: nowIso,
             timeline: [
               ...o.timeline,
               {
                 label: "Cancelled",
-                detail: "Cancelled by customer before payment; stock & coupon restored",
+                detail: "Cancelled by customer before payment; items returned to cart & stock restored",
                 at: nowIso,
                 done: true,
               },
@@ -1077,8 +1185,10 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
           };
         })
       );
+
+      return { itemCount: restoredItemCount, restoredAt: nowIso, adjustments };
     },
-    [liveMode, refreshOrders]
+    [liveMode, orders, cartNotes, refreshOrders, refreshCart]
   );
 
   const addReview = useCallback((review: VerifiedReview) => {
@@ -1244,6 +1354,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     }
     clearAllCustomerDrafts();
     setCart([]);
+    setCartNotes("");
     setLiveCartItems([]);
     setLiveCartPricing(null);
     setWishlist([]);
@@ -1286,14 +1397,17 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     refreshTickets,
     wishlist,
     toggleWishlist,
+    addToWishlist,
     stockAlerts,
     toggleStockAlert,
     cart,
+    cartNotes,
     cartCount,
     addToCart,
     updateCartQty,
     removeFromCart,
     updateCartNote,
+    updateCartNotes,
     checkoutDraft,
     updateCheckoutDraft,
     addresses,

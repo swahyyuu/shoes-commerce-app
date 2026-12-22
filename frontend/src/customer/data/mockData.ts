@@ -258,17 +258,10 @@ export interface CustomerOrder {
   taxIdr: number;
   totalIdr: number;
   couponCode: string | null;
+  orderNotes?: string | null;
+  restoredToCartAt?: string | null;
   shippingCoordinates?: { lat: number; lng: number };
-  items: Array<{
-    productId: string;
-    name: string;
-    brand: string;
-    colorway: string;
-    sizeEu: number;
-    qty: number;
-    unitPriceIdr: number;
-    image: string;
-  }>;
+  items: CustomerOrderItem[];
   timeline: Array<{
     label: string;
     detail: string;
@@ -375,6 +368,7 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
     items: [
       {
         productId: "prd_cnv_ChkHiBk8T2k5LqV7",
+        variantId: SEED_PRODUCTS.find((p) => p.id === "prd_cnv_ChkHiBk8T2k5LqV7")?.variants[2]?.id ?? SEED_PRODUCTS.find((p) => p.id === "prd_cnv_ChkHiBk8T2k5LqV7")?.variants[0]?.id,
         name: "Chuck Taylor High-Top Style — Black Canvas",
         brand: "Converse",
         colorway: "Black/White",
@@ -422,6 +416,119 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
     timeline: [
       { label: "Order Placed", detail: "30-minute stock hold started", at: "2026-12-09T09:10:00.000Z", done: true },
       { label: "Cancelled", detail: "Auto-expired after 30 minutes unpaid; stock restored", at: "2026-12-09T09:40:00.000Z", done: true },
+    ],
+  },
+  {
+    orderToken: "ord_tkn_P6xM9kLrT4vN2wQa", // gitleaks:allow
+    lookupCode: "AUS-2J6T4P",
+    status: "delivered",
+    bucket: "succeed",
+    createdAt: "2026-12-04T04:10:00.000Z",
+    deliveredAt: "2026-12-07T08:00:00.000Z",
+    courierName: "JNE",
+    courierTier: "YES",
+    awb: "JNE0084112299ID",
+    paymentChannel: "va_bni",
+    paymentLabel: "BNI Virtual Account",
+    subtotalIdr: 1299000,
+    discountIdr: 0,
+    shippingFeeIdr: 24000,
+    serviceChargeIdr: 2500,
+    taxIdr: 142890,
+    totalIdr: 1468390,
+    couponCode: null,
+    items: [
+      {
+        productId: SEED_PRODUCTS[2]!.id,
+        variantId: SEED_PRODUCTS[2]!.variants[0]?.id,
+        name: SEED_PRODUCTS[2]!.name,
+        brand: SEED_PRODUCTS[2]!.brand,
+        colorway: SEED_PRODUCTS[2]!.variants[0]?.colorway ?? "Core",
+        sizeEu: SEED_PRODUCTS[2]!.variants[0]?.sizeEu ?? 42,
+        qty: 1,
+        unitPriceIdr: 1299000,
+        image: SEED_PRODUCTS[2]!.images[0] ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+      },
+    ],
+    timeline: [
+      { label: "Order Placed", detail: "Order confirmed", at: "2026-12-04T04:10:00.000Z", done: true },
+      { label: "Payment Confirmed", detail: "BNI VA verified", at: "2026-12-04T04:15:00.000Z", done: true },
+      { label: "Shipped", detail: "JNE YES · AWB JNE0084112299ID", at: "2026-12-05T02:00:00.000Z", done: true },
+      { label: "Delivered", detail: "Received at front desk", at: "2026-12-07T08:00:00.000Z", done: true },
+    ],
+  },
+  {
+    orderToken: "ord_tkn_L2wK8pQrM5nV7xBc", // gitleaks:allow
+    lookupCode: "AUS-9C3L7V",
+    status: "delivered",
+    bucket: "succeed",
+    createdAt: "2026-11-28T07:30:00.000Z",
+    deliveredAt: "2026-12-01T10:15:00.000Z",
+    courierName: "SiCepat",
+    courierTier: "REG",
+    awb: "SCP9900112233",
+    paymentChannel: "ovo",
+    paymentLabel: "OVO",
+    subtotalIdr: 999000,
+    discountIdr: 50000,
+    shippingFeeIdr: 15000,
+    serviceChargeIdr: 2500,
+    taxIdr: 104390,
+    totalIdr: 1070890,
+    couponCode: "LOCAL50K",
+    items: [
+      {
+        productId: SEED_PRODUCTS[4]!.id,
+        variantId: SEED_PRODUCTS[4]!.variants[0]?.id,
+        name: SEED_PRODUCTS[4]!.name,
+        brand: SEED_PRODUCTS[4]!.brand,
+        colorway: SEED_PRODUCTS[4]!.variants[0]?.colorway ?? "Core",
+        sizeEu: SEED_PRODUCTS[4]!.variants[0]?.sizeEu ?? 41,
+        qty: 1,
+        unitPriceIdr: 999000,
+        image: SEED_PRODUCTS[4]!.images[0] ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+      },
+    ],
+    timeline: [
+      { label: "Order Placed", detail: "Order confirmed", at: "2026-11-28T07:30:00.000Z", done: true },
+      { label: "Delivered", detail: "Delivered via SiCepat REG", at: "2026-12-01T10:15:00.000Z", done: true },
+    ],
+  },
+  {
+    orderToken: "ord_tkn_R9tJ4mNqW8vP3cKz", // gitleaks:allow
+    lookupCode: "AUS-4D8N1W",
+    status: "delivered",
+    bucket: "succeed",
+    createdAt: "2026-11-20T05:00:00.000Z",
+    deliveredAt: "2026-11-23T09:40:00.000Z",
+    courierName: "J&T Express",
+    courierTier: "EZ",
+    awb: "JT0019283746",
+    paymentChannel: "gopay",
+    paymentLabel: "GoPay",
+    subtotalIdr: 1149000,
+    discountIdr: 0,
+    shippingFeeIdr: 16000,
+    serviceChargeIdr: 2500,
+    taxIdr: 126390,
+    totalIdr: 1293890,
+    couponCode: null,
+    items: [
+      {
+        productId: SEED_PRODUCTS[5]!.id,
+        variantId: SEED_PRODUCTS[5]!.variants[0]?.id,
+        name: SEED_PRODUCTS[5]!.name,
+        brand: SEED_PRODUCTS[5]!.brand,
+        colorway: SEED_PRODUCTS[5]!.variants[0]?.colorway ?? "Core",
+        sizeEu: SEED_PRODUCTS[5]!.variants[0]?.sizeEu ?? 42,
+        qty: 1,
+        unitPriceIdr: 1149000,
+        image: SEED_PRODUCTS[5]!.images[0] ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+      },
+    ],
+    timeline: [
+      { label: "Order Placed", detail: "Order confirmed", at: "2026-11-20T05:00:00.000Z", done: true },
+      { label: "Delivered", detail: "Delivered via J&T Express", at: "2026-11-23T09:40:00.000Z", done: true },
     ],
   },
 ];
