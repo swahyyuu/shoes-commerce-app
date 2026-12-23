@@ -2,7 +2,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { Redis } from "ioredis";
 import { Client } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   decryptPii,
   hashSecret,
@@ -262,60 +262,67 @@ describe("admin-dev-api staff Better Auth realm, TOTP replay block, idle timeout
     expect(dbBackupRows.rows).toHaveLength(8);
     expect(dbBackupRows.rows[0]!.code_hash.startsWith("$argon2id$")).toBe(true);
 
-    // 6. Activate TOTP using step -1 code (valid within ±1 30s window), leaving step 0 fresh for login + replay check
-    const setupCode = generateRfc6238Totp(provisioned.secret, -1);
-    const setupRes = await opsCtx.app.inject({
-      method: "POST",
-      url: "/api/ops/auth/totp/setup",
-      headers: { cookie: onboardingCookie },
-      payload: { totpCode: setupCode, acknowledgedBackupCodes: true },
-    });
-    expect(setupRes.statusCode).toBe(200);
+    // 6. Activate TOTP using step -1 code (valid within ±1 30s window), leaving step 0 fresh for login + replay check.
+    //    Pin Date.now() to the current 30s bucket midpoint so slow Argon2id calls cannot roll step -1 out to -2.
+    const pinnedNowMs = Math.floor(Date.now() / 30_000) * 30_000 + 15_000;
+    const dateNowSpy = vi.spyOn(Date, "now").mockReturnValue(pinnedNowMs);
+    try {
+      const setupCode = generateRfc6238Totp(provisioned.secret, -1);
+      const setupRes = await opsCtx.app.inject({
+        method: "POST",
+        url: "/api/ops/auth/totp/setup",
+        headers: { cookie: onboardingCookie },
+        payload: { totpCode: setupCode, acknowledgedBackupCodes: true },
+      });
+      expect(setupRes.statusCode).toBe(200);
 
-    // 7. Subsequent login with valid step 0 TOTP succeeds; replaying the exact same TOTP code within 30s is rejected
-    const liveTotp = generateRfc6238Totp(provisioned.secret, 0);
-    const loginOk = await opsCtx.app.inject({
-      method: "POST",
-      url: "/api/ops/auth/login",
-      payload: {
-        email: STAFF2_EMAIL,
-        password: STAFF2_NEW_PASS,
-        code: liveTotp,
-      },
-    });
-    expect(loginOk.statusCode).toBe(200);
-    const activeCookie = extractCookiePair(loginOk.headers["set-cookie"]);
-    expect(activeCookie).toMatch(/^aus_staff\.session_token=/);
+      // 7. Subsequent login with valid step 0 TOTP succeeds; replaying the exact same TOTP code within 30s is rejected
+      const liveTotp = generateRfc6238Totp(provisioned.secret, 0);
+      const loginOk = await opsCtx.app.inject({
+        method: "POST",
+        url: "/api/ops/auth/login",
+        payload: {
+          email: STAFF2_EMAIL,
+          password: STAFF2_NEW_PASS,
+          code: liveTotp,
+        },
+      });
+      expect(loginOk.statusCode).toBe(200);
+      const activeCookie = extractCookiePair(loginOk.headers["set-cookie"]);
+      expect(activeCookie).toMatch(/^aus_staff\.session_token=/);
 
-    const replayAttempt = await opsCtx.app.inject({
-      method: "POST",
-      url: "/api/ops/auth/login",
-      payload: {
-        email: STAFF2_EMAIL,
-        password: STAFF2_NEW_PASS,
-        code: liveTotp,
-      },
-    });
-    expect([401, 409]).toContain(replayAttempt.statusCode);
-    expect(replayAttempt.json()).toMatchObject({ error: "REPLAYED_TOTP" });
+      const replayAttempt = await opsCtx.app.inject({
+        method: "POST",
+        url: "/api/ops/auth/login",
+        payload: {
+          email: STAFF2_EMAIL,
+          password: STAFF2_NEW_PASS,
+          code: liveTotp,
+        },
+      });
+      expect([401, 409]).toContain(replayAttempt.statusCode);
+      expect(replayAttempt.json()).toMatchObject({ error: "REPLAYED_TOTP" });
 
-    // Confirm Redis 7 stores the 30s replay key with active TTL
-    const ttl = await redis.ttl(`totp:replay:${STAFF2_ID}:${liveTotp}`);
-    expect(ttl).toBeGreaterThan(0);
-    expect(ttl).toBeLessThanOrEqual(30);
+      // Confirm Redis 7 stores the 30s replay key with active TTL
+      const ttl = await redis.ttl(`totp:replay:${STAFF2_ID}:${liveTotp}`);
+      expect(ttl).toBeGreaterThan(0);
+      expect(ttl).toBeLessThanOrEqual(30);
 
-    // Replaying an older -1 step code after step 0 was already consumed MUST also be rejected
-    const olderStepReplay = await opsCtx.app.inject({
-      method: "POST",
-      url: "/api/ops/auth/login",
-      payload: {
-        email: STAFF2_EMAIL,
-        password: STAFF2_NEW_PASS,
-        code: setupCode,
-      },
-    });
-    expect([401, 409]).toContain(olderStepReplay.statusCode);
-    expect(olderStepReplay.json()).toMatchObject({ error: "REPLAYED_TOTP" });
+      // Replaying an older -1 step code after step 0 was already consumed MUST also be rejected
+      const olderStepReplay = await opsCtx.app.inject({
+        method: "POST",
+        url: "/api/ops/auth/login",
+        payload: {
+          email: STAFF2_EMAIL,
+          password: STAFF2_NEW_PASS,
+          code: setupCode,
+        },
+      });
+      expect([401, 409]).toContain(olderStepReplay.statusCode);
+      expect(olderStepReplay.json()).toMatchObject({ error: "REPLAYED_TOTP" });
+    } finally {
+      dateNowSpy.mockRestore();
+    }
 
     // 8. Single-use backup code authenticates once and fails on reuse
     const backupZero = provisioned.backupCodes[0]!;
