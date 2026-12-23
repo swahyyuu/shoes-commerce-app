@@ -86,11 +86,13 @@ function decryptAddress(row: AddressRow, keyHex: string) {
   };
 }
 
-function safeProfile(user: CustomerUserRow) {
+function safeProfile(user: CustomerUserRow, piiKeyHex: string) {
   return {
     id: user.id,
     fullName: user.full_name,
+    email: decryptPii(user.email_enc, piiKeyHex),
     emailMasked: user.email_masked,
+    phone: user.phone_enc ? decryptPii(user.phone_enc, piiKeyHex) : null,
     phoneMasked: user.phone_masked ?? "",
     emailVerified: user.email_verified,
     phoneVerified: user.phone_verified,
@@ -160,7 +162,7 @@ export async function registerProfilePrivacyRoutes(
           patch.themePreference ?? null,
         ]
       );
-      return reply.status(200).send(safeProfile(updated.rows[0]!));
+      return reply.status(200).send(safeProfile(updated.rows[0]!, deps.env.PII_ENCRYPTION_KEY_HEX));
     } catch (err) {
       if ((err as { code?: string }).code === "23505") {
         throw new AppError(409, "PHONE_IN_USE", "That phone number is already linked to another account.");
@@ -172,7 +174,7 @@ export async function registerProfilePrivacyRoutes(
   // FR-07: Profile read & update (#13 createdAt, #16 immediate Name/Phone save)
   app.get("/api/store/me", async (req) => {
     const { user } = await deps.realm.requireCustomerSession(req);
-    return safeProfile(user);
+    return safeProfile(user, deps.env.PII_ENCRYPTION_KEY_HEX);
   });
 
   app.patch("/api/store/me", handleProfileUpdate);
@@ -324,7 +326,7 @@ export async function registerProfilePrivacyRoutes(
          RETURNING *`,
         [user.id, consumed.newEmailEnc, consumed.newEmailHmac, consumed.newEmailMasked]
       );
-      return reply.status(200).send(safeProfile(updated.rows[0]!));
+      return reply.status(200).send(safeProfile(updated.rows[0]!, deps.env.PII_ENCRYPTION_KEY_HEX));
     } catch (err) {
       if ((err as { code?: string }).code === "23505") {
         throw new AppError(409, "EMAIL_UNAVAILABLE", "This email address cannot be used.");
@@ -651,9 +653,7 @@ export async function registerProfilePrivacyRoutes(
     return reply.status(200).send({
       exportedAt: new Date().toISOString(),
       profile: {
-        ...safeProfile(user),
-        email: decryptPii(user.email_enc, deps.env.PII_ENCRYPTION_KEY_HEX),
-        phone: user.phone_enc ? decryptPii(user.phone_enc, deps.env.PII_ENCRYPTION_KEY_HEX) : null,
+        ...safeProfile(user, deps.env.PII_ENCRYPTION_KEY_HEX),
       },
       addresses: addresses.rows.map((r) => decryptAddress(r, deps.env.PII_ENCRYPTION_KEY_HEX)),
       orders: orders.rows,

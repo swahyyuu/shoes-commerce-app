@@ -881,4 +881,120 @@ describe("customer-api cart, coupons, integer pricing, checkout concurrency & pa
     );
     expect(audit.rows[0]?.count).toBeGreaterThanOrEqual(1);
   });
+
+  it("v1.5.0 W1 (#1, AUTH-150-01): enforces 422 PHONE_REQUIRED on checkout when customer has no saved phone, then succeeds after saving phone", async () => {
+    await snapshotVariant(localVariant.id);
+    const email = `t23_nophone_${Date.now()}@aus.local`;
+    createdEmails.push(email);
+
+    // Register without a phone number (email-only account)
+    const reg = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/auth/register",
+      payload: {
+        fullName: "No Phone Buyer",
+        email,
+        otpChannel: "email",
+        acceptedTerms: true,
+      },
+    });
+    expect(reg.statusCode).toBe(201);
+    const { userId, challengeId } = reg.json() as { userId: string; challengeId: string };
+    createdUserIds.push(userId);
+
+    const otp = await fetchLatestMailpitOtp(email);
+    const ver = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/auth/otp/verify",
+      payload: { challengeId, code: otp },
+    });
+    expect(ver.statusCode).toBe(200);
+    const cookie = extractCookieValue(ver.headers["set-cookie"]);
+
+    // /me confirms own email is unmasked and phone is null
+    const meBefore = await ctx.app.inject({
+      method: "GET",
+      url: "/api/store/me",
+      headers: { cookie },
+    });
+    expect(meBefore.statusCode).toBe(200);
+    expect((meBefore.json() as { email: string; phone: string | null }).email).toBe(email);
+    expect((meBefore.json() as { email: string; phone: string | null }).phone).toBeNull();
+
+    // Add valid address & cart item
+    const addrRes = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/addresses",
+      headers: { cookie },
+      payload: {
+        label: "Home",
+        recipientName: "No Phone Buyer",
+        recipientPhone: "081234567890",
+        province: "DKI Jakarta",
+        city: "Jakarta Selatan",
+        district: "Kebayoran Baru",
+        postalCode: "12190",
+        streetAddress: "Jl. Senopati No. 45, Jakarta Selatan",
+        latitude: -6.2315,
+        longitude: 106.8091,
+        isDefault: true,
+      },
+    });
+    expect(addrRes.statusCode).toBe(201);
+    const addressId = (addrRes.json() as { id: string }).id;
+
+    const addCart = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/cart/items",
+      headers: { cookie },
+      payload: { variantId: localVariant.id, quantity: 1 },
+    });
+    expect(addCart.statusCode).toBe(201);
+
+    const stockBefore = await migrator.query<{ stock_available: number; stock_reserved: number }>(
+      "SELECT stock_available, stock_reserved FROM commerce.product_variants WHERE id = $1",
+      [localVariant.id]
+    );
+
+    // Checkout must fail with 422 PHONE_REQUIRED and leave orders & stock untouched
+    const blocked = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/checkout",
+      headers: { cookie, "idempotency-key": `idem-noph-${generateNonSequentialId(16)}` },
+      payload: { addressId, courierServiceId: jneRegTierId, paymentChannel: "qris" },
+    });
+    expect(blocked.statusCode).toBe(422);
+    expect((blocked.json() as { error: string }).error).toBe("PHONE_REQUIRED");
+
+    const orderCountBefore = await migrator.query<{ cnt: number }>(
+      "SELECT COUNT(*)::int AS cnt FROM commerce.orders WHERE user_id = $1",
+      [userId]
+    );
+    expect(orderCountBefore.rows[0]?.cnt).toBe(0);
+
+    const stockAfterBlock = await migrator.query<{ stock_available: number; stock_reserved: number }>(
+      "SELECT stock_available, stock_reserved FROM commerce.product_variants WHERE id = $1",
+      [localVariant.id]
+    );
+    expect(stockAfterBlock.rows[0]).toEqual(stockBefore.rows[0]);
+
+    // Save a valid phone number on profile -> checkout now succeeds (201)
+    const phone = `0813${String(Math.floor(10_000_000 + Math.random() * 89_000_000))}`;
+    const savePhone = await ctx.app.inject({
+      method: "PATCH",
+      url: "/api/store/profile",
+      headers: { cookie },
+      payload: { phone },
+    });
+    expect(savePhone.statusCode).toBe(200);
+    expect((savePhone.json() as { phone: string }).phone).toContain(phone.slice(-8));
+
+    const okOrder = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/checkout",
+      headers: { cookie, "idempotency-key": `idem-phok-${generateNonSequentialId(16)}` },
+      payload: { addressId, courierServiceId: jneRegTierId, paymentChannel: "qris" },
+    });
+    expect(okOrder.statusCode).toBe(201);
+  });
 });

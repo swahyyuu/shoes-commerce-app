@@ -1,4 +1,6 @@
 import {
+  AlertCircle,
+  ArrowLeft,
   ArrowRight,
   Check,
   CheckCircle2,
@@ -10,10 +12,12 @@ import {
   Minus,
   Plus,
   QrCode,
+  ShieldCheck,
   ShoppingBag,
   StickyNote,
   Tag,
   Trash2,
+  Truck,
   Wallet,
   X,
 } from "lucide-react";
@@ -53,6 +57,7 @@ import {
 } from "../data/pricing";
 import { useCustomer } from "../context/CustomerContext";
 import {
+  CustomerApiError,
   customerLiveApi,
   type LiveOrderDetail,
   type LivePublicCoupon,
@@ -159,7 +164,15 @@ function ItemNoteEditor({
   );
 }
 
+const INDONESIAN_PHONE_RE = /^(\+628|08)\d{8,13}$/;
+
+function isValidCustomerPhone(phone: string | null | undefined): boolean {
+  if (!phone) return false;
+  return INDONESIAN_PHONE_RE.test(phone.trim().replace(/[\s-]/g, ""));
+}
+
 export function CartPage() {
+  const navigate = useNavigate();
   const {
     liveMode,
     cart,
@@ -167,7 +180,7 @@ export function CartPage() {
     liveCartPricing,
     couriers,
     wishlist,
-    addToWishlist,
+    toggleWishlist,
     updateCartQty,
     removeFromCart,
     updateCartNote,
@@ -181,6 +194,13 @@ export function CartPage() {
   const [couponErr, setCouponErr] = useState<string | null>(null);
   const [liveDiscountIdr, setLiveDiscountIdr] = useState(0);
   const [wishlistToast, setWishlistToast] = useState<string | null>(null);
+  const [wishlistErrors, setWishlistErrors] = useState<Record<string, string>>({});
+  const [wishlistBusyIds, setWishlistBusyIds] = useState<Record<string, boolean>>({});
+  const [proceedModalOpen, setProceedModalOpen] = useState(false);
+  const proceedTriggerRef = useRef<HTMLButtonElement>(null);
+  const proceedCancelRef = useRef<HTMLButtonElement>(null);
+  const proceedModalRef = useRef<HTMLDivElement>(null);
+  const prevProceedOpenRef = useRef(false);
   const [promoModalOpen, setPromoModalOpen] = useState(false);
   const [promoCoupons, setPromoCoupons] = useState<LivePublicCoupon[]>([]);
   const [promoLoading, setPromoLoading] = useState(false);
@@ -189,6 +209,42 @@ export function CartPage() {
   const promoTriggerRef = useRef<HTMLButtonElement>(null);
   const promoCloseRef = useRef<HTMLButtonElement>(null);
   const prevPromoOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (proceedModalOpen && !prevProceedOpenRef.current) {
+      window.setTimeout(() => proceedCancelRef.current?.focus(), 20);
+    } else if (!proceedModalOpen && prevProceedOpenRef.current) {
+      proceedTriggerRef.current?.focus();
+    }
+    prevProceedOpenRef.current = proceedModalOpen;
+  }, [proceedModalOpen]);
+
+  useEffect(() => {
+    if (!proceedModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setProceedModalOpen(false);
+        return;
+      }
+      if (e.key === "Tab" && proceedModalRef.current) {
+        const focusables = proceedModalRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [proceedModalOpen]);
 
   useEffect(() => {
     if (promoModalOpen && !prevPromoOpenRef.current) {
@@ -332,15 +388,57 @@ export function CartPage() {
     };
   };
 
-  const handleAddToWishlist = (productId: string, productName: string) => {
-    const res = addToWishlist(productId);
+  const handleToggleWishlist = async (productId: string, productName: string) => {
+    if (wishlistBusyIds[productId]) return;
+    setWishlistBusyIds((prev) => ({ ...prev, [productId]: true }));
+    setWishlistErrors((prev) => {
+      if (!(productId in prev)) return prev;
+      const next = { ...prev };
+      delete next[productId];
+      return next;
+    });
+    const res = await toggleWishlist(productId);
+    setWishlistBusyIds((prev) => {
+      const next = { ...prev };
+      delete next[productId];
+      return next;
+    });
+    if (!res.ok) {
+      setWishlistErrors((prev) => ({ ...prev, [productId]: res.error }));
+      return;
+    }
     setWishlistToast(
-      res === "added"
-        ? `Saved ${productName} to wishlist.`
-        : `${productName} is already in your wishlist.`
+      res.saved
+        ? `Saved ${productName} to Wishlist.`
+        : `Removed ${productName} from Wishlist.`
     );
     window.setTimeout(() => setWishlistToast(null), 2600);
   };
+
+  const cartItemCount = liveMode
+    ? liveCartItems.reduce((sum, it) => sum + it.quantity, 0)
+    : cart.reduce((sum, it) => sum + it.qty, 0);
+
+  const cartMsrpSavingsIdr = liveMode
+    ? liveCartItems.reduce((sum, it) => {
+        const info = getPriceDisplay({
+          priceIdr: it.priceIdr,
+          salePriceIdr: it.salePriceIdr,
+          compareAtPriceIdr: it.compareAtPriceIdr ?? null,
+        });
+        return sum + info.savingsIdr * it.quantity;
+      }, 0)
+    : cart.reduce((sum, it) => {
+        const p = SEED_PRODUCTS.find((x) => x.id === it.productId);
+        const v = p?.variants.find((x) => x.id === it.variantId);
+        if (!p || !v) return sum;
+        const info = getPriceDisplay({
+          priceIdr: v.priceIdr,
+          salePriceIdr: v.salePriceIdr,
+          compareAtPriceIdr: p.compareAtPriceIdr ?? null,
+        });
+        return sum + info.savingsIdr * it.qty;
+      }, 0);
 
   const effectiveCouriers = liveMode ? couriers : SEED_COURIERS;
   const activeTier =
@@ -565,14 +663,16 @@ export function CartPage() {
                           <div className="flex items-center gap-3">
                             <button
                               type="button"
-                              onClick={() => handleAddToWishlist(it.productId, it.productName)}
+                              disabled={Boolean(wishlistBusyIds[it.productId])}
+                              onClick={() => void handleToggleWishlist(it.productId, it.productName)}
                               aria-label={
                                 savedInWishlist
-                                  ? `Saved in wishlist: ${it.productName}`
-                                  : `Add to wishlist: ${it.productName}`
+                                  ? `Saved in Wishlist: ${it.productName} — remove from wishlist`
+                                  : `Save to Wishlist: ${it.productName}`
                               }
                               aria-pressed={savedInWishlist}
-                              className={`inline-flex items-center gap-1 min-h-[26px] py-1 px-1.5 rounded-[var(--radius-sm)] text-[12px] font-medium hover:underline cursor-pointer ${
+                              data-testid={`cart-wishlist-toggle-${it.variantId}`}
+                              className={`inline-flex items-center gap-1 min-h-[26px] py-1 px-1.5 rounded-[var(--radius-sm)] text-[12px] font-medium hover:underline cursor-pointer disabled:opacity-60 ${
                                 savedInWishlist
                                   ? "text-[var(--brand-link-aa)]"
                                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -583,7 +683,7 @@ export function CartPage() {
                                 fill={savedInWishlist ? "currentColor" : "none"}
                                 aria-hidden="true"
                               />
-                              {savedInWishlist ? "Saved in wishlist" : "Add to wishlist"}
+                              {savedInWishlist ? "Saved in Wishlist" : "Save to Wishlist"}
                             </button>
                             <button
                               type="button"
@@ -595,6 +695,14 @@ export function CartPage() {
                             </button>
                           </div>
                         </div>
+                        {wishlistErrors[it.productId] && (
+                          <p
+                            role="alert"
+                            className="text-[12px] font-medium text-[var(--status-danger-ink)]"
+                          >
+                            {wishlistErrors[it.productId]}
+                          </p>
+                        )}
                       </div>
                     </div>
                   );
@@ -697,14 +805,16 @@ export function CartPage() {
                           <div className="flex items-center gap-3">
                             <button
                               type="button"
-                              onClick={() => handleAddToWishlist(p.id, p.name)}
+                              disabled={Boolean(wishlistBusyIds[p.id])}
+                              onClick={() => void handleToggleWishlist(p.id, p.name)}
                               aria-label={
                                 savedInWishlist
-                                  ? `Saved in wishlist: ${p.name}`
-                                  : `Add to wishlist: ${p.name}`
+                                  ? `Saved in Wishlist: ${p.name} — remove from wishlist`
+                                  : `Save to Wishlist: ${p.name}`
                               }
                               aria-pressed={savedInWishlist}
-                              className={`inline-flex items-center gap-1 min-h-[26px] py-1 px-1.5 rounded-[var(--radius-sm)] text-[12px] font-medium hover:underline cursor-pointer ${
+                              data-testid={`cart-wishlist-toggle-${item.variantId}`}
+                              className={`inline-flex items-center gap-1 min-h-[26px] py-1 px-1.5 rounded-[var(--radius-sm)] text-[12px] font-medium hover:underline cursor-pointer disabled:opacity-60 ${
                                 savedInWishlist
                                   ? "text-[var(--brand-link-aa)]"
                                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -715,7 +825,7 @@ export function CartPage() {
                                 fill={savedInWishlist ? "currentColor" : "none"}
                                 aria-hidden="true"
                               />
-                              {savedInWishlist ? "Saved in wishlist" : "Add to wishlist"}
+                              {savedInWishlist ? "Saved in Wishlist" : "Save to Wishlist"}
                             </button>
                             <button
                               type="button"
@@ -727,6 +837,14 @@ export function CartPage() {
                             </button>
                           </div>
                         </div>
+                        {wishlistErrors[p.id] && (
+                          <p
+                            role="alert"
+                            className="text-[12px] font-medium text-[var(--status-danger-ink)]"
+                          >
+                            {wishlistErrors[p.id]}
+                          </p>
+                        )}
                       </div>
                     </div>
                   );
@@ -822,16 +940,110 @@ export function CartPage() {
               </div>
             </dl>
 
-            <Link
-              to="/checkout"
-              className="w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold inline-flex items-center justify-center gap-2"
+            <button
+              ref={proceedTriggerRef}
+              type="button"
+              data-testid="proceed-to-checkout-btn"
+              onClick={() => setProceedModalOpen(true)}
+              className="w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
             >
               Proceed to Checkout
               <ArrowRight className="w-4 h-4" aria-hidden="true" />
-            </Link>
+            </button>
           </aside>
         </div>
       )}
+
+      {/* v1.5.0 W1 (#3): Proceed to Checkout Confirmation Modal */}
+      <AnimatePresence>
+        {proceedModalOpen && (
+          <>
+            <motion.div
+              key="proceed-chk-bg"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setProceedModalOpen(false)}
+              className="fixed inset-0 z-50 bg-[#15110F]/50"
+            />
+            <motion.div
+              key="proceed-chk-dlg"
+              ref={proceedModalRef}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="proceed-checkout-modal-title"
+              data-testid="proceed-checkout-modal"
+              initial={{ opacity: 0, scale: 0.97, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.97, y: 8 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 w-[94vw] max-w-[480px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 sm:p-6 space-y-4"
+              style={{ boxShadow: "var(--shadow-modal)" }}
+            >
+              <div className="space-y-1">
+                <h2
+                  id="proceed-checkout-modal-title"
+                  className="font-display text-[19px] font-bold text-[var(--text-primary)]"
+                >
+                  Ready to Check Out?
+                </h2>
+                <p className="text-[13px] text-[var(--text-secondary)]">
+                  Review your cart estimate before continuing. Shipping and final total are confirmed at Checkout.
+                </p>
+              </div>
+
+              <dl className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2 text-[13px]">
+                <div className="flex justify-between">
+                  <dt className="text-[var(--text-secondary)]">Items</dt>
+                  <dd className="font-semibold tabular-nums">
+                    {cartItemCount} {cartItemCount === 1 ? "item" : "items"}
+                  </dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-[var(--text-secondary)]">Subtotal</dt>
+                  <dd className="font-mono-num tabular-nums">{formatIdr(pricing.subtotal)}</dd>
+                </div>
+                {(pricing.discount > 0 || cartMsrpSavingsIdr > 0) && (
+                  <div className="flex justify-between text-[var(--status-success-ink)] font-medium">
+                    <dt>Savings</dt>
+                    <dd className="font-mono-num tabular-nums">
+                      -{formatIdr(pricing.discount + cartMsrpSavingsIdr)}
+                    </dd>
+                  </div>
+                )}
+                <div className="flex justify-between border-t border-[var(--border-strong)] pt-2.5 text-[15px] font-bold">
+                  <dt>Estimated Total</dt>
+                  <dd className="font-mono-num tabular-nums">{formatIdr(pricing.total)}</dd>
+                </div>
+              </dl>
+
+              <div className="flex flex-col-reverse sm:flex-row gap-2.5 pt-1">
+                <button
+                  ref={proceedCancelRef}
+                  type="button"
+                  data-testid="proceed-checkout-stay"
+                  onClick={() => setProceedModalOpen(false)}
+                  className="flex-1 h-10 px-4 whitespace-nowrap rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[13px] font-semibold cursor-pointer"
+                >
+                  Stay in Cart
+                </button>
+                <button
+                  type="button"
+                  data-testid="proceed-checkout-confirm"
+                  onClick={() => {
+                    setProceedModalOpen(false);
+                    navigate("/checkout");
+                  }}
+                  className="flex-1 h-10 px-4 whitespace-nowrap rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  Continue to Checkout
+                  <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
 
       {/* v1.4.0 W1 (#21): Dedicated Promo Codes & T&C Modal */}
       <AnimatePresence>
@@ -998,14 +1210,112 @@ export function CartPage() {
   );
 }
 
+/** Inline Phone Required prompt shown inside Checkout Steps 1 & 4 (#1, 4A). */
+function PhoneRequiredAlert({
+  idPrefix,
+  onSavePhone,
+}: {
+  idPrefix: string;
+  onSavePhone: (phone: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+}) {
+  const [phoneInput, setPhoneInput] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const handleSave = async () => {
+    const clean = phoneInput.trim().replace(/[\s-]/g, "");
+    if (!INDONESIAN_PHONE_RE.test(clean)) {
+      setErr("Enter a valid Indonesian mobile number (+628... or 08...).");
+      return;
+    }
+    setSaving(true);
+    setErr(null);
+    const res = await onSavePhone(clean);
+    setSaving(false);
+    if (!res.ok) {
+      setErr(res.error);
+      return;
+    }
+    setPhoneInput("");
+  };
+
+  return (
+    <div
+      role="alert"
+      data-testid={`checkout-phone-required-${idPrefix}`}
+      className="rounded-[var(--radius-lg)] border border-[var(--status-warning-ink)]/40 bg-[var(--status-warning-bg)] p-4 space-y-3"
+    >
+      <div className="flex items-start gap-2.5">
+        <AlertCircle className="w-5 h-5 text-[var(--status-warning-ink)] shrink-0 mt-0.5" aria-hidden="true" />
+        <div className="space-y-1 text-[13px]">
+          <p className="font-bold text-[var(--text-primary)]">
+            Phone number required to place an order
+          </p>
+          <p className="text-[var(--text-secondary)]">
+            Save an Indonesian mobile number (+628... or 08...) below so our courier can reach you for delivery.
+          </p>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="flex-1 min-w-[200px] space-y-1 text-[12px]">
+          <span className="font-semibold text-[var(--text-primary)] block">
+            Quick-Save Phone Number
+          </span>
+          <input
+            type="tel"
+            value={phoneInput}
+            onChange={(e) => {
+              setPhoneInput(e.target.value);
+              if (err) setErr(null);
+            }}
+            placeholder="+6281234567890"
+            data-testid={`checkout-quick-phone-input-${idPrefix}`}
+            className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] font-mono-num"
+          />
+        </label>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => void handleSave()}
+          data-testid={`checkout-quick-phone-save-${idPrefix}`}
+          className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold cursor-pointer disabled:opacity-60"
+        >
+          {saving ? "Saving..." : "Save Phone"}
+        </button>
+      </div>
+
+      {err && (
+        <p className="text-[12px] font-medium text-[var(--status-danger-ink)]">
+          {err}
+        </p>
+      )}
+
+      <p className="text-[12px] text-[var(--text-secondary)]">
+        Or update it from{" "}
+        <Link
+          to="/settings/profile"
+          data-testid={`checkout-edit-profile-link-${idPrefix}`}
+          className="font-semibold brand-link hover:underline"
+        >
+          Profile Information &rarr; Edit Profile
+        </Link>
+        .
+      </p>
+    </div>
+  );
+}
+
 /** Accessible Swipe-to-Confirm Slider ONLY (#39, 6A) — supports touch, mouse drag & keyboard. */
 function SwipeToConfirm({
   totalLabel,
   submitting,
+  disabled = false,
   onConfirm,
 }: {
   totalLabel: string;
   submitting: boolean;
+  disabled?: boolean;
   onConfirm: () => Promise<boolean>;
 }) {
   const trackRef = useRef<HTMLDivElement>(null);
@@ -1015,13 +1325,15 @@ function SwipeToConfirm({
   const [progress, setProgress] = useState(0);
   const [confirmed, setConfirmed] = useState(false);
 
+  const isLocked = submitting || disabled || confirmed;
+
   const getMaxDrag = () => {
     const w = trackRef.current?.getBoundingClientRect().width ?? 320;
     return Math.max(w - 56, 120);
   };
 
   const triggerConfirm = async () => {
-    if (lockedRef.current || submitting) return;
+    if (lockedRef.current || submitting || disabled) return;
     lockedRef.current = true;
     setProgress(1);
     setConfirmed(true);
@@ -1040,14 +1352,14 @@ function SwipeToConfirm({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (lockedRef.current || submitting) return;
+    if (lockedRef.current || submitting || disabled) return;
     draggingRef.current = true;
     startXRef.current = e.clientX - progress * getMaxDrag();
     e.currentTarget.setPointerCapture?.(e.pointerId);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!draggingRef.current || lockedRef.current || submitting) return;
+    if (!draggingRef.current || lockedRef.current || submitting || disabled) return;
     const maxDrag = getMaxDrag();
     const next = Math.max(0, Math.min(1, (e.clientX - startXRef.current) / maxDrag));
     setProgress(next);
@@ -1056,7 +1368,7 @@ function SwipeToConfirm({
   const handlePointerUp = () => {
     if (!draggingRef.current) return;
     draggingRef.current = false;
-    if (progress >= 0.85) {
+    if (!disabled && progress >= 0.85) {
       void triggerConfirm();
     } else {
       setProgress(0);
@@ -1064,7 +1376,7 @@ function SwipeToConfirm({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (lockedRef.current || submitting) return;
+    if (lockedRef.current || submitting || disabled) return;
     if (e.key === "ArrowRight") {
       e.preventDefault();
       const next = Math.min(1, progress + 0.25);
@@ -1090,19 +1402,25 @@ function SwipeToConfirm({
       <div
         ref={trackRef}
         role="slider"
-        tabIndex={0}
+        tabIndex={disabled ? -1 : 0}
         data-testid="swipe-to-confirm"
-        aria-label={`Swipe right or press Enter to confirm order totaling ${totalLabel}`}
+        aria-label={
+          disabled
+            ? "Add a phone number to enable order confirmation"
+            : `Swipe right or press Enter to confirm order totaling ${totalLabel}`
+        }
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={progressPct}
-        aria-disabled={submitting || confirmed}
+        aria-disabled={isLocked}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
         onKeyDown={handleKeyDown}
-        className="relative w-full h-[54px] rounded-full border-2 border-[var(--border-strong)] bg-[var(--bg-muted)] overflow-hidden select-none touch-none flex items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-primary-aa)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-elevated)] cursor-grab active:cursor-grabbing"
+        className={`relative w-full h-[54px] rounded-full border-2 border-[var(--border-strong)] bg-[var(--bg-muted)] overflow-hidden select-none touch-none flex items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-primary-aa)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-elevated)] ${
+          disabled ? "opacity-60 cursor-not-allowed" : "cursor-grab active:cursor-grabbing"
+        }`}
       >
         <div
           aria-hidden="true"
@@ -1113,9 +1431,11 @@ function SwipeToConfirm({
           className="relative z-10 w-full text-center text-[13.5px] font-semibold text-[var(--text-primary)] pointer-events-none pl-12 pr-4 font-mono-num"
           style={{ opacity: confirmed ? 1 : Math.max(0.25, 1 - progress * 0.7) }}
         >
-          {confirmed || submitting
-            ? "Locking 30m Stock Hold..."
-            : `Swipe to Confirm Order · ${totalLabel}`}
+          {disabled
+            ? "Save a phone number to confirm order"
+            : confirmed || submitting
+              ? "Confirming order..."
+              : `Swipe to Confirm Order · ${totalLabel}`}
         </span>
         <span
           data-testid="swipe-to-confirm-thumb"
@@ -1133,7 +1453,15 @@ function SwipeToConfirm({
         </span>
       </div>
       <p className="text-[11.5px] text-[var(--text-muted)] text-center">
-        Drag slider right on touch/desktop, or focus and press <kbd className="font-mono px-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)]">ArrowRight</kbd> / <kbd className="font-mono px-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)]">Enter</kbd>.
+        {disabled
+          ? "Swipe-to-Confirm unlocks as soon as your profile phone number is saved."
+          : (
+            <>
+              Drag slider right on touch/desktop, or focus and press{" "}
+              <kbd className="font-mono px-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)]">ArrowRight</kbd> /{" "}
+              <kbd className="font-mono px-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)]">Enter</kbd>.
+            </>
+          )}
       </p>
     </div>
   );
@@ -1146,6 +1474,8 @@ export function CheckoutPage() {
   const navigate = useNavigate();
   const {
     liveMode,
+    user,
+    updateProfile,
     cart,
     liveCartItems,
     liveCartPricing,
@@ -1162,6 +1492,97 @@ export function CheckoutPage() {
   const [openStep, setOpenStep] = useState<CheckoutStep | null>(1);
   const [submitErrors, setSubmitErrors] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
+
+  // v1.5.0 W1 (#4): Leave Checkout confirmation guard (bypassed after order submit or going to /login)
+  const orderSubmittedRef = useRef(false);
+  const allowLeaveRef = useRef(false);
+  const [pendingLeaveHref, setPendingLeaveHref] = useState<string | null>(null);
+  const leaveStayRef = useRef<HTMLButtonElement>(null);
+  const leaveModalRef = useRef<HTMLDivElement>(null);
+
+  const hasValidPhone = isValidCustomerPhone(user?.phone);
+  const hasCartItems = liveMode ? liveCartItems.length > 0 : cart.length > 0;
+  const leaveGuardActive =
+    !orderSubmittedRef.current &&
+    !allowLeaveRef.current &&
+    hasCartItems &&
+    stateMode === "populated";
+
+  const requestLeave = (href: string) => {
+    if (!leaveGuardActive || href.startsWith("/login")) {
+      navigate(href);
+      return;
+    }
+    setPendingLeaveHref(href);
+  };
+
+  useEffect(() => {
+    if (!leaveGuardActive) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (orderSubmittedRef.current || allowLeaveRef.current) return;
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    const onDocumentClick = (e: MouseEvent) => {
+      if (orderSubmittedRef.current || allowLeaveRef.current) return;
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+        return;
+      }
+      const target = e.target as Element | null;
+      const anchor = target?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!anchor || anchor.target === "_blank" || anchor.hasAttribute("download")) return;
+      if (anchor.dataset.bypassCheckoutGuard === "true") return;
+      const rawHref = anchor.getAttribute("href");
+      if (!rawHref || rawHref.startsWith("#") || rawHref.startsWith("mailto:") || rawHref.startsWith("tel:")) {
+        return;
+      }
+      let url: URL;
+      try {
+        url = new URL(anchor.href, window.location.origin);
+      } catch {
+        return;
+      }
+      if (url.origin !== window.location.origin) return;
+      if (url.pathname === "/checkout" || url.pathname === "/login") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setPendingLeaveHref(`${url.pathname}${url.search}${url.hash}`);
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    document.addEventListener("click", onDocumentClick, true);
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      document.removeEventListener("click", onDocumentClick, true);
+    };
+  }, [leaveGuardActive]);
+
+  useEffect(() => {
+    if (!pendingLeaveHref) return;
+    window.setTimeout(() => leaveStayRef.current?.focus(), 20);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPendingLeaveHref(null);
+        return;
+      }
+      if (e.key === "Tab" && leaveModalRef.current) {
+        const focusables = leaveModalRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pendingLeaveHref]);
 
   const selectedMethod: PaymentMethod =
     checkoutDraft.paymentMethod ??
@@ -1282,6 +1703,12 @@ export function CheckoutPage() {
     : mockPricing;
 
   const validatePrerequisites = (): { step: CheckoutStep; error: string } | null => {
+    if (!hasValidPhone) {
+      return {
+        step: 4,
+        error: "Please add a phone number to your profile before placing an order.",
+      };
+    }
     if (!activeAddress) {
       return { step: 1, error: "Select or add a delivery address before continuing." };
     }
@@ -1365,10 +1792,16 @@ export function CheckoutPage() {
             idemKey
           );
           setSubmitErrors([]);
+          orderSubmittedRef.current = true;
           await Promise.all([refreshCart(), refreshOrders()]);
-          navigate(`/checkout/confirmation/${res.orderToken}`);
+          navigate(`/checkout/confirmation/${res.orderToken}`, { replace: true });
           return true;
         } catch (err) {
+          if (err instanceof CustomerApiError && err.code === "PHONE_REQUIRED") {
+            setSubmitErrors(["Please add a phone number to your profile before placing an order."]);
+            setOpenStep(4);
+            return false;
+          }
           setSubmitErrors([err instanceof Error ? err.message : "Checkout failed."]);
           return false;
         }
@@ -1379,7 +1812,8 @@ export function CheckoutPage() {
         return false;
       }
       setSubmitErrors([]);
-      navigate(`/checkout/confirmation/${res.order.orderToken}`);
+      orderSubmittedRef.current = true;
+      navigate(`/checkout/confirmation/${res.order.orderToken}`, { replace: true });
       return true;
     } finally {
       setSubmitting(false);
@@ -1429,8 +1863,7 @@ export function CheckoutPage() {
               )}
             </div>
           </div>
-          <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold brand-link shrink-0">
-            {!isOpen && complete ? "Edit" : null}
+          <span className="inline-flex items-center text-[var(--text-secondary)] shrink-0">
             <ChevronDown
               className={`w-4 h-4 transition-transform ${isOpen ? "rotate-180" : ""}`}
               aria-hidden="true"
@@ -1460,9 +1893,15 @@ export function CheckoutPage() {
               Complete each step below and swipe to confirm your order.
             </p>
           </div>
-          <span className="text-[12px] font-medium text-[var(--text-muted)]">
-            Chat pill hidden on Checkout &amp; Payment
-          </span>
+          <button
+            type="button"
+            data-testid="checkout-back-to-cart"
+            onClick={() => requestLeave("/cart")}
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[12.5px] font-semibold text-[var(--text-primary)] cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+            Back to Cart
+          </button>
         </div>
       </div>
 
@@ -1512,6 +1951,9 @@ export function CheckoutPage() {
                 hidden={openStep !== 1}
                 className="px-5 sm:px-6 pb-6 pt-2 space-y-4 border-t border-[var(--border-subtle)]"
               >
+                {!hasValidPhone && (
+                  <PhoneRequiredAlert idPrefix="step1" onSavePhone={(phone) => updateProfile({ phone })} />
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-[13px] text-[var(--text-secondary)]">
                     Select a saved address and fine-tune your delivery map pinpoint.
@@ -1879,6 +2321,10 @@ export function CheckoutPage() {
                   </div>
                 </div>
 
+                {!hasValidPhone && (
+                  <PhoneRequiredAlert idPrefix="step4" onSavePhone={(phone) => updateProfile({ phone })} />
+                )}
+
                 {(stateMode === "validation" || submitErrors.length > 0) && (
                   <ValidationSummary
                     errors={
@@ -1892,6 +2338,7 @@ export function CheckoutPage() {
                 <SwipeToConfirm
                   totalLabel={formatIdr(pricing.total)}
                   submitting={submitting}
+                  disabled={!hasValidPhone}
                   onConfirm={handleConfirm}
                 />
               </div>
@@ -1906,7 +2353,7 @@ export function CheckoutPage() {
               <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Subtotal</dt><dd className="font-mono-num font-medium tabular-nums">{formatIdr(pricing.subtotal)}</dd></div>
               {totalMsrpSavingsIdr > 0 && (
                 <div className="flex justify-between text-[var(--status-success-ink)] font-medium">
-                  <dt>MSRP Savings (included)</dt>
+                  <dt>Savings</dt>
                   <dd className="font-mono-num tabular-nums">-{formatIdr(totalMsrpSavingsIdr)}</dd>
                 </div>
               )}
@@ -1916,12 +2363,107 @@ export function CheckoutPage() {
               <div className="flex justify-between brand-link font-medium"><dt>Promo Discount {pricing.appliedCoupon ? `(${pricing.appliedCoupon})` : ""}</dt><dd className="font-mono-num tabular-nums">-{formatIdr(pricing.discount)}</dd></div>
               <div className="flex justify-between border-t border-[var(--border-strong)] pt-3 text-[18px] font-extrabold"><dt>Grand Total</dt><dd className="font-mono-num tabular-nums">{formatIdr(pricing.total)}</dd></div>
             </dl>
-            <p className="text-[11px] text-[var(--text-secondary)] pt-1 leading-relaxed">
-              Atomic 30-minute stock hold starts on confirmation. Prices are snapshotted server-side. 7-day easy exchange · Authentic sneakers guaranteed.
-            </p>
+            <ul
+              aria-label="Store guarantees"
+              data-testid="checkout-trust-badges"
+              className="grid grid-cols-1 gap-3 pt-2 border-t border-[var(--border-subtle)]"
+            >
+              <li className="flex items-start gap-2.5">
+                <span className="mt-0.5 inline-flex items-center justify-center w-8 h-8 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] shrink-0">
+                  <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[12.5px] font-bold text-[var(--text-primary)] leading-tight">
+                    Verified Authentic
+                  </p>
+                  <p className="text-[11.5px] text-[var(--text-secondary)] leading-snug">
+                    Curated local &amp; imported pairs
+                  </p>
+                </div>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <span className="mt-0.5 inline-flex items-center justify-center w-8 h-8 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] shrink-0">
+                  <Truck className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[12.5px] font-bold text-[var(--text-primary)] leading-tight">
+                    Nationwide Shipping
+                  </p>
+                  <p className="text-[11.5px] text-[var(--text-secondary)] leading-snug">
+                    Insured delivery across Indonesia
+                  </p>
+                </div>
+              </li>
+            </ul>
           </aside>
         </div>
       )}
+
+      {/* v1.5.0 W1 (#4): Leave Checkout Confirmation Modal */}
+      <AnimatePresence>
+        {pendingLeaveHref && (
+          <>
+            <motion.div
+              key="leave-chk-bg"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setPendingLeaveHref(null)}
+              className="fixed inset-0 z-50 bg-[#15110F]/50"
+            />
+            <motion.div
+              key="leave-chk-dlg"
+              ref={leaveModalRef}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="leave-checkout-modal-title"
+              data-testid="leave-checkout-modal"
+              initial={{ opacity: 0, scale: 0.97, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.97, y: 8 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 w-[94vw] max-w-[420px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 sm:p-6 space-y-4"
+              style={{ boxShadow: "var(--shadow-modal)" }}
+            >
+              <div className="space-y-1.5">
+                <h2
+                  id="leave-checkout-modal-title"
+                  className="font-display text-[19px] font-bold text-[var(--text-primary)]"
+                >
+                  Leave Checkout?
+                </h2>
+                <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
+                  Your order has not been placed yet. If you leave now, your items stay saved in your cart so you can resume anytime.
+                </p>
+              </div>
+              <div className="flex flex-col-reverse sm:flex-row gap-2.5 pt-1">
+                <button
+                  ref={leaveStayRef}
+                  type="button"
+                  data-testid="leave-checkout-stay"
+                  onClick={() => setPendingLeaveHref(null)}
+                  className="flex-1 h-10 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
+                >
+                  Stay on Checkout
+                </button>
+                <button
+                  type="button"
+                  data-testid="leave-checkout-confirm"
+                  onClick={() => {
+                    const dest = pendingLeaveHref;
+                    setPendingLeaveHref(null);
+                    allowLeaveRef.current = true;
+                    navigate(dest);
+                  }}
+                  className="flex-1 h-10 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[13px] font-semibold text-[var(--text-primary)] cursor-pointer"
+                >
+                  Leave Checkout
+                </button>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

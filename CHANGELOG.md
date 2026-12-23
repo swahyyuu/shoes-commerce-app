@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-24 (In Progress — Wave 1, Feature Branch Only)
+
+### Added & Changed
+- **Wave 1 — Unmasked Profile Email/Phone, Required Phone on Order, Cart Wishlist Toggle & Checkout Guards/Polish (`feat/v1.5.0-wave1-profile-cart-checkout-guards`):**
+  - Decrypted and serialized the **owning authenticated customer's own** unmasked `email` and `phone` on `/api/store/me`, `PATCH /api/store/me`, `PATCH /api/store/profile`, `POST /api/store/profile/email/verify-otp`, and customer login/verify responses (while keeping `emailMasked`/`phoneMasked` for backward compatibility, keeping DB columns encrypted, and keeping logs/public/foreign routes PII-free). Displayed unmasked values on `Profile Information` (showing `"Not added yet — required to place an order"` when phone is empty).
+  - Enforced required saved Indonesian phone number on order creation (`AUTH-150-01`): `POST /api/store/checkout` checks `auth_customer.users.phone_enc` inside the transaction (after idempotency replay check) and rejects missing/invalid phone with HTTP `422 PHONE_REQUIRED` (zero order created, zero stock decremented). Added inline Checkout `PhoneRequiredAlert` in Steps 1 & 4 with quick-save input (`PATCH /api/store/profile`), direct `Profile Information -> Edit Profile` link, and disabled `SwipeToConfirm` until saved.
+  - Upgraded `/cart` `"Saved in Wishlist"` button into a bidirectional toggle (`aria-pressed`, `"Saved in Wishlist"` <-> `"Save to Wishlist"`) with inline error rollback on network failure and toast confirmation.
+  - Added accessible WAI-ARIA **`Ready to Check Out?`** confirmation modal (`role="dialog"`, `aria-modal="true"`, `Escape` + backdrop close, focus trap/return) on `/cart` `"Proceed to Checkout"` showing item count, subtotal, savings, and estimated total `IDR`.
+  - Added Checkout leave guard (`#4`, `UX-150-03`): accessible **`Leave Checkout?`** confirmation modal on Back to Cart button, Breadcrumbs, and internal navbar/footer/logo clicks (capture-phase intercept + `beforeunload` warning), cleanly bypassed upon successful Swipe-to-Confirm redirect to `/checkout/confirmation/:orderToken` (`replace: true`) or `/login`.
+  - Polished `/checkout`: renamed `"MSRP Savings (included)"` -> **`"Savings"`**, replaced `"Atomic 30-minute… guaranteed"` copy with **`Verified Authentic`** & **`Nationwide Shipping`** inline SVG trust badges (WCAG 2.1 AA Light & Dark), and removed visible `"Edit"` text inside Accordion Checkout headers while keeping completed headers clickable (`aria-expanded`, `aria-controls`).
+  - Added/updated backend integration tests (`auth-privacy.test.ts`, `checkout-concurrency.test.ts`) and tracked `@mock` Playwright E2E (`J-05`, `J-10`, new `J-13 @mock`).
+
 ## [1.4.0] - 2026-12-23 (Ready for Final Approval / Verified — Waves 1–4, Feature Branch Only)
 
 ### Added & Changed

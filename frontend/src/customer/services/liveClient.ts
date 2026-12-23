@@ -65,7 +65,9 @@ async function apiJsonWithStatus<T>(
 export interface LiveCustomerProfile {
   id: string;
   fullName: string;
+  email?: string;
   emailMasked: string;
+  phone?: string | null;
   phoneMasked: string;
   emailVerified: boolean;
   phoneVerified: boolean;

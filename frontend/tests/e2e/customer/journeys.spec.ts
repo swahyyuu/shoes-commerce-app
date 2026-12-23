@@ -459,8 +459,10 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page.getByText(/Applied 1 coupon:/i)).toBeVisible();
     await expect(page.getByText("LOCAL50K").first()).toBeVisible();
 
-    // Client-side navigation to one-page WAI-ARIA Accordion Checkout (#22, #23)
-    await page.getByRole("link", { name: "Proceed to Checkout" }).click();
+    // Client-side navigation to one-page WAI-ARIA Accordion Checkout via confirmation modal (#22, #23, v1.5.0 #3)
+    await page.getByTestId("proceed-to-checkout-btn").click();
+    await expect(page.getByTestId("proceed-checkout-modal")).toBeVisible();
+    await page.getByTestId("proceed-checkout-confirm").click();
     await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/checkout`);
     await expect(flow.chatPill).toBeHidden();
 
@@ -814,7 +816,7 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page.getByTestId("edit-email-otp-input")).toBeVisible();
     await page.getByTestId("edit-email-otp-input").fill("482917");
     await page.getByTestId("edit-email-verify-otp").click();
-    await expect(page.getByTestId("profile-email")).toContainText("b***@example.com");
+    await expect(page.getByTestId("profile-email")).toHaveText("budi.new@example.com");
 
     // 2. Delivery Address saved-only -> 3-step Location + Map Pinpoint + Details -> one-click default switch (#18, #19)
     await page.goto(`${CUSTOMER_BASE_URL}/settings/addresses`);
@@ -1062,5 +1064,139 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       () => document.documentElement.scrollWidth - window.innerWidth
     );
     expect(pdpOverflow).toBeLessThanOrEqual(0);
+  });
+
+  test("J-13 @mock v1.5.0 Wave 1 unmasked profile, phone gate on checkout, cart wishlist toggle & proceed modal, checkout leave guard & polish", async ({
+    page,
+  }) => {
+    const auth = new CustomerAuthPage(page);
+    const flow = new CheckoutAndOrdersPage(page);
+
+    // 1. Unmasked Email & Phone on Profile Information (#1, 4A)
+    await auth.loginAsBudi();
+    await page.goto(`${CUSTOMER_BASE_URL}/settings/profile`);
+    await expect(page.getByTestId("profile-email")).toHaveText("budi@aus.local");
+    await expect(page.getByTestId("profile-phone")).toHaveText("+6281234564821");
+    expect(await page.getByTestId("profile-email").innerText()).not.toContain("*");
+    expect(await page.getByTestId("profile-phone").innerText()).not.toContain("*");
+
+    // 2. Cart bidirectional "Saved in Wishlist" toggle (#2)
+    await page.goto(`${CUSTOMER_BASE_URL}/cart`);
+    const wlToggle = page.locator('[data-testid^="cart-wishlist-toggle-"]').first();
+    await expect(wlToggle).toBeVisible();
+    await expect(wlToggle).toHaveAttribute("aria-pressed", "true");
+    await expect(wlToggle).toContainText("Saved in Wishlist");
+    await wlToggle.click();
+    await expect(wlToggle).toHaveAttribute("aria-pressed", "false");
+    await expect(wlToggle).toContainText("Save to Wishlist");
+    await wlToggle.click();
+    await expect(wlToggle).toHaveAttribute("aria-pressed", "true");
+    await expect(wlToggle).toContainText("Saved in Wishlist");
+
+    // 3. Cart "Proceed to Checkout" Confirmation Modal (#3)
+    await page.getByTestId("proceed-to-checkout-btn").click();
+    const proceedModal = page.getByTestId("proceed-checkout-modal");
+    await expect(proceedModal).toBeVisible();
+    await expect(proceedModal).toHaveAttribute("role", "dialog");
+    await expect(proceedModal).toHaveAttribute("aria-modal", "true");
+    await expect(proceedModal).toContainText(/items?/i);
+    await expect(proceedModal).toContainText(/Subtotal/i);
+    await expect(proceedModal).toContainText(/Estimated Total/i);
+    await page.keyboard.press("Escape");
+    await expect(proceedModal).toHaveCount(0);
+    await page.getByTestId("proceed-to-checkout-btn").click();
+    await expect(proceedModal).toBeVisible();
+    await page.getByTestId("proceed-checkout-stay").click();
+    await expect(proceedModal).toHaveCount(0);
+    await page.getByTestId("proceed-to-checkout-btn").click();
+    await page.getByTestId("proceed-checkout-confirm").click();
+    await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/checkout`);
+
+    // 4. Checkout copy & header polish (#5, #6, #7)
+    await expect(page.getByText("MSRP Savings (included)")).toHaveCount(0);
+    await expect(page.getByText("Savings", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText(/Atomic 30-minute/i)).toHaveCount(0);
+    const trust = page.getByTestId("checkout-trust-badges");
+    await expect(trust).toContainText("Verified Authentic");
+    await expect(trust).toContainText("Nationwide Shipping");
+
+    // Complete Step 1 -> verify ZERO "Edit" text inside Accordion headers, yet completed header clicks to reopen
+    await page.getByTestId("checkout-continue-step-1").click();
+    const trigger1 = page.getByTestId("checkout-accordion-trigger-1");
+    await expect(trigger1).toHaveAttribute("aria-expanded", "false");
+    for (const stepNum of [1, 2, 3, 4]) {
+      const hdrText = await page.getByTestId(`checkout-accordion-trigger-${stepNum}`).innerText();
+      expect(hdrText).not.toMatch(/\bEdit\b/);
+    }
+    await trigger1.click();
+    await expect(trigger1).toHaveAttribute("aria-expanded", "true");
+
+    // 5. Checkout Back-Out Confirmation Modal (#4) — Back button & navbar link + Escape stays
+    await page.getByTestId("checkout-back-to-cart").click();
+    const leaveModal = page.getByTestId("leave-checkout-modal");
+    await expect(leaveModal).toBeVisible();
+    await expect(leaveModal).toHaveAttribute("role", "dialog");
+    await expect(leaveModal).toHaveAttribute("aria-modal", "true");
+    await page.keyboard.press("Escape");
+    await expect(leaveModal).toHaveCount(0);
+    await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/checkout`);
+
+    // Navbar link also triggers Leave Checkout modal
+    const logoLink = page.locator("header a[href='/']").first();
+    await logoLink.click();
+    await expect(leaveModal).toBeVisible();
+    await page.getByTestId("leave-checkout-stay").click();
+    await expect(leaveModal).toHaveCount(0);
+    await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/checkout`);
+
+    // Leave Checkout confirms navigation to /cart
+    await page.getByTestId("checkout-back-to-cart").click();
+    await page.getByTestId("leave-checkout-confirm").click();
+    await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/cart`);
+
+    // 6. Successful Swipe-to-Confirm bypasses Leave Checkout guard cleanly (#4)
+    await page.goto(`${CUSTOMER_BASE_URL}/checkout`);
+    await page.getByTestId("checkout-accordion-trigger-4").click();
+    await flow.confirmBySwipe();
+    await expect(page).toHaveURL(/\/checkout\/confirmation\/ord_tkn_/);
+    await expect(page.getByTestId("leave-checkout-modal")).toHaveCount(0);
+
+    // 7. Missing phone blocks Checkout Swipe-to-Confirm until saved inline (#1, 4A) — via phone-less Sari persona
+    await page.evaluate(() => {
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+    });
+    await auth.gotoLogin();
+    await auth.submitPasswordStep("sari@aus.local", "CustLocal!Pass2026");
+    await auth.submitPinStep("482917");
+    await auth.submitOtp("482917");
+    await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/`);
+
+    await page.goto(`${CUSTOMER_BASE_URL}/settings/profile`);
+    await expect(page.getByTestId("profile-phone")).toContainText("Not added yet");
+
+    // Add item to cart and open Checkout
+    await page.goto(`${CUSTOMER_BASE_URL}/imported/nike-air-force-1-low-9018273645102938475-5162738495016273849`);
+    await page.getByRole("button", { name: "42", exact: true }).click();
+    await page.getByRole("button", { name: /Add to Cart/i }).first().click();
+    await expect(page.getByTestId("add-to-cart-popup")).toBeVisible();
+    await page.goto(`${CUSTOMER_BASE_URL}/checkout`);
+    await expect(page.getByTestId("checkout-phone-required-step1")).toBeVisible();
+    await expect(page.getByTestId("checkout-edit-profile-link-step1")).toHaveAttribute("href", "/settings/profile");
+
+    await page.getByTestId("checkout-accordion-trigger-4").click();
+    await expect(page.getByTestId("checkout-phone-required-step4")).toBeVisible();
+    await expect(page.getByTestId("swipe-to-confirm")).toHaveAttribute("aria-disabled", "true");
+
+    // Quick-save phone inline -> unlocks Swipe-to-Confirm immediately
+    await page.getByTestId("checkout-quick-phone-input-step4").fill("+6281298765432");
+    await page.getByTestId("checkout-quick-phone-save-step4").click();
+    await expect(page.getByTestId("checkout-phone-required-step4")).toHaveCount(0);
+    await expect(page.getByTestId("swipe-to-confirm")).toHaveAttribute("aria-disabled", "false");
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
   });
 });

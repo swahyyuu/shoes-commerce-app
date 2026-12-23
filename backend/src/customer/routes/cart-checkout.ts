@@ -1243,6 +1243,22 @@ export async function registerCartCheckoutRoutes(
         replayed = true;
         await client.query("COMMIT");
       } else {
+        // v1.5.0 W1 (#1, AUTH-150-01): require a valid saved phone number on the owning customer's profile before placing a new order
+        const phoneRes = await client.query<{ phone_enc: string | null }>(
+          "SELECT phone_enc FROM auth_customer.users WHERE id = $1 LIMIT 1",
+          [user.id]
+        );
+        const savedPhoneRaw = phoneRes.rows[0]?.phone_enc
+          ? decryptPii(phoneRes.rows[0].phone_enc, deps.env.PII_ENCRYPTION_KEY_HEX).trim().replace(/[\s-]/g, "")
+          : "";
+        if (!/^(\+628|08)\d{8,13}$/.test(savedPhoneRaw)) {
+          throw new AppError(
+            422,
+            "PHONE_REQUIRED",
+            "Please add a phone number to your profile before placing an order."
+          );
+        }
+
         // Load cart items (sorted by variant_id ASC)
         const cartRes = await client.query<{ variant_id: string; quantity: number; item_note: string }>(
           `SELECT variant_id, quantity, item_note

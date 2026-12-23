@@ -170,11 +170,13 @@ function readCookieValue(req: FastifyRequest, cookieName: string): string | null
   return null;
 }
 
-function formatSafeUser(user: CustomerUserRow) {
+function formatSafeUser(user: CustomerUserRow, piiKeyHex: string) {
   return {
     id: user.id,
     fullName: user.full_name,
+    email: decryptPii(user.email_enc, piiKeyHex),
     emailMasked: user.email_masked,
+    phone: user.phone_enc ? decryptPii(user.phone_enc, piiKeyHex) : null,
     phoneMasked: user.phone_masked ?? "",
     emailVerified: user.email_verified,
     phoneVerified: user.phone_verified,
@@ -769,7 +771,7 @@ export async function registerCustomerAuthRoutes(
     if (!user) throw new AppError(404, "USER_NOT_FOUND", "Account not found");
 
     await deps.realm.issueCustomerSession(req, reply, user.id, { stepUp: true });
-    return reply.status(200).send({ verified: true, user: formatSafeUser(user) });
+    return reply.status(200).send({ verified: true, user: formatSafeUser(user, deps.env.PII_ENCRYPTION_KEY_HEX) });
   });
 
   // Rate-limited Email-Only OTP Resend (60s cooldown, max 5/hour)
@@ -1009,7 +1011,7 @@ export async function registerCustomerAuthRoutes(
         text: `A sign-in to your account occurred from ${summarizeIp(req.ip)}. If this was not you, revoke the device in Settings > Security.`,
       })
       .catch(() => undefined);
-    return reply.status(200).send({ user: formatSafeUser(user) });
+    return reply.status(200).send({ user: formatSafeUser(user, deps.env.PII_ENCRYPTION_KEY_HEX) });
   });
 
   // Step 2b: First-time 6-digit PIN setup for newly registered or first-time Google OAuth users (4A)
@@ -1064,7 +1066,7 @@ export async function registerCustomerAuthRoutes(
     clearMfaCookie(reply);
     return reply.status(200).send({
       pinConfigured: true,
-      user: formatSafeUser(updatedUser),
+      user: formatSafeUser(updatedUser, deps.env.PII_ENCRYPTION_KEY_HEX),
     });
   });
 
@@ -1327,7 +1329,7 @@ export async function registerCustomerAuthRoutes(
     if (!user) throw new AppError(404, "USER_NOT_FOUND", "Account not found");
 
     await deps.realm.issueCustomerSession(req, reply, user.id, { stepUp: true });
-    return reply.status(200).send({ verified: true, user: formatSafeUser(user) });
+    return reply.status(200).send({ verified: true, user: formatSafeUser(user, deps.env.PII_ENCRYPTION_KEY_HEX) });
   });
 
   // Email-Only PIN Reset via OTP recovery

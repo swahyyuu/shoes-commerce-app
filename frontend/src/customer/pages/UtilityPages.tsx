@@ -1209,6 +1209,7 @@ export function SettingsPage() {
                 onClick={() => {
                   setEditingProfile((v) => !v);
                   setNameInput(user.fullName);
+                  setPhoneInput(user.phone ?? "");
                   setProfileMsg(null);
                   setEmailStatus(null);
                 }}
@@ -1232,8 +1233,8 @@ export function SettingsPage() {
                 <dt className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)]">
                   Email
                 </dt>
-                <dd className="mt-1 font-mono text-[13.5px] text-[var(--text-primary)]" data-testid="profile-email">
-                  {user.emailMasked}
+                <dd className="mt-1 font-mono text-[13.5px] text-[var(--text-primary)] break-all" data-testid="profile-email">
+                  {user.email || user.emailMasked}
                 </dd>
               </div>
               <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5">
@@ -1241,7 +1242,7 @@ export function SettingsPage() {
                   Phone Number
                 </dt>
                 <dd className="mt-1 font-mono text-[13.5px] text-[var(--text-primary)]" data-testid="profile-phone">
-                  {user.phoneMasked || "Not added yet"}
+                  {user.phone?.trim() || "Not added yet — required to place an order"}
                 </dd>
               </div>
               <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5">
@@ -1275,7 +1276,7 @@ export function SettingsPage() {
                       />
                     </label>
                     <label className="space-y-1">
-                      <span className="font-medium block">Phone Number (optional)</span>
+                      <span className="font-medium block">Phone Number (required to order)</span>
                       <input
                         value={phoneInput}
                         onChange={(e) => setPhoneInput(e.target.value)}

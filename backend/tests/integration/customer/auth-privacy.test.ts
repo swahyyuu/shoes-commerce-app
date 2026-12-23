@@ -724,10 +724,18 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
     });
     expect(me.statusCode).toBe(200);
     const profile = me.json() as Record<string, unknown>;
+    expect(profile.email).toBe(userA.email);
+    expect(String(profile.email)).not.toContain("*");
+    expect(String(profile.phone ?? "")).toMatch(/^(\+628|08)\d{8,13}$/);
+    expect(String(profile.phone ?? "")).not.toContain("*");
     expect(profile.emailMasked).toBeTruthy();
     expect(profile.phoneMasked).toBeTruthy();
     expect(profile.email_enc).toBeUndefined();
     expect(profile.pin_hash).toBeUndefined();
+
+    // Unauthenticated /api/store/me stays 401
+    const unauthMe = await ctx.app.inject({ method: "GET", url: "/api/store/me" });
+    expect(unauthMe.statusCode).toBe(401);
 
     const patched = await ctx.app.inject({
       method: "PATCH",
@@ -953,6 +961,7 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
     });
     expect(patchRes.statusCode).toBe(200);
     expect(patchRes.json().fullName).toBe("W2 Renamed User");
+    expect(patchRes.json().phone).toContain(newPhone.slice(-8));
     expect(patchRes.json().phoneMasked).toContain(newPhone.slice(-4));
     expect(patchRes.json().emailMasked).not.toContain("evil.invalid");
 
@@ -996,6 +1005,7 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
       payload: { challengeId: reqOtpBody.challengeId, code: mail.code },
     });
     expect(verifyOk.statusCode).toBe(200);
+    expect(verifyOk.json().email).toBe(targetEmail);
     expect(verifyOk.json().emailMasked).toBe(`t***@aus.local`);
 
     // Replay rejected (single-use GETDEL)

@@ -173,8 +173,9 @@ function mapLiveProfile(me: LiveCustomerProfile): SafeCustomerProfile {
   return {
     id: me.id,
     fullName: me.fullName,
-    email: me.emailMasked,
+    email: me.email ?? me.emailMasked,
     emailMasked: me.emailMasked,
+    phone: me.phone ?? null,
     phoneMasked: me.phoneMasked,
     termsVersion: me.termsVersion,
     termsAcceptedAt: me.termsAcceptedAt ?? me.lastActiveAt,
@@ -249,7 +250,7 @@ interface CustomerContextValue {
   refreshTickets: () => Promise<void>;
 
   wishlist: string[];
-  toggleWishlist: (productId: string) => void;
+  toggleWishlist: (productId: string) => Promise<{ ok: true; saved: boolean } | { ok: false; error: string }>;
   addToWishlist: (productId: string) => "added" | "exists";
   stockAlerts: string[];
   toggleStockAlert: (variantId: string) => void;
@@ -769,14 +770,17 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       }
       setUser((prev) => {
         if (!prev) return prev;
+        let nextPhone = prev.phone ?? null;
         let nextPhoneMasked = prev.phoneMasked;
         if (cleanPhone) {
           const norm = cleanPhone.startsWith("08") ? `+62${cleanPhone.slice(1)}` : cleanPhone;
+          nextPhone = norm;
           nextPhoneMasked = `${norm.slice(0, 4)}****${norm.slice(-4)}`;
         }
         return {
           ...prev,
           fullName: cleanName ?? prev.fullName,
+          phone: nextPhone,
           phoneMasked: nextPhoneMasked,
         };
       });
@@ -804,41 +808,45 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   }, [liveMode]);
 
   const toggleWishlist = useCallback(
-    (productId: string) => {
+    async (
+      productId: string
+    ): Promise<{ ok: true; saved: boolean } | { ok: false; error: string }> => {
       if (liveMode) {
         const existingId = wishlistIdByProduct[productId];
-        if (existingId) {
-          void customerLiveApi
-            .removeWishlist(existingId)
-            .then(() => {
-              setWishlist((prev) => prev.filter((id) => id !== productId));
-              setWishlistIdByProduct((prev) => {
-                const next = { ...prev };
-                delete next[productId];
-                return next;
-              });
-            })
-            .catch(() => undefined);
-        } else {
-          void customerLiveApi
-            .addWishlist(productId)
-            .then((res) => {
-              setWishlist((prev) =>
-                prev.includes(productId) ? prev : [...prev, productId]
-              );
-              setWishlistIdByProduct((prev) => ({ ...prev, [productId]: res.id }));
-            })
-            .catch(() => undefined);
+        try {
+          if (existingId) {
+            await customerLiveApi.removeWishlist(existingId);
+            setWishlist((prev) => prev.filter((id) => id !== productId));
+            setWishlistIdByProduct((prev) => {
+              const next = { ...prev };
+              delete next[productId];
+              return next;
+            });
+            return { ok: true, saved: false };
+          }
+          const res = await customerLiveApi.addWishlist(productId);
+          setWishlist((prev) =>
+            prev.includes(productId) ? prev : [...prev, productId]
+          );
+          setWishlistIdByProduct((prev) => ({ ...prev, [productId]: res.id }));
+          return { ok: true, saved: true };
+        } catch (err) {
+          return {
+            ok: false,
+            error:
+              err instanceof Error
+                ? err.message
+                : "Could not update wishlist. Please try again.",
+          };
         }
-        return;
       }
+      const alreadySaved = wishlist.includes(productId);
       setWishlist((prev) =>
-        prev.includes(productId)
-          ? prev.filter((id) => id !== productId)
-          : [...prev, productId]
+        alreadySaved ? prev.filter((id) => id !== productId) : [...prev, productId]
       );
+      return { ok: true, saved: !alreadySaved };
     },
-    [liveMode, wishlistIdByProduct]
+    [liveMode, wishlist, wishlistIdByProduct]
   );
 
   const addToWishlist = useCallback(

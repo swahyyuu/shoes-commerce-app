@@ -20,6 +20,7 @@ export interface SafeCustomerProfile {
   fullName: string;
   email: string;
   emailMasked: string;
+  phone?: string | null;
   phoneMasked: string;
   termsVersion: string;
   termsAcceptedAt: string;
@@ -35,6 +36,7 @@ export const CUSTOMER_MOCK_PERSONAS: SafeCustomerProfile[] = [
     fullName: "Budi Hartono",
     email: "budi@aus.local",
     emailMasked: "b***@aus.local",
+    phone: "+6281234564821",
     phoneMasked: "+628****4821",
     termsVersion: "v1.0",
     termsAcceptedAt: "2026-09-10T04:15:00.000Z",
@@ -48,7 +50,8 @@ export const CUSTOMER_MOCK_PERSONAS: SafeCustomerProfile[] = [
     fullName: "Sari Kusuma",
     email: "sari@aus.local",
     emailMasked: "s***@aus.local",
-    phoneMasked: "+628****7732",
+    phone: null,
+    phoneMasked: "",
     termsVersion: "v1.0",
     termsAcceptedAt: "2026-08-01T07:20:00.000Z",
     createdAt: "2026-08-01T07:20:00.000Z",
