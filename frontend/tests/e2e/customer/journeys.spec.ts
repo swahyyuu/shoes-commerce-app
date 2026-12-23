@@ -424,7 +424,7 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page.getByText(/Ticket TKT-.* submitted/i)).toBeVisible();
   });
 
-  test("J-05 @mock cart wishlist heart, persisted notes, single-coupon rule, hidden chat, moved Leaflet pinCoords, and Swipe-to-Confirm ONLY", async ({
+  test("J-05 @mock Wave 3 per-product cart notes, single-coupon rule, hidden chat, accordion checkout, payment selector, Swipe-to-Confirm ONLY & Thank You confirmation", async ({
     page,
   }) => {
     await stubExternalMapTiles(page);
@@ -434,22 +434,23 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await auth.loginAsBudi();
     await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/`);
 
-    // Cart coupon validation, wishlist heart, Notes section & single non-stackable replacement
+    // Cart coupon validation, wishlist heart, per-product adjustable note (NO global Order Notes button/section)
     await flow.gotoCart();
     await expect(page.getByRole("heading", { name: /Shopping Cart/i })).toBeVisible();
     await expect(page.getByText(/Shopping Bag/i)).toHaveCount(0);
+    await expect(page.getByTestId("cart-notes-toggle")).toHaveCount(0);
+    await expect(page.getByTestId("cart-notes-section")).toHaveCount(0);
 
     // Add to wishlist heart button per cart item
     const wlBtn = page.getByRole("button", { name: /wishlist/i }).first();
     await wlBtn.click();
     await expect(page.getByRole("status")).toContainText(/wishlist/i);
 
-    // Cart Notes toggle & persisted order note carried into Checkout
-    await page.getByTestId("cart-notes-toggle").click();
-    await expect(page.getByTestId("cart-notes-section")).toBeVisible();
-    await page
-      .getByLabel("Order Notes")
-      .fill("Double box please — leave with lobby security");
+    // Per-product adjustable note textarea persists into Checkout & Confirmation (#8)
+    const firstItemNote = page.locator("textarea[data-testid^='cart-item-note-']").first();
+    await expect(firstItemNote).toBeVisible();
+    await expect(firstItemNote).toHaveCSS("resize", "vertical");
+    await firstItemNote.fill("Double box please — extra white laces");
 
     await flow.applyCoupon("BADCODE");
     await expect(page.getByRole("alert")).toBeVisible();
@@ -457,39 +458,63 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page.getByText(/Applied 1 coupon:/i)).toBeVisible();
     await expect(page.getByText("LOCAL50K").first()).toBeVisible();
 
-    // Client-side navigation to checkout keeps cart & notes state
+    // Client-side navigation to one-page WAI-ARIA Accordion Checkout (#22, #23)
     await page.getByRole("link", { name: "Proceed to Checkout" }).click();
     await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/checkout`);
     await expect(flow.chatPill).toBeHidden();
-    await expect(page.getByTestId("checkout-order-notes")).toContainText(
-      "Double box please — leave with lobby security"
-    );
 
     // ZERO "Confirm Order" button & ZERO "Sandbox Mode" label
     await expect(page.getByRole("button", { name: /^Confirm Order$/i })).toHaveCount(0);
     await expect(page.getByText(/sandbox/i)).toHaveCount(0);
 
-    // Move Leaflet pinCoords off default (-6.2297, 106.8091)
+    // Step 1: Delivery Address + moved Leaflet pinCoords
+    const trigger1 = page.getByTestId("checkout-accordion-trigger-1");
+    await expect(trigger1).toHaveAttribute("aria-expanded", "true");
     const movedCoords = await flow.moveMapPin();
     expect(movedCoords).toMatch(/^-?\d+\.\d{4},\s*-?\d+\.\d{4}$/);
     expect(movedCoords).not.toBe("-6.2297, 106.8091");
+    await page.getByTestId("checkout-continue-step-1").click();
 
-    // Swipe-to-Confirm via mouse drag
+    // Step 2: Shipping / Courier
+    await expect(page.getByTestId("checkout-accordion-trigger-2")).toHaveAttribute("aria-expanded", "true");
+    await page.getByTestId("checkout-continue-step-2").click();
+
+    // Step 3: Payment Method Selector (radiogroup with 4 canonical methods)
+    await expect(page.getByTestId("checkout-accordion-trigger-3")).toHaveAttribute("aria-expanded", "true");
+    const radioGroup = page.getByTestId("payment-method-radiogroup");
+    await expect(radioGroup).toHaveAttribute("role", "radiogroup");
+    await page.getByTestId("payment-method-qris").click();
+    await expect(page.getByTestId("payment-method-qris")).toHaveAttribute("aria-checked", "true");
+    await page.getByTestId("checkout-continue-step-3").click();
+
+    // Step 4: Order Review shows per-item note + Swipe-to-Confirm ONLY
+    await expect(page.getByTestId("checkout-accordion-trigger-4")).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("checkout-review-item-note").first()).toContainText(
+      "Double box please — extra white laces"
+    );
+    await expect(page.getByRole("button", { name: /^Confirm Order$/i })).toHaveCount(0);
+
+    // Swipe-to-Confirm via mouse drag -> routes to Order Confirmation ("Thank You") screen (#24)
     await flow.confirmBySwipe();
+    await expect(page).toHaveURL(/\/checkout\/confirmation\/ord_tkn_/);
+    await expect(page.getByTestId("order-confirmation-page")).toBeVisible();
+    await expect(page.getByRole("heading", { name: /Thank You — Order Confirmed/i })).toBeVisible();
+    await expect(page.getByText("QRIS").first()).toBeVisible();
+    await expect(page.getByTestId("confirmation-item-note").first()).toContainText(
+      "Double box please — extra white laces"
+    );
+    await expect(page.getByTestId("confirmation-orders-cta")).toBeVisible();
+    await expect(page.getByTestId("confirmation-continue-cta")).toBeVisible();
+
+    // Complete payment via confirmation page's Open Payment Page link (preserves in-memory mock state)
+    await page.getByRole("link", { name: "Open Payment Page" }).click();
     await expect(page).toHaveURL(/\/pay\/ord_tkn_/);
     await expect(flow.chatPill).toBeHidden();
     await expect(page.getByText(/sandbox/i)).toHaveCount(0);
-
-    // Complete payment & verify moved pinCoords + order notes survived
     await flow.simulatePaymentSuccess();
     await expect(page).toHaveURL(/\/orders\/ord_tkn_/);
     await expect(page.getByText(/^paid$/i).first()).toBeVisible();
-    await expect(page.getByTestId("order-shipping-coords")).toHaveText(
-      movedCoords
-    );
-    await expect(page.getByTestId("order-detail-notes")).toContainText(
-      "Double box please — leave with lobby security"
-    );
+    await expect(page.getByTestId("order-shipping-coords")).toHaveText(movedCoords);
     await assertZeroSensitiveStorage(page);
   });
 
@@ -607,10 +632,70 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       await expect(page.locator("body")).not.toContainText(/\bsandbox\b/i);
     }
 
-    // 6. Swipe-to-Confirm also works via keyboard Enter
+    // 6. Swipe-to-Confirm also works via keyboard Enter (step 4 in Accordion Checkout)
     await page.goto(`${CUSTOMER_BASE_URL}/checkout`);
+    await page.getByTestId("checkout-accordion-trigger-4").click();
     await page.getByTestId("swipe-to-confirm").focus();
     await page.keyboard.press("Enter");
-    await expect(page).toHaveURL(/\/pay\/ord_tkn_/);
+    await expect(page).toHaveURL(/\/checkout\/confirmation\/ord_tkn_/);
+  });
+
+  test("J-08 @mock Wave 3 PDP top scroll from lower card, Trust Badges strip, MSRP vs Sale hierarchy, and Order History shoe-name search", async ({
+    page,
+  }) => {
+    const auth = new CustomerAuthPage(page);
+    const storefront = new StorefrontPage(page);
+
+    // 1. Scroll far down on Home & click a lower visible product card -> must land at scrollY === 0 (#18)
+    await storefront.gotoHome();
+    const lastHomeCard = page.locator('[data-testid="product-card-image-well"]:visible').last();
+    await lastHomeCard.scrollIntoViewIfNeeded();
+    await lastHomeCard.click();
+    await expect(page).toHaveURL(/\/(local|imported)\/.+-\d+-\d+$/);
+    await page.waitForFunction(() => window.scrollY === 0);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+    // 2. Scroll far down on Catalog & click lower visible card -> must land at scrollY === 0 (#18)
+    await storefront.gotoCatalog();
+    const lowerCatCard = page.locator('[data-testid="product-card-image-well"]:visible').last();
+    await lowerCatCard.scrollIntoViewIfNeeded();
+    await lowerCatCard.click();
+    await expect(page).toHaveURL(/\/(local|imported)\/.+-\d+-\d+$/);
+    await page.waitForFunction(() => window.scrollY === 0);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+    // 3. Flagship discounted PDP shows Trust Badges strip (#19) & MSRP vs Sale hierarchy (#21)
+    await storefront.gotoProductPath("/imported/nike-air-force-1-low-9018273645102938475-5162738495016273849");
+    const trustStrip = page.getByTestId("pdp-trust-badges");
+    await expect(trustStrip).toBeVisible();
+    await expect(trustStrip).toContainText("100% Authentic Verified");
+    await expect(trustStrip).toContainText("7-Day Easy Exchange");
+    await expect(trustStrip).toContainText("Quality Inspected");
+    await expect(trustStrip).toContainText("Encrypted Checkout");
+    await expect(page.getByTestId("pdp-sale-price")).toBeVisible();
+    await expect(page.getByTestId("pdp-msrp-price")).toBeVisible();
+    await expect(page.getByTestId("pdp-discount-badge")).toContainText("-20%");
+
+    // 4. Non-discounted PDP shows NO fake MSRP strikethrough
+    await storefront.gotoProductPath("/local/converse-chuck-taylor-all-star-high-top-1627384950192837469-9501928374651029387");
+    await expect(page.getByTestId("pdp-msrp-price")).toHaveCount(0);
+    await expect(page.getByTestId("pdp-discount-badge")).toHaveCount(0);
+
+    // 5. Order History & Tracking shoe-name search filters & resets page to 1 (#9)
+    await auth.loginAsBudi();
+    await page.goto(`${CUSTOMER_BASE_URL}/orders`);
+    const pag = page.getByTestId("orders-pagination");
+    await expect(pag).toBeVisible();
+    await pag.getByRole("button", { name: "2", exact: true }).click();
+    await expect(pag).toContainText("Page 2 of 2");
+
+    const searchInput = page.getByTestId("orders-shoe-search");
+    await searchInput.fill("Old Skool");
+    await expect(page.getByText("AUS-8K4P2M")).toBeVisible();
+    await expect(page.getByTestId("orders-pagination")).toHaveCount(0);
+    await searchInput.fill("NoSuchShoeName999");
+    await expect(page.getByText(/No orders found for/i)).toBeVisible();
+    await page.getByTestId("orders-clear-search").click();
+    await expect(page.getByTestId("orders-pagination")).toBeVisible();
   });
 });

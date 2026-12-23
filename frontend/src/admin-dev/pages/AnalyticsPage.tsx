@@ -91,6 +91,7 @@ const PAYMENT_CHANNEL_LABELS: Record<string, string> = {
   va_permata: "Permata VA",
   alfamart: "Alfamart",
   indomaret: "Indomaret",
+  card: "Credit / Debit Card",
 };
 
 const GENDER_LABELS: Record<string, string> = {

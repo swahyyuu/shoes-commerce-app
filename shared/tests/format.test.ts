@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatDateWib, formatIdr } from "../utils/index.js";
+import { formatDateWib, formatIdr, getPriceDisplay } from "../utils/index.js";
 
 describe("shared/utils/format", () => {
   it("formats integer IDR amounts with dot separators", () => {
@@ -33,5 +33,44 @@ describe("shared/utils/format", () => {
 
   it("rejects invalid dates", () => {
     expect(() => formatDateWib("not-a-date")).toThrow(RangeError);
+  });
+
+  it("computes MSRP vs sale price hierarchy without inventing fake strikethroughs", () => {
+    expect(
+      getPriceDisplay({ priceIdr: 1549000, salePriceIdr: 1316000, compareAtPriceIdr: 1649000 })
+    ).toEqual({
+      currentPriceIdr: 1316000,
+      originalPriceIdr: 1649000,
+      discountPercent: 20,
+      savingsIdr: 333000,
+      hasDiscount: true,
+    });
+    expect(
+      getPriceDisplay({ priceIdr: 2899000, salePriceIdr: null, compareAtPriceIdr: 3299000 })
+    ).toEqual({
+      currentPriceIdr: 2899000,
+      originalPriceIdr: 3299000,
+      discountPercent: 12,
+      savingsIdr: 400000,
+      hasDiscount: true,
+    });
+    expect(
+      getPriceDisplay({ priceIdr: 899000, salePriceIdr: null, compareAtPriceIdr: null })
+    ).toEqual({
+      currentPriceIdr: 899000,
+      originalPriceIdr: null,
+      discountPercent: 0,
+      savingsIdr: 0,
+      hasDiscount: false,
+    });
+    expect(
+      getPriceDisplay({ priceIdr: 899000, salePriceIdr: null, compareAtPriceIdr: 800000 })
+    ).toEqual({
+      currentPriceIdr: 899000,
+      originalPriceIdr: null,
+      discountPercent: 0,
+      savingsIdr: 0,
+      hasDiscount: false,
+    });
   });
 });

@@ -106,6 +106,7 @@ export function OrdersPage() {
   const [tab, setTab] = useState<"all" | "ongoing" | "succeed" | "cancelled">("all");
   const [paymentFilter, setPaymentFilter] = useState("");
   const [q, setQ] = useState("");
+  const [debouncedQ, setDebouncedQ] = useState("");
   const [page, setPage] = useState(1);
   const [liveRows, setLiveRows] = useState<LiveOrderSummary[]>([]);
   const [livePagination, setLivePagination] = useState<LiveOrdersPagination>({
@@ -120,8 +121,16 @@ export function OrdersPage() {
   const [cancelError, setCancelError] = useState<string | null>(null);
 
   useEffect(() => {
+    const trimmed = q.trim();
+    const timer = window.setTimeout(() => {
+      setDebouncedQ(trimmed);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [q]);
+
+  useEffect(() => {
     setPage(1);
-  }, [tab, paymentFilter, q]);
+  }, [tab, paymentFilter, debouncedQ]);
 
   useEffect(() => {
     if (!liveMode) return;
@@ -131,7 +140,7 @@ export function OrdersPage() {
       .listOrders({
         tab,
         paymentChannel: paymentFilter || undefined,
-        q: q.trim() || undefined,
+        q: debouncedQ || undefined,
         page,
         pageSize: ORDERS_PAGE_SIZE,
       })
@@ -159,12 +168,19 @@ export function OrdersPage() {
     return () => {
       active = false;
     };
-  }, [liveMode, tab, paymentFilter, q, page, liveReloadKey]);
+  }, [liveMode, tab, paymentFilter, debouncedQ, page, liveReloadKey]);
 
+  const normalizedQuery = q.trim().toLowerCase();
   const mockFiltered = orders.filter((o) => {
     if (tab !== "all" && o.bucket !== tab) return false;
     if (paymentFilter && o.paymentChannel !== paymentFilter) return false;
-    if (q.trim() && !o.lookupCode.toLowerCase().includes(q.toLowerCase())) return false;
+    if (normalizedQuery) {
+      const codeMatch = o.lookupCode.toLowerCase().includes(normalizedQuery);
+      const shoeMatch = o.items.some((it) =>
+        it.name.toLowerCase().includes(normalizedQuery)
+      );
+      if (!codeMatch && !shoeMatch) return false;
+    }
     return true;
   });
 
@@ -188,6 +204,7 @@ export function OrdersPage() {
           sizeEu: it.sizeEu,
           qty: it.quantity,
           unitPriceIdr: it.unitPriceIdr,
+          itemNote: it.itemNote ?? "",
           image: it.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
         })),
       }))
@@ -210,6 +227,7 @@ export function OrdersPage() {
             sizeEu: it.sizeEu,
             qty: it.qty,
             unitPriceIdr: it.unitPriceIdr,
+            itemNote: it.itemNote ?? "",
             image: it.image,
           })),
         }));
@@ -299,17 +317,47 @@ export function OrdersPage() {
               <option value="qris">QRIS</option>
               <option value="va_bca">BCA VA</option>
               <option value="va_bni">BNI VA</option>
+              <option value="card">Card</option>
               <option value="alfamart">Alfamart</option>
               <option value="indomaret">Indomaret</option>
             </select>
-            <input
-              type="search"
-              aria-label="Search order code"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="Search order code (e.g., AUS-8K4P2M)"
-              className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] flex-1 sm:w-[220px]"
-            />
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setDebouncedQ(q.trim());
+                setPage(1);
+              }}
+              className="relative flex-1 sm:w-[270px]"
+            >
+              <input
+                type="text"
+                role="searchbox"
+                data-testid="orders-shoe-search"
+                aria-label="Search orders by shoe name or order code"
+                value={q}
+                onChange={(e) => {
+                  setQ(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Search by shoe name or order code..."
+                className="w-full h-10 pl-3 pr-9 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
+              />
+              {q && (
+                <button
+                  type="button"
+                  data-testid="orders-clear-search"
+                  aria-label="Clear order search"
+                  onClick={() => {
+                    setQ("");
+                    setDebouncedQ("");
+                    setPage(1);
+                  }}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center text-[var(--text-muted)] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </form>
           </div>
         </div>
 
@@ -326,8 +374,12 @@ export function OrdersPage() {
           <TableSkeleton rows={4} />
         ) : stateMode === "empty" || pagedOrders.length === 0 ? (
           <SneakerEmptyState
-            title="No orders match filters"
-            description="Switch status tabs or start shopping for your next pair."
+            title={q.trim() ? `No orders found for "${q.trim()}"` : "No orders match filters"}
+            description={
+              q.trim()
+                ? "Try searching another shoe name, brand, or order code, or clear your search filter."
+                : "Switch status tabs or start shopping for your next pair."
+            }
             action={
               <button
                 type="button"
@@ -335,12 +387,13 @@ export function OrdersPage() {
                   setTab("all");
                   setPaymentFilter("");
                   setQ("");
+                  setDebouncedQ("");
                   setPage(1);
                   setStateMode("populated");
                 }}
                 className="h-10 px-5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer"
               >
-                Show All Orders
+                {q.trim() ? "Clear Search" : "Show All Orders"}
               </button>
             }
           />
@@ -392,6 +445,11 @@ export function OrdersPage() {
                             <p className="text-[11.5px] text-[var(--text-muted)]">
                               {it.colorway} · EU {it.sizeEu} · Qty {it.qty} · {formatIdr(it.unitPriceIdr)}
                             </p>
+                            {it.itemNote && (
+                              <p className="mt-0.5 text-[11px] text-[var(--text-secondary)] italic">
+                                Note: {it.itemNote}
+                              </p>
+                            )}
                           </div>
                         </div>
                       ))}
@@ -586,6 +644,7 @@ export function OrderDetailPage() {
             sizeEu: it.sizeEu,
             qty: it.quantity,
             unitPriceIdr: it.unitPriceIdr,
+            itemNote: it.itemNote ?? "",
             image: it.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
           })),
           timeline: liveDetail.timeline,
@@ -854,6 +913,14 @@ export function OrderDetailPage() {
                       <div className="min-w-0 flex-1">
                         <p className="text-[13px] font-semibold text-[var(--text-primary)] truncate">{it.name}</p>
                         <p className="text-[11px] text-[var(--text-muted)]">EU {it.sizeEu} · Qty {it.qty} · {formatIdr(it.unitPriceIdr)}</p>
+                        {it.itemNote && (
+                          <p
+                            data-testid="order-detail-item-note"
+                            className="text-[11px] text-[var(--text-secondary)] italic"
+                          >
+                            Note: {it.itemNote}
+                          </p>
+                        )}
                       </div>
                     </div>
                   ))}

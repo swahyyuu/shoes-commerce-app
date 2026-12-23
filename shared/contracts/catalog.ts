@@ -35,6 +35,7 @@ export const ProductSchema = z.object({
   description: z.string().min(10).max(2000),
   weightGrams: z.number().int().min(100).max(5000),
   images: z.array(z.string().min(1)).max(6).default([]),
+  compareAtPriceIdr: IdrIntSchema.positive().nullable().optional(),
   ratingAvg: z.number().min(0).max(5).default(0),
   ratingCount: z.number().int().nonnegative().default(0),
   variants: z.array(ProductVariantSchema).min(1),

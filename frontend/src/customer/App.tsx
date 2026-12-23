@@ -40,6 +40,11 @@ const CartPage = lazy(() =>
 const CheckoutPage = lazy(() =>
   import("./pages/CartCheckoutPages").then((m) => ({ default: m.CheckoutPage }))
 );
+const OrderConfirmationPage = lazy(() =>
+  import("./pages/CartCheckoutPages").then((m) => ({
+    default: m.OrderConfirmationPage,
+  }))
+);
 const SandboxPaymentPage = lazy(() =>
   import("./pages/CartCheckoutPages").then((m) => ({
     default: m.SandboxPaymentPage,
@@ -154,6 +159,22 @@ function CustomerRoutes() {
             element={
               <RequireCustomerAuth>
                 <CheckoutPage />
+              </RequireCustomerAuth>
+            }
+          />
+          <Route
+            path="/checkout/confirmation/:orderToken"
+            element={
+              <RequireCustomerAuth>
+                <OrderConfirmationPage />
+              </RequireCustomerAuth>
+            }
+          />
+          <Route
+            path="/orders/:orderToken/confirmation"
+            element={
+              <RequireCustomerAuth>
+                <OrderConfirmationPage />
               </RequireCustomerAuth>
             }
           />

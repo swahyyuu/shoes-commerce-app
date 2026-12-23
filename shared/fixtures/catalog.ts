@@ -70,6 +70,7 @@ export const SEED_PRODUCTS: Product[] = [
       "Classic streetwear court sneaker inspired by the AF1 silhouette. Full white tumbled leather, perforated toe box, and stitched cupsole built for daily rotation.",
     weightGrams: 1120,
     images: gallery("nike-air-force-1-low"),
+    compareAtPriceIdr: 1649000,
     ratingAvg: 4.9,
     ratingCount: 312,
     variants: makeVariants(
@@ -95,6 +96,7 @@ export const SEED_PRODUCTS: Product[] = [
       "Heritage basketball lifestyle sneaker style featuring the signature rubber shell-toe cap, serrated three-stripe side design, and gold foil detailing.",
     weightGrams: 980,
     images: gallery("adidas-superstar"),
+    compareAtPriceIdr: 1699000,
     ratingAvg: 4.9,
     ratingCount: 245,
     variants: makeVariants(
@@ -120,6 +122,7 @@ export const SEED_PRODUCTS: Product[] = [
       "Performance technical running sneaker style with silver metallic and blue mesh overlays, visible GEL cushioning, and a supportive TPU heel counter.",
     weightGrams: 910,
     images: gallery("asics-gel-kayano"),
+    compareAtPriceIdr: 2599000,
     ratingAvg: 4.9,
     ratingCount: 164,
     variants: makeVariants(
@@ -145,6 +148,7 @@ export const SEED_PRODUCTS: Product[] = [
       "Classic skate and casual sneaker style stocked locally. Durable suede and canvas upper, crisp white wave side stripe, and vulcanized foxing tape.",
     weightGrams: 960,
     images: gallery("vans-old-skool"),
+    compareAtPriceIdr: 999000,
     ratingAvg: 4.8,
     ratingCount: 198,
     variants: makeVariants(
@@ -191,6 +195,7 @@ export const SEED_PRODUCTS: Product[] = [
       "Retro basketball high-top sneaker inspired by the iconic Chicago red, black, and white colorway with ankle wings panel and classic leather construction.",
     weightGrams: 1210,
     images: gallery("air-jordan-1-retro-high"),
+    compareAtPriceIdr: 3299000,
     ratingAvg: 4.9,
     ratingCount: 289,
     variants: makeVariants("jrdAj1", "Chicago Red/Black/White", 2899000, { 40: 4, 41: 6, 42: 3, 43: 5, 44: 2 }),
@@ -210,6 +215,7 @@ export const SEED_PRODUCTS: Product[] = [
       "Premium lifestyle and heritage running sneaker style pairing grey suede with breathable mesh panels, layered ENCAP cushioning, and reflective 'N' mark.",
     weightGrams: 1080,
     images: gallery("new-balance-990-heritage-running"),
+    compareAtPriceIdr: 3199000,
     ratingAvg: 4.9,
     ratingCount: 176,
     variants: makeVariants("nbl990", "Castlerock Grey", 2799000, { 40: 7, 41: 9, 42: 11, 43: 6, 44: 4 }),
@@ -267,6 +273,7 @@ export const SEED_PRODUCTS: Product[] = [
       "Technical trail and gorpcore running sneaker style built with rugged black/charcoal upper, Quicklace cord system, and Agile Chassis System sole.",
     weightGrams: 920,
     images: gallery("salomon-xt-6"),
+    compareAtPriceIdr: 3450000,
     ratingAvg: 4.9,
     ratingCount: 114,
     variants: makeVariants("slmXt6", "Black/Charcoal", 2999000, { 40: 6, 41: 8, 42: 10, 43: 4, 44: 3 }),
@@ -286,6 +293,7 @@ export const SEED_PRODUCTS: Product[] = [
       "Maximalist road running trainer style with oversized gradient blue-orange foam cushioning, breathable engineered knit upper, and ultra-plush collar.",
     weightGrams: 720,
     images: gallery("hoka-clifton-bondi", 5),
+    compareAtPriceIdr: 2799000,
     ratingAvg: 4.8,
     ratingCount: 147,
     variants: makeVariants("hokClf", "Gradient Blue/Orange", 2499000, { 36: 7, 37: 9, 38: 12, 39: 8, 40: 6 }),

@@ -35,7 +35,9 @@ test.describe("Security Guards, RBAC, Storage & Bundle Isolation (US-011)", () =
     for (const route of [
       "/cart",
       "/checkout",
+      "/checkout/confirmation/ord_tkn_guardcheck1234",
       "/orders",
+      "/orders/ord_tkn_guardcheck1234/confirmation",
       "/settings/profile",
       "/chat",
       "/wishlist",

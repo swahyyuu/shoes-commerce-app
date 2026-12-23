@@ -55,6 +55,7 @@ interface ProductRow {
   description: string;
   weight_grams: number;
   images_json: string[];
+  compare_at_price_idr?: number | null;
   rating_avg: string | number;
   rating_count: number;
   archived_at: Date | null;
@@ -126,6 +127,10 @@ function formatProduct(p: ProductRow, variants: VariantRow[]) {
     description: p.description,
     weightGrams: p.weight_grams,
     images: Array.isArray(p.images_json) ? p.images_json : [],
+    compareAtPriceIdr:
+      p.compare_at_price_idr !== null && p.compare_at_price_idr !== undefined
+        ? Number(p.compare_at_price_idr)
+        : null,
     ratingAvg: Number(p.rating_avg),
     ratingCount: p.rating_count,
     minPriceIdr: prices.length > 0 ? Math.min(...prices) : 0,

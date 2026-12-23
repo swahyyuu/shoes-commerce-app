@@ -1,11 +1,14 @@
 import { z } from "zod";
 import {
   BrandOriginSchema,
+  CART_ITEM_NOTE_MAX_LENGTH,
   DiscountTypeSchema,
   GenderSchema,
   IdrIntSchema,
   NonSequentialIdSchema,
   PaymentChannelSchema,
+  PaymentMethodSchema,
+  isChannelValidForPaymentMethod,
 } from "./common.js";
 
 export const AddressSchema = z.object({
@@ -72,14 +75,38 @@ export const FeeConfigSchema = z.object({
   serviceChargeTaxable: z.boolean(),
 });
 
-export const CheckoutSubmitSchema = z.object({
-  addressId: NonSequentialIdSchema,
-  courierServiceId: NonSequentialIdSchema,
-  paymentChannel: PaymentChannelSchema,
-  couponCode: z.string().trim().toUpperCase().min(3).max(32).optional(),
-  itemNotes: z.record(NonSequentialIdSchema, z.string().max(200)).optional(),
-  orderNotes: z.string().trim().max(500).optional(),
-});
+export const CheckoutSubmitSchema = z
+  .object({
+    addressId: NonSequentialIdSchema,
+    courierServiceId: NonSequentialIdSchema,
+    paymentMethod: PaymentMethodSchema.optional(),
+    paymentChannel: PaymentChannelSchema.optional(),
+    couponCode: z.string().trim().toUpperCase().min(3).max(32).optional(),
+    itemNotes: z
+      .record(NonSequentialIdSchema, z.string().max(CART_ITEM_NOTE_MAX_LENGTH))
+      .optional(),
+    orderNotes: z.string().trim().max(500).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (!val.paymentMethod && !val.paymentChannel) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["paymentMethod"],
+        message: "Select a payment method",
+      });
+    }
+    if (
+      val.paymentMethod &&
+      val.paymentChannel &&
+      !isChannelValidForPaymentMethod(val.paymentMethod, val.paymentChannel)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["paymentChannel"],
+        message: "Payment channel does not match the selected payment method",
+      });
+    }
+  });
 
 export type Courier = z.infer<typeof CourierSchema>;
 export type Coupon = z.infer<typeof CouponSchema>;

@@ -1,4 +1,5 @@
 import {
+  BadgeCheck,
   Bell,
   Camera,
   Check,
@@ -6,15 +7,18 @@ import {
   ChevronRight,
   Copy,
   Heart,
+  Lock,
   MessageCircle,
+  RefreshCw,
   RotateCcw,
   Ruler,
   Share2,
+  ShieldCheck,
   Star,
   X,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   ACTIVITY_CATEGORY_LABELS,
@@ -22,6 +26,7 @@ import {
   REVIEW_TOPIC_LABELS,
   type ReviewTopic,
 } from "@aus/shared/contracts/common";
+import { getPriceDisplay } from "@aus/shared/utils/format";
 import {
   ApiErrorBanner,
   PermissionGuardCard,
@@ -98,6 +103,22 @@ export function ProductDetailPage({
   const [liveProduct, setLiveProduct] = useState<LiveProduct | null>(null);
   const [liveLoading, setLiveLoading] = useState(liveMode);
   const [liveNotFound, setLiveNotFound] = useState(false);
+
+  // BUG-130-04 (#18): Force immediate top-of-page scroll on every PDP route entry/switch,
+  // overriding global `scroll-behavior: smooth` so users never land down at the reviews section.
+  useLayoutEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: "instant" as ScrollBehavior });
+    setAngleIdx(0);
+    setSelectedVariantId(null);
+    setSizeError(null);
+    setActiveTab("details");
+    setReviewRatingFilter(null);
+    setReviewWithPhoto(false);
+    setReviewTopicFilter(null);
+    setReviewPage(1);
+    setLiveProduct(null);
+    if (liveMode) setLiveLoading(true);
+  }, [location.pathname, origin, slugWithIds, liveMode]);
 
   // Escape closes modals cleanly
   useEffect(() => {
@@ -295,14 +316,13 @@ export function ProductDetailPage({
   const activeVariant =
     product.variants.find((v) => v.id === selectedVariantId) ?? null;
   const alertSaved = activeVariant ? stockAlerts.includes(activeVariant.id) : false;
-  const displayPrice =
-    activeVariant?.salePriceIdr ??
-    activeVariant?.priceIdr ??
-    product.variants[0]?.salePriceIdr ??
-    product.variants[0]?.priceIdr ??
-    0;
-  const comparePrice = activeVariant?.priceIdr ?? product.variants[0]?.priceIdr ?? 0;
-  const isSale = displayPrice < comparePrice;
+  const priceDisplay = getPriceDisplay({
+    priceIdr: activeVariant?.priceIdr ?? product.variants[0]?.priceIdr ?? 0,
+    salePriceIdr: activeVariant?.salePriceIdr ?? product.variants[0]?.salePriceIdr ?? null,
+    compareAtPriceIdr: product.compareAtPriceIdr ?? null,
+  });
+  const displayPrice = priceDisplay.currentPriceIdr;
+  const isSale = priceDisplay.hasDiscount;
   const isOutOfStock = activeVariant ? activeVariant.stockAvailable === 0 : false;
   const isLowStock = activeVariant
     ? activeVariant.stockAvailable > 0 &&
@@ -524,14 +544,32 @@ export function ProductDetailPage({
                 </div>
               </div>
 
-              <div className="border-y border-[var(--border-subtle)] py-4 flex items-baseline gap-3">
-                <span className="font-mono-num text-[26px] font-semibold text-[var(--text-primary)]">
+              <div className="border-y border-[var(--border-subtle)] py-4 flex flex-wrap items-baseline gap-3">
+                <span
+                  data-testid="pdp-sale-price"
+                  className="font-mono-num text-[26px] font-bold text-[var(--text-primary)] tabular-nums"
+                >
                   {formatIdr(displayPrice)}
                 </span>
-                {isSale && (
-                  <span className="font-mono-num text-[14px] text-[var(--text-muted)] line-through">
-                    {formatIdr(comparePrice)}
-                  </span>
+                {priceDisplay.hasDiscount && priceDisplay.originalPriceIdr !== null && (
+                  <>
+                    <span
+                      data-testid="pdp-msrp-price"
+                      className="font-mono-num text-[14px] text-[var(--text-muted)] line-through tabular-nums"
+                    >
+                      <span className="sr-only">Original price </span>
+                      {formatIdr(priceDisplay.originalPriceIdr)}
+                    </span>
+                    <span
+                      data-testid="pdp-discount-badge"
+                      className="inline-flex items-center rounded-full bg-[var(--brand-primary-aa)] px-2.5 py-0.5 text-[11.5px] font-bold text-[var(--text-on-brand)] font-mono-num tabular-nums"
+                    >
+                      -{priceDisplay.discountPercent}%
+                    </span>
+                    <span className="text-[12px] font-semibold text-[var(--status-success-ink)] font-mono-num tabular-nums">
+                      Save {formatIdr(priceDisplay.savingsIdr)}
+                    </span>
+                  </>
                 )}
               </div>
 
@@ -690,12 +728,34 @@ export function ProductDetailPage({
                     id="pdp-panel-details"
                     role="tabpanel"
                     aria-labelledby="pdp-tab-details"
-                    className="space-y-2 text-[13px] text-[var(--text-secondary)] leading-relaxed"
+                    className="space-y-3 text-[13px] text-[var(--text-secondary)] leading-relaxed"
                   >
                     <p>{product.description}</p>
                     <p className="text-[12px] text-[var(--text-muted)]">
                       Ships double-boxed · 7-day easy size exchange for unworn pairs.
                     </p>
+                    <ul
+                      data-testid="pdp-trust-badges"
+                      aria-label="Store verification guarantees"
+                      className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[var(--border-subtle)]"
+                    >
+                      <li className="flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[12px] font-semibold text-[var(--text-primary)]">
+                        <ShieldCheck className="w-4 h-4 shrink-0 text-[var(--brand-primary-aa)]" aria-hidden="true" />
+                        <span>100% Authentic Verified</span>
+                      </li>
+                      <li className="flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[12px] font-semibold text-[var(--text-primary)]">
+                        <RefreshCw className="w-4 h-4 shrink-0 text-[var(--brand-primary-aa)]" aria-hidden="true" />
+                        <span>7-Day Easy Exchange</span>
+                      </li>
+                      <li className="flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[12px] font-semibold text-[var(--text-primary)]">
+                        <BadgeCheck className="w-4 h-4 shrink-0 text-[var(--brand-primary-aa)]" aria-hidden="true" />
+                        <span>Quality Inspected</span>
+                      </li>
+                      <li className="flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[12px] font-semibold text-[var(--text-primary)]">
+                        <Lock className="w-4 h-4 shrink-0 text-[var(--brand-primary-aa)]" aria-hidden="true" />
+                        <span>Encrypted Checkout</span>
+                      </li>
+                    </ul>
                   </div>
                 )}
 

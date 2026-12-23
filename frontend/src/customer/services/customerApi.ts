@@ -10,7 +10,11 @@ import {
   AddressSchema,
   CheckoutSubmitSchema,
 } from "@aus/shared/contracts/checkout";
-import type { PaymentChannel } from "@aus/shared/contracts/common";
+import type { PaymentChannel, PaymentMethod } from "@aus/shared/contracts/common";
+import {
+  defaultChannelForPaymentMethod,
+  derivePaymentMethodFromChannel,
+} from "@aus/shared/contracts/common";
 import {
   generateLookupCode,
   generateNonSequentialId,
@@ -54,6 +58,7 @@ export const PAYMENT_RAIL_LABELS: Record<PaymentChannel, string> = {
   va_permata: "Permata Virtual Account",
   alfamart: "Alfamart",
   indomaret: "Indomaret",
+  card: "Credit / Debit Card",
 };
 
 const ONGOING_LOCK_STATUSES = new Set([
@@ -246,7 +251,8 @@ export function verifyOtpMock(code: string): { ok: boolean; error?: string } {
 export function submitCheckoutMock(input: {
   addressId: string;
   courierServiceId: string;
-  paymentChannel: PaymentChannel;
+  paymentMethod?: PaymentMethod;
+  paymentChannel?: PaymentChannel;
   couponCode?: string | null;
   orderNotes?: string;
   cart: CartItem[];
@@ -276,10 +282,17 @@ export function submitCheckoutMock(input: {
     };
   }
 
+  const resolvedChannel: PaymentChannel =
+    input.paymentChannel ??
+    (input.paymentMethod ? defaultChannelForPaymentMethod(input.paymentMethod) : "gopay");
+  const resolvedMethod: PaymentMethod | null =
+    input.paymentMethod ?? derivePaymentMethodFromChannel(resolvedChannel);
+
   const normalizedSubmit = CheckoutSubmitSchema.safeParse({
     addressId: input.addressId,
     courierServiceId: input.courierServiceId,
-    paymentChannel: input.paymentChannel,
+    paymentMethod: resolvedMethod ?? undefined,
+    paymentChannel: resolvedChannel,
     couponCode: input.couponCode ? input.couponCode : undefined,
   });
   if (!normalizedSubmit.success) {
@@ -322,6 +335,8 @@ export function submitCheckoutMock(input: {
         sizeEu: v.sizeEu,
         qty: ci.qty,
         unitPriceIdr: v.salePriceIdr ?? v.priceIdr,
+        compareAtPriceIdr: p.compareAtPriceIdr ?? null,
+        itemNote: ci.note.trim(),
         image: p.images[0] ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
       };
     })
@@ -336,8 +351,9 @@ export function submitCheckoutMock(input: {
     courierName: courierMatch.courier.courierName,
     courierTier: courierMatch.tier.tierName,
     awb: null,
-    paymentChannel: input.paymentChannel,
-    paymentLabel: PAYMENT_RAIL_LABELS[input.paymentChannel],
+    paymentMethod: resolvedMethod,
+    paymentChannel: resolvedChannel,
+    paymentLabel: PAYMENT_RAIL_LABELS[resolvedChannel],
     subtotalIdr: pricing.subtotal,
     discountIdr: pricing.discount,
     shippingFeeIdr: pricing.shippingFee,
@@ -360,7 +376,7 @@ export function submitCheckoutMock(input: {
       },
       {
         label: "Payment Pending",
-        detail: `Complete ${PAYMENT_RAIL_LABELS[input.paymentChannel]} before expiry`,
+        detail: `Complete ${PAYMENT_RAIL_LABELS[resolvedChannel]} before expiry`,
         at: expiresIso,
         done: false,
       },

@@ -1,6 +1,6 @@
 import type { Product } from "@aus/shared/contracts/catalog";
 import type { Courier } from "@aus/shared/contracts/checkout";
-import type { OrderStatus, PaymentChannel, ReviewTopic } from "@aus/shared/contracts/common";
+import type { OrderStatus, PaymentChannel, PaymentMethod, ReviewTopic } from "@aus/shared/contracts/common";
 import { toQueryString } from "@common/utils/http";
 
 /**
@@ -181,6 +181,7 @@ export interface LiveCartItem {
   sizeEu: number;
   priceIdr: number;
   salePriceIdr: number | null;
+  compareAtPriceIdr?: number | null;
   effectiveUnitPriceIdr: number;
   stockAvailable: number;
   archived: boolean;
@@ -210,6 +211,7 @@ export interface LiveOrderSummary {
   lookupCode: string;
   status: OrderStatus;
   paymentStatus: "unpaid" | "paid" | "expired" | "refunded";
+  paymentMethod?: PaymentMethod | null;
   paymentChannel: PaymentChannel;
   bucket: "ongoing" | "succeed" | "cancelled";
   courierName: string;
@@ -229,6 +231,7 @@ export interface LiveOrderSummary {
     colorway: string;
     sizeEu: number;
     unitPriceIdr: number;
+    compareAtPriceIdr?: number | null;
     quantity: number;
     itemNote: string;
     image?: string | null;
@@ -264,6 +267,7 @@ export interface LiveOrderDetail {
   lookupCode: string;
   status: OrderStatus;
   paymentStatus: "unpaid" | "paid" | "expired" | "refunded";
+  paymentMethod?: PaymentMethod | null;
   paymentChannel: PaymentChannel;
   paymentReferenceCode: string;
   paymentExpiresAt: string;
@@ -301,6 +305,7 @@ export interface LiveOrderDetail {
     colorway: string;
     sizeEu: number;
     unitPriceIdr: number;
+    compareAtPriceIdr?: number | null;
     quantity: number;
     itemNote: string;
     image?: string | null;
@@ -614,7 +619,8 @@ export const customerLiveApi = {
     payload: {
       addressId: string;
       courierServiceId: string;
-      paymentChannel: PaymentChannel;
+      paymentMethod?: PaymentMethod;
+      paymentChannel?: PaymentChannel;
       couponCode?: string;
       itemNotes?: Record<string, string>;
       orderNotes?: string;
@@ -626,6 +632,8 @@ export const customerLiveApi = {
       orderToken: string;
       lookupCode: string;
       status: OrderStatus;
+      paymentMethod?: PaymentMethod | null;
+      paymentChannel?: PaymentChannel;
       paymentStatus: string;
       orderNotes?: string | null;
       pricing: LivePricingBreakdown;

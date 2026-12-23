@@ -79,3 +79,50 @@ export function slugify(value: string, fallback = "sneaker-model"): string {
       .replace(/^-+|-+$/g, "") || fallback
   );
 }
+
+export interface PriceDisplay {
+  currentPriceIdr: number;
+  originalPriceIdr: number | null;
+  discountPercent: number;
+  savingsIdr: number;
+  hasDiscount: boolean;
+}
+
+/** Compute authoritative MSRP vs. sale price display without inventing fake strikethrough prices. */
+export function getPriceDisplay(input: {
+  priceIdr: number;
+  salePriceIdr?: number | null;
+  compareAtPriceIdr?: number | null;
+}): PriceDisplay {
+  const currentPriceIdr =
+    input.salePriceIdr != null && input.salePriceIdr > 0 && input.salePriceIdr < input.priceIdr
+      ? input.salePriceIdr
+      : input.priceIdr;
+
+  const msrpCandidate =
+    input.compareAtPriceIdr != null && input.compareAtPriceIdr > currentPriceIdr
+      ? input.compareAtPriceIdr
+      : input.salePriceIdr != null && input.salePriceIdr > 0 && input.priceIdr > input.salePriceIdr
+        ? input.priceIdr
+        : null;
+
+  if (msrpCandidate === null || msrpCandidate <= currentPriceIdr) {
+    return {
+      currentPriceIdr,
+      originalPriceIdr: null,
+      discountPercent: 0,
+      savingsIdr: 0,
+      hasDiscount: false,
+    };
+  }
+
+  const savingsIdr = msrpCandidate - currentPriceIdr;
+  const discountPercent = Math.round((savingsIdr / msrpCandidate) * 100);
+  return {
+    currentPriceIdr,
+    originalPriceIdr: msrpCandidate,
+    discountPercent,
+    savingsIdr,
+    hasDiscount: discountPercent > 0,
+  };
+}

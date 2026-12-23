@@ -13,6 +13,7 @@ export const PAYMENT_CHANNEL_LABELS: Record<PaymentChannel, string> = {
   qris: "QRIS",
   alfamart: "Alfamart",
   indomaret: "Indomaret",
+  card: "Credit / Debit Card",
 };
 
 const CHANNEL_PREFIX: Record<PaymentChannel, string> = {
@@ -27,6 +28,7 @@ const CHANNEL_PREFIX: Record<PaymentChannel, string> = {
   qris: "QRIS",
   alfamart: "ALFA",
   indomaret: "IDM",
+  card: "CARD",
 };
 
 const CHANNEL_INSTRUCTIONS: Record<PaymentChannel, string[]> = {
@@ -73,6 +75,10 @@ const CHANNEL_INSTRUCTIONS: Record<PaymentChannel, string[]> = {
   indomaret: [
     "Visit any Indomaret counter and provide the OTC payment code to the cashier.",
     "Keep the printed receipt until order status updates to Paid.",
+  ],
+  card: [
+    "Use the tokenized payment link from your order details (no card numbers stored).",
+    "Complete authorization within 30 minutes before the reserved stock expires.",
   ],
 };
 

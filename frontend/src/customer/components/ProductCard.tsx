@@ -3,6 +3,7 @@ import { motion } from "motion/react";
 import { Link } from "react-router-dom";
 import type { Product } from "@aus/shared/contracts/catalog";
 import { buildProductPath, formatIdr } from "@common/format";
+import { getPriceDisplay } from "@aus/shared/utils/format";
 
 export type EditorialBadgeKind = "limited" | "trending" | "new" | "restocked";
 
@@ -65,9 +66,13 @@ export function ProductCard({
       ? Math.min(...product.variants.map((v) => v.salePriceIdr ?? v.priceIdr))
       : 0;
   const matchingVariant = product.variants.find((v) => (v.salePriceIdr ?? v.priceIdr) === minPrice) ?? firstVariant;
-  const originalPrice = matchingVariant?.priceIdr ?? minPrice;
-  const isOnSale = Boolean(matchingVariant?.salePriceIdr && matchingVariant.salePriceIdr < originalPrice);
-  const discountPct = isOnSale ? Math.round(((originalPrice - minPrice) / originalPrice) * 100) : 0;
+  const priceDisplay = getPriceDisplay({
+    priceIdr: matchingVariant?.priceIdr ?? minPrice,
+    salePriceIdr: matchingVariant?.salePriceIdr ?? null,
+    compareAtPriceIdr: product.compareAtPriceIdr ?? null,
+  });
+  const isOnSale = priceDisplay.hasDiscount;
+  const discountPct = priceDisplay.discountPercent;
 
   const path = buildProductPath(
     product.brandOrigin,
@@ -143,12 +148,18 @@ export function ProductCard({
 
         <div className="flex items-end justify-between gap-2 pt-0.5">
           <div className="flex flex-col leading-tight min-w-0">
-            <span className="font-mono-num text-[14px] font-bold text-[var(--text-primary)]">
-              {formatIdr(minPrice)}
+            <span className="font-mono-num text-[14px] font-bold text-[var(--text-primary)] tabular-nums">
+              {formatIdr(priceDisplay.currentPriceIdr)}
             </span>
-            {isOnSale && (
-              <span className="font-mono-num text-[11px] text-[var(--text-muted)] line-through">
-                {formatIdr(originalPrice)}
+            {priceDisplay.hasDiscount && priceDisplay.originalPriceIdr !== null && (
+              <span className="inline-flex items-center gap-1.5 mt-0.5">
+                <span className="font-mono-num text-[11px] text-[var(--text-muted)] line-through tabular-nums">
+                  <span className="sr-only">Original price </span>
+                  {formatIdr(priceDisplay.originalPriceIdr)}
+                </span>
+                <span className="text-[10.5px] font-bold text-[var(--brand-link-aa)] tabular-nums">
+                  -{discountPct}%
+                </span>
               </span>
             )}
             <div className="flex items-center gap-1 mt-1.5" aria-hidden="true">

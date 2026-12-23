@@ -819,4 +819,166 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
     expect(wildRes.statusCode).toBe(200);
     expect((wildRes.json() as { orders: unknown[] }).orders).toHaveLength(0);
   });
+
+  it("persists per-item cart notes into order items, restores them on cancel, validates paymentMethod, filters orders by shoe name, and returns compareAtPriceIdr (v1.3.0 W3)", async () => {
+    const owner = await createCustomerWithAddress("w3own");
+    const other = await createCustomerWithAddress("w3oth");
+
+    // 1. Catalog exposes compareAtPriceIdr (non-null on flash-sale product, null on un-discounted local product if none)
+    const catRes = await ctx.app.inject({
+      method: "GET",
+      url: "/api/store/catalog?pageSize=48",
+    });
+    expect(catRes.statusCode).toBe(200);
+    const catItems = (catRes.json() as { items: Array<{ id: string; compareAtPriceIdr: number | null }> }).items;
+    const af1 = catItems.find((p) => p.id === "prd_nke_Af1LwWh7K3m9PqR2");
+    expect(af1?.compareAtPriceIdr).toBe(1649000);
+
+    // 2. Add item + persist per-product note (>200 chars allowed up to 300)
+    const longNote = "Double box please — leave with lobby security and include extra white flat laces.";
+    expect(
+      (await ctx.app.inject({
+        method: "POST",
+        url: "/api/store/cart/items",
+        headers: { cookie: owner.cookie },
+        payload: { variantId: varA1.id, quantity: 1 },
+      })).statusCode
+    ).toBe(201);
+
+    const patchNote = await ctx.app.inject({
+      method: "PATCH",
+      url: `/api/store/cart/items/${varA1.id}`,
+      headers: { cookie: owner.cookie },
+      payload: { itemNote: longNote },
+    });
+    expect(patchNote.statusCode).toBe(200);
+    expect((patchNote.json() as { itemNote: string }).itemNote).toBe(longNote);
+
+    // Anti-IDOR: another customer cannot mutate owner's cart item note
+    const idorPatch = await ctx.app.inject({
+      method: "PATCH",
+      url: `/api/store/cart/items/${varA1.id}`,
+      headers: { cookie: other.cookie },
+      payload: { itemNote: "Hijacked note" },
+    });
+    expect(idorPatch.statusCode).toBe(404);
+
+    // 3. Invalid paymentMethod rejected (422) & mismatched method/channel rejected (422)
+    const badMethod = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/checkout",
+      headers: {
+        cookie: owner.cookie,
+        "idempotency-key": `idem-w3-bad-${generateNonSequentialId(16)}`,
+      },
+      payload: {
+        addressId: owner.addressId,
+        courierServiceId: jneRegTierId,
+        paymentMethod: "crypto_wallet",
+      },
+    });
+    expect(badMethod.statusCode).toBe(422);
+
+    const mismatchMethod = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/checkout",
+      headers: {
+        cookie: owner.cookie,
+        "idempotency-key": `idem-w3-mis-${generateNonSequentialId(16)}`,
+      },
+      payload: {
+        addressId: owner.addressId,
+        courierServiceId: jneRegTierId,
+        paymentMethod: "qris",
+        paymentChannel: "va_bca",
+      },
+    });
+    expect(mismatchMethod.statusCode).toBe(422);
+
+    // 4. Valid paymentMethod 'card' persists on order & carries per-item note
+    const coRes = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/checkout",
+      headers: {
+        cookie: owner.cookie,
+        "idempotency-key": `idem-w3-ok-${generateNonSequentialId(16)}`,
+      },
+      payload: {
+        addressId: owner.addressId,
+        courierServiceId: jneRegTierId,
+        paymentMethod: "card",
+      },
+    });
+    expect(coRes.statusCode).toBe(201);
+    const created = coRes.json() as {
+      orderToken: string;
+      paymentMethod: string;
+      paymentChannel: string;
+    };
+    expect(created.paymentMethod).toBe("card");
+    expect(created.paymentChannel).toBe("card");
+
+    // Owner confirmation detail includes paymentMethod & per-item note
+    const detailRes = await ctx.app.inject({
+      method: "GET",
+      url: `/api/store/orders/${created.orderToken}`,
+      headers: { cookie: owner.cookie },
+    });
+    expect(detailRes.statusCode).toBe(200);
+    const detail = detailRes.json() as {
+      paymentMethod: string;
+      items: Array<{ itemNote: string; productName: string }>;
+    };
+    expect(detail.paymentMethod).toBe("card");
+    expect(detail.items[0]?.itemNote).toBe(longNote);
+
+    // Anti-IDOR: another customer cannot read confirmation detail
+    expect(
+      (await ctx.app.inject({
+        method: "GET",
+        url: `/api/store/orders/${created.orderToken}`,
+        headers: { cookie: other.cookie },
+      })).statusCode
+    ).toBe(404);
+
+    // 5. Shoe-name search filters orders (case-insensitive) & resets pagination cleanly
+    const searchHit = await ctx.app.inject({
+      method: "GET",
+      url: `/api/store/orders?q=${encodeURIComponent(prodA.name.slice(0, 8).toLowerCase())}&page=99`,
+      headers: { cookie: owner.cookie },
+    });
+    expect(searchHit.statusCode).toBe(200);
+    const hitBody = searchHit.json() as {
+      orders: Array<{ orderToken: string }>;
+      pagination: { page: number; total: number };
+    };
+    expect(hitBody.orders.some((o) => o.orderToken === created.orderToken)).toBe(true);
+    expect(hitBody.pagination.page).toBe(1);
+
+    const searchMiss = await ctx.app.inject({
+      method: "GET",
+      url: "/api/store/orders?q=NoSuchSneakerModelXYZ",
+      headers: { cookie: owner.cookie },
+    });
+    expect(searchMiss.statusCode).toBe(200);
+    expect((searchMiss.json() as { orders: unknown[] }).orders).toHaveLength(0);
+
+    // 6. Unpaid cancel-to-cart preserves per-item note (CONC-120-05)
+    const cancelRes = await ctx.app.inject({
+      method: "POST",
+      url: `/api/store/orders/${created.orderToken}/cancel`,
+      headers: { cookie: owner.cookie },
+      payload: { reason: "Testing note restore" },
+    });
+    expect(cancelRes.statusCode).toBe(200);
+
+    const cartAfter = await ctx.app.inject({
+      method: "GET",
+      url: "/api/store/cart",
+      headers: { cookie: owner.cookie },
+    });
+    expect(cartAfter.statusCode).toBe(200);
+    const restoredItems = (cartAfter.json() as { items: Array<{ variantId: string; itemNote: string }> }).items;
+    expect(restoredItems.find((i) => i.variantId === varA1.id)?.itemNote).toBe(longNote);
+  });
 });

@@ -262,8 +262,8 @@ async function runSeed() {
         `INSERT INTO commerce.products (
            id, public_id_a, public_id_b, seo_slug, sku_base_code, name, brand,
            brand_origin, gender, activity_category, description, weight_grams, images_json,
-           rating_avg, rating_count, archived_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16)
+           compare_at_price_idr, rating_avg, rating_count, archived_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16,$17)
          ON CONFLICT (id) DO UPDATE SET
            public_id_a = EXCLUDED.public_id_a,
            public_id_b = EXCLUDED.public_id_b,
@@ -277,6 +277,7 @@ async function runSeed() {
            description = EXCLUDED.description,
            weight_grams = EXCLUDED.weight_grams,
            images_json = EXCLUDED.images_json,
+           compare_at_price_idr = EXCLUDED.compare_at_price_idr,
            rating_avg = EXCLUDED.rating_avg,
            rating_count = EXCLUDED.rating_count,
            archived_at = EXCLUDED.archived_at,
@@ -295,6 +296,7 @@ async function runSeed() {
           p.description,
           p.weightGrams,
           JSON.stringify(p.images),
+          p.compareAtPriceIdr ?? null,
           p.ratingAvg,
           p.ratingCount,
           p.archivedAt,

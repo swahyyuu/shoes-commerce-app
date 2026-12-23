@@ -4,12 +4,17 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import type { Product } from "@aus/shared/contracts/catalog";
 import type { Courier } from "@aus/shared/contracts/checkout";
-import type { PaymentChannel } from "@aus/shared/contracts/common";
+import {
+  CART_ITEM_NOTE_MAX_LENGTH,
+  type PaymentChannel,
+  type PaymentMethod,
+} from "@aus/shared/contracts/common";
 import { generateNonSequentialId } from "@aus/shared/utils/ids";
 import {
   CUSTOMER_CHAT_MESSAGES,
@@ -85,6 +90,7 @@ export type CustomerAuthStatus = "checking" | "authenticated" | "unauthenticated
 export interface CheckoutDraft {
   addressId: string;
   courierTierId: string;
+  paymentMethod: PaymentMethod;
   paymentChannel: PaymentChannel;
   couponCode: string | null;
 }
@@ -107,6 +113,7 @@ const DEFAULT_CART: CartItem[] = [
 const DEFAULT_CHECKOUT_DRAFT: CheckoutDraft = {
   addressId: INITIAL_SAVED_ADDRESSES[0]!.id,
   courierTierId: SEED_COURIERS[0]!.serviceTiers[0]!.id,
+  paymentMethod: "ewallet",
   paymentChannel: "gopay",
   couponCode: "ALPHA10",
 };
@@ -114,6 +121,7 @@ const DEFAULT_CHECKOUT_DRAFT: CheckoutDraft = {
 const EMPTY_CHECKOUT_DRAFT: CheckoutDraft = {
   addressId: "",
   courierTierId: "",
+  paymentMethod: "ewallet",
   paymentChannel: "gopay",
   couponCode: null,
 };
@@ -149,6 +157,7 @@ function mapLiveOrderSummary(o: LiveOrderSummary): CustomerOrder {
     courierName: o.courierName,
     courierTier: o.courierTier,
     awb: o.awbTrackingNumber,
+    paymentMethod: o.paymentMethod ?? null,
     paymentChannel: o.paymentChannel,
     paymentLabel: PAYMENT_RAIL_LABELS[o.paymentChannel] ?? o.paymentChannel,
     subtotalIdr: o.totalPaymentIdr,
@@ -169,6 +178,8 @@ function mapLiveOrderSummary(o: LiveOrderSummary): CustomerOrder {
       sizeEu: it.sizeEu,
       qty: it.quantity,
       unitPriceIdr: it.unitPriceIdr,
+      compareAtPriceIdr: it.compareAtPriceIdr ?? null,
+      itemNote: it.itemNote,
       image: it.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
     })),
     timeline: o.timeline ?? [],
@@ -870,9 +881,21 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     [liveMode, refreshCart]
   );
 
+  const noteTimersRef = useRef<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    const timers = noteTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
+
   const updateCartNote = useCallback(
     (variantId: string, note: string) => {
-      const sliced = note.slice(0, 200);
+      const sliced = note.slice(0, CART_ITEM_NOTE_MAX_LENGTH);
       setCart((prev) =>
         prev.map((i) => (i.variantId === variantId ? { ...i, note: sliced } : i))
       );
@@ -880,9 +903,17 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
         prev.map((i) => (i.variantId === variantId ? { ...i, itemNote: sliced } : i))
       );
       if (liveMode) {
-        void customerLiveApi
-          .patchCartItem(variantId, { itemNote: sliced })
-          .catch(() => undefined);
+        const prevTimer = noteTimersRef.current.get(variantId);
+        if (prevTimer !== undefined) {
+          window.clearTimeout(prevTimer);
+        }
+        const timerId = window.setTimeout(() => {
+          noteTimersRef.current.delete(variantId);
+          void customerLiveApi
+            .patchCartItem(variantId, { itemNote: sliced })
+            .catch(() => undefined);
+        }, 220);
+        noteTimersRef.current.set(variantId, timerId);
       }
     },
     [liveMode]
@@ -1036,6 +1067,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       const result = submitCheckoutMock({
         addressId: checkoutDraft.addressId,
         courierServiceId: checkoutDraft.courierTierId,
+        paymentMethod: checkoutDraft.paymentMethod,
         paymentChannel: checkoutDraft.paymentChannel,
         couponCode: checkoutDraft.couponCode,
         orderNotes: cartNotes,
@@ -1140,9 +1172,18 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
           const added = Math.max(0, nextQty - existingQty);
           if (added > 0) {
             if (idx >= 0) {
-              nextCart[idx] = { ...nextCart[idx]!, qty: nextQty };
+              nextCart[idx] = {
+                ...nextCart[idx]!,
+                qty: nextQty,
+                note: nextCart[idx]!.note || item.itemNote || "",
+              };
             } else {
-              nextCart.push({ productId: prod.id, variantId: variant.id, qty: nextQty, note: "" });
+              nextCart.push({
+                productId: prod.id,
+                variantId: variant.id,
+                qty: nextQty,
+                note: item.itemNote ?? "",
+              });
             }
             restoredItemCount += added;
           }

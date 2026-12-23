@@ -62,8 +62,65 @@ export const REVIEW_TOPIC_LABELS: Record<ReviewTopic, string> = {
   design: "Design",
   delivery: "Delivery",
 };
+export const CART_ITEM_NOTE_MAX_LENGTH = 300;
 export const BrandOriginSchema = z.enum(["local", "imported"]);
 export const OtpChannelSchema = z.literal("email");
+export const PaymentMethodSchema = z.enum([
+  "bank_transfer",
+  "qris",
+  "ewallet",
+  "card",
+]);
+export const PAYMENT_METHODS = [
+  {
+    value: "bank_transfer",
+    label: "Bank Transfer / Virtual Account",
+    description: "Pay via BCA, BNI, BRI, Mandiri, or Permata Virtual Account.",
+  },
+  {
+    value: "qris",
+    label: "QRIS",
+    description: "Scan one instant QR code from any supported banking or e-wallet app.",
+  },
+  {
+    value: "ewallet",
+    label: "E-Wallet",
+    description: "Approve quickly with GoPay, OVO, or DANA.",
+  },
+  {
+    value: "card",
+    label: "Credit / Debit Card",
+    description: "Pay securely with Visa, Mastercard, or JCB (tokenized).",
+  },
+] as const;
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  bank_transfer: "Bank Transfer / Virtual Account",
+  qris: "QRIS",
+  ewallet: "E-Wallet",
+  card: "Credit / Debit Card",
+};
+export const PAYMENT_METHOD_INSTRUCTIONS: Record<PaymentMethod, string[]> = {
+  bank_transfer: [
+    "Open your mobile banking app and choose Transfer to Virtual Account.",
+    "Enter your order reference code and verify the exact integer IDR total.",
+    "Complete payment within 30 minutes before the reserved stock expires.",
+  ],
+  qris: [
+    "Open any QRIS-supported banking or e-wallet app on your phone.",
+    "Scan or enter the order QRIS reference and verify Alpha Universal Sneakers.",
+    "Confirm the exact integer IDR total within 30 minutes.",
+  ],
+  ewallet: [
+    "Open your selected e-wallet app (GoPay, OVO, or DANA).",
+    "Confirm the payment request matching your order reference and IDR total.",
+    "Complete payment within 30 minutes before the reserved stock expires.",
+  ],
+  card: [
+    "You will receive a tokenized payment link in your order details.",
+    "No card numbers are stored on Alpha Universal Sneakers servers.",
+    "Complete authorization within 30 minutes to keep your stock hold active.",
+  ],
+};
 export const PaymentChannelSchema = z.enum([
   "gopay",
   "ovo",
@@ -76,7 +133,35 @@ export const PaymentChannelSchema = z.enum([
   "qris",
   "alfamart",
   "indomaret",
+  "card",
 ]);
+export function derivePaymentMethodFromChannel(
+  channel: PaymentChannel
+): PaymentMethod | null {
+  if (channel.startsWith("va_")) return "bank_transfer";
+  if (channel === "qris") return "qris";
+  if (channel === "gopay" || channel === "ovo" || channel === "dana") return "ewallet";
+  if (channel === "card") return "card";
+  return null;
+}
+export function defaultChannelForPaymentMethod(method: PaymentMethod): PaymentChannel {
+  switch (method) {
+    case "bank_transfer":
+      return "va_bca";
+    case "qris":
+      return "qris";
+    case "ewallet":
+      return "gopay";
+    case "card":
+      return "card";
+  }
+}
+export function isChannelValidForPaymentMethod(
+  method: PaymentMethod,
+  channel: PaymentChannel
+): boolean {
+  return derivePaymentMethodFromChannel(channel) === method;
+}
 export const StaffRoleSchema = /* @__PURE__ */ z.enum([
   "ordinary_admin",
   "admin_manager",
@@ -120,6 +205,7 @@ export type ActivityCategory = z.infer<typeof ActivityCategorySchema>;
 export type ReviewTopic = z.infer<typeof ReviewTopicSchema>;
 export type BrandOrigin = z.infer<typeof BrandOriginSchema>;
 export type OtpChannel = z.infer<typeof OtpChannelSchema>;
+export type PaymentMethod = z.infer<typeof PaymentMethodSchema>;
 export type PaymentChannel = z.infer<typeof PaymentChannelSchema>;
 export type StaffRole = z.infer<typeof StaffRoleSchema>;
 export type ThemePreference = z.infer<typeof ThemePreferenceSchema>;

@@ -72,6 +72,7 @@ interface OrderRow {
   lookup_code: string;
   user_id: string;
   status: "pending_payment" | "paid" | "packing" | "shipped" | "delivered" | "cancelled" | "refunded";
+  payment_method?: string | null;
   payment_channel: string;
   payment_status: "unpaid" | "paid" | "expired" | "refunded";
   payment_reference_code: string;
@@ -119,6 +120,7 @@ interface OrderItemRow {
   quantity: number;
   item_note: string;
   first_image?: string | null;
+  compare_at_price_idr?: number | null;
 }
 
 interface ReturnRow {
@@ -286,7 +288,15 @@ export async function registerOrdersReviewsReturnsRoutes(
     }
     if (q.q && q.q.length > 0) {
       params.push(escapeLike(q.q));
-      conds.push(`o.lookup_code ILIKE '%' || $${params.length} || '%' ESCAPE '\\'`);
+      const idx = params.length;
+      conds.push(
+        `(o.lookup_code ILIKE '%' || $${idx} || '%' ESCAPE '\\'
+          OR EXISTS (
+            SELECT 1 FROM commerce.order_items oi_q
+            WHERE oi_q.order_id = o.id
+              AND oi_q.product_name_snapshot ILIKE '%' || $${idx} || '%' ESCAPE '\\'
+          ))`
+      );
     }
     if (q.dateFrom && !Number.isNaN(Date.parse(q.dateFrom))) {
       params.push(new Date(q.dateFrom).toISOString());
@@ -315,7 +325,7 @@ export async function registerOrdersReviewsReturnsRoutes(
           [orderIds]
         ),
         deps.pool.query<OrderItemRow>(
-          `SELECT oi.*, p.images_json->>0 AS first_image
+          `SELECT oi.*, p.images_json->>0 AS first_image, p.compare_at_price_idr
            FROM commerce.order_items oi
            LEFT JOIN commerce.products p ON p.id = oi.product_id
            WHERE oi.order_id = ANY($1::text[])
@@ -342,6 +352,7 @@ export async function registerOrdersReviewsReturnsRoutes(
           lookupCode: o.lookup_code,
           status: o.status,
           paymentStatus: o.payment_status,
+          paymentMethod: o.payment_method ?? null,
           paymentChannel: o.payment_channel,
           bucket,
           courierName: o.courier_name_snapshot,
@@ -361,6 +372,10 @@ export async function registerOrdersReviewsReturnsRoutes(
             colorway: i.colorway_snapshot,
             sizeEu: Number(i.size_eu_snapshot),
             unitPriceIdr: Number(i.unit_price_idr),
+            compareAtPriceIdr:
+              i.compare_at_price_idr !== null && i.compare_at_price_idr !== undefined
+                ? Number(i.compare_at_price_idr)
+                : null,
             quantity: i.quantity,
             itemNote: i.item_note,
             image: i.first_image ?? null,
@@ -404,7 +419,7 @@ export async function registerOrdersReviewsReturnsRoutes(
 
     const [itemsRes, returnsRes] = await Promise.all([
       deps.pool.query<OrderItemRow>(
-        `SELECT oi.*, p.images_json->>0 AS first_image
+        `SELECT oi.*, p.images_json->>0 AS first_image, p.compare_at_price_idr
          FROM commerce.order_items oi
          LEFT JOIN commerce.products p ON p.id = oi.product_id
          WHERE oi.order_id = $1
@@ -429,6 +444,7 @@ export async function registerOrdersReviewsReturnsRoutes(
       lookupCode: order.lookup_code,
       status: order.status,
       paymentStatus: order.payment_status,
+      paymentMethod: order.payment_method ?? null,
       paymentChannel: order.payment_channel,
       paymentReferenceCode: order.payment_reference_code,
       paymentExpiresAt: order.payment_expires_at.toISOString(),

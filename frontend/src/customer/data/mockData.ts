@@ -5,7 +5,7 @@ import {
   SEED_COURIERS,
   SEED_FEE_CONFIG,
 } from "@aus/shared/fixtures/commerce";
-import type { OrderStatus, PaymentChannel, ReviewTopic } from "@aus/shared/contracts/common";
+import type { OrderStatus, PaymentChannel, PaymentMethod, ReviewTopic } from "@aus/shared/contracts/common";
 
 export {
   SEED_ACTIVE_FLASH_SALE,
@@ -236,6 +236,8 @@ export interface CustomerOrderItem {
   sizeEu: number;
   qty: number;
   unitPriceIdr: number;
+  compareAtPriceIdr?: number | null;
+  itemNote?: string;
   image: string;
 }
 
@@ -249,6 +251,7 @@ export interface CustomerOrder {
   courierName: string;
   courierTier: string;
   awb: string | null;
+  paymentMethod?: PaymentMethod | null;
   paymentChannel: PaymentChannel;
   paymentLabel: string;
   subtotalIdr: number;

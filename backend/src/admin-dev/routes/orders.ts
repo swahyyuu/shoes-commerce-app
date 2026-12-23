@@ -39,6 +39,7 @@ interface OpsOrderRow {
   lookup_code: string;
   user_id: string;
   status: OrderStatus;
+  payment_method?: string | null;
   payment_channel: string;
   payment_status: string;
   payment_reference_code: string;
@@ -155,6 +156,7 @@ export async function registerOrdersRoutes(
         orderToken: o.order_token,
         lookupCode: o.lookup_code,
         status: o.status,
+        paymentMethod: o.payment_method ?? null,
         paymentChannel: o.payment_channel,
         paymentStatus: o.payment_status,
         totalPaymentIdr: Number(o.total_payment_idr),
@@ -214,6 +216,7 @@ export async function registerOrdersRoutes(
           orderToken: order.order_token,
           lookupCode: order.lookup_code,
           status: order.status,
+          paymentMethod: order.payment_method ?? null,
           paymentChannel: order.payment_channel,
           paymentStatus: order.payment_status,
           merchandiseSubtotalIdr: Number(order.merchandise_subtotal_idr),

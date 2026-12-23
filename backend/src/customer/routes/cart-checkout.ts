@@ -3,7 +3,14 @@ import type { Pool, PoolClient } from "pg";
 import type { Redis } from "ioredis";
 import { z } from "zod";
 import { CheckoutSubmitSchema } from "@aus/shared/contracts/checkout";
-import { NonSequentialIdSchema, type PaymentChannel } from "@aus/shared/contracts/common";
+import {
+  CART_ITEM_NOTE_MAX_LENGTH,
+  NonSequentialIdSchema,
+  defaultChannelForPaymentMethod,
+  derivePaymentMethodFromChannel,
+  type PaymentChannel,
+  type PaymentMethod,
+} from "@aus/shared/contracts/common";
 import { formatIdr } from "@aus/shared/utils/format";
 import {
   AppError,
@@ -30,13 +37,13 @@ const CartNotesSchema = z.object({
 const CartAddSchema = z.object({
   variantId: NonSequentialIdSchema,
   quantity: z.number().int().min(1).max(MAX_CART_QTY),
-  itemNote: z.string().trim().max(200).optional(),
+  itemNote: z.string().trim().max(CART_ITEM_NOTE_MAX_LENGTH).optional(),
 });
 
 const CartPatchSchema = z
   .object({
     quantity: z.number().int().min(1).max(MAX_CART_QTY).optional(),
-    itemNote: z.string().trim().max(200).optional(),
+    itemNote: z.string().trim().max(CART_ITEM_NOTE_MAX_LENGTH).optional(),
   })
   .refine((v) => v.quantity !== undefined || v.itemNote !== undefined, {
     message: "Provide quantity or itemNote to update",
@@ -66,6 +73,7 @@ interface CartJoinRow {
   sku_base_code: string;
   weight_grams: number;
   images_json: string[];
+  compare_at_price_idr: number | null;
   archived_at: Date | null;
 }
 
@@ -111,6 +119,7 @@ interface OrderRow {
   lookup_code: string;
   user_id: string;
   status: "pending_payment" | "paid" | "packing" | "shipped" | "delivered" | "cancelled" | "refunded";
+  payment_method: PaymentMethod | null;
   payment_channel: PaymentChannel;
   payment_status: "unpaid" | "paid" | "expired" | "refunded";
   payment_reference_code: string;
@@ -442,6 +451,8 @@ function buildOrderResponse(
     orderToken: order.order_token,
     lookupCode: order.lookup_code,
     status: order.status,
+    paymentMethod: order.payment_method ?? derivePaymentMethodFromChannel(order.payment_channel),
+    paymentChannel: order.payment_channel,
     paymentStatus: order.payment_status,
     pricing: {
       merchandiseSubtotalIdr: Number(order.merchandise_subtotal_idr),
@@ -482,6 +493,7 @@ function extractShippingCoords(enc: string, keyHex: string): { lat: number; lng:
 function canonicalCheckoutHash(input: {
   addressId: string;
   courierServiceId: string;
+  paymentMethod?: PaymentMethod | null;
   paymentChannel: PaymentChannel;
   couponCode?: string;
   itemNotes?: Record<string, string>;
@@ -492,6 +504,7 @@ function canonicalCheckoutHash(input: {
     JSON.stringify({
       addressId: input.addressId,
       courierServiceId: input.courierServiceId,
+      paymentMethod: input.paymentMethod ?? null,
       paymentChannel: input.paymentChannel,
       couponCode: input.couponCode ?? null,
       itemNotes: sortedNotes,
@@ -522,7 +535,7 @@ export async function registerCartCheckoutRoutes(
               pv.product_id, pv.colorway, pv.size_eu, pv.price_idr, pv.sale_price_idr,
               pv.stock_available,
               p.name AS product_name, p.brand, p.brand_origin, p.gender, p.sku_base_code,
-              p.weight_grams, p.images_json, p.archived_at
+              p.weight_grams, p.images_json, p.compare_at_price_idr, p.archived_at
        FROM commerce.cart_items ci
        JOIN commerce.product_variants pv ON pv.id = ci.variant_id
        JOIN commerce.products p ON p.id = pv.product_id
@@ -871,6 +884,10 @@ export async function registerCartCheckoutRoutes(
         sizeEu: Number(r.size_eu),
         priceIdr: Number(r.price_idr),
         salePriceIdr: r.sale_price_idr !== null ? Number(r.sale_price_idr) : null,
+        compareAtPriceIdr:
+          r.compare_at_price_idr !== null && r.compare_at_price_idr !== undefined
+            ? Number(r.compare_at_price_idr)
+            : null,
         effectiveUnitPriceIdr: lines[i]!.unitPriceIdr,
         stockAvailable: r.stock_available,
         archived: r.archived_at !== null,
@@ -1116,7 +1133,19 @@ export async function registerCartCheckoutRoutes(
       );
     }
     const payload = parsed.data;
-    const payloadHash = canonicalCheckoutHash(payload);
+    const resolvedChannel: PaymentChannel =
+      payload.paymentChannel ?? defaultChannelForPaymentMethod(payload.paymentMethod!);
+    const resolvedMethod: PaymentMethod | null =
+      payload.paymentMethod ?? derivePaymentMethodFromChannel(resolvedChannel);
+    const payloadHash = canonicalCheckoutHash({
+      addressId: payload.addressId,
+      courierServiceId: payload.courierServiceId,
+      paymentMethod: resolvedMethod,
+      paymentChannel: resolvedChannel,
+      couponCode: payload.couponCode,
+      itemNotes: payload.itemNotes,
+      orderNotes: payload.orderNotes,
+    });
 
     const client = await deps.pool.connect();
     let orderEmailTarget: {
@@ -1148,7 +1177,8 @@ export async function registerCartCheckoutRoutes(
         const savedHash = await deps.redis.get(idemRedisKey(user.id, idempotencyKey));
         const mismatch = savedHash
           ? savedHash !== payloadHash
-          : existing.payment_channel !== payload.paymentChannel ||
+          : existing.payment_channel !== resolvedChannel ||
+            (existing.payment_method ?? null) !== resolvedMethod ||
             (existing.coupon_code_snapshot ?? null) !== (payload.couponCode ?? null);
         if (mismatch) {
           throw new AppError(
@@ -1275,7 +1305,7 @@ export async function registerCartCheckoutRoutes(
             weightGrams: v.weight_grams,
             unitPriceIdr,
             quantity: cartItem.quantity,
-            itemNote: payload.itemNotes?.[v.id] ?? cartItem.item_note ?? "",
+            itemNote: (payload.itemNotes?.[v.id] ?? cartItem.item_note ?? "").trim().slice(0, CART_ITEM_NOTE_MAX_LENGTH),
           });
         }
 
@@ -1336,7 +1366,7 @@ export async function registerCartCheckoutRoutes(
         const instruction = await deps.paymentGateway.createPaymentInstruction({
           orderToken,
           lookupCode,
-          channel: payload.paymentChannel,
+          channel: resolvedChannel,
           amountIdr: pricing.totalPaymentIdr,
           expiresAt,
         });
@@ -1372,7 +1402,7 @@ export async function registerCartCheckoutRoutes(
 
         const insertedOrderRes = await client.query<OrderRow>(
           `INSERT INTO commerce.orders (
-             id, order_token, lookup_code, user_id, status, payment_channel, payment_status,
+             id, order_token, lookup_code, user_id, status, payment_method, payment_channel, payment_status,
              payment_reference_code, payment_expires_at,
              merchandise_subtotal_idr, coupon_id, coupon_code_snapshot, discount_amount_idr,
              net_merchandise_idr, shipping_fee_idr,
@@ -1381,15 +1411,16 @@ export async function registerCartCheckoutRoutes(
              courier_name_snapshot, courier_tier_snapshot, tracking_url_template_snapshot,
              shipping_province, shipping_snapshot_enc, order_notes, idempotency_key
            ) VALUES (
-             $1,$2,$3,$4,'pending_payment',$5,'unpaid',$6,$7,
-             $8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27
+             $1,$2,$3,$4,'pending_payment',$5,$6,'unpaid',$7,$8,
+             $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28
            ) RETURNING *`,
           [
             orderId,
             orderToken,
             lookupCode,
             user.id,
-            payload.paymentChannel,
+            resolvedMethod,
+            resolvedChannel,
             instruction.referenceCode,
             expiresAt.toISOString(),
             pricing.merchandiseSubtotalIdr,
@@ -1456,7 +1487,8 @@ export async function registerCartCheckoutRoutes(
             JSON.stringify({
               lookupCode,
               totalPaymentIdr: pricing.totalPaymentIdr,
-              paymentChannel: payload.paymentChannel,
+              paymentMethod: resolvedMethod,
+              paymentChannel: resolvedChannel,
               couponCode: appliedCoupon?.code ?? null,
             }),
             summarizeIp(req.ip),
@@ -1471,7 +1503,7 @@ export async function registerCartCheckoutRoutes(
           email: customerEmail,
           lookupCode,
           totalIdr: pricing.totalPaymentIdr,
-          channel: payload.paymentChannel,
+          channel: resolvedChannel,
           referenceCode: instruction.referenceCode,
           expiresAt: expiresAt.toISOString(),
         };
