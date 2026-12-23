@@ -943,4 +943,124 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page.getByTestId("ticket-submit-success")).toBeVisible();
     await expect(page.getByTestId("customer-tickets-list")).toContainText("Sneaker box corner dent on delivery");
   });
+
+  test("J-12 @mock Wave 4 Top Brands strip, ALPHA10 voucher split card, Trust Strip, crimson Flash Sale math & PDP Reviews redesign", async ({
+    page,
+  }) => {
+    const storefront = new StorefrontPage(page);
+    await storefront.gotoHome();
+
+    // 1. TOP BRANDS AVAILABLE strip (8 real transparent WebP marks, loaded & clickable)
+    const brandsStrip = page.getByTestId("top-brands-strip");
+    await expect(brandsStrip).toBeVisible();
+    await expect(brandsStrip).toContainText(/Top Brands Available/i);
+    const brandImgs = brandsStrip.locator("img");
+    await expect(brandImgs).toHaveCount(8);
+    await brandImgs.first().scrollIntoViewIfNeeded();
+    for (let i = 0; i < 8; i++) {
+      const img = brandImgs.nth(i);
+      const src = await img.getAttribute("src");
+      expect(src).toMatch(/^\/media\/brands\/[a-z-]+\.webp$/);
+      await expect(img).toBeVisible();
+      await expect.poll(async () => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0);
+    }
+
+    // 2. ALPHA10 split card + copy feedback
+    const promo = page.getByTestId("promo-carousel");
+    await expect(promo).toContainText(/LIMITED VOUCHER/i);
+    await expect(promo).toContainText(/10% OFF/i);
+    await expect(promo).toContainText(/Rp 500\.000/);
+    await expect(promo).toContainText(/Capped at Rp 150\.000/);
+    await promo.getByTestId("promo-copy-alpha10").click();
+    await expect(promo.getByTestId("promo-copy-alpha10")).toContainText(/COPIED/i);
+
+    // 3. 4-column Trust Benefits Strip between promo banner and Flash Sale
+    const trustStrip = page.getByTestId("home-trust-strip");
+    await expect(trustStrip).toContainText("Verified Authentic");
+    await expect(trustStrip).toContainText("Nationwide Shipping");
+    await expect(trustStrip).toContainText("Transparent IDR Pricing");
+    await expect(trustStrip).toContainText("Size Help via Chat");
+    const promoBox = await promo.boundingBox();
+    const trustBox = await trustStrip.boundingBox();
+    const flashBand = page.getByTestId("flash-sale-band");
+    const flashBox = await flashBand.boundingBox();
+    expect(trustBox!.y).toBeGreaterThanOrEqual(promoBox!.y + promoBox!.height - 4);
+    expect(flashBox!.y).toBeGreaterThanOrEqual(trustBox!.y + trustBox!.height - 4);
+
+    // 4. Crimson Flash Sale card: real discount math, live countdown tiles, zero overflow
+    const countdown = flashBand.getByTestId("flash-sale-countdown");
+    await expect(countdown).toBeVisible();
+    const mode = await countdown.getAttribute("data-mode");
+    expect(mode === "dhm" || mode === "hms").toBe(true);
+    const cards = flashBand.getByTestId("flash-sale-card");
+    await expect(cards).toHaveCount(4);
+    for (let i = 0; i < 4; i++) {
+      const card = cards.nth(i);
+      const badgeText = await card.getByTestId("flash-sale-discount-badge").innerText();
+      const saleText = await card.getByTestId("flash-sale-price").innerText();
+      const msrpText = await card.getByTestId("flash-sale-msrp").innerText();
+      const saleNum = Number(saleText.replace(/\D/g, ""));
+      const msrpNum = Number(msrpText.replace(/\D/g, ""));
+      const expectedPct = Math.round(((msrpNum - saleNum) / msrpNum) * 100);
+      expect(badgeText.trim()).toBe(`-${expectedPct}%`);
+    }
+
+    // 5. Clicking brand logo navigates cleanly to /catalog?brand=Nike at scrollY === 0
+    await brandsStrip.getByTestId("brand-logo-nike").click();
+    await expect(page).toHaveURL(/\/catalog\?brand=Nike/);
+    await page.waitForFunction(() => window.scrollY === 0);
+
+    // 6. Zero horizontal overflow on Home
+    await storefront.gotoHome();
+    const homeOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    );
+    expect(homeOverflow).toBeLessThanOrEqual(0);
+
+    // 7. PDP Reviews (N) redesign: summary card, customer photos (+1), lightbox, filter pills, sort, helpful & Write a Review
+    await storefront.gotoProductPath(
+      "/imported/nike-air-force-1-low-9018273645102938475-5162738495016273849"
+    );
+    const summaryCard = page.getByTestId("review-summary-card");
+    await expect(summaryCard).toBeVisible();
+    await expect(summaryCard).toContainText(/RATING BREAKDOWN/i);
+    await expect(summaryCard).toContainText(/HOW IT FITS/i);
+    await expect(summaryCard.getByTestId("review-recommend-rate")).toContainText(/rated 4 stars or higher/i);
+    await expect(summaryCard.getByTestId("write-review-button")).toBeVisible();
+
+    const photoStrip = page.getByTestId("customer-photos-strip");
+    await expect(photoStrip).toContainText(/CUSTOMER PHOTOS \(5\)/i);
+    await expect(photoStrip.getByTestId("customer-photo-thumb-3")).toContainText("+1");
+    await photoStrip.getByTestId("customer-photo-thumb-0").click();
+    await expect(page.getByTestId("review-photo-lightbox")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("review-photo-lightbox")).toHaveCount(0);
+
+    // Filter pill & reset
+    await page.getByTestId("review-topic-comfort").click();
+    const comfortCount = await page.getByTestId("pdp-review-card").count();
+    expect(comfortCount).toBeGreaterThan(0);
+    expect(comfortCount).toBeLessThan(7);
+    await page.getByTestId("review-filter-all").click();
+    await expect(page.getByTestId("pdp-review-card")).toHaveCount(7);
+
+    // Sort: Lowest Rated brings 1-star review first
+    await page.getByTestId("review-sort-select").selectOption("lowest");
+    await expect(
+      page.getByTestId("pdp-review-card").first().getByRole("img", { name: "1 out of 5 stars" })
+    ).toBeVisible();
+
+    // Helpful toggle increments 0 -> 1
+    const firstHelpful = page.locator('[data-testid^="review-helpful-"]').first();
+    await expect(firstHelpful).toContainText("Helpful (0)");
+    await firstHelpful.click();
+    await expect(firstHelpful).toContainText("Helpful (1)");
+    await expect(firstHelpful).toHaveAttribute("aria-pressed", "true");
+
+    // Zero horizontal overflow on PDP
+    const pdpOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    );
+    expect(pdpOverflow).toBeLessThanOrEqual(0);
+  });
 });

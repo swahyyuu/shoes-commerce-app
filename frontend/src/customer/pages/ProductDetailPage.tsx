@@ -9,12 +9,14 @@ import {
   Heart,
   Lock,
   MessageCircle,
+  PencilLine,
   RefreshCw,
   RotateCcw,
   Ruler,
   Share2,
   ShieldCheck,
   Star,
+  ThumbsUp,
   X,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
@@ -38,6 +40,13 @@ import { formatDateWib, formatIdr } from "@common/format";
 import { useUiStateMode } from "@common/useUiStateMode";
 import { resolveProductByRouteParams } from "../data/catalogHelpers";
 import { SEED_PRODUCTS, SIZE_GUIDE_ROWS } from "../data/mockData";
+import {
+  computeReviewSummaryMetrics,
+  detectReviewFit,
+  getAuthorInitials,
+  sortReviews,
+  type ReviewSortKey,
+} from "../data/storefrontHelpers";
 import { useCustomer, type ChatProductContext } from "../context/CustomerContext";
 import { customerLiveApi, type LiveProduct } from "../services/liveClient";
 import { buildLoginRedirectPath } from "../components/RequireCustomerAuth";
@@ -89,10 +98,13 @@ export function ProductDetailPage({
   // Add-to-cart confirmation popup (#35)
   const [cartPopup, setCartPopup] = useState<AddToCartPopupItem | null>(null);
 
-  // Review filters & pagination (#23, #24)
+  // Review filters, sort, helpful state, photo lightbox & pagination (#23, #24, Wave 4)
   const [reviewRatingFilter, setReviewRatingFilter] = useState<number | null>(null);
   const [reviewWithPhoto, setReviewWithPhoto] = useState(false);
   const [reviewTopicFilter, setReviewTopicFilter] = useState<ReviewTopic | null>(null);
+  const [reviewSort, setReviewSort] = useState<ReviewSortKey>("recent");
+  const [helpfulVotes, setHelpfulVotes] = useState<Record<string, boolean>>({});
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [reviewPage, setReviewPage] = useState(1);
 
   const [liveProduct, setLiveProduct] = useState<LiveProduct | null>(null);
@@ -110,17 +122,20 @@ export function ProductDetailPage({
     setReviewRatingFilter(null);
     setReviewWithPhoto(false);
     setReviewTopicFilter(null);
+    setReviewSort("recent");
+    setLightboxIdx(null);
     setReviewPage(1);
     setLiveProduct(null);
     if (liveMode) setLiveLoading(true);
   }, [location.pathname, origin, slugWithIds, liveMode]);
 
-  // Escape closes modals cleanly
+  // Escape closes modals & photo lightbox cleanly
   useEffect(() => {
     const onKey = (e: KeyboardEvent | globalThis.KeyboardEvent) => {
       if (e.key === "Escape") {
         setCartPopup(null);
         setSizeGuideOpen(false);
+        setLightboxIdx(null);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -273,19 +288,77 @@ export function ProductDetailPage({
 
   const safeReviewPage = Math.min(reviewPage, totalReviewPages);
 
+  const helpfulCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const [id, voted] of Object.entries(helpfulVotes)) {
+      if (voted) map[id] = 1;
+    }
+    return map;
+  }, [helpfulVotes]);
+
+  const sortedMockFilteredReviews = useMemo(() => {
+    const normalized = mockFilteredReviews.map((r) => ({
+      ...r,
+      topics: r.topics ?? [],
+    }));
+    return sortReviews(normalized, reviewSort, helpfulCounts);
+  }, [mockFilteredReviews, reviewSort, helpfulCounts]);
+
+  const customerPhotoGallery = useMemo(() => {
+    const list: Array<{ src: string; author: string; dateIso: string }> = [];
+    const seen = new Set<string>();
+    const source = liveMode
+      ? (liveProduct?.reviews ?? []).map((r) => ({
+          author: r.authorName,
+          dateIso: r.createdAt,
+          media: r.mediaUrls ?? r.photos ?? [],
+        }))
+      : allMockProductReviews.map((r) => ({
+          author: r.author,
+          dateIso: r.dateIso,
+          media: r.mediaUrls ?? r.photos ?? [],
+        }));
+    for (const entry of source) {
+      for (const src of entry.media) {
+        if (!src || seen.has(src)) continue;
+        seen.add(src);
+        list.push({ src, author: entry.author, dateIso: entry.dateIso });
+      }
+    }
+    return list;
+  }, [liveMode, liveProduct?.reviews, allMockProductReviews]);
+
+  const summaryMetrics = useMemo(() => {
+    const bd = liveMode && liveProduct?.reviewsBreakdown ? liveProduct.reviewsBreakdown : mockBreakdown;
+    const comments = liveMode
+      ? (liveProduct?.reviews ?? []).map((r) => r.comment)
+      : allMockProductReviews.map((r) => r.comment);
+    return computeReviewSummaryMetrics({
+      counts: bd.counts,
+      total: bd.total,
+      comments,
+      fallbackAvg: product?.ratingAvg ?? 0,
+    });
+  }, [liveMode, liveProduct?.reviewsBreakdown, liveProduct?.reviews, mockBreakdown, allMockProductReviews, product?.ratingAvg]);
+
   const visibleReviews =
     liveMode && liveProduct?.reviews
-      ? liveProduct.reviews.map((r) => ({
-          id: r.id,
-          author: r.authorName,
-          rating: r.rating,
-          dateIso: r.createdAt,
-          verified: r.verified,
-          comment: r.comment,
-          mediaUrls: r.mediaUrls ?? r.photos ?? [],
-          topics: r.topics ?? [],
-        }))
-      : mockFilteredReviews
+      ? sortReviews(
+          liveProduct.reviews.map((r) => ({
+            id: r.id,
+            author: r.authorName,
+            rating: r.rating,
+            dateIso: r.createdAt,
+            verified: r.verified,
+            sizeBought: null as string | null,
+            comment: r.comment,
+            mediaUrls: r.mediaUrls ?? r.photos ?? [],
+            topics: r.topics ?? [],
+          })),
+          reviewSort,
+          helpfulCounts
+        )
+      : sortedMockFilteredReviews
           .slice((safeReviewPage - 1) * REVIEWS_PER_PAGE, safeReviewPage * REVIEWS_PER_PAGE)
           .map((r) => ({
             id: r.id,
@@ -293,6 +366,7 @@ export function ProductDetailPage({
             rating: r.rating,
             dateIso: r.dateIso,
             verified: r.verified,
+            sizeBought: r.sizeBought ?? null,
             comment: r.comment,
             mediaUrls: r.mediaUrls ?? r.photos ?? [],
             topics: r.topics ?? [],
@@ -305,6 +379,8 @@ export function ProductDetailPage({
     setReviewRatingFilter(null);
     setReviewWithPhoto(false);
     setReviewTopicFilter(null);
+    setReviewSort("recent");
+    setLightboxIdx(null);
     setReviewPage(1);
   };
 
@@ -844,121 +920,324 @@ export function ProductDetailPage({
             </div>
           </div>
 
-          {/* Reviews Section (#23, #24, #16 — Zero public city/region, 1–5 breakdown, filters, 7/page) */}
-          <section id="reviews" data-testid="pdp-reviews-section" className="space-y-6 pt-6 border-t border-[var(--border-subtle)]">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="font-display text-[24px] font-bold text-[var(--text-primary)]">
+          {/* Reviews Section (Wave 4 Redesign — summary card, customer photos, filters, sort & lightbox) */}
+          <section id="reviews" data-testid="pdp-reviews-section" className="space-y-6 pt-8 border-t border-[var(--border-subtle)]">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="font-display text-[24px] sm:text-[26px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
                 Reviews ({breakdown.total})
               </h2>
-              <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-secondary)] tabular-nums">
-                <Star className="w-4 h-4 text-[#C98212]" fill="#C98212" aria-hidden="true" />
-                {product.ratingAvg.toFixed(1)} average rating
-              </span>
+              {breakdown.total > 0 && (
+                <div className="inline-flex items-center gap-2 text-[13.5px] text-[var(--text-secondary)] tabular-nums">
+                  <span
+                    role="img"
+                    className="inline-flex items-center gap-0.5"
+                    aria-label={`${summaryMetrics.avgRating.toFixed(1)} out of 5 stars`}
+                  >
+                    {[1, 2, 3, 4, 5].map((s) => (
+                      <Star
+                        key={s}
+                        className={`w-4 h-4 ${
+                          s <= Math.round(summaryMetrics.avgRating)
+                            ? "text-[#D9910E]"
+                            : "text-[var(--border-strong)]"
+                        }`}
+                        fill={s <= Math.round(summaryMetrics.avgRating) ? "#D9910E" : "none"}
+                        aria-hidden="true"
+                      />
+                    ))}
+                  </span>
+                  <span className="font-bold text-[var(--text-primary)]">
+                    {summaryMetrics.avgRating.toFixed(1)} out of 5
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {breakdown.total} verified review{breakdown.total === 1 ? "" : "s"}
+                  </span>
+                </div>
+              )}
             </div>
 
             {stateMode === "empty" || breakdown.total === 0 ? (
               <SneakerEmptyState
                 title="No reviews yet"
                 description="Verified buyers who receive this pair can post a review within their Order Detail page."
+                action={
+                  <button
+                    type="button"
+                    data-testid="write-review-button"
+                    onClick={() => requireLoginOr(() => navigate("/orders?tab=succeed"))}
+                    className="inline-flex items-center gap-2 h-10 px-5 rounded-full bg-[#181311] hover:bg-[#2B221E] dark:bg-[#FAF2E8] dark:hover:bg-[#FFF2D8] text-white dark:text-[#181311] text-[13px] font-bold cursor-pointer"
+                  >
+                    <PencilLine className="w-4 h-4" aria-hidden="true" />
+                    Write a Review
+                  </button>
+                }
               />
             ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                {/* Per-Star Clickable Breakdown */}
-                <div className="lg:col-span-4 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-2.5">
-                  <p className="text-[12px] font-bold uppercase tracking-[0.05em] text-[var(--text-secondary)] mb-1">
-                    Rating Breakdown
-                  </p>
-                  {([5, 4, 3, 2, 1] as const).map((stars) => {
-                    const count = breakdown.counts[String(stars) as "1" | "2" | "3" | "4" | "5"] ?? 0;
-                    const pct = breakdown.total > 0 ? Math.round((count / breakdown.total) * 100) : 0;
-                    const active = reviewRatingFilter === stars;
-                    return (
-                      <button
-                        key={stars}
-                        type="button"
-                        onClick={() => {
-                          setReviewRatingFilter(active ? null : stars);
-                          setReviewPage(1);
-                        }}
-                        aria-pressed={active}
-                        data-testid={`review-star-filter-${stars}`}
-                        className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[var(--radius-md)] border text-left transition-colors cursor-pointer ${
-                          active
-                            ? "border-[var(--brand-primary-aa)] bg-[var(--bg-elevated)]"
-                            : "border-transparent hover:bg-[var(--bg-elevated)]/70"
-                        }`}
+              <div className="grid grid-cols-1 lg:grid-cols-[340px_1fr] gap-6 items-start">
+                {/* Left Summary Card */}
+                <aside
+                  aria-label="Review summary"
+                  data-testid="review-summary-card"
+                  className="rounded-[18px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 space-y-6"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="font-display text-[36px] font-bold leading-none tracking-[-0.02em] text-[var(--text-primary)] tabular-nums">
+                        {summaryMetrics.avgRating.toFixed(1)}
+                      </span>
+                      <span className="text-[18px] font-medium text-[var(--text-muted)] tabular-nums">
+                        / 5
+                      </span>
+                      <span
+                        className="inline-flex items-center gap-0.5 ml-1"
+                        aria-hidden="true"
                       >
-                        <span className="inline-flex items-center gap-1 w-9 shrink-0 font-mono-num text-[12px] font-semibold text-[var(--text-primary)]">
-                          {stars}
-                          <Star className="w-3 h-3 text-[#C98212]" fill="#C98212" aria-hidden="true" />
-                        </span>
-                        <span className="flex-1 h-2 rounded-full bg-[var(--bg-muted)] overflow-hidden" aria-hidden="true">
-                          <span
-                            className="block h-full rounded-full bg-[var(--brand-primary-aa)]"
-                            style={{ width: `${pct}%` }}
+                        {[1, 2, 3, 4, 5].map((s) => (
+                          <Star
+                            key={s}
+                            className={`w-4 h-4 ${
+                              s <= Math.round(summaryMetrics.avgRating)
+                                ? "text-[#D9910E]"
+                                : "text-[var(--border-strong)]"
+                            }`}
+                            fill={s <= Math.round(summaryMetrics.avgRating) ? "#D9910E" : "none"}
                           />
-                        </span>
-                        <span className="w-7 text-right font-mono-num text-[12px] text-[var(--text-secondary)]">
-                          {count}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+                        ))}
+                      </span>
+                    </div>
+                    <p className="text-[12.5px] text-[var(--text-secondary)]">
+                      Based on {breakdown.total} verified review{breakdown.total === 1 ? "" : "s"}
+                    </p>
+                    {summaryMetrics.wouldRecommendPct !== null && (
+                      <p
+                        data-testid="review-recommend-rate"
+                        className="text-[12.5px] font-medium text-[var(--text-secondary)] tabular-nums"
+                      >
+                        {summaryMetrics.wouldRecommendPct}% rated 4 stars or higher
+                      </p>
+                    )}
+                  </div>
 
-                {/* Filters + Paginated Review List (7 per page) */}
-                <div className="lg:col-span-8 space-y-4">
-                  <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Review filters">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setReviewWithPhoto((v) => !v);
-                        setReviewPage(1);
-                      }}
-                      aria-pressed={reviewWithPhoto}
-                      data-testid="review-filter-photo"
-                      className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-semibold border transition-colors cursor-pointer ${
-                        reviewWithPhoto
-                          ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
-                          : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                      }`}
-                    >
-                      <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-                      With Photo
-                    </button>
-                    {REVIEW_TOPICS.map((topic) => {
-                      const active = reviewTopicFilter === topic.value;
+                  {/* Rating Breakdown */}
+                  <div className="border-t border-[var(--border-subtle)] pt-5 space-y-2">
+                    <p className="text-[11px] font-bold uppercase tracking-[0.07em] text-[var(--text-muted)] mb-2.5">
+                      Rating Breakdown
+                    </p>
+                    {([5, 4, 3, 2, 1] as const).map((stars) => {
+                      const count = breakdown.counts[String(stars) as "1" | "2" | "3" | "4" | "5"] ?? 0;
+                      const pct = breakdown.total > 0 ? Math.round((count / breakdown.total) * 100) : 0;
+                      const active = reviewRatingFilter === stars;
                       return (
                         <button
-                          key={topic.value}
+                          key={stars}
                           type="button"
                           onClick={() => {
-                            setReviewTopicFilter(active ? null : topic.value);
+                            setReviewRatingFilter(active ? null : stars);
                             setReviewPage(1);
                           }}
                           aria-pressed={active}
-                          data-testid={`review-topic-${topic.value}`}
-                          className={`h-8 px-3 rounded-full text-[12px] font-medium border transition-colors cursor-pointer ${
+                          data-testid={`review-star-filter-${stars}`}
+                          className={`w-full flex items-center gap-2.5 px-2 py-1.5 rounded-[var(--radius-md)] border text-left transition-colors cursor-pointer ${
                             active
-                              ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold"
-                              : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                              ? "border-[var(--brand-primary-aa)] bg-[var(--bg-surface)]"
+                              : "border-transparent hover:bg-[var(--bg-surface)]/70"
                           }`}
                         >
-                          {topic.label}
+                          <span className="inline-flex items-center gap-1 w-8 shrink-0 font-mono-num text-[12px] font-semibold text-[var(--text-primary)]">
+                            {stars}
+                            <Star className="w-3 h-3 text-[#D9910E]" fill="#D9910E" aria-hidden="true" />
+                          </span>
+                          <span
+                            className="flex-1 h-2.5 rounded-full bg-[#EFEAE4] dark:bg-[var(--bg-muted)] overflow-hidden"
+                            aria-hidden="true"
+                          >
+                            <span
+                              className="block h-full rounded-full bg-[#D91B3A]"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </span>
+                          <span className="w-6 text-right font-mono-num text-[12px] text-[var(--text-secondary)] tabular-nums">
+                            {count}
+                          </span>
                         </button>
                       );
                     })}
-                    {hasActiveReviewFilters && (
+                  </div>
+
+                  {/* How It Fits */}
+                  <div
+                    data-testid="review-fit-section"
+                    className="border-t border-[var(--border-subtle)] pt-5 space-y-2.5"
+                  >
+                    <p className="text-[11px] font-bold uppercase tracking-[0.07em] text-[var(--text-muted)]">
+                      How It Fits
+                    </p>
+                    {summaryMetrics.fit.hasData ? (
+                      <>
+                        <div className="relative h-5 flex items-center" aria-hidden="true">
+                          <div className="w-full h-1.5 rounded-full bg-[#EFEAE4] dark:bg-[var(--bg-muted)]" />
+                          <span
+                            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-[#181311] dark:bg-[#FAF2E8] border-2 border-[var(--bg-elevated)] shadow-sm"
+                            style={{ left: `${summaryMetrics.fit.markerPct}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                          <span>Runs Small</span>
+                          <span className="font-medium text-[var(--text-primary)]">True to Size</span>
+                          <span>Runs Large</span>
+                        </div>
+                        <p className="text-[12px] text-[var(--text-secondary)] tabular-nums">
+                          {summaryMetrics.fit.trueToSizePct}% of {summaryMetrics.fit.sampleCount} fit review
+                          {summaryMetrics.fit.sampleCount === 1 ? "" : "s"} say true to size
+                        </p>
+                      </>
+                    ) : (
+                      <p className="text-[12px] text-[var(--text-muted)]">
+                        No fit mentions in buyer reviews yet.
+                      </p>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="write-review-button"
+                    onClick={() => requireLoginOr(() => navigate("/orders?tab=succeed"))}
+                    className="w-full h-11 rounded-[10px] bg-[#181311] hover:bg-[#2B221E] dark:bg-[#FAF2E8] dark:hover:bg-[#FFF2D8] text-white dark:text-[#181311] text-[13.5px] font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <PencilLine className="w-4 h-4" aria-hidden="true" />
+                    Write a Review
+                  </button>
+                </aside>
+
+                {/* Right Column: Customer Photos + Filter Pills + Sort + Review Cards */}
+                <div className="min-w-0 space-y-5">
+                  {customerPhotoGallery.length > 0 && (
+                    <div className="space-y-2.5" data-testid="customer-photos-strip">
+                      <p className="text-[11px] font-bold uppercase tracking-[0.07em] text-[var(--text-muted)]">
+                        Customer Photos ({customerPhotoGallery.length})
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        {customerPhotoGallery.slice(0, 4).map((photo, idx) => {
+                          const extraCount = customerPhotoGallery.length - 4;
+                          const isOverlayTile = idx === 3 && extraCount > 0;
+                          return (
+                            <button
+                              key={photo.src}
+                              type="button"
+                              onClick={() => setLightboxIdx(idx)}
+                              aria-label={
+                                isOverlayTile
+                                  ? `+${extraCount} more customer photos`
+                                  : `Open customer photo ${idx + 1} by ${photo.author}`
+                              }
+                              data-testid={`customer-photo-thumb-${idx}`}
+                              className="relative w-[74px] h-[74px] sm:w-[82px] sm:h-[82px] rounded-[12px] overflow-hidden shoe-mat border border-[var(--border-subtle)] hover:border-[var(--border-strong)] p-1.5 flex items-center justify-center cursor-pointer shrink-0"
+                            >
+                              <img
+                                src={photo.src}
+                                alt=""
+                                loading="lazy"
+                                className="w-full h-full object-contain shoe-cutout-img"
+                              />
+                              {isOverlayTile && (
+                                <span className="absolute inset-0 bg-[#15110F]/65 flex items-center justify-center font-display text-[17px] font-bold text-white tabular-nums">
+                                  +{extraCount}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Filter Pills + Right-Aligned Sort Select */}
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Review filters">
                       <button
                         type="button"
                         onClick={resetReviewFilters}
-                        data-testid="review-reset-filters"
-                        className="inline-flex items-center gap-1 h-8 px-2.5 text-[12px] font-semibold brand-link hover:underline cursor-pointer"
+                        aria-pressed={!hasActiveReviewFilters}
+                        data-testid="review-filter-all"
+                        className={`h-8 px-3.5 rounded-full text-[12px] font-semibold border transition-colors cursor-pointer ${
+                          !hasActiveReviewFilters
+                            ? "border-[#181311] bg-[#181311] text-white dark:border-[#FAF2E8] dark:bg-[#FAF2E8] dark:text-[#181311]"
+                            : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
                       >
-                        <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                        Reset Filters
+                        All
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReviewWithPhoto((v) => !v);
+                          setReviewPage(1);
+                        }}
+                        aria-pressed={reviewWithPhoto}
+                        data-testid="review-filter-photo"
+                        className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-semibold border transition-colors cursor-pointer ${
+                          reviewWithPhoto
+                            ? "border-[#181311] bg-[#181311] text-white dark:border-[#FAF2E8] dark:bg-[#FAF2E8] dark:text-[#181311]"
+                            : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                        With Photo
+                      </button>
+                      {REVIEW_TOPICS.map((topic) => {
+                        const active = reviewTopicFilter === topic.value;
+                        return (
+                          <button
+                            key={topic.value}
+                            type="button"
+                            onClick={() => {
+                              setReviewTopicFilter(active ? null : topic.value);
+                              setReviewPage(1);
+                            }}
+                            aria-pressed={active}
+                            data-testid={`review-topic-${topic.value}`}
+                            className={`h-8 px-3 rounded-full text-[12px] font-medium border transition-colors cursor-pointer ${
+                              active
+                                ? "border-[#181311] bg-[#181311] text-white dark:border-[#FAF2E8] dark:bg-[#FAF2E8] dark:text-[#181311] font-semibold"
+                                : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            {topic.label}
+                          </button>
+                        );
+                      })}
+                      {hasActiveReviewFilters && (
+                        <button
+                          type="button"
+                          onClick={resetReviewFilters}
+                          data-testid="review-reset-filters"
+                          className="inline-flex items-center gap-1 h-8 px-2.5 text-[12px] font-semibold brand-link hover:underline cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                          Reset Filters
+                        </button>
+                      )}
+                    </div>
+
+                    <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)] shrink-0">
+                      <span className="font-medium">Sort:</span>
+                      <select
+                        value={reviewSort}
+                        onChange={(e) => {
+                          setReviewSort(e.target.value as ReviewSortKey);
+                          setReviewPage(1);
+                        }}
+                        data-testid="review-sort-select"
+                        aria-label="Sort reviews"
+                        className="h-8 rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 text-[12px] font-semibold text-[var(--text-primary)] cursor-pointer"
+                      >
+                        <option value="recent">Most Recent</option>
+                        <option value="highest">Highest Rated</option>
+                        <option value="lowest">Lowest Rated</option>
+                        <option value="helpful">Most Helpful</option>
+                      </select>
+                    </label>
                   </div>
 
                   {visibleReviews.length === 0 ? (
@@ -976,66 +1255,134 @@ export function ProductDetailPage({
                       }
                     />
                   ) : (
-                    <div className="space-y-3" data-testid="pdp-reviews-list">
-                      {visibleReviews.map((r) => (
-                        <article
-                          key={r.id}
-                          data-testid="pdp-review-card"
-                          className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-2.5"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span
-                              role="img"
-                              className="inline-flex items-center gap-0.5"
-                              aria-label={`${r.rating} out of 5 stars`}
-                            >
-                              {Array.from({ length: r.rating }).map((_, i) => (
-                                <Star key={i} className="w-3.5 h-3.5 text-[#C98212]" fill="#C98212" aria-hidden="true" />
-                              ))}
-                              {Array.from({ length: Math.max(0, 5 - r.rating) }).map((_, i) => (
-                                <Star key={`e-${i}`} className="w-3.5 h-3.5 text-[var(--border-strong)]" aria-hidden="true" />
-                              ))}
-                            </span>
-                            <StatusBadge tone="success">Verified Purchase</StatusBadge>
-                          </div>
-                          <p className="text-[13.5px] text-[var(--text-primary)] leading-relaxed">
-                            {r.comment}
-                          </p>
-                          {r.topics.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5">
-                              {r.topics.map((t) => (
+                    <div className="space-y-3.5" data-testid="pdp-reviews-list">
+                      {visibleReviews.map((r) => {
+                        const fit = detectReviewFit(r.comment);
+                        const isHelpful = Boolean(helpfulVotes[r.id]);
+                        const subline = [
+                          r.sizeBought ? `Size ${r.sizeBought}` : null,
+                          fit ? `Fit: ${fit.label}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ");
+                        const firstPhoto = r.mediaUrls[0] ?? null;
+                        const photoGalleryIdx = firstPhoto
+                          ? customerPhotoGallery.findIndex((p) => p.src === firstPhoto)
+                          : -1;
+
+                        return (
+                          <article
+                            key={r.id}
+                            data-testid="pdp-review-card"
+                            className="rounded-[16px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3"
+                          >
+                            {/* Top Meta Row */}
+                            <div className="flex flex-wrap items-start justify-between gap-3">
+                              <div className="flex items-center gap-3 min-w-0">
                                 <span
-                                  key={t}
-                                  className="px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-secondary)]"
+                                  aria-hidden="true"
+                                  className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-[var(--bg-muted)] border border-[var(--border-subtle)] text-[12px] font-bold text-[var(--text-primary)] shrink-0"
                                 >
-                                  {REVIEW_TOPIC_LABELS[t] ?? t}
+                                  {getAuthorInitials(r.author)}
                                 </span>
-                              ))}
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-[13.5px] font-bold text-[var(--text-primary)] truncate">
+                                      {r.author}
+                                    </span>
+                                    {r.verified && (
+                                      <span className="inline-flex items-center gap-1 rounded-full bg-[#DCFCE7] text-[#166534] dark:bg-[#143322] dark:text-[#86EFAC] px-2.5 py-0.5 text-[11px] font-semibold">
+                                        <Check className="w-3 h-3" aria-hidden="true" />
+                                        Verified Purchase
+                                      </span>
+                                    )}
+                                  </div>
+                                  {subline && (
+                                    <p className="text-[11.5px] text-[var(--text-muted)] mt-0.5">
+                                      {subline}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex flex-col items-end gap-0.5 shrink-0">
+                                <span
+                                  role="img"
+                                  className="inline-flex items-center gap-0.5"
+                                  aria-label={`${r.rating} out of 5 stars`}
+                                >
+                                  {Array.from({ length: r.rating }).map((_, i) => (
+                                    <Star key={i} className="w-3.5 h-3.5 text-[#D9910E]" fill="#D9910E" aria-hidden="true" />
+                                  ))}
+                                  {Array.from({ length: Math.max(0, 5 - r.rating) }).map((_, i) => (
+                                    <Star key={`e-${i}`} className="w-3.5 h-3.5 text-[var(--border-strong)]" aria-hidden="true" />
+                                  ))}
+                                </span>
+                                <span className="text-[11.5px] text-[var(--text-muted)] font-mono-num">
+                                  {formatDateWib(r.dateIso)}
+                                </span>
+                              </div>
                             </div>
-                          )}
-                          {r.mediaUrls.length > 0 && (
-                            <div className="flex flex-wrap gap-2 pt-1">
-                              {r.mediaUrls.map((src) => (
-                                <div
-                                  key={src}
-                                  className="w-16 h-16 rounded-[var(--radius-md)] shoe-mat border border-[var(--border-subtle)] p-1 flex items-center justify-center"
+
+                            {/* Body + Optional Right Thumbnail */}
+                            <div className="flex items-start justify-between gap-4">
+                              <div className="space-y-3 min-w-0 flex-1">
+                                <p className="text-[13.5px] text-[var(--text-primary)] leading-relaxed">
+                                  {r.comment}
+                                </p>
+
+                                {r.topics.length > 0 && (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {r.topics.map((t) => (
+                                      <span
+                                        key={t}
+                                        className="px-2.5 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-secondary)]"
+                                      >
+                                        {REVIEW_TOPIC_LABELS[t] ?? t}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+
+                                <button
+                                  type="button"
+                                  aria-pressed={isHelpful}
+                                  data-testid={`review-helpful-${r.id}`}
+                                  onClick={() =>
+                                    setHelpfulVotes((prev) => ({ ...prev, [r.id]: !prev[r.id] }))
+                                  }
+                                  className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full border text-[11.5px] font-medium transition-colors cursor-pointer ${
+                                    isHelpful
+                                      ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)] text-[var(--brand-link-aa)] font-semibold"
+                                      : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                                  }`}
+                                >
+                                  <ThumbsUp className="w-3 h-3" aria-hidden="true" />
+                                  <span>Helpful ({isHelpful ? 1 : 0})</span>
+                                </button>
+                              </div>
+
+                              {firstPhoto && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLightboxIdx(photoGalleryIdx >= 0 ? photoGalleryIdx : 0)
+                                  }
+                                  aria-label={`View customer photo by ${r.author}`}
+                                  className="w-[72px] h-[72px] sm:w-[82px] sm:h-[82px] rounded-[12px] shoe-mat border border-[var(--border-subtle)] hover:border-[var(--border-strong)] p-1.5 flex items-center justify-center shrink-0 cursor-pointer"
                                 >
                                   <img
-                                    src={src}
+                                    src={firstPhoto}
                                     alt={`Customer photo for ${product.name}`}
                                     loading="lazy"
                                     className="w-full h-full object-contain shoe-cutout-img"
                                   />
-                                </div>
-                              ))}
+                                </button>
+                              )}
                             </div>
-                          )}
-                          <div className="flex items-center justify-between text-[12px] text-[var(--text-muted)] pt-1">
-                            <span className="font-semibold text-[var(--text-primary)]">{r.author}</span>
-                            <span className="font-mono">{formatDateWib(r.dateIso)}</span>
-                          </div>
-                        </article>
-                      ))}
+                          </article>
+                        );
+                      })}
                     </div>
                   )}
 
@@ -1074,6 +1421,94 @@ export function ProductDetailPage({
               </div>
             )}
           </section>
+
+          {/* Accessible Customer Review Photo Lightbox */}
+          <AnimatePresence>
+            {lightboxIdx !== null && customerPhotoGallery[lightboxIdx] && (
+              <>
+                <motion.div
+                  key="lb-bg"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  onClick={() => setLightboxIdx(null)}
+                  className="fixed inset-0 z-50 bg-[#15110F]/75 backdrop-blur-xs"
+                />
+                <motion.div
+                  key="lb-modal"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Customer review photo"
+                  data-testid="review-photo-lightbox"
+                  initial={{ opacity: 0, scale: 0.96 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.96 }}
+                  transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                  className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 w-[92vw] max-w-[540px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 space-y-3"
+                  style={{ boxShadow: "var(--shadow-modal)" }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[12.5px] text-[var(--text-secondary)]">
+                      <span className="font-bold text-[var(--text-primary)]">
+                        {customerPhotoGallery[lightboxIdx]!.author}
+                      </span>
+                      <span className="mx-1.5">·</span>
+                      <span className="font-mono-num">
+                        {formatDateWib(customerPhotoGallery[lightboxIdx]!.dateIso)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setLightboxIdx(null)}
+                      aria-label="Close photo lightbox"
+                      className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="aspect-square rounded-[var(--radius-lg)] shoe-mat border border-[var(--border-subtle)] p-6 flex items-center justify-center">
+                    <img
+                      src={customerPhotoGallery[lightboxIdx]!.src}
+                      alt={`Customer photo by ${customerPhotoGallery[lightboxIdx]!.author}`}
+                      className="w-full h-full object-contain shoe-cutout-img"
+                    />
+                  </div>
+                  {customerPhotoGallery.length > 1 && (
+                    <div className="flex items-center justify-between pt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLightboxIdx(
+                            (lightboxIdx - 1 + customerPhotoGallery.length) %
+                              customerPhotoGallery.length
+                          )
+                        }
+                        aria-label="Previous customer photo"
+                        className="inline-flex items-center gap-1 h-8 px-3 rounded-full border border-[var(--border-strong)] text-[12px] font-semibold cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                        Prev
+                      </button>
+                      <span className="text-[12px] font-mono-num text-[var(--text-muted)]">
+                        {lightboxIdx + 1} / {customerPhotoGallery.length}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLightboxIdx((lightboxIdx + 1) % customerPhotoGallery.length)
+                        }
+                        aria-label="Next customer photo"
+                        className="inline-flex items-center gap-1 h-8 px-3 rounded-full border border-[var(--border-strong)] text-[12px] font-semibold cursor-pointer"
+                      >
+                        Next
+                        <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                </motion.div>
+              </>
+            )}
+          </AnimatePresence>
         </>
       )}
 

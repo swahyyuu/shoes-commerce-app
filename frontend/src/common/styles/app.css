@@ -124,6 +124,17 @@
   filter: invert(0.93) contrast(1.06);
 }
 
+/* Monochrome brand strip marks (transparent WebP; legible in Dark mode without white box) */
+[data-theme="dark"] .brand-logo-img {
+  filter: invert(0.92) brightness(1.06);
+}
+
+/* Crimson Flash Sale decorative outlined watermark */
+.flash-sale-watermark {
+  color: transparent;
+  -webkit-text-stroke: 1.5px rgba(255, 255, 255, 0.14);
+}
+
 /* Category Overlapping Cards + Full-Bleed Photo Accordion / Fan */
 .cat-accordion-group {
   display: flex;

@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.4.0] - 2026-12-23 (Ready for Final Approval / Verified — Waves 1–3, Feature Branch Only)
+## [1.4.0] - 2026-12-23 (Ready for Final Approval / Verified — Waves 1–4, Feature Branch Only)
 
 ### Added & Changed
+- **Wave 4 — Home Brands/Promo/Trust Rhythm, Crimson Flash Sale Card & PDP Reviews Redesign (`feat/v1.4.0-wave4-visual-refinements`):**
+  - Converted 8 real transparent-alpha PNG brand logos (`Nike`, `Adidas`, `Puma`, `ASICS`, `New Balance`, `Vans`, `Converse`, `Salomon`) from `.worktrees/aus-v1-foundation/public/logo-brands/` (read-only originals untouched) into trimmed transparent WebP assets under `frontend/public/customer/media/brands/` (`~31.7 KB` total, `NON_WEBP_MEDIA=0`, explicit dimensions for `CLS <= 0.0001`, Dark-mode invert) powering a flush `TOP BRANDS AVAILABLE` strip below the Hero linking to `/catalog?brand=<slug>`.
+  - Redesigned `PromoCarousel` into rounded ticket-style split cards (`ALPHA10` first slide pulling live terms from `GET /api/store/coupons` / `SEED_COUPONS` with copy button + `COPIED` feedback, full-bleed sneaker lifestyle panel, keeping `3s` auto-rotation & half-transparent dots) followed by a 4-column Trust Benefits Strip (`Verified Authentic`, `Nationwide Shipping`, `Transparent IDR Pricing`, `Size Help via Chat`).
+  - Rebuilt the `FLASH SALE` band as a rounded crimson gradient card with subtle outlined `"FLASH SALE DROP"` watermark, live `DAYS:HRS:MIN` / `HRS:MIN:SEC` countdown helper (`clearInterval` cleanup), real `getPriceDisplay` `-XX%` discount math, `LOCAL`/`IMPORTED` labels, crimson sale price + strikethrough MSRP, and live stock progress bars.
+  - Redesigned PDP `Reviews (N)` (zero DB migration; metrics computed honestly from existing review breakdown counts & comments) with a 2-column summary card (`RATING BREAKDOWN`, honest `HOW IT FITS` track, `Write a Review`), `CUSTOMER PHOTOS (N)` strip (`+X` overlay + accessible Prev/Next/`Escape` lightbox), filter pills + sort select, initials avatars, mint-green `Verified Purchase` pills, and `Helpful (N)` toggles across Light & Dark themes.
+  - Added pure helpers (`frontend/src/customer/data/storefrontHelpers.ts`), unit tests (`storefront-helpers.test.ts`), and E2E `J-12 @mock`.
 - **Wave 3 — Support Tickets Status Filter, Delivered Order Suggestions, Private WebP Evidence, Re-Confirm Modal & Ops Console (`feat/v1.4.0-wave3-support-tickets-ops`):**
   - Added backward-compatible additive migration `010_v140_support_tickets_and_evidence.sql`: nullable `order_id` FK & `resolved_at` on `commerce.support_tickets`, extended status check (`open | in_progress | resolved | closed`), `commerce.support_ticket_messages`, `commerce.support_ticket_attachments` (random UUID `storage_key`, sanitized filename, `image/webp` check, dimensions/bytes), and least-privilege grants for `aus_customer_db_role` (`SELECT, INSERT`) and `aus_ops_db_role` (`SELECT, INSERT, UPDATE`).
   - Mounted `aus_uploads:/var/lib/aus/uploads:ro` on `admin-dev-api` in `devops/compose.prod.yaml` so Ops streams private WebP evidence read-only outside public webroot.

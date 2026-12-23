@@ -1,22 +1,37 @@
-import { ArrowRight, ChevronLeft, ChevronRight, Star } from "lucide-react";
+import {
+  ArrowRight,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  MessageSquare,
+  ShieldCheck,
+  Star,
+  Tag,
+  Truck,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import type { Product } from "@aus/shared/contracts/catalog";
+import { getPriceDisplay } from "@aus/shared/utils/format";
 import { ProductCardSkeleton, StatusBadge } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { buildProductPath, formatDateWib, formatIdr } from "@common/format";
 import {
   CUSTOMER_REVIEWS,
   SEED_ACTIVE_FLASH_SALE,
+  SEED_COUPONS,
   SEED_PRODUCTS,
   type VerifiedReview,
 } from "../data/mockData";
+import { computeFlashCountdown } from "../data/storefrontHelpers";
 import { useCustomer } from "../context/CustomerContext";
 import { buildLoginRedirectPath } from "../components/RequireCustomerAuth";
 import { ProductCard, type EditorialBadgeKind } from "../components/ProductCard";
 import {
   customerLiveApi,
   type LiveFlashSale,
+  type LivePublicCoupon,
 } from "../services/liveClient";
 
 interface HomePageProps {
@@ -24,38 +39,100 @@ interface HomePageProps {
   onToggleWishlist: (id: string) => void;
 }
 
-const CAROUSEL_SLIDES = [
+const TOP_BRANDS = [
+  { name: "Nike", slug: "Nike", src: "/media/brands/nike.webp", width: 183, height: 96, cls: "h-6 sm:h-7" },
+  { name: "Adidas", slug: "Adidas", src: "/media/brands/adidas.webp", width: 98, height: 96, cls: "h-8 sm:h-9" },
+  { name: "Puma", slug: "Puma", src: "/media/brands/puma.webp", width: 194, height: 96, cls: "h-6 sm:h-7" },
+  { name: "ASICS", slug: "ASICS", src: "/media/brands/asics.webp", width: 240, height: 78, cls: "h-5 sm:h-6" },
+  { name: "New Balance", slug: "New Balance", src: "/media/brands/new-balance.webp", width: 172, height: 96, cls: "h-7 sm:h-9" },
+  { name: "Vans", slug: "Vans", src: "/media/brands/vans.webp", width: 240, height: 82, cls: "h-5 sm:h-6" },
+  { name: "Converse", slug: "Converse", src: "/media/brands/converse.webp", width: 143, height: 96, cls: "h-7 sm:h-9" },
+  { name: "Salomon", slug: "Salomon", src: "/media/brands/salomon.webp", width: 238, height: 96, cls: "h-5 sm:h-6" },
+] as const;
+
+const TRUST_STRIP_ITEMS = [
   {
-    id: "slide-alpha10-street",
-    src: "/media/landing/hero-2.webp",
-    alt: "Streetwear sneakers in motion on city avenue",
-    eyebrow: "Seasonal Drop · Active Deal",
-    title: "Save 10% With ALPHA10",
-    subtitle: "Use code ALPHA10 at checkout on orders from Rp 500.000 — valid across curated local and imported pairs.",
-    ctaLabel: "Shop the Deal",
-    ctaTo: "/catalog?onSaleOnly=true",
+    key: "authentic",
+    icon: ShieldCheck,
+    title: "Verified Authentic",
+    desc: "Curated local & imported pairs",
   },
   {
-    id: "slide-court-rotation",
-    src: "/media/landing/hero-3.webp",
-    alt: "Editorial look at fresh court and lifestyle sneakers",
-    eyebrow: "New Rotation · Nationwide Delivery",
-    title: "Fresh Silhouettes Weekly",
-    subtitle: "Transparent integer Rupiah pricing with fast Jakarta dispatch and 7-day easy size exchanges.",
-    ctaLabel: "Browse Catalog",
-    ctaTo: "/catalog",
+    key: "shipping",
+    icon: Truck,
+    title: "Nationwide Shipping",
+    desc: "Insured delivery across Indonesia",
   },
   {
-    id: "slide-limited-edition",
-    src: "/media/landing/hero-4.webp",
-    alt: "Close-up of curated sneaker pairs styled outdoors",
-    eyebrow: "Verified Pairs · Code ALPHA10",
-    title: "Built For Every Mile",
-    subtitle: "From heritage runners to everyday skate classics — stack zero guesswork with our EU/CM sizing guide.",
-    ctaLabel: "Explore Flash Sale",
-    ctaTo: "/catalog?onSaleOnly=true",
+    key: "pricing",
+    icon: Tag,
+    title: "Transparent IDR Pricing",
+    desc: "Final Rupiah, no surprise fees",
   },
-];
+  {
+    key: "chat",
+    icon: MessageSquare,
+    title: "Size Help via Chat",
+    desc: "Ask Admin before you order",
+  },
+] as const;
+
+function buildPromoSlides(alpha10: LivePublicCoupon | null) {
+  const discountLabel =
+    alpha10?.discountType === "fixed_idr"
+      ? `${formatIdr(alpha10.discountValue)} OFF`
+      : `${alpha10?.discountValue ?? 10}% OFF`;
+  const minOrderLabel = formatIdr(alpha10?.minOrderIdr ?? 500000);
+  const maxDiscountCap =
+    alpha10?.maxDiscountIdr != null ? `Capped at ${formatIdr(alpha10.maxDiscountIdr)}` : null;
+  const perUserCap =
+    alpha10?.perUserLimit != null
+      ? `${alpha10.perUserLimit} use per customer`
+      : null;
+  const finePrint = [maxDiscountCap, perUserCap].filter(Boolean).join(" · ") || "Valid while active";
+
+  return [
+    {
+      id: "slide-alpha10-street",
+      src: "/media/landing/hero-2.webp",
+      alt: "Black suede sneakers walking on city sidewalk",
+      objectPos: "object-[72%_88%]",
+      eyebrow: "LIMITED VOUCHER",
+      headline: discountLabel,
+      subtitle: `Min. order ${minOrderLabel} · Local & imported pairs`,
+      finePrint,
+      couponCode: alpha10?.code ?? "ALPHA10",
+      ctaLabel: "Shop Eligible Pairs",
+      ctaTo: "/catalog",
+    },
+    {
+      id: "slide-court-rotation",
+      src: "/media/landing/hero-3.webp",
+      alt: "Editorial look at fresh court and lifestyle sneakers",
+      objectPos: "object-[center_72%]",
+      eyebrow: "NEW ROTATION",
+      headline: "Fresh Silhouettes Weekly",
+      subtitle: "Transparent IDR pricing with fast Jakarta dispatch and 7-day size exchanges.",
+      finePrint: "Curated court, running, skate & trail pairs",
+      couponCode: null as string | null,
+      ctaLabel: "Browse Catalog",
+      ctaTo: "/catalog",
+    },
+    {
+      id: "slide-limited-edition",
+      src: "/media/landing/hero-4.webp",
+      alt: "Close-up of curated sneaker pairs styled outdoors",
+      objectPos: "object-[center_72%]",
+      eyebrow: "VERIFIED PAIRS",
+      headline: "Built For Every Mile",
+      subtitle: "Heritage runners to everyday skate classics with EU/US/UK/CM sizing guides.",
+      finePrint: "Double-boxed insured delivery nationwide",
+      couponCode: null as string | null,
+      ctaLabel: "Explore Flash Sale",
+      ctaTo: "/catalog?onSaleOnly=true",
+    },
+  ];
+}
 
 const CATEGORY_STRIPS = [
   {
@@ -132,52 +209,88 @@ function matchesExploreChip(product: Product, chipId: string): boolean {
 }
 
 function useCountdown(endsAtIso: string | null) {
-  const compute = () => {
-    if (!endsAtIso) {
-      return { expired: true, hh: "00", mm: "00", ss: "00" };
-    }
-    const target = Date.parse(endsAtIso);
-    const diff = Number.isFinite(target) ? Math.max(0, target - Date.now()) : 0;
-    const totalSec = Math.floor(diff / 1000);
-    const hours = Math.min(99, Math.floor(totalSec / 3600));
-    const minutes = Math.floor((totalSec % 3600) / 60);
-    const seconds = totalSec % 60;
-    return {
-      expired: diff === 0,
-      hh: String(hours).padStart(2, "0"),
-      mm: String(minutes).padStart(2, "0"),
-      ss: String(seconds).padStart(2, "0"),
-    };
-  };
-
-  const [tick, setTick] = useState(compute);
+  const [tick, setTick] = useState(() => computeFlashCountdown(endsAtIso, Date.now()));
   useEffect(() => {
-    setTick(compute());
+    setTick(computeFlashCountdown(endsAtIso, Date.now()));
     if (!endsAtIso) return;
-    const id = window.setInterval(() => setTick(compute()), 1000);
+    const id = window.setInterval(
+      () => setTick(computeFlashCountdown(endsAtIso, Date.now())),
+      1000
+    );
     return () => window.clearInterval(id);
   }, [endsAtIso]);
   return tick;
 }
 
-function PromoCarousel() {
+function TopBrandsStrip() {
+  return (
+    <section
+      aria-label="Top brands available"
+      data-testid="top-brands-strip"
+      className="w-full bg-white dark:bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] py-6 sm:py-7"
+    >
+      <div className="mx-auto max-w-[1320px] px-4 sm:px-6 space-y-4">
+        <p className="text-center text-[11px] font-bold uppercase tracking-[0.14em] text-[#665b53] dark:text-[var(--text-muted)]">
+          Top Brands Available
+        </p>
+        <ul className="grid grid-cols-4 lg:grid-cols-8 gap-x-5 gap-y-5 items-center justify-items-center">
+          {TOP_BRANDS.map((brand) => (
+            <li key={brand.name} className="w-full flex items-center justify-center">
+              <Link
+                to={`/catalog?brand=${encodeURIComponent(brand.slug)}`}
+                state={{ scrollTop: true }}
+                aria-label={`Browse ${brand.name} sneakers`}
+                data-testid={`brand-logo-${brand.slug.toLowerCase().replace(/\s+/g, "-")}`}
+                className="inline-flex items-center justify-center px-2 py-1.5 rounded-[var(--radius-md)] opacity-85 hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+              >
+                <img
+                  src={brand.src}
+                  alt={brand.name}
+                  width={brand.width}
+                  height={brand.height}
+                  loading="lazy"
+                  decoding="async"
+                  className={`brand-logo-img w-auto max-w-full object-contain ${brand.cls}`}
+                />
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
+function PromoCarousel({ alpha10Coupon }: { alpha10Coupon: LivePublicCoupon | null }) {
+  const slides = useMemo(() => buildPromoSlides(alpha10Coupon), [alpha10Coupon]);
   const [activeSlide, setActiveSlide] = useState(0);
   const [paused, setPaused] = useState(false);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   useEffect(() => {
     if (paused) return;
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
     if (mq.matches) return;
     const timer = window.setInterval(() => {
-      setActiveSlide((prev) => (prev + 1) % CAROUSEL_SLIDES.length);
+      setActiveSlide((prev) => (prev + 1) % slides.length);
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [paused]);
+  }, [paused, slides.length]);
 
   const goPrev = () =>
-    setActiveSlide((prev) => (prev - 1 + CAROUSEL_SLIDES.length) % CAROUSEL_SLIDES.length);
+    setActiveSlide((prev) => (prev - 1 + slides.length) % slides.length);
   const goNext = () =>
-    setActiveSlide((prev) => (prev + 1) % CAROUSEL_SLIDES.length);
+    setActiveSlide((prev) => (prev + 1) % slides.length);
+
+  const handleCopyCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+    } catch {
+      // Clipboard unavailable in restricted contexts; still give feedback
+    }
+    setCopiedCode(code);
+    window.setTimeout(() => setCopiedCode(null), 2000);
+  };
 
   return (
     <section
@@ -194,54 +307,100 @@ function PromoCarousel() {
         }
       }}
     >
-      <div className="relative rounded-[var(--radius-xl)] overflow-hidden border border-[var(--border-strong)] bg-[#1B1411] aspect-[16/9] sm:aspect-[16/7] min-h-[260px] max-h-[480px] w-full">
-        {CAROUSEL_SLIDES.map((slide, idx) => {
+      <div
+        className="relative rounded-[20px] overflow-hidden border border-[var(--border-subtle)] bg-[#F5F1EC] dark:bg-[var(--bg-elevated)] w-full min-h-[340px] sm:min-h-[360px] lg:min-h-[390px]"
+        style={{ boxShadow: "0 12px 32px -16px rgba(31, 22, 18, 0.16)" }}
+      >
+        {slides.map((slide, idx) => {
           const isActive = idx === activeSlide;
+          const isCopied = slide.couponCode !== null && copiedCode === slide.couponCode;
           return (
             <div
               key={slide.id}
               aria-hidden={!isActive}
               data-active={isActive ? "true" : "false"}
-              className={`absolute inset-0 transition-opacity duration-500 ease-out ${
-                isActive ? "opacity-100 z-10" : "opacity-0 z-0 pointer-events-none"
+              className={`grid grid-cols-1 md:grid-cols-12 w-full transition-opacity duration-400 ease-out ${
+                isActive
+                  ? "relative opacity-100 z-10 min-h-[340px] sm:min-h-[360px] lg:min-h-[390px]"
+                  : "absolute inset-0 opacity-0 z-0 pointer-events-none"
               }`}
             >
-              <img
-                src={slide.src}
-                alt={slide.alt}
-                width={1600}
-                height={900}
-                loading={idx === 0 ? "eager" : "lazy"}
-                className="w-full h-full object-cover object-[center_72%]"
-              />
-              <div
-                aria-hidden="true"
-                className="absolute inset-0"
-                style={{
-                  background:
-                    "linear-gradient(90deg, rgba(21,17,15,0.88) 0%, rgba(21,17,15,0.68) 44%, rgba(21,17,15,0.18) 100%)",
-                }}
-              />
-              <div className="absolute inset-0 flex items-center px-13 sm:px-16 lg:px-20 pb-8 sm:pb-6">
-                <div className="max-w-lg space-y-2.5 sm:space-y-4">
-                  <span className="inline-flex items-center rounded-full bg-[#B91C1C] px-2.5 sm:px-3 py-1 text-[10px] sm:text-[11px] font-bold uppercase tracking-[0.06em] text-white">
+              {/* Left Voucher / Editorial Panel */}
+              <div className="md:col-span-7 relative flex flex-col justify-center px-10 sm:px-14 lg:px-16 py-9 sm:py-11 bg-[#F5F1EC] dark:bg-[var(--bg-elevated)] md:border-r md:border-dashed md:border-[var(--border-strong)]">
+                {/* Perforation notches (desktop ticket aesthetic) */}
+                <span
+                  aria-hidden="true"
+                  className="hidden md:block absolute -right-3 -top-3 w-6 h-6 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] z-20"
+                />
+                <span
+                  aria-hidden="true"
+                  className="hidden md:block absolute -right-3 -bottom-3 w-6 h-6 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] z-20"
+                />
+
+                <div className="max-w-lg space-y-3 sm:space-y-4">
+                  <span className="inline-flex items-center rounded-full bg-[#B91C1C] px-3 py-1 text-[10.5px] font-bold uppercase tracking-[0.07em] text-white">
                     {slide.eyebrow}
                   </span>
-                  <h2 className="font-display text-[20px] sm:text-[36px] lg:text-[42px] font-bold leading-[1.1] tracking-[-0.02em] text-white">
-                    {slide.title}
+                  <h2
+                    className={`font-display font-extrabold tracking-[-0.03em] text-[#171210] dark:text-[var(--text-primary)] leading-[1.02] ${
+                      slide.couponCode
+                        ? "text-[44px] sm:text-[62px] lg:text-[72px]"
+                        : "text-[30px] sm:text-[40px] lg:text-[46px]"
+                    }`}
+                  >
+                    {slide.headline}
                   </h2>
-                  <p className="hidden sm:block text-[14px] sm:text-[15px] text-[#F5EDE4] leading-relaxed">
+                  <p className="text-[14.5px] sm:text-[17px] font-medium text-[#2C241E] dark:text-[var(--text-secondary)] leading-snug">
                     {slide.subtitle}
                   </p>
-                  <Link
-                    to={slide.ctaTo}
-                    tabIndex={isActive ? 0 : -1}
-                    className="inline-flex items-center gap-2 h-10 sm:h-11 px-5 sm:px-6 rounded-full bg-[#FFFDF9] hover:bg-[#FFF2D8] text-[#1F1612] text-[13px] font-bold transition-colors"
-                  >
-                    {slide.ctaLabel}
-                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
-                  </Link>
+                  <p className="text-[12px] text-[#5C5046] dark:text-[var(--text-muted)]">
+                    {slide.finePrint}
+                  </p>
+
+                  <div className="flex flex-wrap items-center gap-3 pt-1.5">
+                    {slide.couponCode && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyCode(slide.couponCode!)}
+                        tabIndex={isActive ? 0 : -1}
+                        data-testid="promo-copy-alpha10"
+                        aria-label={
+                          isCopied
+                            ? `Copied coupon code ${slide.couponCode}`
+                            : `Copy coupon code ${slide.couponCode}`
+                        }
+                        className="inline-flex items-center gap-2 h-11 px-5 rounded-full border border-dashed border-[#171210]/50 dark:border-[var(--border-strong)] bg-white/80 dark:bg-[var(--bg-surface)] hover:bg-white dark:hover:bg-[var(--bg-muted)] text-[#171210] dark:text-[var(--text-primary)] font-mono text-[13.5px] font-bold tracking-[0.04em] transition-colors cursor-pointer"
+                      >
+                        <span>{isCopied ? "COPIED" : slide.couponCode}</span>
+                        {isCopied ? (
+                          <Check className="w-4 h-4 text-[#166534] dark:text-[#86EFAC]" aria-hidden="true" />
+                        ) : (
+                          <Copy className="w-4 h-4 opacity-80" aria-hidden="true" />
+                        )}
+                      </button>
+                    )}
+                    <Link
+                      to={slide.ctaTo}
+                      tabIndex={isActive ? 0 : -1}
+                      className="inline-flex items-center gap-2 h-11 px-6 rounded-full bg-[#181311] hover:bg-[#2B221E] dark:bg-[#FAF2E8] dark:hover:bg-[#FFF2D8] text-white dark:text-[#181311] text-[13px] font-bold transition-colors"
+                    >
+                      {slide.ctaLabel}
+                      <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                    </Link>
+                  </div>
                 </div>
+              </div>
+
+              {/* Right Full-Bleed Sneaker Lifestyle Photo */}
+              <div className="md:col-span-5 relative aspect-[16/10] md:aspect-auto md:min-h-[360px] lg:min-h-[390px] overflow-hidden bg-[#261E19]">
+                <img
+                  src={slide.src}
+                  alt={slide.alt}
+                  width={1600}
+                  height={900}
+                  loading={idx === 0 ? "eager" : "lazy"}
+                  className={`absolute inset-0 w-full h-full object-cover ${slide.objectPos}`}
+                />
               </div>
             </div>
           );
@@ -253,27 +412,27 @@ function PromoCarousel() {
           onClick={goPrev}
           aria-label="Previous slide"
           data-testid="carousel-prev"
-          className="absolute left-2.5 sm:left-4 top-1/2 -translate-y-1/2 z-20 inline-flex items-center justify-center w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-[#15110F]/55 hover:bg-[#15110F]/80 text-white border border-white/25 backdrop-blur-sm transition-colors cursor-pointer"
+          className="absolute left-2 sm:left-3 top-1/2 -translate-y-1/2 z-20 inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#15110F]/45 hover:bg-[#15110F]/75 text-white border border-white/25 backdrop-blur-sm transition-colors cursor-pointer"
         >
-          <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />
+          <ChevronLeft className="w-4 h-4" aria-hidden="true" />
         </button>
         <button
           type="button"
           onClick={goNext}
           aria-label="Next slide"
           data-testid="carousel-next"
-          className="absolute right-2.5 sm:right-4 top-1/2 -translate-y-1/2 z-20 inline-flex items-center justify-center w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-[#15110F]/55 hover:bg-[#15110F]/80 text-white border border-white/25 backdrop-blur-sm transition-colors cursor-pointer"
+          className="absolute right-2 sm:right-3 top-1/2 -translate-y-1/2 z-20 inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#15110F]/45 hover:bg-[#15110F]/75 text-white border border-white/25 backdrop-blur-sm transition-colors cursor-pointer"
         >
-          <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />
+          <ChevronRight className="w-4 h-4" aria-hidden="true" />
         </button>
 
         {/* Bottom-left Half-Transparent Indicator Dots */}
         <div
-          className="absolute bottom-3.5 sm:bottom-4 left-13 sm:left-16 lg:left-20 z-20 flex items-center gap-2"
+          className="absolute bottom-3 left-10 sm:left-14 lg:left-16 z-20 flex items-center gap-2"
           role="group"
           aria-label="Slide pagination"
         >
-          {CAROUSEL_SLIDES.map((slide, idx) => {
+          {slides.map((slide, idx) => {
             const isCurrent = idx === activeSlide;
             return (
               <button
@@ -284,13 +443,46 @@ function PromoCarousel() {
                 data-testid={`carousel-dot-${idx}`}
                 onClick={() => setActiveSlide(idx)}
                 className={`h-2 rounded-full border border-black/25 transition-all cursor-pointer ${
-                  isCurrent ? "w-6 bg-white/85" : "w-2 bg-white/45 hover:bg-white/75"
+                  isCurrent
+                    ? "w-6 bg-[#181311]/75 dark:bg-white/85"
+                    : "w-2 bg-[#181311]/35 hover:bg-[#181311]/60 dark:bg-white/40 dark:hover:bg-white/75"
                 }`}
               />
             );
           })}
         </div>
       </div>
+    </section>
+  );
+}
+
+function TrustBenefitsStrip() {
+  return (
+    <section
+      aria-label="Why shop with Alpha Universal Sneakers"
+      data-testid="home-trust-strip"
+      className="mx-auto max-w-[1320px] px-4 sm:px-6 py-7 sm:py-8"
+    >
+      <ul className="grid grid-cols-2 lg:grid-cols-4 gap-5 sm:gap-6">
+        {TRUST_STRIP_ITEMS.map((item) => {
+          const Icon = item.icon;
+          return (
+            <li key={item.key} className="flex items-start gap-3">
+              <span className="mt-0.5 inline-flex items-center justify-center w-9 h-9 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] shrink-0">
+                <Icon className="w-[18px] h-[18px]" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-[13.5px] font-bold text-[var(--text-primary)] leading-tight">
+                  {item.title}
+                </p>
+                <p className="mt-0.5 text-[12px] text-[var(--text-muted)] leading-snug">
+                  {item.desc}
+                </p>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
     </section>
   );
 }
@@ -637,10 +829,21 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
   const [liveFlashSale, setLiveFlashSale] = useState<LiveFlashSale | null>(null);
   const [liveFlashChecked, setLiveFlashChecked] = useState(!liveMode);
   const [liveReviews, setLiveReviews] = useState<VerifiedReview[]>([]);
+  const [liveAlpha10, setLiveAlpha10] = useState<LivePublicCoupon | null>(null);
 
   useEffect(() => {
     if (!liveMode) return;
     let active = true;
+    customerLiveApi
+      .listCoupons()
+      .then((res) => {
+        if (!active) return;
+        const match = res.coupons.find((c) => c.code.toUpperCase() === "ALPHA10") ?? res.coupons[0] ?? null;
+        setLiveAlpha10(match);
+      })
+      .catch(() => {
+        if (active) setLiveAlpha10(null);
+      });
     customerLiveApi
       .getActiveFlashSale()
       .then((res) => {
@@ -680,6 +883,26 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
       active = false;
     };
   }, [liveMode]);
+
+  const alpha10Coupon: LivePublicCoupon | null = useMemo(() => {
+    if (liveMode) return liveAlpha10;
+    const found = SEED_COUPONS.find((c) => c.code.toUpperCase() === "ALPHA10");
+    if (!found) return null;
+    return {
+      code: found.code,
+      termsSummary: found.termsSummary,
+      discountType: found.discountType,
+      discountValue: found.discountValue,
+      maxDiscountIdr: found.maxDiscountIdr ?? null,
+      minOrderIdr: found.minOrderIdr,
+      scopeOrigin: found.scopeOrigin ?? null,
+      scopeGender: found.scopeGender ?? null,
+      scopeBrand: found.scopeBrand ?? null,
+      perUserLimit: found.perUserLimit,
+      startsAt: found.startsAt,
+      expiresAt: found.expiresAt,
+    };
+  }, [liveMode, liveAlpha10]);
 
   const catalogSource = liveMode ? ctxProducts : ctxProducts.length > 0 ? ctxProducts : SEED_PRODUCTS;
   const activeFlashEndsAt = liveMode
@@ -737,7 +960,7 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
   };
 
   return (
-    <div className="space-y-12 pb-6">
+    <div className="pb-6">
       {quickToast && (
         <div
           role="status"
@@ -749,7 +972,7 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
       )}
 
       {/* 1. Editorial Photographic Hero (#4 — LCP optimized, zero overlapping watermark) */}
-      <section className="relative overflow-hidden bg-[#191310] border-b border-[var(--border-subtle)] min-h-[420px] sm:min-h-[500px] lg:min-h-[560px] flex items-center">
+      <section className="relative overflow-hidden bg-[#191310] min-h-[420px] sm:min-h-[500px] lg:min-h-[540px] flex items-center">
         <img
           src="/media/landing/hero-1.webp"
           alt="White leather everyday sneakers worn against concrete architecture"
@@ -802,127 +1025,192 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
         </div>
       </section>
 
-      {/* 2. Large Automated Sliding Advertisement Carousel (#5) */}
-      <PromoCarousel />
+      {/* Gap 1: Full-width Top Brands Strip (flush below Hero) */}
+      <TopBrandsStrip />
 
-      {/* 3. Peach FLASH SALE Band (#6) */}
+      {/* 2. Voucher / Advertising Split-Card Carousel (ALPHA10 first slide, 3s rotation) */}
+      <div className="pt-8">
+        <PromoCarousel alpha10Coupon={alpha10Coupon} />
+      </div>
+
+      {/* Gap 2: 4-Column Trust Benefits Strip */}
+      <TrustBenefitsStrip />
+
+      {/* 3. Crimson FLASH SALE Card (Wave 4 redesign) */}
       <section
         id="flash-sale"
         data-testid="flash-sale-band"
-        className="bg-[var(--bg-peach)] border-y border-[var(--border-subtle)] py-10"
+        className="mx-auto max-w-[1320px] px-4 sm:px-6"
       >
-        <div className="mx-auto max-w-[1320px] px-4 sm:px-6 space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-            <div className="space-y-1.5">
-              <h2 className="font-display text-[28px] sm:text-[32px] font-bold leading-none tracking-[0.02em] uppercase text-[var(--text-primary)]">
-                FLASH SALE
-              </h2>
-              <p className="text-[12.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
-                {countdown.expired && liveFlashChecked
-                  ? "Next drop scheduling soon"
-                  : "Limited time only · Verified IDR discounts"}
-              </p>
-            </div>
+        <div
+          className="relative overflow-hidden rounded-[22px] p-6 sm:p-8 lg:p-9 text-white"
+          style={{
+            background: "linear-gradient(135deg, #D11131 0%, #C8102E 52%, #9E0B22 100%)",
+            boxShadow: "0 18px 40px -18px rgba(158, 11, 34, 0.45)",
+          }}
+        >
+          {/* Decorative large outlined watermark behind product grid */}
+          <div
+            aria-hidden="true"
+            className="flash-sale-watermark pointer-events-none select-none hidden lg:flex flex-col justify-between absolute inset-y-2 left-[24%] right-[-2%] font-display font-extrabold uppercase leading-[0.86] tracking-[-0.03em] text-[104px] xl:text-[118px] overflow-hidden"
+          >
+            <span>FLASH SALE DROP</span>
+            <span>FLASH SALE DROP</span>
+          </div>
 
-            <div className="flex flex-wrap items-center gap-4">
+          <div className="relative z-10 flex flex-col lg:flex-row lg:items-center gap-6 lg:gap-8">
+            {/* Left Countdown Column */}
+            <div className="lg:w-[235px] xl:w-[248px] shrink-0 space-y-4">
+              <span className="inline-flex items-center rounded-full bg-white px-3 py-1 text-[10.5px] font-bold uppercase tracking-[0.07em] text-[#B30E29]">
+                Limited Time Drop
+              </span>
+              <h2 className="font-display text-[36px] sm:text-[42px] font-extrabold leading-[0.98] tracking-[-0.02em] uppercase text-white max-w-[155px]">
+                Flash Sale
+              </h2>
+              <p className="text-[13.5px] text-white/95 leading-snug max-w-[220px]">
+                {countdown.expired && liveFlashChecked
+                  ? "Next drop scheduling soon."
+                  : "Verified IDR discounts on selected pairs."}
+              </p>
+
               <div
-                className="inline-flex items-center gap-2"
-                aria-label={`Flash sale ends in ${countdown.hh} hours ${countdown.mm} minutes ${countdown.ss} seconds`}
+                className="inline-flex items-start gap-1.5"
+                data-testid="flash-sale-countdown"
+                data-mode={countdown.mode}
+                aria-label={countdown.ariaLabel}
               >
-                {[
-                  { v: countdown.hh, l: "HRS" },
-                  { v: countdown.mm, l: "MIN" },
-                  { v: countdown.ss, l: "SEC" },
-                ].map((seg, i) => (
-                  <div key={seg.l} className="flex items-center gap-2">
+                {countdown.slots.map((seg, i) => (
+                  <div key={seg.label} className="flex items-start gap-1.5">
                     <div className="text-center">
-                      <span className="inline-flex items-center justify-center w-11 h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-mono-num text-[18px] font-bold">
-                        {seg.v}
+                      <span className="inline-flex items-center justify-center min-w-[48px] h-11 px-2 rounded-[10px] bg-white text-[#1F1612] font-mono-num text-[20px] font-extrabold shadow-sm">
+                        {seg.value}
                       </span>
-                      <span className="block text-[10px] font-bold tracking-[0.06em] text-[var(--text-secondary)] mt-1">
-                        {seg.l}
+                      <span className="block text-[9.5px] font-bold tracking-[0.08em] text-white/90 mt-1">
+                        {seg.label}
                       </span>
                     </div>
-                    {i < 2 && (
-                      <span className="font-mono font-bold text-[18px] text-[var(--text-primary)] -mt-4" aria-hidden="true">
+                    {i < countdown.slots.length - 1 && (
+                      <span
+                        className="font-mono font-bold text-[18px] text-white/95 pt-2"
+                        aria-hidden="true"
+                      >
                         :
                       </span>
                     )}
                   </div>
                 ))}
               </div>
+
               {activeFlashEndsAt && (
-                <p className="text-[11px] font-mono text-[var(--text-muted)]">
+                <p className="text-[11.5px] font-medium text-white/90 font-mono-num">
                   Ends {formatDateWib(activeFlashEndsAt, true)}
                 </p>
               )}
-            </div>
-          </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
-            {flashSaleProducts.map((p) => {
-              const saleVariant =
-                p.variants.find((v) => v.salePriceIdr && v.salePriceIdr < v.priceIdr) ?? p.variants[0]!;
-              const original = saleVariant.priceIdr;
-              const sale = saleVariant.salePriceIdr ?? original;
-              const pct = original > sale ? Math.round(((original - sale) / original) * 100) : 0;
-              const totalLeft = p.variants.reduce((acc, v) => acc + v.stockAvailable, 0);
-              const stockBarPct = Math.min(100, Math.max(12, Math.round((totalLeft / 60) * 100)));
-              const path = buildProductPath(p.brandOrigin, p.seoSlug, p.publicIds.idA, p.publicIds.idB);
-              return (
+              <div className="pt-1">
                 <Link
-                  key={p.id}
-                  to={path}
-                  className="group rounded-[var(--radius-lg)] border border-[var(--border-subtle)] card-caption-tint flex flex-col justify-between hover:border-[var(--border-strong)] transition-colors overflow-hidden"
+                  to="/catalog?onSaleOnly=true"
+                  className="inline-flex items-center gap-2 h-10 px-5 rounded-full bg-white hover:bg-[#FFF2D8] text-[#1F1612] text-[12.5px] font-bold transition-colors shadow-sm"
                 >
-                  <div className="relative shoe-mat border-b border-[var(--border-subtle)] flex items-center justify-center p-4 overflow-hidden aspect-[4/3]">
-                    <img
-                      src={p.images[0]}
-                      alt={p.name}
-                      loading="lazy"
-                      className="w-full h-full object-contain shoe-cutout-img group-hover:scale-105 transition-transform duration-200"
-                    />
-                    {pct > 0 && (
-                      <span className="absolute top-2.5 right-2.5 rounded-full bg-[var(--brand-primary-aa)] px-2.5 py-0.5 text-[10.5px] font-bold text-[var(--text-on-brand)] font-mono-num">
-                        -{pct}%
-                      </span>
-                    )}
-                  </div>
-                  <div className="p-3.5 space-y-1.5 flex-1 min-w-0">
-                    <p className="text-[11px] font-bold uppercase tracking-[0.05em] text-[var(--text-muted)]">
-                      {p.brand} · {p.brandOrigin === "local" ? "Local" : "Imported"}
-                    </p>
-                    <h3 className="font-semibold text-[var(--text-primary)] text-[13.5px] line-clamp-1">
-                      {p.name}
-                    </h3>
-                    <div className="flex items-baseline gap-2 flex-wrap">
-                      <span className="font-mono-num font-bold brand-link text-[13.5px]">
-                        {formatIdr(sale)}
-                      </span>
-                      {pct > 0 && (
-                        <span className="font-mono-num text-[11px] text-[var(--text-muted)] line-through">
-                          {formatIdr(original)}
+                  Shop All Deals
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </Link>
+              </div>
+            </div>
+
+            {/* Right 4-Card White Product Grid */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4 flex-1 min-w-0">
+              {flashSaleProducts.map((p) => {
+                const saleVariant =
+                  p.variants.find((v) => v.salePriceIdr && v.salePriceIdr < v.priceIdr) ??
+                  p.variants[0]!;
+                const priceDisplay = getPriceDisplay({
+                  priceIdr: saleVariant.priceIdr,
+                  salePriceIdr: saleVariant.salePriceIdr,
+                  compareAtPriceIdr: p.compareAtPriceIdr ?? null,
+                });
+                const totalLeft = p.variants.reduce((acc, v) => acc + v.stockAvailable, 0);
+                const stockBarPct = Math.min(100, Math.max(12, Math.round((totalLeft / 60) * 100)));
+                const path = buildProductPath(
+                  p.brandOrigin,
+                  p.seoSlug,
+                  p.publicIds.idA,
+                  p.publicIds.idB
+                );
+                return (
+                  <Link
+                    key={p.id}
+                    to={path}
+                    data-testid="flash-sale-card"
+                    className="group rounded-[14px] bg-white p-2.5 sm:p-3 flex flex-col justify-between shadow-sm hover:-translate-y-0.5 transition-transform duration-150 min-w-0"
+                  >
+                    <div className="relative rounded-[10px] bg-[#F4F5F7] flex items-center justify-center p-2.5 sm:p-3 overflow-hidden aspect-[4/3]">
+                      <img
+                        src={p.images[0]}
+                        alt={p.name}
+                        loading="lazy"
+                        className="w-full h-full object-contain shoe-cutout-img group-hover:scale-105 transition-transform duration-200"
+                      />
+                      {priceDisplay.hasDiscount && priceDisplay.discountPercent > 0 && (
+                        <span
+                          data-testid="flash-sale-discount-badge"
+                          className="absolute top-2 right-2 rounded-full bg-[#C41630] px-2 py-0.5 text-[10.5px] font-bold text-white font-mono-num"
+                        >
+                          -{priceDisplay.discountPercent}%
                         </span>
                       )}
                     </div>
-                    <div className="space-y-1 pt-0.5">
-                      <div className="h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-[var(--brand-primary-aa)]"
-                          style={{ width: `${stockBarPct}%` }}
-                        />
+                    <div className="pt-2.5 space-y-1.5 flex-1 flex flex-col justify-between min-w-0">
+                      <div className="space-y-0.5">
+                        <p className="text-[10px] font-bold uppercase tracking-[0.05em] text-[#5C534C] truncate">
+                          {p.brand} · {p.brandOrigin === "local" ? "LOCAL" : "IMPORTED"}
+                        </p>
+                        <h3 className="font-semibold text-[#1F1612] text-[12.5px] sm:text-[13px] leading-snug line-clamp-2">
+                          {p.name}
+                        </h3>
                       </div>
-                      <p className="text-[11px] font-mono-num text-[var(--text-muted)] text-right">
-                        {totalLeft} pairs left
-                      </p>
+
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex items-baseline gap-x-1.5 gap-y-0.5 flex-wrap">
+                          <span
+                            data-testid="flash-sale-price"
+                            className="font-mono-num font-bold text-[#C41630] text-[12.5px] sm:text-[13px] tabular-nums"
+                          >
+                            {formatIdr(priceDisplay.currentPriceIdr)}
+                          </span>
+                          {priceDisplay.hasDiscount && priceDisplay.originalPriceIdr !== null && (
+                            <span
+                              data-testid="flash-sale-msrp"
+                              className="font-mono-num text-[10.5px] text-[#665B53] line-through tabular-nums"
+                            >
+                              <span className="sr-only">Original price </span>
+                              {formatIdr(priceDisplay.originalPriceIdr)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="space-y-1">
+                          <div className="h-1.5 rounded-full bg-[#F0E5E7] overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[#C41630]"
+                              style={{ width: `${stockBarPct}%` }}
+                            />
+                          </div>
+                          <p className="text-[10.5px] font-mono-num text-[#5C534C] text-right tabular-nums">
+                            {totalLeft} pairs left
+                          </p>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                </Link>
-              );
-            })}
+                  </Link>
+                );
+              })}
+            </div>
           </div>
         </div>
       </section>
+
+      {/* Remaining Home Sections with clean vertical rhythm */}
+      <div className="space-y-12 pt-11 sm:pt-12">
 
       {/* 4. Fanned Stacked + Accordion Category Strips (#9) */}
       <CategoryAccordionStrips />
@@ -1061,6 +1349,7 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
         </div>
         <FannedReviewDeck reviews={reviewCards} />
       </section>
+      </div>
     </div>
   );
 }
