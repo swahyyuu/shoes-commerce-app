@@ -172,7 +172,7 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
       "SELECT COUNT(DISTINCT (created_at AT TIME ZONE 'UTC')::date)::int AS count FROM commerce.orders WHERE id LIKE 'ord_anl_%'"
     );
 
-    expect(staff.rows[0]?.count).toBe(4);
+    expect(staff.rows[0]?.count).toBe(6);
     expect(customers.rows[0]?.count).toBe(2);
     expect(dormant.rows[0]?.count).toBe(1);
     expect(products.rows[0]?.count).toBe(20);

@@ -483,6 +483,21 @@ describe("admin-dev-api staff Better Auth realm, TOTP replay block, idle timeout
 
   it("enforces v1.3.0 8 canonical accounts, 2-step MFA GETDEL for linked staff, password-only entry with reminder for unlinked staff, and manual TOTP setup/verify (#1, #2)", async () => {
     await resetRedisAuthKeys(redis);
+    // Test #3 onboarded staff2 (ordinary_admin); restore it to canonical active+unlinked seed state before checking the 8-account matrix
+    const staff2PwHash = await hashSecret(STAFF1_PASS);
+    await migrator.query(
+      `UPDATE auth_staff.staff_accounts
+       SET status = 'active',
+           email_verified = TRUE,
+           totp_enabled = FALSE,
+           totp_enrolled_at = NULL,
+           password_hash = $2,
+           totp_secret_enc = NULL,
+           totp_pending_secret_enc = NULL,
+           last_totp_step = NULL
+       WHERE id = $1`,
+      [STAFF2_ID, staff2PwHash]
+    );
     await migrator.query("UPDATE auth_staff.staff_accounts SET last_totp_step = NULL");
 
     // 1. Canonical seed counts: 6 staff (3 linked + 3 unlinked across 3 roles), 2 customers
