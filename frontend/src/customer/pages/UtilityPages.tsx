@@ -19,8 +19,8 @@ import { ProductCard } from "../components/ProductCard";
 import { AddToCartPopup, type AddToCartPopupItem } from "../components/AddToCartPopup";
 import { ProfileDashboardLayout, type ProfileTabKey } from "../components/ProfileDashboardLayout";
 import { STOREFRONT_FAQS, SupportFaqAccordion } from "../components/SupportFaqAccordion";
+import { SupportTicketsSection } from "../components/SupportTicketsSection";
 import { useCustomer } from "../context/CustomerContext";
-import { createSupportTicketMock } from "../services/customerApi";
 import { customerLiveApi } from "../services/liveClient";
 
 function resolveDeviceMeta(deviceLabel: string): {
@@ -166,18 +166,12 @@ export function WishlistPage({
 }
 
 export function HelpPage() {
-  const { liveMode, authStatus, supportTickets, addSupportTicket } = useCustomer();
+  const { liveMode } = useCustomer();
   const [params, setParams] = useSearchParams();
   const category = params.get("category") ?? "all";
   const q = params.get("q") ?? "";
   const [liveFaqs, setLiveFaqs] = useState<Array<{ id: string; category: string; question: string; answer: string }>>([]);
   const [openFaq, setOpenFaq] = useState<string | null>(liveMode ? null : HELP_FAQS[0]!.id);
-  const [ticketCategory, setTicketCategory] = useState("orders_shipping");
-  const [ticketOrderCode, setTicketOrderCode] = useState("");
-  const [ticketSubject, setTicketSubject] = useState("");
-  const [ticketMessage, setTicketMessage] = useState("");
-  const [ticketError, setTicketError] = useState<string | null>(null);
-  const [ticketSuccess, setTicketSuccess] = useState<string | null>(null);
 
   useEffect(() => {
     if (!liveMode) return;
@@ -216,209 +210,75 @@ export function HelpPage() {
         return true;
       });
 
-  const onSubmitTicket = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (liveMode) {
-      try {
-        const res = await customerLiveApi.createTicket({
-          category: ticketCategory,
-          orderLookupCode: ticketOrderCode.trim() || undefined,
-          subject: ticketSubject.trim(),
-          message: ticketMessage.trim(),
-        });
-        addSupportTicket({
-          id: res.id,
-          lookupCode: res.ticketCode,
-          category: res.category,
-          orderLookupCode: res.orderLookupCode ?? undefined,
-          subject: res.subject,
-          message: res.message,
-          status: "open",
-          createdAt: res.createdAt,
-        });
-        setTicketError(null);
-        setTicketSuccess(res.ticketCode);
-        setTicketSubject("");
-        setTicketMessage("");
-        setTicketOrderCode("");
-      } catch (err) {
-        setTicketError(err instanceof Error ? err.message : "Failed to submit ticket.");
-      }
-      return;
-    }
-    const res = createSupportTicketMock({
-      category: ticketCategory,
-      orderLookupCode: ticketOrderCode,
-      subject: ticketSubject,
-      message: ticketMessage,
-    });
-    if (!res.ok) {
-      setTicketError(res.error);
-      return;
-    }
-    addSupportTicket(res.ticket);
-    setTicketError(null);
-    setTicketSuccess(res.ticket.lookupCode);
-    setTicketSubject("");
-    setTicketMessage("");
-    setTicketOrderCode("");
-  };
-
   return (
     <div className="mx-auto max-w-[960px] px-4 sm:px-6 py-6 sm:py-8 space-y-8">
       <div>
-        <h1 className="text-[28px] sm:text-[32px] font-bold">Help &amp; Support</h1>
+        <h1 className="font-display text-[28px] sm:text-[32px] font-bold">Help &amp; Support</h1>
         <p className="text-[14px] text-[var(--text-secondary)] mt-1">
-          Answers on sizing, Indonesian couriers, online payments, 7-day exchanges, and security.
+          Submit and track support tickets, attach JPG/PNG evidence (converted to private WebP), or browse FAQ answers.
         </p>
       </div>
 
-      <div className="flex flex-wrap gap-2">
-        <input
-          type="search"
-          aria-label="Search FAQ"
-          value={q}
-          onChange={(e) => updateParam("q", e.target.value)}
-          placeholder="Search FAQ..."
-          className="flex-1 min-w-[200px] h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
-        />
-        <select
-          value={category}
-          onChange={(e) => updateParam("category", e.target.value)}
-          aria-label="Filter FAQ category"
-          className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
-        >
-          <option value="all">All Categories</option>
-          <option value="sizing">Sizing</option>
-          <option value="orders_shipping">Orders &amp; Shipping</option>
-          <option value="payments_coupons">Payments &amp; Coupons</option>
-          <option value="returns_exchanges">Returns &amp; Exchanges</option>
-          <option value="account_security">Account Security</option>
-        </select>
-      </div>
+      <SupportTicketsSection nextPath="/help" />
 
-      <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] divide-y divide-[var(--border-subtle)]">
-        {visibleFaqs.length === 0 ? (
-          <div className="p-6 text-center text-[14px] text-[var(--text-muted)]">
-            No FAQ articles match your search.
-          </div>
-        ) : (
-          visibleFaqs.map((faq) => {
-            const expanded = openFaq === faq.id;
-            return (
-              <div key={faq.id}>
-                <button
-                  type="button"
-                  onClick={() => setOpenFaq(expanded ? null : faq.id)}
-                  aria-expanded={expanded}
-                  className="w-full px-5 py-4 flex items-center justify-between gap-4 text-left font-semibold text-[14px] hover:bg-[var(--bg-surface)] cursor-pointer"
-                >
-                  <span>{faq.question}</span>
-                  <ChevronDown
-                    className={`w-4 h-4 shrink-0 transition-transform ${expanded ? "rotate-180" : ""}`}
-                    aria-hidden="true"
-                  />
-                </button>
-                {expanded && (
-                  <p className="px-5 pb-4 text-[13px] text-[var(--text-secondary)] leading-relaxed">
-                    {faq.answer}
-                  </p>
-                )}
-              </div>
-            );
-          })
-        )}
-      </div>
+      <section className="space-y-4">
+        <h2 className="text-[20px] font-bold">Frequently Asked Questions</h2>
+        <div className="flex flex-wrap gap-2">
+          <input
+            type="search"
+            aria-label="Search FAQ"
+            value={q}
+            onChange={(e) => updateParam("q", e.target.value)}
+            placeholder="Search FAQ..."
+            className="flex-1 min-w-[200px] h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
+          />
+          <select
+            value={category}
+            onChange={(e) => updateParam("category", e.target.value)}
+            aria-label="Filter FAQ category"
+            className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
+          >
+            <option value="all">All Categories</option>
+            <option value="sizing">Sizing</option>
+            <option value="orders_shipping">Orders &amp; Shipping</option>
+            <option value="payments_coupons">Payments &amp; Coupons</option>
+            <option value="returns_exchanges">Returns &amp; Exchanges</option>
+            <option value="account_security">Account Security</option>
+          </select>
+        </div>
 
-      <section className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 space-y-4">
-        <h2 className="text-[18px] font-bold">Submit a Support Inquiry</h2>
-        {authStatus !== "authenticated" ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 text-[13px] text-[var(--text-secondary)]">
-            <p>Sign in with your Customer account to submit and track support tickets.</p>
-            <Link
-              to="/login?next=%2Fhelp"
-              className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center"
-            >
-              Sign In to Submit
-            </Link>
-          </div>
-        ) : (
-          <>
-            {ticketSuccess && (
-              <StatusBadge tone="success">
-                Ticket {ticketSuccess} submitted · {formatDateWib(new Date(), true)}
-              </StatusBadge>
-            )}
-            {ticketError && <ValidationSummary errors={[ticketError]} />}
-            <form onSubmit={onSubmitTicket} className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <select
-                  aria-label="Ticket category"
-                  value={ticketCategory}
-                  onChange={(e) => setTicketCategory(e.target.value)}
-                  className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
-                >
-                  <option value="orders_shipping">Orders &amp; Shipping</option>
-                  <option value="sizing">Sizing</option>
-                  <option value="returns_exchanges">Returns &amp; Exchanges</option>
-                  <option value="payments_coupons">Payments &amp; Coupons</option>
-                  <option value="account_security">Account Security</option>
-                </select>
-                <input
-                  aria-label="Optional order lookup code"
-                  value={ticketOrderCode}
-                  onChange={(e) => setTicketOrderCode(e.target.value.toUpperCase())}
-                  placeholder="Optional Order Code (e.g., AUS-8K4P2M)"
-                  className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[13px]"
-                />
-              </div>
-              <input
-                aria-label="Support ticket subject"
-                value={ticketSubject}
-                onChange={(e) => setTicketSubject(e.target.value)}
-                placeholder="Subject (e.g., Question about size exchange AUS-8K4P2M)"
-                className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
-              />
-              <textarea
-                aria-label="Support ticket description"
-                rows={3}
-                value={ticketMessage}
-                onChange={(e) => setTicketMessage(e.target.value)}
-                placeholder="Describe how our team can help (min 15 chars)..."
-                className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
-              />
-              <button
-                type="submit"
-                className="h-10 px-5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
-              >
-                Submit Support Ticket
-              </button>
-            </form>
-
-            {supportTickets.length > 0 && (
-              <div className="pt-4 border-t border-[var(--border-subtle)] space-y-2">
-                <h3 className="text-[14px] font-semibold">Recent Support Tickets</h3>
-                <div className="divide-y divide-[var(--border-subtle)] text-[13px]">
-                  {supportTickets.map((t) => (
-                    <div key={t.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="font-semibold">
-                          <span className="font-mono-num">{t.lookupCode}</span> · {t.subject}
-                        </p>
-                        <p className="text-[11px] font-mono text-[var(--text-muted)]">
-                          {formatDateWib(t.createdAt)}
-                        </p>
-                      </div>
-                      <StatusBadge tone={t.status === "answered" ? "success" : "info"}>
-                        {t.status}
-                      </StatusBadge>
-                    </div>
-                  ))}
+        <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] divide-y divide-[var(--border-subtle)]">
+          {visibleFaqs.length === 0 ? (
+            <div className="p-6 text-center text-[14px] text-[var(--text-muted)]">
+              No FAQ articles match your search.
+            </div>
+          ) : (
+            visibleFaqs.map((faq) => {
+              const expanded = openFaq === faq.id;
+              return (
+                <div key={faq.id}>
+                  <button
+                    type="button"
+                    onClick={() => setOpenFaq(expanded ? null : faq.id)}
+                    aria-expanded={expanded}
+                    className="w-full px-5 py-4 flex items-center justify-between gap-4 text-left font-semibold text-[14px] hover:bg-[var(--bg-surface)] cursor-pointer"
+                  >
+                    <span>{faq.question}</span>
+                    <ChevronDown
+                      className={`w-4 h-4 shrink-0 transition-transform ${expanded ? "rotate-180" : ""}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                  {expanded && (
+                    <p className="px-5 pb-4 text-[13px] text-[var(--text-secondary)] leading-relaxed">
+                      {faq.answer}
+                    </p>
+                  )}
                 </div>
-              </div>
-            )}
-          </>
-        )}
+              );
+            })
+          )}
+        </div>
       </section>
     </div>
   );
@@ -942,19 +802,12 @@ export function SettingsPage() {
 
       <section className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 space-y-6">
         {activeTab === "support" ? (
-          <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-[13.5px] text-[var(--text-secondary)]">
-                Quick answers on sizing, couriers, payments, 7-day exchanges, and account protection.
-              </p>
-              <Link
-                to="/help"
-                className="text-[12.5px] font-semibold brand-link hover:underline"
-              >
-                Submit Support Ticket →
-              </Link>
+          <div className="space-y-6">
+            <SupportTicketsSection nextPath="/settings/support" />
+            <div className="space-y-3 border-t border-[var(--border-subtle)] pt-6">
+              <h2 className="text-[18px] font-bold">Frequently Asked Questions</h2>
+              <SupportFaqAccordion items={STOREFRONT_FAQS} defaultOpenFirst={false} />
             </div>
-            <SupportFaqAccordion items={STOREFRONT_FAQS} defaultOpenFirst />
           </div>
         ) : activeTab === "addresses" ? (
           <div className="space-y-6">

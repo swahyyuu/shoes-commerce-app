@@ -630,6 +630,97 @@ export const opsLiveApi = {
       method: "POST",
       body: JSON.stringify({ body }),
     }),
+
+  // Support Tickets Console (v1.4.0 Wave 3, #10)
+  listTickets: (params?: { status?: string; q?: string }) =>
+    opsJson<{
+      tickets: Array<{
+        id: string;
+        ticketCode: string;
+        category: string;
+        orderId: string | null;
+        orderLookupCode: string | null;
+        subject: string;
+        message: string;
+        status: "open" | "in_progress" | "resolved" | "closed";
+        customerName: string;
+        customerEmailMasked: string;
+        attachmentCount: number;
+        messageCount: number;
+        createdAt: string;
+        updatedAt: string;
+        resolvedAt: string | null;
+      }>;
+    }>(`/tickets${toQueryString(params ?? {})}`),
+  getTicketDetail: (ticketCode: string) =>
+    opsJson<{
+      ticket: {
+        id: string;
+        ticketCode: string;
+        category: string;
+        subject: string;
+        message: string;
+        status: "open" | "in_progress" | "resolved" | "closed";
+        customer: { fullName: string; emailMasked: string; phoneMasked: string };
+        linkedOrder: {
+          id: string | null;
+          lookupCode: string;
+          status: string | null;
+          totalPaymentIdr: number | null;
+          deliveredAt: string | null;
+          courierName: string | null;
+          awb: string | null;
+          primaryProductName: string | null;
+        } | null;
+        messages: Array<{
+          id: string;
+          senderRole: "customer" | "staff";
+          senderDisplayName: string;
+          body: string;
+          createdAt: string;
+        }>;
+        attachments: Array<{
+          id: string;
+          originalName: string;
+          mimeType: string;
+          sizeBytes: number;
+          width: number;
+          height: number;
+          url: string;
+          createdAt: string;
+        }>;
+        createdAt: string;
+        updatedAt: string;
+        resolvedAt: string | null;
+      };
+    }>(`/tickets/${encodeURIComponent(ticketCode)}`),
+  replyTicket: (ticketCode: string, body: string) =>
+    opsJson<{
+      status: "open" | "in_progress" | "resolved" | "closed";
+      message: {
+        id: string;
+        senderRole: "staff";
+        senderDisplayName: string;
+        body: string;
+        createdAt: string;
+      };
+    }>(`/tickets/${encodeURIComponent(ticketCode)}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ body }),
+    }),
+  updateTicketStatus: (
+    ticketCode: string,
+    status: "open" | "in_progress" | "resolved" | "closed"
+  ) =>
+    opsJson<{
+      ticketCode: string;
+      status: "open" | "in_progress" | "resolved" | "closed";
+      updatedAt: string;
+      resolvedAt: string | null;
+    }>(`/tickets/${encodeURIComponent(ticketCode)}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    }),
 };
 
 /**

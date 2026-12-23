@@ -168,6 +168,7 @@ test.describe("Production Quality Gates: LCP/CLS, WCAG 2.1 AA, and CDP Leak Chec
       "/orders",
       "/wishlist",
       "/settings/profile",
+      "/settings/support",
       "/settings/privacy",
     ];
 
@@ -211,6 +212,7 @@ test.describe("Production Quality Gates: LCP/CLS, WCAG 2.1 AA, and CDP Leak Chec
       "/admin/dashboard",
       "/admin/orders",
       "/admin/products",
+      "/admin/tickets",
       "/admin/analytics",
       "/dev/customers",
     ];

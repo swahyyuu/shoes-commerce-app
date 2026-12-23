@@ -1,5 +1,6 @@
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
+import multipart from "@fastify/multipart";
 import type { Pool } from "pg";
 import type { Redis } from "ioredis";
 import {
@@ -13,6 +14,7 @@ import {
   RedisPubSubSseAdapter,
   RedisSlidingWindowAdapter,
   SandboxIdrPaymentAdapter,
+  TICKET_EVIDENCE_MAX_BYTES,
   type AppEnv,
   type IRealtimeBrokerAdapter,
 } from "../common/index.js";
@@ -73,6 +75,15 @@ export async function buildCustomerApp(
         return;
       }
       cb(null, false);
+    },
+  });
+
+  await app.register(multipart, {
+    limits: {
+      fileSize: TICKET_EVIDENCE_MAX_BYTES,
+      files: 10,
+      fields: 16,
+      fieldSize: 32 * 1024,
     },
   });
 
@@ -170,6 +181,7 @@ export async function buildCustomerApp(
     pool,
     realm,
     rateLimiter,
+    storage,
   });
   await registerCustomerChatAndNotificationRoutes(app, {
     pool,

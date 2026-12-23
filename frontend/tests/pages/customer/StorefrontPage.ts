@@ -113,10 +113,11 @@ export class StorefrontPage {
     orderCode?: string;
   }): Promise<void> {
     if (input.orderCode) {
-      await this.page.getByLabel("Optional order lookup code").fill(input.orderCode);
+      await this.page.getByLabel("Order lookup code").fill(input.orderCode);
     }
     await this.page.getByLabel("Support ticket subject").fill(input.subject);
     await this.page.getByLabel("Support ticket description").fill(input.message);
-    await this.page.getByRole("button", { name: "Submit Support Ticket" }).click();
+    await this.page.getByTestId("ticket-submit-btn").click();
+    await this.page.getByTestId("ticket-reconfirm-confirm").click();
   }
 }

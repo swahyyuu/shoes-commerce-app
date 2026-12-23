@@ -9,6 +9,7 @@ import {
   createRolePool,
   EditableDbCourierAdapter,
   getAllowedOpsOrigins,
+  LocalDiskStorageAdapter,
   MailpitAndSandboxOtpAdapter,
   RedisPubSubSseAdapter,
   RedisSlidingWindowAdapter,
@@ -24,6 +25,7 @@ import { registerOpsCatalogPromosRoutes } from "./routes/ops-catalog-promos.js";
 import { registerAnalyticsAndReportRoutes } from "./routes/analytics-reports.js";
 import { registerGovernanceAndPiiRoutes } from "./routes/governance-pii.js";
 import { registerOpsChatRoutes } from "./routes/chat.js";
+import { registerOpsTicketRoutes } from "./routes/tickets.js";
 
 export interface BuildAdminDevAppOptions {
   env: AppEnv;
@@ -51,6 +53,7 @@ export async function buildAdminDevApp(
   const notifications = new MailpitAndSandboxOtpAdapter(env, pool);
   const rateLimiter = new RedisSlidingWindowAdapter(redis);
   const shippingAdapter = new EditableDbCourierAdapter(pool);
+  const storage = new LocalDiskStorageAdapter(env.UPLOAD_DIR);
   const realtimeBroker: IRealtimeBrokerAdapter = new RedisPubSubSseAdapter(redis);
   const realm = createStaffAuthRealm(env, pool, redis, notifications);
 
@@ -162,6 +165,11 @@ export async function buildAdminDevApp(
     realm,
     realtimeBroker,
     allowedOrigins,
+  });
+  await registerOpsTicketRoutes(app, {
+    pool,
+    realm,
+    storage,
   });
 
   const close = async () => {

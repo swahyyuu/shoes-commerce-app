@@ -21,12 +21,14 @@
     "@aus/shared": "workspace:*",
     "@better-auth/passkey": "^1.7.31",
     "@fastify/cors": "^11.4.3",
+    "@fastify/multipart": "^10.1.10",
     "better-auth": "^1.7.31",
     "fastify": "^5.12.10",
     "ioredis": "^6.2.0",
     "pdfkit": "^0.21.0",
     "pg": "^8.23.1",
     "pino": "^10.4.0",
+    "sharp": "^0.35.6",
     "zod": "^3.24.2"
   },
   "devDependencies": {

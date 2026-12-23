@@ -246,4 +246,51 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(banner).toBeHidden();
     await expect(page.getByTestId("totp-enrolled-toast")).toBeVisible();
   });
+
+  test("J-12 @mock v1.4.0 Wave 3 Support Tickets console filters, views delivered order & WebP evidence, replies, transitions status, and enforces Developer read-only RBAC", async ({
+    page,
+  }) => {
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("staff1@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+    const openNavBtn = page.getByRole("button", { name: "Open navigation" });
+    if (await openNavBtn.isVisible()) {
+      await openNavBtn.click();
+    }
+    await page.getByRole("link", { name: "Support Tickets" }).click();
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/tickets`);
+    await expect(page.getByTestId("ops-tickets-console")).toBeVisible();
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+
+    // Filter by resolved -> shows TKT-4M9K2P only
+    await page.getByTestId("ops-ticket-filter-resolved").click();
+    await expect(page.getByTestId("ops-ticket-row-TKT-4M9K2P")).toBeVisible();
+    await expect(page.getByTestId("ops-ticket-row-TKT-7P2M9K")).toHaveCount(0);
+    await page.getByTestId("ops-ticket-filter-all").click();
+
+    // Select TKT-7P2M9K -> inspect linked delivered order & WebP evidence gallery
+    await page.getByTestId("ops-ticket-row-TKT-7P2M9K").click();
+    await expect(page.getByTestId("ops-ticket-linked-order")).toContainText("AUS-3R9W5T");
+    await expect(page.getByTestId("ops-ticket-evidence-gallery")).toContainText("image/webp");
+
+    // Staff reply auto-moves open -> in_progress
+    await page.getByTestId("ops-ticket-reply-input").fill("Replacement box approved and dispatched tomorrow.");
+    await page.getByTestId("ops-ticket-reply-send").click();
+    await expect(page.getByText("Replacement box approved and dispatched tomorrow.")).toBeVisible();
+    await expect(page.getByTestId("ops-ticket-row-TKT-7P2M9K")).toContainText("In Progress");
+
+    // Mark Resolved
+    await page.getByTestId("ops-ticket-set-status-resolved").click();
+    await expect(page.getByTestId("ops-ticket-row-TKT-7P2M9K")).toContainText("Resolved");
+
+    // Switch to Developer -> read-only RBAC hides reply composer & status transition buttons
+    await shell.switchRole("developer");
+    await expect(page.getByText(/Developer Read-Only View/i)).toBeVisible();
+    await expect(page.getByTestId("ops-ticket-reply-input")).toHaveCount(0);
+    await expect(page.getByTestId("ops-ticket-set-status-closed")).toHaveCount(0);
+  });
 });

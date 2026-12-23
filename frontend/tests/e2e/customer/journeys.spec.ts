@@ -878,4 +878,69 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page).toHaveURL(/\/imported\/nike-air-force-1-low-\d+-\d+$/);
     await page.waitForFunction(() => window.scrollY === 0);
   });
+
+  test("J-11 @mock Wave 3 Support Tickets status filter, delivered order suggestion, JPG/PNG validation, re-confirmation modal & chat pill hidden on /chat", async ({
+    page,
+  }) => {
+    const auth = new CustomerAuthPage(page);
+    await auth.loginAsBudi();
+
+    // Wave 2 polish: floating Chat Admin pill hidden on /chat route
+    await page.goto(`${CUSTOMER_BASE_URL}/chat`);
+    await expect(page.getByRole("heading", { level: 1, name: "Product Live Chat" })).toBeVisible();
+    await expect(page.getByTestId("chat-staff-pill")).toHaveCount(0);
+
+    // Navigate to Help & Support inside Profile dashboard
+    await page.goto(`${CUSTOMER_BASE_URL}/settings/support`);
+    await expect(page.getByTestId("support-tickets-section")).toBeVisible();
+
+    // Existing tickets list + status filter pills
+    await expect(page.getByTestId("customer-ticket-card-TKT-7P2M9K")).toBeVisible();
+    await expect(page.getByTestId("customer-ticket-card-TKT-4M9K2P")).toBeVisible();
+    await page.getByTestId("ticket-filter-resolved").click();
+    await expect(page.getByTestId("customer-ticket-card-TKT-4M9K2P")).toBeVisible();
+    await expect(page.getByTestId("customer-ticket-card-TKT-7P2M9K")).toHaveCount(0);
+    await page.getByTestId("ticket-filter-all").click();
+
+    // Select delivered order suggestion (#10)
+    await expect(page.getByTestId("eligible-orders-section")).toBeVisible();
+    await page.getByTestId("eligible-order-AUS-3R9W5T").click();
+
+    // Evidence upload rejects unsupported file (.svg) with inline error
+    const evidenceInput = page.getByTestId("ticket-evidence-input");
+    await evidenceInput.setInputFiles({
+      name: "bad.svg",
+      mimeType: "image/svg+xml",
+      buffer: Buffer.from("<svg></svg>"),
+    });
+    await expect(page.getByTestId("ticket-upload-error")).toContainText(/JPG or PNG/i);
+
+    // Attach valid tiny PNG
+    const validPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64"
+    );
+    await evidenceInput.setInputFiles({
+      name: "box-photo.png",
+      mimeType: "image/png",
+      buffer: validPng,
+    });
+    await expect(page.getByTestId("ticket-evidence-preview")).toHaveCount(1);
+
+    // Fill subject & description and trigger Pre-Submit Re-Confirmation modal (#11)
+    await page.getByTestId("ticket-subject-input").fill("Sneaker box corner dent on delivery");
+    await page.getByTestId("ticket-message-input").fill("The box arrived with a dented corner and I attached photo evidence.");
+    await page.getByTestId("ticket-submit-btn").click();
+
+    const modal = page.getByTestId("ticket-reconfirm-modal");
+    await expect(modal).toBeVisible();
+    await expect(modal).toContainText("AUS-3R9W5T");
+    await expect(modal).toContainText("1 image(s)");
+
+    // Confirm & submit -> ticket created and expanded with WebP evidence
+    await page.getByTestId("ticket-reconfirm-confirm").click();
+    await expect(modal).toHaveCount(0);
+    await expect(page.getByTestId("ticket-submit-success")).toBeVisible();
+    await expect(page.getByTestId("customer-tickets-list")).toContainText("Sneaker box corner dent on delivery");
+  });
 });

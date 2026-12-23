@@ -1,9 +1,16 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import sharp from "sharp";
 import { generateNonSequentialId } from "../crypto.js";
 import { AppError } from "../errors.js";
 
-export type AllowedImageFolder = "returns" | "reviews" | "chat" | "avatars";
+export type AllowedImageFolder = "returns" | "reviews" | "chat" | "avatars" | "tickets";
+
+export const TICKET_EVIDENCE_MAX_FILES = 3;
+export const TICKET_EVIDENCE_MAX_BYTES = 5 * 1024 * 1024; // 5 MB per file (v1.4.0 Wave 3, 3A)
+export const TICKET_EVIDENCE_MAX_WIDTH = 1600;
+export const TICKET_EVIDENCE_WEBP_QUALITY = 80;
 
 export interface DetectedImageType {
   mimeType: "image/jpeg" | "image/png" | "image/webp";
@@ -47,6 +54,102 @@ export function detectImageSignature(buffer: Buffer): DetectedImageType | null {
     return { mimeType: "image/webp", ext: ".webp" };
   }
   return null;
+}
+
+/** Strict JPG/PNG-only magic-byte inspection for support ticket evidence (v1.4.0 3A). */
+export function detectTicketEvidenceSignature(buffer: Buffer): "image/jpeg" | "image/png" | null {
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (buffer.length >= 8 && buffer.subarray(0, 8).equals(PNG_MAGIC)) {
+    return "image/png";
+  }
+  return null;
+}
+
+export function sanitizeAttachmentFilename(raw: string | undefined): string {
+  const base = path.basename((raw ?? "evidence").replace(/\\/g, "/")).replace(/\0/g, "");
+  const withoutExt = base.replace(/\.[a-z0-9]{1,8}$/i, "");
+  const cleaned = withoutExt.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 100);
+  return `${cleaned || "evidence"}.webp`;
+}
+
+export interface StoredTicketEvidence {
+  storageKey: string;
+  originalNameSanitized: string;
+  mimeType: "image/webp";
+  sizeBytes: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Validates JPG/PNG magic bytes, transcodes to EXIF-stripped WebP via sharp,
+ * and saves under a random UUID key on the private upload volume outside webroot.
+ */
+export async function saveTicketEvidenceWebp(
+  storage: IStorageAdapter,
+  input: { buffer: Buffer; originalFilename?: string }
+): Promise<StoredTicketEvidence> {
+  if (input.buffer.length === 0) {
+    throw new AppError(400, "EMPTY_FILE", "Evidence file is empty");
+  }
+  if (input.buffer.length > TICKET_EVIDENCE_MAX_BYTES) {
+    throw new AppError(413, "FILE_TOO_LARGE", "Each evidence image must be 5 MB or smaller");
+  }
+  const sourceMime = detectTicketEvidenceSignature(input.buffer);
+  if (!sourceMime) {
+    throw new AppError(
+      415,
+      "UNSUPPORTED_FILE_TYPE",
+      "Only valid JPG or PNG images are accepted as ticket evidence"
+    );
+  }
+
+  let outputBuffer: Buffer;
+  let width: number;
+  let height: number;
+  try {
+    // sharp strips EXIF/XMP/IPTC metadata by default when withMetadata() is not called.
+    const result = await sharp(input.buffer, { limitInputPixels: 25_000_000, failOn: "error" })
+      .rotate()
+      .resize({ width: TICKET_EVIDENCE_MAX_WIDTH, withoutEnlargement: true })
+      .webp({ quality: TICKET_EVIDENCE_WEBP_QUALITY })
+      .toBuffer({ resolveWithObject: true });
+    outputBuffer = result.data;
+    width = result.info.width;
+    height = result.info.height;
+  } catch {
+    throw new AppError(415, "CORRUPT_IMAGE", "Uploaded file could not be decoded as a valid JPG or PNG image");
+  }
+
+  const verified = detectImageSignature(outputBuffer);
+  if (!verified || verified.mimeType !== "image/webp" || width <= 0 || height <= 0) {
+    throw new AppError(500, "WEBP_CONVERSION_FAILED", "Failed to produce valid WebP evidence image");
+  }
+
+  const storageKey = `tickets/${crypto.randomUUID()}.webp`;
+  const targetPath = storage.resolveSafePath(storageKey);
+  await fs.mkdir(path.dirname(targetPath), { recursive: true });
+  await fs.writeFile(targetPath, outputBuffer, { flag: "wx", mode: 0o600 });
+
+  return {
+    storageKey,
+    originalNameSanitized: sanitizeAttachmentFilename(input.originalFilename),
+    mimeType: "image/webp",
+    sizeBytes: outputBuffer.length,
+    width,
+    height,
+  };
+}
+
+export async function readPrivateWebp(storage: IStorageAdapter, storageKey: string): Promise<Buffer> {
+  const fullPath = storage.resolveSafePath(storageKey);
+  try {
+    return await fs.readFile(fullPath);
+  } catch {
+    throw new AppError(404, "ATTACHMENT_NOT_FOUND", "Evidence attachment file not found");
+  }
 }
 
 function assertSafeFilename(filename: string | undefined): void {

@@ -54,6 +54,11 @@ const AdminChatsPage = lazy(() =>
     default: m.AdminChatsPage,
   }))
 );
+const AdminTicketsPage = lazy(() =>
+  import("./pages/AdminTicketsPage").then((m) => ({
+    default: m.AdminTicketsPage,
+  }))
+);
 const AdminFlashSalesPage = lazy(() =>
   import("./pages/ProductsAndOpsPages").then((m) => ({
     default: m.AdminFlashSalesPage,
@@ -153,6 +158,7 @@ export function App() {
                     <Route path="/admin/coupons" element={<AdminCouponsPage />} />
                     <Route path="/admin/couriers" element={<AdminCouriersPage />} />
                     <Route path="/admin/chats" element={<AdminChatsPage />} />
+                    <Route path="/admin/tickets" element={<AdminTicketsPage />} />
 
                     {/* Manager & Developer Only */}
                     <Route

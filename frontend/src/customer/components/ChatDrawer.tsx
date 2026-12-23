@@ -31,7 +31,8 @@ export function ChatDrawer({
 
   const isHiddenRoute =
     location.pathname.startsWith("/checkout") ||
-    location.pathname.startsWith("/pay/");
+    location.pathname.startsWith("/pay/") ||
+    location.pathname.startsWith("/chat");
 
   const handleOpen = () => {
     if (authStatus !== "authenticated") {

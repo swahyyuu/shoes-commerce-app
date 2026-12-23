@@ -377,6 +377,63 @@ export interface LiveSession {
   isCurrent: boolean;
 }
 
+export interface LiveTicketAttachment {
+  id: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  width: number;
+  height: number;
+  url: string;
+  createdAt: string;
+}
+
+export interface LiveTicketMessage {
+  id: string;
+  senderRole: "customer" | "staff";
+  senderDisplayName: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface LiveEligibleOrder {
+  id: string;
+  orderToken: string;
+  lookupCode: string;
+  status: string;
+  totalPaymentIdr: number;
+  deliveredAt: string | null;
+  createdAt: string;
+  itemCount: number;
+  primaryProductName: string;
+  primaryProductImage: string | null;
+}
+
+export interface LiveSupportTicket {
+  id: string;
+  ticketCode: string;
+  category: string;
+  orderId: string | null;
+  orderLookupCode: string | null;
+  subject: string;
+  message: string;
+  status: "open" | "in_progress" | "resolved" | "closed";
+  attachmentCount: number;
+  messageCount?: number;
+  attachments: LiveTicketAttachment[];
+  messages?: LiveTicketMessage[];
+  linkedOrder?: {
+    id: string | null;
+    lookupCode: string;
+    status: string | null;
+    totalPaymentIdr: number | null;
+    deliveredAt: string | null;
+  } | null;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt: string | null;
+}
+
 export interface LiveProofPhoto {
   filename: string;
   mimeType?: string;
@@ -798,6 +855,51 @@ export const customerLiveApi = {
       status: string;
       createdAt: string;
     }>("/help/tickets", { method: "POST", body: JSON.stringify(input) }),
+
+  // v1.4.0 Wave 3 (#9, #10): Full Support Tickets w/ Delivered Orders + Private WebP Evidence
+  listSupportTickets: (status: "all" | "open" | "in_progress" | "resolved" | "closed" = "all") =>
+    apiJson<{ tickets: LiveSupportTicket[] }>(`/tickets${toQueryString({ status })}`),
+  getEligibleTicketOrders: () =>
+    apiJson<{ orders: LiveEligibleOrder[] }>("/tickets/eligible-orders"),
+  getSupportTicketDetail: (ticketCode: string) =>
+    apiJson<{ ticket: LiveSupportTicket }>(`/tickets/${encodeURIComponent(ticketCode)}`),
+  createSupportTicketMultipart: async (input: {
+    category: string;
+    orderId?: string;
+    orderLookupCode?: string;
+    subject: string;
+    message: string;
+    files: File[];
+  }): Promise<LiveSupportTicket> => {
+    const fd = new FormData();
+    fd.append("category", input.category);
+    if (input.orderId) fd.append("orderId", input.orderId);
+    if (input.orderLookupCode) fd.append("orderLookupCode", input.orderLookupCode);
+    fd.append("subject", input.subject);
+    fd.append("message", input.message);
+    for (const file of input.files) {
+      fd.append("evidence", file, file.name);
+    }
+    const res = await fetch(`${getCustomerApiBase()}/tickets`, {
+      method: "POST",
+      credentials: "include",
+      body: fd,
+    });
+    const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!res.ok) {
+      throw new CustomerApiError(
+        (typeof body?.message === "string" && body.message) || `Request failed (${res.status})`,
+        res.status,
+        typeof body?.error === "string" ? body.error : undefined
+      );
+    }
+    return body as unknown as LiveSupportTicket;
+  },
+  replySupportTicket: (ticketCode: string, body: string) =>
+    apiJson<{ message: LiveTicketMessage }>(
+      `/tickets/${encodeURIComponent(ticketCode)}/messages`,
+      { method: "POST", body: JSON.stringify({ body }) }
+    ),
 
   // Profile, Addresses, Sessions & Privacy (FR-07, FR-25, v1.4.0 W2)
   getMe: () => apiJson<LiveCustomerProfile>("/me"),
