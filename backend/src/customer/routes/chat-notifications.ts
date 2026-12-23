@@ -10,6 +10,7 @@ import {
 import {
   ACTIVE_RESPONDERS_REDIS_KEY,
   AppError,
+  buildProductPath,
   generateNonSequentialId,
   parseOrThrow,
   RealtimeChannels,
@@ -28,9 +29,10 @@ export interface CustomerChatNotificationsDeps {
   rateLimiter: IRateLimitStoreAdapter;
 }
 
+// CHAT-120-04: New threads must always reference a valid active productId
 const CreateThreadSchema = z.object({
-  topic: z.enum(["product_inquiry", "order_support", "general_help"]).default("general_help"),
-  productId: NonSequentialIdSchema.optional(),
+  topic: z.enum(["product_inquiry", "order_support", "general_help"]).default("product_inquiry"),
+  productId: NonSequentialIdSchema,
   orderLookupCode: z.string().trim().max(32).optional(),
   body: z.string().trim().min(1).max(1500),
 });
@@ -65,22 +67,32 @@ export async function registerCustomerChatAndNotificationRoutes(
   app: FastifyInstance,
   deps: CustomerChatNotificationsDeps
 ): Promise<void> {
-  // FR-15: Customer's own chat threads
+  // FR-15: Customer's own chat threads (enriched with linked product metadata)
   app.get("/api/store/chats", async (req) => {
     const { user } = await deps.realm.requireCustomerSession(req);
     const threadsRes = await deps.pool.query<{
       id: string;
       topic: string;
       product_id: string | null;
+      product_name: string | null;
+      brand_origin: "local" | "imported" | null;
+      seo_slug: string | null;
+      public_id_a: string | null;
+      public_id_b: string | null;
+      images_json: string[] | null;
       order_lookup_code: string | null;
       status: string;
       last_message_at: Date;
       created_at: Date;
     }>(
-      `SELECT id, topic, product_id, order_lookup_code, status, last_message_at, created_at
-       FROM commerce.chat_threads
-       WHERE user_id = $1
-       ORDER BY last_message_at DESC
+      `SELECT ct.id, ct.topic, ct.product_id, ct.order_lookup_code, ct.status,
+              ct.last_message_at, ct.created_at,
+              p.name AS product_name, p.brand_origin, p.seo_slug,
+              p.public_id_a, p.public_id_b, p.images_json
+       FROM commerce.chat_threads ct
+       LEFT JOIN commerce.products p ON p.id = ct.product_id
+       WHERE ct.user_id = $1
+       ORDER BY ct.last_message_at DESC
        LIMIT 30`,
       [user.id]
     );
@@ -91,6 +103,12 @@ export async function registerCustomerChatAndNotificationRoutes(
         id: t.id,
         topic: t.topic,
         productId: t.product_id,
+        productName: t.product_name,
+        productImage: Array.isArray(t.images_json) ? (t.images_json[0] ?? null) : null,
+        productPath:
+          t.brand_origin && t.seo_slug && t.public_id_a && t.public_id_b
+            ? buildProductPath(t.brand_origin, t.seo_slug, t.public_id_a, t.public_id_b)
+            : null,
         orderLookupCode: t.order_lookup_code,
         status: t.status,
         lastMessageAt: new Date(t.last_message_at).toISOString(),
@@ -176,6 +194,19 @@ export async function registerCustomerChatAndNotificationRoutes(
     }
     const body = parseOrThrow(CreateThreadSchema, req.body);
 
+    const productCheck = await deps.pool.query<{ id: string; name: string }>(
+      "SELECT id, name FROM commerce.products WHERE id = $1 AND archived_at IS NULL LIMIT 1",
+      [body.productId]
+    );
+    const linkedProduct = productCheck.rows[0];
+    if (!linkedProduct) {
+      throw new AppError(
+        422,
+        "INVALID_PRODUCT_ID",
+        "New chat threads must reference an existing active product."
+      );
+    }
+
     const threadId = `cht_${generateNonSequentialId(16)}`;
     const msgId = `chm_${generateNonSequentialId(16)}`;
     const notifId = `ntf_${generateNonSequentialId(16)}`;
@@ -187,9 +218,9 @@ export async function registerCustomerChatAndNotificationRoutes(
       const tIns = await client.query<{ created_at: Date }>(
         `INSERT INTO commerce.chat_threads (
            id, user_id, topic, product_id, order_lookup_code, status, last_message_at
-         ) VALUES ($1,$2,$3,$4,$5,'open',NOW())
+         ) VALUES ($1,$2,'product_inquiry',$3,$4,'open',NOW())
          RETURNING created_at`,
-        [threadId, user.id, body.topic, body.productId ?? null, body.orderLookupCode ?? null]
+        [threadId, user.id, linkedProduct.id, body.orderLookupCode ?? null]
       );
       createdAt = tIns.rows[0]!.created_at;
 
@@ -248,8 +279,9 @@ export async function registerCustomerChatAndNotificationRoutes(
     return reply.status(201).send({
       thread: {
         id: threadId,
-        topic: body.topic,
-        productId: body.productId ?? null,
+        topic: "product_inquiry",
+        productId: linkedProduct.id,
+        productName: linkedProduct.name,
         orderLookupCode: body.orderLookupCode ?? null,
         status: "open",
         lastMessageAt: createdAt.toISOString(),

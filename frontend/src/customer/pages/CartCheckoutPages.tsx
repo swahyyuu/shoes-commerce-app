@@ -1,5 +1,4 @@
-import { ArrowRight, MapPin, Minus, Plus, Trash2, X } from "lucide-react";
-import { motion, useMotionValue, useTransform } from "motion/react";
+import { ArrowRight, Check, Heart, MapPin, Minus, Plus, StickyNote, Trash2, X } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import type { PaymentChannel } from "@aus/shared/contracts/common";
@@ -7,7 +6,6 @@ import {
   ApiErrorBanner,
   PermissionGuardCard,
   StatusBadge,
-  UiStatePreviewBar,
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
@@ -68,12 +66,16 @@ export function CartPage() {
   const {
     liveMode,
     cart,
+    cartNotes,
     liveCartItems,
     liveCartPricing,
     couriers,
+    wishlist,
+    addToWishlist,
     updateCartQty,
     removeFromCart,
     updateCartNote,
+    updateCartNotes,
     checkoutDraft,
     updateCheckoutDraft,
   } = useCustomer();
@@ -83,6 +85,25 @@ export function CartPage() {
   );
   const [couponErr, setCouponErr] = useState<string | null>(null);
   const [liveDiscountIdr, setLiveDiscountIdr] = useState(0);
+  const [notesOpen, setNotesOpen] = useState(() => Boolean(cartNotes.trim()));
+  const notesToggledRef = useRef(false);
+  const [wishlistToast, setWishlistToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!notesToggledRef.current && cartNotes.trim()) {
+      setNotesOpen(true);
+    }
+  }, [cartNotes]);
+
+  const handleAddToWishlist = (productId: string, productName: string) => {
+    const res = addToWishlist(productId);
+    setWishlistToast(
+      res === "added"
+        ? `Saved ${productName} to wishlist.`
+        : `${productName} is already in your wishlist.`
+    );
+    window.setTimeout(() => setWishlistToast(null), 2600);
+  };
 
   const effectiveCouriers = liveMode ? couriers : SEED_COURIERS;
   const activeTier =
@@ -152,25 +173,51 @@ export function CartPage() {
 
   return (
     <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+      {wishlistToast && (
+        <div
+          role="status"
+          className="fixed bottom-20 right-5 z-50 rounded-full bg-[var(--text-primary)] text-[var(--bg-canvas)] px-4 py-2 text-[12px] font-semibold"
+          style={{ boxShadow: "var(--shadow-float)" }}
+        >
+          {wishlistToast}
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[28px] sm:text-[32px] font-bold tracking-[-0.02em]">
-          Shopping Bag
+        <h1 className="font-display text-[28px] sm:text-[32px] font-bold tracking-[-0.02em]">
+          Shopping Cart
         </h1>
-        <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
+        <button
+          type="button"
+          data-testid="cart-notes-toggle"
+          aria-expanded={notesOpen}
+          aria-controls="cart-order-notes-section"
+          onClick={() => {
+            notesToggledRef.current = true;
+            setNotesOpen((v) => !v);
+          }}
+          className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border text-[12.5px] font-semibold transition-colors cursor-pointer ${
+            notesOpen || cartNotes.trim()
+              ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)] text-[var(--brand-link-aa)]"
+              : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
+          }`}
+        >
+          <StickyNote className="w-3.5 h-3.5" aria-hidden="true" />
+          Notes{cartNotes.trim() ? " (Saved)" : ""}
+        </button>
       </div>
 
       {stateMode === "guard" ? (
         <PermissionGuardCard
-          title="Sign in to view your bag"
-          message="Your bag is reserved per authenticated Customer session."
-          actionLabel="Back to Bag Preview"
+          title="Sign in to view your cart"
+          message="Your cart is reserved per authenticated Customer session."
+          actionLabel="Back to Cart Preview"
           onAction={() => setStateMode("populated")}
         />
       ) : stateMode === "error" ? (
         <ApiErrorBanner onRetry={() => setStateMode("populated")} />
       ) : stateMode === "empty" || (liveMode ? liveCartItems.length === 0 : cart.length === 0) ? (
         <SneakerEmptyState
-          title="Your bag is empty"
+          title="Your cart is empty"
           description="Explore local Indonesian and imported sneakers to add your first pair."
           action={
             <Link
@@ -190,7 +237,9 @@ export function CartPage() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-8 space-y-3">
             {liveMode
-              ? liveCartItems.map((it) => (
+              ? liveCartItems.map((it) => {
+                  const savedInWishlist = wishlist.includes(it.productId);
+                  return (
                   <div
                     key={it.variantId}
                     className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 flex flex-col sm:flex-row gap-4"
@@ -223,10 +272,10 @@ export function CartPage() {
                         value={it.itemNote}
                         maxLength={200}
                         onChange={(e) => updateCartNote(it.variantId, e.target.value)}
-                        placeholder="Optional note (e.g., extra lace or gift wrap)..."
+                        placeholder="Optional item note (e.g., extra lace or gift wrap)..."
                         className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]"
                       />
-                      <div className="flex items-center justify-between pt-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                         <div className="inline-flex items-center rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]">
                           <button
                             type="button"
@@ -248,22 +297,48 @@ export function CartPage() {
                             <Plus className="w-3.5 h-3.5" />
                           </button>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => removeFromCart(it.variantId)}
-                          className="inline-flex items-center gap-1 min-h-[26px] py-1 px-1 text-[12px] text-[var(--status-danger-ink)] hover:underline cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          Remove
-                        </button>
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => handleAddToWishlist(it.productId, it.productName)}
+                            aria-label={
+                              savedInWishlist
+                                ? `Saved in wishlist: ${it.productName}`
+                                : `Add to wishlist: ${it.productName}`
+                            }
+                            aria-pressed={savedInWishlist}
+                            className={`inline-flex items-center gap-1 min-h-[26px] py-1 px-1.5 rounded-[var(--radius-sm)] text-[12px] font-medium hover:underline cursor-pointer ${
+                              savedInWishlist
+                                ? "text-[var(--brand-link-aa)]"
+                                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            <Heart
+                              className="w-3.5 h-3.5"
+                              fill={savedInWishlist ? "currentColor" : "none"}
+                              aria-hidden="true"
+                            />
+                            {savedInWishlist ? "Saved in wishlist" : "Add to wishlist"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeFromCart(it.variantId)}
+                            className="inline-flex items-center gap-1 min-h-[26px] py-1 px-1 text-[12px] text-[var(--status-danger-ink)] hover:underline cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            Remove
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>
-                ))
+                  );
+                })
               : cart.map((item) => {
                   const p = SEED_PRODUCTS.find((x) => x.id === item.productId);
                   const v = p?.variants.find((x) => x.id === item.variantId);
                   if (!p || !v) return null;
+                  const savedInWishlist = wishlist.includes(p.id);
                   return (
                     <div
                       key={item.variantId}
@@ -297,10 +372,10 @@ export function CartPage() {
                           value={item.note}
                           maxLength={200}
                           onChange={(e) => updateCartNote(item.variantId, e.target.value)}
-                          placeholder="Optional note (e.g., extra lace or gift wrap)..."
+                          placeholder="Optional item note (e.g., extra lace or gift wrap)..."
                           className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]"
                         />
-                        <div className="flex items-center justify-between pt-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                           <div className="inline-flex items-center rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]">
                             <button
                               type="button"
@@ -322,19 +397,85 @@ export function CartPage() {
                               <Plus className="w-3.5 h-3.5" />
                             </button>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => removeFromCart(item.variantId)}
-                            className="inline-flex items-center gap-1 min-h-[26px] py-1 px-1 text-[12px] text-[var(--status-danger-ink)] hover:underline cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                            Remove
-                          </button>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => handleAddToWishlist(p.id, p.name)}
+                              aria-label={
+                                savedInWishlist
+                                  ? `Saved in wishlist: ${p.name}`
+                                  : `Add to wishlist: ${p.name}`
+                              }
+                              aria-pressed={savedInWishlist}
+                              className={`inline-flex items-center gap-1 min-h-[26px] py-1 px-1.5 rounded-[var(--radius-sm)] text-[12px] font-medium hover:underline cursor-pointer ${
+                                savedInWishlist
+                                  ? "text-[var(--brand-link-aa)]"
+                                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                              }`}
+                            >
+                              <Heart
+                                className="w-3.5 h-3.5"
+                                fill={savedInWishlist ? "currentColor" : "none"}
+                                aria-hidden="true"
+                              />
+                              {savedInWishlist ? "Saved in wishlist" : "Add to wishlist"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => removeFromCart(item.variantId)}
+                              className="inline-flex items-center gap-1 min-h-[26px] py-1 px-1 text-[12px] text-[var(--status-danger-ink)] hover:underline cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              Remove
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </div>
                   );
                 })}
+
+            {notesOpen && (
+              <section
+                id="cart-order-notes-section"
+                data-testid="cart-notes-section"
+                className="rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="cart-order-notes-input"
+                    className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]"
+                  >
+                    <StickyNote className="w-4 h-4 text-[var(--brand-primary-aa)]" aria-hidden="true" />
+                    Order Notes
+                  </label>
+                  <div className="flex items-center gap-2 text-[11px] font-mono text-[var(--text-muted)]">
+                    <span>{cartNotes.length}/500</span>
+                    {cartNotes && (
+                      <button
+                        type="button"
+                        onClick={() => updateCartNotes("")}
+                        className="text-[var(--status-danger-ink)] hover:underline cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <textarea
+                  id="cart-order-notes-input"
+                  rows={3}
+                  maxLength={500}
+                  value={cartNotes}
+                  onChange={(e) => updateCartNotes(e.target.value)}
+                  placeholder="Add delivery instructions, double-box preference, or gift message (carried into Checkout)..."
+                  className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)]"
+                />
+                <p className="text-[11px] text-[var(--text-secondary)]">
+                  Saved automatically and carried directly into your Checkout summary and order details.
+                </p>
+              </section>
+            )}
           </div>
 
           <aside className="lg:col-span-4 lg:sticky lg:top-[92px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-peach)] p-6 space-y-4">
@@ -447,68 +588,143 @@ export function CartPage() {
   );
 }
 
-/** Accessible Swipe-to-Confirm Track + Adjacent Button Fallback (DESIGN.md 13A). */
+/** Accessible Swipe-to-Confirm Slider ONLY (#39, 6A) — supports touch, mouse drag & keyboard. */
 function SwipeToConfirm({
   totalLabel,
+  submitting,
   onConfirm,
 }: {
   totalLabel: string;
-  onConfirm: () => void;
+  submitting: boolean;
+  onConfirm: () => Promise<boolean>;
 }) {
   const trackRef = useRef<HTMLDivElement>(null);
-  const x = useMotionValue(0);
-  const labelOpacity = useTransform(x, [0, 140], [1, 0.25]);
+  const draggingRef = useRef(false);
+  const lockedRef = useRef(false);
+  const startXRef = useRef(0);
+  const [progress, setProgress] = useState(0);
   const [confirmed, setConfirmed] = useState(false);
 
-  const maxDrag = () => {
-    const w = trackRef.current?.offsetWidth ?? 280;
-    return Math.max(w - 52, 120);
+  const getMaxDrag = () => {
+    const w = trackRef.current?.getBoundingClientRect().width ?? 320;
+    return Math.max(w - 56, 120);
   };
 
+  const triggerConfirm = async () => {
+    if (lockedRef.current || submitting) return;
+    lockedRef.current = true;
+    setProgress(1);
+    setConfirmed(true);
+    try {
+      const ok = await onConfirm();
+      if (!ok) {
+        lockedRef.current = false;
+        setConfirmed(false);
+        setProgress(0);
+      }
+    } catch {
+      lockedRef.current = false;
+      setConfirmed(false);
+      setProgress(0);
+    }
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (lockedRef.current || submitting) return;
+    draggingRef.current = true;
+    startXRef.current = e.clientX - progress * getMaxDrag();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current || lockedRef.current || submitting) return;
+    const maxDrag = getMaxDrag();
+    const next = Math.max(0, Math.min(1, (e.clientX - startXRef.current) / maxDrag));
+    setProgress(next);
+  };
+
+  const handlePointerUp = () => {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    if (progress >= 0.85) {
+      void triggerConfirm();
+    } else {
+      setProgress(0);
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (lockedRef.current || submitting) return;
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      const next = Math.min(1, progress + 0.25);
+      if (next >= 0.85) {
+        void triggerConfirm();
+      } else {
+        setProgress(next);
+      }
+    } else if (e.key === "ArrowLeft" || e.key === "Home") {
+      e.preventDefault();
+      setProgress(0);
+    } else if (e.key === "End" || e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      void triggerConfirm();
+    }
+  };
+
+  const progressPct = Math.round(progress * 100);
+  const thumbLeft = `calc(${progress} * (100% - 54px) + 4px)`;
+
   return (
-    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+    <div className="space-y-2">
       <div
         ref={trackRef}
-        className="relative flex-1 h-[52px] rounded-full border border-[var(--border-strong)] bg-[var(--bg-muted)] p-1 flex items-center overflow-hidden select-none"
+        role="slider"
+        tabIndex={0}
+        data-testid="swipe-to-confirm"
+        aria-label={`Swipe right or press Enter to confirm order totaling ${totalLabel}`}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={progressPct}
+        aria-disabled={submitting || confirmed}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onKeyDown={handleKeyDown}
+        className="relative w-full h-[54px] rounded-full border-2 border-[var(--border-strong)] bg-[var(--bg-muted)] overflow-hidden select-none touch-none flex items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-primary-aa)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-elevated)] cursor-grab active:cursor-grabbing"
       >
-        <motion.span
-          style={{ opacity: labelOpacity }}
-          className="w-full text-center text-[13px] font-semibold text-[var(--text-primary)] pointer-events-none pl-10 font-mono-num"
+        <div
+          aria-hidden="true"
+          className="absolute inset-y-0 left-0 bg-[var(--brand-primary-aa)]/20 transition-[width] duration-75 motion-reduce:transition-none"
+          style={{ width: `${Math.max(progressPct, 0)}%` }}
+        />
+        <span
+          className="relative z-10 w-full text-center text-[13.5px] font-semibold text-[var(--text-primary)] pointer-events-none pl-12 pr-4 font-mono-num"
+          style={{ opacity: confirmed ? 1 : Math.max(0.25, 1 - progress * 0.7) }}
         >
-          {confirmed ? "Locking 30m Stock Hold..." : `Swipe to Confirm · ${totalLabel}`}
-        </motion.span>
-        <motion.button
-          type="button"
-          drag={confirmed ? false : "x"}
-          dragConstraints={{ left: 0, right: maxDrag() }}
-          dragElastic={0.05}
-          dragSnapToOrigin
-          style={{ x }}
-          onDragEnd={(_, info) => {
-            if (info.offset.x >= maxDrag() * 0.85) {
-              setConfirmed(true);
-              onConfirm();
-            }
-          }}
-          aria-label="Drag handle to confirm order"
-          className="absolute left-1 top-1 w-[44px] h-[44px] touch-none rounded-full bg-[var(--brand-primary)] text-[#FFFDF9] flex items-center justify-center cursor-grab active:cursor-grabbing"
+          {confirmed || submitting
+            ? "Locking 30m Stock Hold..."
+            : `Swipe to Confirm Order · ${totalLabel}`}
+        </span>
+        <span
+          data-testid="swipe-to-confirm-thumb"
+          aria-hidden="true"
+          style={{ left: thumbLeft }}
+          className={`absolute top-1 z-20 w-[44px] h-[44px] rounded-full flex items-center justify-center text-[#FFFDF9] transition-[left,background-color] duration-75 motion-reduce:transition-none ${
+            confirmed ? "bg-[var(--status-success-ink)]" : "bg-[var(--brand-primary-aa)]"
+          }`}
         >
-          <ArrowRight className="w-5 h-5" aria-hidden="true" />
-        </motion.button>
+          {confirmed ? (
+            <Check className="w-5 h-5" />
+          ) : (
+            <ArrowRight className="w-5 h-5" />
+          )}
+        </span>
       </div>
-
-      {/* Mandatory Accessible Keyboard/Click Fallback */}
-      <button
-        type="button"
-        data-testid="confirm-order-fallback"
-        onClick={() => {
-          setConfirmed(true);
-          onConfirm();
-        }}
-        className="h-[52px] px-6 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold whitespace-nowrap cursor-pointer"
-      >
-        Confirm Order
-      </button>
+      <p className="text-[11.5px] text-[var(--text-muted)] text-center">
+        Drag slider right on touch/desktop, or focus and press <kbd className="font-mono px-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)]">ArrowRight</kbd> / <kbd className="font-mono px-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)]">Enter</kbd>.
+      </p>
     </div>
   );
 }
@@ -518,6 +734,7 @@ export function CheckoutPage() {
   const {
     liveMode,
     cart,
+    cartNotes,
     liveCartItems,
     liveCartPricing,
     couriers,
@@ -531,6 +748,7 @@ export function CheckoutPage() {
   } = useCustomer();
   const [stateMode, setStateMode] = useUiStateMode("populated");
   const [submitErrors, setSubmitErrors] = useState<string[]>([]);
+  const [submitting, setSubmitting] = useState(false);
   const activeAddress =
     addresses.find((a) => a.id === checkoutDraft.addressId) ?? addresses[0];
   const [pinCoords, setPinCoords] = useState<{ lat: number; lng: number }>({
@@ -581,53 +799,62 @@ export function CheckoutPage() {
       }
     : mockPricing;
 
-  const handleConfirm = async () => {
-    if (liveMode) {
-      if (!activeAddress) {
-        setSubmitErrors(["Select or add a delivery address before confirming."]);
-        return;
-      }
-      if (!activeTier.id) {
-        setSubmitErrors(["Select a valid Indonesian courier tier."]);
-        return;
-      }
-      try {
-        // Persist moved Leaflet pinCoords into encrypted customer address before checkout snapshots it
-        if (
-          Math.abs(pinCoords.lat - activeAddress.latitude) > 0.0001 ||
-          Math.abs(pinCoords.lng - activeAddress.longitude) > 0.0001
-        ) {
-          await customerLiveApi.patchAddress(activeAddress.id, {
-            latitude: pinCoords.lat,
-            longitude: pinCoords.lng,
-          });
-          await refreshAddresses();
+  const handleConfirm = async (): Promise<boolean> => {
+    if (submitting) return false;
+    setSubmitting(true);
+    try {
+      if (liveMode) {
+        if (!activeAddress) {
+          setSubmitErrors(["Select or add a delivery address before confirming."]);
+          return false;
         }
-        const idemKey = `aus_chk_${crypto.randomUUID().replace(/-/g, "")}`;
-        const res = await customerLiveApi.submitCheckout(
-          {
-            addressId: activeAddress.id,
-            courierServiceId: activeTier.id,
-            paymentChannel: checkoutDraft.paymentChannel,
-            couponCode: checkoutDraft.couponCode || undefined,
-          },
-          idemKey
-        );
-        setSubmitErrors([]);
-        await Promise.all([refreshCart(), refreshOrders()]);
-        navigate(`/pay/${res.orderToken}`);
-      } catch (err) {
-        setSubmitErrors([err instanceof Error ? err.message : "Checkout failed."]);
+        if (!activeTier.id) {
+          setSubmitErrors(["Select a valid Indonesian courier tier."]);
+          return false;
+        }
+        try {
+          // Persist moved Leaflet pinCoords into encrypted customer address before checkout snapshots it
+          if (
+            Math.abs(pinCoords.lat - activeAddress.latitude) > 0.0001 ||
+            Math.abs(pinCoords.lng - activeAddress.longitude) > 0.0001
+          ) {
+            await customerLiveApi.patchAddress(activeAddress.id, {
+              latitude: pinCoords.lat,
+              longitude: pinCoords.lng,
+            });
+            await refreshAddresses();
+          }
+          const idemKey = `aus_chk_${crypto.randomUUID().replace(/-/g, "")}`;
+          const res = await customerLiveApi.submitCheckout(
+            {
+              addressId: activeAddress.id,
+              courierServiceId: activeTier.id,
+              paymentChannel: checkoutDraft.paymentChannel,
+              couponCode: checkoutDraft.couponCode || undefined,
+              orderNotes: cartNotes.trim() || undefined,
+            },
+            idemKey
+          );
+          setSubmitErrors([]);
+          await Promise.all([refreshCart(), refreshOrders()]);
+          navigate(`/pay/${res.orderToken}`);
+          return true;
+        } catch (err) {
+          setSubmitErrors([err instanceof Error ? err.message : "Checkout failed."]);
+          return false;
+        }
       }
-      return;
+      const res = createOrderFromCheckout(pinCoords);
+      if (!res.ok) {
+        setSubmitErrors(res.errors);
+        return false;
+      }
+      setSubmitErrors([]);
+      navigate(`/pay/${res.order.orderToken}`);
+      return true;
+    } finally {
+      setSubmitting(false);
     }
-    const res = createOrderFromCheckout(pinCoords);
-    if (!res.ok) {
-      setSubmitErrors(res.errors);
-      return;
-    }
-    setSubmitErrors([]);
-    navigate(`/pay/${res.order.orderToken}`);
   };
 
   return (
@@ -636,7 +863,7 @@ export function CheckoutPage() {
         <nav aria-label="Breadcrumb" className="text-[12px] text-[var(--text-muted)] flex items-center gap-1.5">
           <Link to="/" className="hover:text-[var(--text-primary)]">Home</Link>
           <span>/</span>
-          <Link to="/cart" className="hover:text-[var(--text-primary)]">Shopping Bag</Link>
+          <Link to="/cart" className="hover:text-[var(--text-primary)]">Shopping Cart</Link>
           <span>/</span>
           <span className="text-[var(--text-primary)]">Checkout</span>
         </nav>
@@ -671,7 +898,7 @@ export function CheckoutPage() {
       ) : (liveMode ? liveCartItems.length === 0 : cart.length === 0) ? (
         <SneakerEmptyState
           title="Nothing to check out"
-          description="Your bag is currently empty. Add sneakers before confirming an order."
+          description="Your cart is currently empty. Add sneakers before confirming an order."
           action={
             <Link
               to="/catalog"
@@ -790,7 +1017,6 @@ export function CheckoutPage() {
             <section className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <h2 className="text-[18px] font-bold">3. Payment Method</h2>
-                <StatusBadge tone="info">Sandbox Mode</StatusBadge>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                 {PAYMENT_RAILS.map((r) => (
@@ -814,7 +1040,7 @@ export function CheckoutPage() {
               </div>
             </section>
 
-            {/* Swipe-to-Confirm + Accessible Confirm Order Fallback */}
+            {/* Swipe-to-Confirm ONLY (#39, 6A) */}
             <section className="rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 space-y-3">
               {(stateMode === "validation" || submitErrors.length > 0) && (
                 <ValidationSummary
@@ -827,7 +1053,8 @@ export function CheckoutPage() {
               )}
               <SwipeToConfirm
                 totalLabel={formatIdr(pricing.total)}
-                onConfirm={() => void handleConfirm()}
+                submitting={submitting}
+                onConfirm={handleConfirm}
               />
             </section>
           </div>
@@ -844,15 +1071,26 @@ export function CheckoutPage() {
               <div className="flex justify-between brand-link font-medium"><dt>Promo Discount {pricing.appliedCoupon ? `(${pricing.appliedCoupon})` : ""}</dt><dd className="font-mono-num">-{formatIdr(pricing.discount)}</dd></div>
               <div className="flex justify-between border-t border-[var(--border-strong)] pt-3 text-[18px] font-extrabold"><dt>Grand Total</dt><dd className="font-mono-num">{formatIdr(pricing.total)}</dd></div>
             </dl>
+            {cartNotes.trim() && (
+              <div
+                data-testid="checkout-order-notes"
+                className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-3 space-y-1 text-[12px]"
+              >
+                <p className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                  <StickyNote className="w-3.5 h-3.5 text-[var(--brand-primary-aa)]" aria-hidden="true" />
+                  Order Notes
+                </p>
+                <p className="text-[var(--text-secondary)] whitespace-pre-wrap break-words">
+                  {cartNotes}
+                </p>
+              </div>
+            )}
             <p className="text-[11px] text-[var(--text-secondary)] pt-1 leading-relaxed">
               Atomic 30-minute stock hold starts on confirmation. Prices are snapshotted server-side. 7-day easy exchange · Authentic sneakers guaranteed.
             </p>
           </aside>
         </div>
       )}
-      <div className="flex justify-end pt-2">
-        <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
-      </div>
     </div>
   );
 }
@@ -977,7 +1215,6 @@ export function SandboxPaymentPage() {
     <div className="mx-auto max-w-[600px] px-4 sm:px-6 py-6">
       <div className="rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-6 sm:p-8 space-y-5 text-center">
         <div className="flex items-center justify-center gap-2">
-          <StatusBadge tone="info">Sandbox Mode</StatusBadge>
           <StatusBadge tone={isPaid ? "success" : order.status === "cancelled" ? "danger" : "warning"}>
             {isPaid ? "Paid" : order.status.replace("_", " ")}
           </StatusBadge>
@@ -1024,14 +1261,10 @@ export function SandboxPaymentPage() {
             <button
               type="button"
               onClick={async () => {
-                if (liveMode) {
-                  await customerLiveApi.cancelOrder(order.orderToken);
-                  await refreshOrders();
-                  navigate(`/orders/${order.orderToken}`);
-                  return;
-                }
-                cancelUnpaidOrder(order.orderToken);
-                navigate(`/orders/${order.orderToken}`);
+                const restored = await cancelUnpaidOrder(order.orderToken);
+                navigate(`/orders/${order.orderToken}`, {
+                  state: { restoredToCart: restored },
+                });
               }}
               className="w-full h-10 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] font-semibold text-[var(--status-danger-ink)] hover:bg-[var(--bg-surface)] cursor-pointer"
             >

@@ -84,13 +84,89 @@
   animation: aus-pulse 1.5s ease-in-out infinite;
 }
 
-/* Studio shoe mat keeps dark shoes & white-bg angles razor sharp in Light & Dark modes */
+/* Subtle route fade-in (transform & opacity only, CLS = 0.0000) */
+@keyframes aus-route-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.route-fade-in {
+  animation: aus-route-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Product card polarity swap: neutral image well + tinted caption footer */
 .shoe-mat {
   background-color: var(--shoe-mat-bg);
 }
 
+.card-caption-tint {
+  background-color: var(--card-caption-bg);
+}
+
 .shoe-cutout-img {
   mix-blend-mode: multiply;
+}
+
+/* Category Fanned Stacked + Accordion Strips */
+.cat-accordion-group {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+@media (min-width: 768px) {
+  .cat-accordion-group {
+    flex-direction: row;
+    align-items: stretch;
+    height: 392px;
+  }
+
+  .cat-accordion-item {
+    flex: 1 1 0%;
+    transition: flex-grow 320ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease;
+    min-width: 0;
+  }
+
+  .cat-accordion-group:hover .cat-accordion-item,
+  .cat-accordion-group:focus-within .cat-accordion-item {
+    flex-grow: 0.85;
+  }
+
+  .cat-accordion-group .cat-accordion-item:hover,
+  .cat-accordion-group .cat-accordion-item:focus-visible,
+  .cat-accordion-group .cat-accordion-item[data-active="true"] {
+    flex-grow: 1.55;
+  }
+}
+
+.cat-fan-photo {
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+}
+
+.cat-accordion-item .cat-fan-photo-back {
+  transform: translate3d(-10px, 6px, 0) rotate(-4deg) scale(0.95);
+}
+
+.cat-accordion-item .cat-fan-photo-front {
+  transform: translate3d(8px, 0, 0) rotate(2.5deg) scale(0.98);
+}
+
+.cat-accordion-item:hover .cat-fan-photo-back,
+.cat-accordion-item:focus-visible .cat-fan-photo-back,
+.cat-accordion-item[data-active="true"] .cat-fan-photo-back {
+  transform: translate3d(-26px, 8px, 0) rotate(-8deg) scale(1);
+}
+
+.cat-accordion-item:hover .cat-fan-photo-front,
+.cat-accordion-item:focus-visible .cat-fan-photo-front,
+.cat-accordion-item[data-active="true"] .cat-fan-photo-front {
+  transform: translate3d(26px, -4px, 0) rotate(5deg) scale(1.02);
 }
 
 /* Pure-CSS Interactive Fanned Review Cards (transform & z-index ONLY for CLS = 0.0000) */
@@ -118,8 +194,120 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .review-fan-card {
+  .route-fade-in {
+    animation: none;
+  }
+  .review-fan-card,
+  .cat-accordion-item,
+  .cat-fan-photo {
     transition-duration: 80ms;
+  }
+}
+
+/* Accessible Dual-Thumb Price Range Slider (Light & Dark AA contrast) */
+.aus-range-slider {
+  position: relative;
+  height: 28px;
+  display: flex;
+  align-items: center;
+}
+
+.aus-range-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 4px;
+  border-radius: 9999px;
+  background-color: var(--border-strong);
+}
+
+.aus-range-fill {
+  position: absolute;
+  height: 4px;
+  border-radius: 9999px;
+  background-color: var(--brand-primary-aa);
+}
+
+.aus-range-input {
+  position: absolute;
+  left: 0;
+  right: 0;
+  width: 100%;
+  height: 28px;
+  margin: 0;
+  background: transparent;
+  pointer-events: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.aus-range-input::-webkit-slider-thumb {
+  pointer-events: auto;
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background-color: var(--bg-elevated);
+  border: 2.5px solid var(--brand-primary-aa);
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+.aus-range-input::-moz-range-thumb {
+  pointer-events: auto;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background-color: var(--bg-elevated);
+  border: 2.5px solid var(--brand-primary-aa);
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+.aus-range-input:focus-visible {
+  outline: none;
+}
+
+.aus-range-input:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.aus-range-input:focus-visible::-moz-range-thumb {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Floating-Label Input (v1.2.0 #29, prefers-reduced-motion safe, Light/Dark AA) */
+.aus-floating-label {
+  top: 50%;
+  transform: translateY(-50%) scale(1);
+  transition: top 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 150ms ease;
+}
+
+.aus-floating-input:focus {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.aus-floating-input:focus + .aus-floating-label,
+.aus-floating-input:not(:placeholder-shown) + .aus-floating-label {
+  top: 0;
+  transform: translateY(-50%) scale(0.84);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.aus-floating-input:focus + .aus-floating-label {
+  color: var(--brand-link-aa);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aus-floating-label {
+    transition-duration: 0ms;
   }
 }
 

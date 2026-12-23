@@ -23,6 +23,10 @@ const MAX_CART_QTY = 10;
 const PAYMENT_HOLD_MS = 30 * 60 * 1000;
 const IDEMPOTENCY_TTL_SECONDS = 86_400;
 
+const CartNotesSchema = z.object({
+  notes: z.string().max(500).transform((s) => s.trim()),
+});
+
 const CartAddSchema = z.object({
   variantId: NonSequentialIdSchema,
   quantity: z.number().int().min(1).max(MAX_CART_QTY),
@@ -129,6 +133,8 @@ interface OrderRow {
   courier_tier_snapshot: string;
   shipping_province: string;
   shipping_snapshot_enc: string;
+  order_notes: string | null;
+  restored_to_cart_at: Date | null;
   idempotency_key: string;
   created_at: Date;
 }
@@ -363,7 +369,7 @@ async function validateSingleCoupon(
     throw new AppError(
       422,
       "COUPON_SCOPE_MISMATCH",
-      `Coupon "${coupon.code}" does not apply to the items in your bag`
+      `Coupon "${coupon.code}" does not apply to the items in your cart`
     );
   }
 
@@ -455,6 +461,7 @@ function buildOrderResponse(
     },
     shippingProvince: order.shipping_province,
     shippingCoordinates: shippingCoords,
+    orderNotes: order.order_notes ?? null,
     payment,
     createdAt: order.created_at.toISOString(),
   };
@@ -478,6 +485,7 @@ function canonicalCheckoutHash(input: {
   paymentChannel: PaymentChannel;
   couponCode?: string;
   itemNotes?: Record<string, string>;
+  orderNotes?: string;
 }): string {
   const sortedNotes = Object.entries(input.itemNotes ?? {}).sort(([a], [b]) => a.localeCompare(b));
   return sha256Hex(
@@ -487,6 +495,7 @@ function canonicalCheckoutHash(input: {
       paymentChannel: input.paymentChannel,
       couponCode: input.couponCode ?? null,
       itemNotes: sortedNotes,
+      orderNotes: input.orderNotes?.trim() || null,
     })
   );
 }
@@ -818,10 +827,14 @@ export async function registerCartCheckoutRoutes(
   // FR-08: Customer-scoped Cart CRUD
   app.get("/api/store/cart", async (req) => {
     const { user } = await deps.realm.requireCustomerSession(req);
-    const [rows, flashSales, fee] = await Promise.all([
+    const [rows, flashSales, fee, noteRes] = await Promise.all([
       loadUserCartRows(deps.pool, user.id),
       loadActiveFlashSales(deps.pool),
       loadActiveFeeConfig(deps.pool),
+      deps.pool.query<{ cart_notes: string | null }>(
+        "SELECT cart_notes FROM auth_customer.users WHERE id = $1 LIMIT 1",
+        [user.id]
+      ),
     ]);
 
     const lines: PricedLineItem[] = rows.map((r) => ({
@@ -866,8 +879,30 @@ export async function registerCartCheckoutRoutes(
         itemNote: r.item_note,
         lineTotalIdr: lines[i]!.unitPriceIdr * r.quantity,
       })),
+      cartNotes: noteRes.rows[0]?.cart_notes ?? "",
       pricing,
     };
+  });
+
+  // Wave 4 (#38): Persisted order-level customer cart notes
+  app.put("/api/store/cart/notes", async (req) => {
+    const { user } = await deps.realm.requireCustomerSession(req);
+    const parsed = CartNotesSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      throw new AppError(
+        422,
+        "VALIDATION_ERROR",
+        parsed.error.issues[0]?.message ?? "Cart notes must be 500 characters or fewer"
+      );
+    }
+    const res = await deps.pool.query<{ cart_notes: string | null }>(
+      `UPDATE auth_customer.users
+       SET cart_notes = NULLIF($2, ''), updated_at = NOW()
+       WHERE id = $1 AND status = 'active'
+       RETURNING cart_notes`,
+      [user.id, parsed.data.notes]
+    );
+    return { cartNotes: res.rows[0]?.cart_notes ?? "" };
   });
 
   app.post("/api/store/cart/items", async (req, reply) => {
@@ -1019,7 +1054,7 @@ export async function registerCartCheckoutRoutes(
       loadActiveFlashSales(deps.pool),
     ]);
     if (rows.length === 0) {
-      throw new AppError(422, "EMPTY_CART", "Add items to your bag before applying a coupon");
+      throw new AppError(422, "EMPTY_CART", "Add items to your cart before applying a coupon");
     }
 
     const lines: PricedLineItem[] = rows.map((r) => ({
@@ -1146,7 +1181,7 @@ export async function registerCartCheckoutRoutes(
           [user.id]
         );
         if (cartRes.rows.length === 0) {
-          throw new AppError(422, "EMPTY_CART", "Your bag is empty");
+          throw new AppError(422, "EMPTY_CART", "Your cart is empty");
         }
 
         // Validate customer-owned shipping address
@@ -1213,7 +1248,7 @@ export async function registerCartCheckoutRoutes(
         for (const cartItem of cartRes.rows) {
           const v = variantMap.get(cartItem.variant_id);
           if (!v || v.archived_at !== null) {
-            throw new AppError(422, "PRODUCT_UNAVAILABLE", "An item in your bag is no longer available");
+            throw new AppError(422, "PRODUCT_UNAVAILABLE", "An item in your cart is no longer available");
           }
           if (v.stock_available < cartItem.quantity) {
             throw new AppError(
@@ -1326,6 +1361,15 @@ export async function registerCartCheckoutRoutes(
           deps.env.PII_ENCRYPTION_KEY_HEX
         );
 
+        const userNoteRes = await client.query<{ cart_notes: string | null }>(
+          "SELECT cart_notes FROM auth_customer.users WHERE id = $1 LIMIT 1",
+          [user.id]
+        );
+        const orderNotes =
+          payload.orderNotes !== undefined
+            ? payload.orderNotes.trim() || null
+            : (userNoteRes.rows[0]?.cart_notes?.trim() || null);
+
         const insertedOrderRes = await client.query<OrderRow>(
           `INSERT INTO commerce.orders (
              id, order_token, lookup_code, user_id, status, payment_channel, payment_status,
@@ -1335,10 +1379,10 @@ export async function registerCartCheckoutRoutes(
              service_charge_type_snapshot, service_charge_value_snapshot, service_charge_amount_idr,
              tax_mode_snapshot, tax_rate_percent_snapshot, tax_amount_idr, total_payment_idr,
              courier_name_snapshot, courier_tier_snapshot, tracking_url_template_snapshot,
-             shipping_province, shipping_snapshot_enc, idempotency_key
+             shipping_province, shipping_snapshot_enc, order_notes, idempotency_key
            ) VALUES (
              $1,$2,$3,$4,'pending_payment',$5,'unpaid',$6,$7,
-             $8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26
+             $8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27
            ) RETURNING *`,
           [
             orderId,
@@ -1366,6 +1410,7 @@ export async function registerCartCheckoutRoutes(
             courierTier.tracking_url_template,
             address.province,
             shippingSnapshotEnc,
+            orderNotes,
             idempotencyKey,
           ]
         );
@@ -1396,6 +1441,10 @@ export async function registerCartCheckoutRoutes(
         }
 
         await client.query("DELETE FROM commerce.cart_items WHERE user_id = $1", [user.id]);
+        await client.query(
+          "UPDATE auth_customer.users SET cart_notes = NULL, updated_at = NOW() WHERE id = $1",
+          [user.id]
+        );
         await client.query(
           `INSERT INTO ops.audit_logs (
              id, actor_id, actor_role, event_type, target_type, target_id, after_json, ip_summary

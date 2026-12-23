@@ -1,6 +1,6 @@
 import type { Product } from "@aus/shared/contracts/catalog";
 import type { Courier } from "@aus/shared/contracts/checkout";
-import type { OrderStatus, PaymentChannel } from "@aus/shared/contracts/common";
+import type { OrderStatus, PaymentChannel, ReviewTopic } from "@aus/shared/contracts/common";
 import { toQueryString } from "@common/utils/http";
 
 /**
@@ -69,6 +69,7 @@ export interface LiveCustomerProfile {
   phoneMasked: string;
   emailVerified: boolean;
   phoneVerified: boolean;
+  pinSetupRequired?: boolean;
   termsVersion: string;
   themePreference: "light" | "dark" | "system";
   lastActiveAt: string;
@@ -100,10 +101,37 @@ export interface LiveCustomerChatThread {
   id: string;
   topic: string;
   productId: string | null;
+  productName?: string | null;
+  productImage?: string | null;
+  productPath?: string | null;
   orderLookupCode: string | null;
   status: string;
   lastMessageAt: string;
   lastMessageAtWib: string;
+}
+
+export interface LiveProductReview {
+  id: string;
+  rating: number;
+  comment: string;
+  photos: string[];
+  mediaUrls?: string[];
+  topics?: ReviewTopic[];
+  authorName: string;
+  verified: boolean;
+  createdAt: string;
+}
+
+export interface LiveReviewsBreakdown {
+  total: number;
+  counts: Record<"1" | "2" | "3" | "4" | "5", number>;
+}
+
+export interface LiveReviewsPagination {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
 }
 
 export interface LiveProduct extends Product {
@@ -111,15 +139,9 @@ export interface LiveProduct extends Product {
   minPriceIdr?: number;
   maxPriceIdr?: number;
   unavailable?: boolean;
-  reviews?: Array<{
-    id: string;
-    rating: number;
-    comment: string;
-    photos: string[];
-    authorName: string;
-    verified: boolean;
-    createdAt: string;
-  }>;
+  reviewsBreakdown?: LiveReviewsBreakdown;
+  reviewsPagination?: LiveReviewsPagination;
+  reviews?: LiveProductReview[];
 }
 
 export interface LiveFlashSale {
@@ -139,7 +161,6 @@ export interface LiveFeaturedReview {
   rating: number;
   comment: string;
   author: string;
-  city: string;
   dateIso: string;
   verified: boolean;
   productId: string;
@@ -194,6 +215,9 @@ export interface LiveOrderSummary {
   courierName: string;
   courierTier: string;
   awbTrackingNumber: string | null;
+  orderNotes?: string | null;
+  cancelReason?: string | null;
+  restoredToCartAt?: string | null;
   totalPaymentIdr: number;
   itemCount: number;
   items: Array<{
@@ -207,9 +231,31 @@ export interface LiveOrderSummary {
     unitPriceIdr: number;
     quantity: number;
     itemNote: string;
+    image?: string | null;
   }>;
+  timeline?: Array<{ label: string; detail: string; at: string; done: boolean }>;
+  paidAt?: string | null;
   deliveredAt: string | null;
   createdAt: string;
+}
+
+export interface LiveOrdersPagination {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface LiveCancelRestoreSummary {
+  itemCount: number;
+  restoredAt: string;
+  adjustments: Array<{
+    variantId: string;
+    productName: string;
+    requestedQty: number;
+    restoredQty: number;
+    reason: "out_of_stock" | "stock_clamped" | "max_cart_limit";
+  }>;
 }
 
 export interface LiveOrderDetail {
@@ -241,7 +287,9 @@ export interface LiveOrderDetail {
     province?: string;
     postalCode?: string;
   } | null;
+  orderNotes?: string | null;
   cancelReason: string | null;
+  restoredToCartAt?: string | null;
   items: Array<{
     id: string;
     productId: string;
@@ -255,6 +303,7 @@ export interface LiveOrderDetail {
     unitPriceIdr: number;
     quantity: number;
     itemNote: string;
+    image?: string | null;
   }>;
   returns: Array<{
     id: string;
@@ -307,24 +356,99 @@ export interface LiveProofPhoto {
 }
 
 export const customerLiveApi = {
-  // Auth (FR-03, FR-04)
+  // Auth (v1.2.0 Wave 3: 3-step email OTP register, 2-step Password -> PIN login, Google OAuth)
   register: (input: {
     fullName: string;
     email: string;
-    phone: string;
-    otpChannel: "email" | "sms" | "whatsapp";
+    phone?: string;
+    password?: string;
+    otpChannel: "email";
     acceptedTerms: boolean;
   }) =>
     apiJson<{
       userId: string;
       challengeId: string;
-      channel: string;
+      channel: "email";
       emailMasked: string;
       phoneMasked: string;
       termsVersion: string;
       termsAcceptedAt: string;
       expiresAt: string;
     }>("/auth/register", { method: "POST", body: JSON.stringify(input) }),
+  requestRegisterOtp: (email: string) =>
+    apiJson<{
+      sent: boolean;
+      challengeId: string;
+      emailMasked: string;
+      expiresAt: string;
+      cooldownSeconds: number;
+    }>("/auth/register/request-otp", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  verifyRegisterOtp: (challengeId: string, code: string) =>
+    apiJson<{
+      verified: boolean;
+      registrationToken: string;
+      emailMasked: string;
+      expiresInSeconds: number;
+    }>("/auth/register/verify-otp", {
+      method: "POST",
+      body: JSON.stringify({ challengeId, code }),
+    }),
+  completeRegister: (input: {
+    registrationToken: string;
+    fullName: string;
+    password: string;
+    confirmPassword: string;
+    acceptedTerms: boolean;
+  }) =>
+    apiJson<{
+      registered: boolean;
+      userId: string;
+      emailMasked: string;
+      pinSetupRequired: boolean;
+      termsVersion: string;
+      termsAcceptedAt: string;
+    }>("/auth/register/complete", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  loginWithPassword: (email: string, password: string) =>
+    apiJson<{
+      mfaRequired: boolean;
+      mode: "pin_verify" | "pin_setup";
+      emailMasked: string;
+      expiresInSeconds: number;
+    }>("/auth/login/password", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }),
+  getMfaStatus: () =>
+    apiJson<{
+      active: boolean;
+      mode: "pin_verify" | "pin_setup";
+      emailMasked: string;
+      expiresInSeconds: number;
+    }>("/auth/login/mfa-status"),
+  verifyLoginPin: (pin: string) =>
+    apiJsonWithStatus<{
+      user?: LiveCustomerProfile;
+      status?: string;
+      challengeId?: string;
+      emailMasked?: string;
+      expiresAt?: string;
+    }>("/auth/login/pin", {
+      method: "POST",
+      body: JSON.stringify({ pin }),
+    }),
+  setupInitialPin: (pin: string, confirmPin: string) =>
+    apiJson<{ pinConfigured: boolean; user: LiveCustomerProfile }>("/auth/login/pin-setup", {
+      method: "POST",
+      body: JSON.stringify({ pin, confirmPin }),
+    }),
+  getGoogleOAuthStatus: () =>
+    apiJson<{ configured: boolean }>("/auth/google/status"),
   verifyOtp: (challengeId: string, code: string) =>
     apiJson<{ verified: boolean; user: LiveCustomerProfile }>("/auth/otp/verify", {
       method: "POST",
@@ -332,7 +456,7 @@ export const customerLiveApi = {
     }),
   resendOtp: (input: {
     email: string;
-    channel: "email" | "sms" | "whatsapp";
+    channel: "email";
     purpose: "signup" | "dormant_verify" | "pin_reset" | "step_up";
   }) =>
     apiJson<{ sent: boolean; challengeId?: string; expiresAt?: string }>("/auth/otp/resend", {
@@ -344,26 +468,15 @@ export const customerLiveApi = {
       method: "POST",
       body: JSON.stringify({ pin }),
     }),
-  loginWithPin: (email: string, pin: string) =>
-    apiJsonWithStatus<{
-      user?: LiveCustomerProfile;
-      status?: string;
-      challengeId?: string;
-      emailMasked?: string;
-      expiresAt?: string;
-    }>("/auth/pin/login", {
-      method: "POST",
-      body: JSON.stringify({ email, pin }),
-    }),
   verifyDormantOtp: (challengeId: string, code: string) =>
     apiJson<{ verified: boolean; user: LiveCustomerProfile }>("/auth/dormant/verify", {
       method: "POST",
       body: JSON.stringify({ challengeId, code }),
     }),
-  requestPinReset: (email: string, channel: "email" | "sms" | "whatsapp" = "email") =>
+  requestPinReset: (email: string) =>
     apiJson<{ sent: boolean; challengeId?: string; expiresAt?: string }>("/auth/pin/reset-request", {
       method: "POST",
-      body: JSON.stringify({ email, channel }),
+      body: JSON.stringify({ email, channel: "email" }),
     }),
   confirmPinReset: (challengeId: string, code: string, newPin: string) =>
     apiJson<{ pinReset: boolean }>("/auth/pin/reset-confirm", {
@@ -383,9 +496,19 @@ export const customerLiveApi = {
       items: LiveProduct[];
       pagination: { page: number; pageSize: number; total: number; totalPages: number };
     }>(`/catalog${toQueryString(params)}`),
-  getProduct: (origin: string, slugWithIds: string) =>
+  getProduct: (
+    origin: string,
+    slugWithIds: string,
+    reviewParams?: {
+      rating?: number;
+      hasMedia?: boolean;
+      topic?: ReviewTopic;
+      page?: number;
+      pageSize?: number;
+    }
+  ) =>
     apiJson<LiveProduct>(
-      `/products/${encodeURIComponent(origin)}/${encodeURIComponent(slugWithIds)}`
+      `/products/${encodeURIComponent(origin)}/${encodeURIComponent(slugWithIds)}${reviewParams ? toQueryString(reviewParams) : ""}`
     ),
   getActiveFlashSale: () =>
     apiJson<{ flashSale: LiveFlashSale | null }>("/flash-sales/active"),
@@ -455,8 +578,14 @@ export const customerLiveApi = {
       method: "DELETE",
     }),
 
-  // Cart, Coupon, Checkout & Sandbox Pay (FR-08, FR-09)
-  getCart: () => apiJson<{ items: LiveCartItem[]; pricing: LivePricingBreakdown }>("/cart"),
+  // Cart, Coupon, Checkout & Payment (FR-08, FR-09)
+  getCart: () =>
+    apiJson<{ items: LiveCartItem[]; cartNotes?: string; pricing: LivePricingBreakdown }>("/cart"),
+  updateCartNotes: (notes: string) =>
+    apiJson<{ cartNotes: string }>("/cart/notes", {
+      method: "PUT",
+      body: JSON.stringify({ notes }),
+    }),
   addCartItem: (variantId: string, quantity = 1, itemNote = "") =>
     apiJson<{ id: string; variantId: string; quantity: number; itemNote: string }>("/cart/items", {
       method: "POST",
@@ -488,6 +617,7 @@ export const customerLiveApi = {
       paymentChannel: PaymentChannel;
       couponCode?: string;
       itemNotes?: Record<string, string>;
+      orderNotes?: string;
     },
     idempotencyKey: string
   ) =>
@@ -497,6 +627,7 @@ export const customerLiveApi = {
       lookupCode: string;
       status: OrderStatus;
       paymentStatus: string;
+      orderNotes?: string | null;
       pricing: LivePricingBreakdown;
       payment: { referenceCode: string; expiresAt: string; channel: PaymentChannel };
       shippingCoordinates: { lat: number; lng: number } | null;
@@ -528,12 +659,26 @@ export const customerLiveApi = {
     }>(`/pay/${encodeURIComponent(orderToken)}/simulate`, { method: "POST" }),
 
   // Orders, Reviews, Returns & Help (FR-10, FR-12–FR-14)
-  listOrders: (params?: { tab?: string; paymentChannel?: string; q?: string }) =>
-    apiJson<{ orders: LiveOrderSummary[] }>(`/orders${toQueryString(params ?? {})}`),
+  listOrders: (params?: {
+    tab?: string;
+    paymentChannel?: string;
+    q?: string;
+    page?: number;
+    pageSize?: number;
+  }) =>
+    apiJson<{ orders: LiveOrderSummary[]; pagination?: LiveOrdersPagination }>(
+      `/orders${toQueryString(params ?? {})}`
+    ),
   getOrderDetail: (orderToken: string) =>
     apiJson<LiveOrderDetail>(`/orders/${encodeURIComponent(orderToken)}`),
   cancelOrder: (orderToken: string, reason?: string) =>
-    apiJson<{ orderId: string; orderToken: string; lookupCode: string; status: OrderStatus }>(
+    apiJson<{
+      orderId: string;
+      orderToken: string;
+      lookupCode: string;
+      status: OrderStatus;
+      restoredToCart?: LiveCancelRestoreSummary;
+    }>(
       `/orders/${encodeURIComponent(orderToken)}/cancel`,
       { method: "POST", body: JSON.stringify({ reason }) }
     ),
@@ -675,10 +820,13 @@ export const customerLiveApi = {
       thread: LiveCustomerChatThread;
       messages: LiveCustomerChatMessage[];
     }>(`/chats/${encodeURIComponent(threadId)}`),
-  createChat: (body: string, topic: "product_inquiry" | "order_support" | "general_help" = "general_help") =>
+  createChat: (
+    body: string,
+    productId: string
+  ) =>
     apiJson<{ thread: LiveCustomerChatThread; message: LiveCustomerChatMessage }>("/chats", {
       method: "POST",
-      body: JSON.stringify({ topic, body }),
+      body: JSON.stringify({ topic: "product_inquiry", productId, body }),
     }),
   sendChatMessage: (threadId: string, body: string) =>
     apiJson<{ message: LiveCustomerChatMessage }>(`/chats/${encodeURIComponent(threadId)}/messages`, {

@@ -2,17 +2,9 @@ import { ArrowRight, ChevronLeft, ChevronRight, Star } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import type { Product } from "@aus/shared/contracts/catalog";
-import {
-  ApiErrorBanner,
-  PermissionGuardCard,
-  ProductCardSkeleton,
-  StatusBadge,
-  UiStatePreviewBar,
-  ValidationSummary,
-} from "@common/components/States";
+import { ProductCardSkeleton, StatusBadge } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { buildProductPath, formatDateWib, formatIdr } from "@common/format";
-import { useUiStateMode } from "@common/useUiStateMode";
 import {
   CUSTOMER_REVIEWS,
   SEED_ACTIVE_FLASH_SALE,
@@ -32,24 +24,69 @@ interface HomePageProps {
   onToggleWishlist: (id: string) => void;
 }
 
-const CATEGORY_STRIP = [
+const CAROUSEL_SLIDES = [
+  {
+    id: "slide-alpha10-street",
+    src: "/media/landing/hero-2.webp",
+    alt: "Streetwear sneakers in motion on city avenue",
+    eyebrow: "Seasonal Drop · Active Deal",
+    title: "Save 10% With ALPHA10",
+    subtitle: "Use code ALPHA10 at checkout on orders from Rp 500.000 — valid across curated local and imported pairs.",
+    ctaLabel: "Shop the Deal",
+    ctaTo: "/catalog?onSaleOnly=true",
+  },
+  {
+    id: "slide-court-rotation",
+    src: "/media/landing/hero-3.webp",
+    alt: "Editorial look at fresh court and lifestyle sneakers",
+    eyebrow: "New Rotation · Nationwide Delivery",
+    title: "Fresh Silhouettes Weekly",
+    subtitle: "Transparent integer Rupiah pricing with fast Jakarta dispatch and 7-day easy size exchanges.",
+    ctaLabel: "Browse Catalog",
+    ctaTo: "/catalog",
+  },
+  {
+    id: "slide-limited-edition",
+    src: "/media/landing/hero-4.webp",
+    alt: "Close-up of curated sneaker pairs styled outdoors",
+    eyebrow: "Verified Pairs · Code ALPHA10",
+    title: "Built For Every Mile",
+    subtitle: "From heritage runners to everyday skate classics — stack zero guesswork with our EU/CM sizing guide.",
+    ctaLabel: "Explore Flash Sale",
+    ctaTo: "/catalog?onSaleOnly=true",
+  },
+];
+
+const CATEGORY_STRIPS = [
   {
     key: "men",
-    title: "MEN'S SNEAKERS",
-    desc: "Everyday court, heritage runners, and leather boots built for daily rotation.",
-    img: "/shoes-catalog/new-balance-990-heritage-running/01-hero.webp",
+    title: "Men's Sneakers",
+    desc: "Trail runners, court classics, and leather boots built for everyday rotation.",
+    frontImg: "/media/landing/men-1.webp",
+    backImg: "/media/landing/men-2.webp",
+    frontAlt: "Men's trail running sneakers worn outdoors",
+    backAlt: "Men's lifestyle sneakers close-up",
+    to: "/catalog?gender=men",
   },
   {
     key: "women",
-    title: "WOMEN'S SNEAKERS",
-    desc: "Minimalist court leather, plush road runners, and suede slip-on comfort.",
-    img: "/shoes-catalog/hoka-clifton-bondi/01-hero.webp",
+    title: "Women's Sneakers",
+    desc: "Low-profile suede, plush road runners, and clean minimalist court leather.",
+    frontImg: "/media/landing/women-1.webp",
+    backImg: "/media/landing/women-2.webp",
+    frontAlt: "Women's red suede sneakers walking on cobblestone",
+    backAlt: "Women's everyday sneakers styled casually",
+    to: "/catalog?gender=women",
   },
   {
     key: "kids",
-    title: "KIDS' & UNISEX",
-    desc: "Durable skate classics, junior retro suede, and easy-rinse everyday clogs.",
-    img: "/shoes-catalog/puma-suede-classic/01-hero.webp",
+    title: "Kids & Unisex",
+    desc: "Durable skate silhouettes, junior classics, and easy-wear pairs for all ages.",
+    frontImg: "/media/landing/kids-1.webp",
+    backImg: "/media/landing/kids-2.webp",
+    frontAlt: "Kids black strap sneakers on playground court",
+    backAlt: "Kids and unisex casual sneakers",
+    to: "/catalog?gender=kids",
   },
 ];
 
@@ -123,6 +160,221 @@ function useCountdown(endsAtIso: string | null) {
   return tick;
 }
 
+function PromoCarousel() {
+  const [activeSlide, setActiveSlide] = useState(0);
+  const [paused, setPaused] = useState(false);
+
+  useEffect(() => {
+    if (paused) return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    if (mq.matches) return;
+    const timer = window.setInterval(() => {
+      setActiveSlide((prev) => (prev + 1) % CAROUSEL_SLIDES.length);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [paused]);
+
+  const goPrev = () =>
+    setActiveSlide((prev) => (prev - 1 + CAROUSEL_SLIDES.length) % CAROUSEL_SLIDES.length);
+  const goNext = () =>
+    setActiveSlide((prev) => (prev + 1) % CAROUSEL_SLIDES.length);
+
+  return (
+    <section
+      aria-roledescription="carousel"
+      aria-label="Featured seasonal promotions"
+      data-testid="promo-carousel"
+      className="mx-auto max-w-[1320px] px-4 sm:px-6"
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onFocusCapture={() => setPaused(true)}
+      onBlurCapture={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setPaused(false);
+        }
+      }}
+    >
+      <div className="relative rounded-[var(--radius-xl)] overflow-hidden border border-[var(--border-strong)] bg-[#1B1411] aspect-[16/9] sm:aspect-[16/7] min-h-[260px] max-h-[480px] w-full">
+        {CAROUSEL_SLIDES.map((slide, idx) => {
+          const isActive = idx === activeSlide;
+          return (
+            <div
+              key={slide.id}
+              aria-hidden={!isActive}
+              data-active={isActive ? "true" : "false"}
+              className={`absolute inset-0 transition-opacity duration-500 ease-out ${
+                isActive ? "opacity-100 z-10" : "opacity-0 z-0 pointer-events-none"
+              }`}
+            >
+              <img
+                src={slide.src}
+                alt={slide.alt}
+                width={1600}
+                height={900}
+                loading={idx === 0 ? "eager" : "lazy"}
+                className="w-full h-full object-cover object-[center_72%]"
+              />
+              <div
+                aria-hidden="true"
+                className="absolute inset-0"
+                style={{
+                  background:
+                    "linear-gradient(90deg, rgba(21,17,15,0.88) 0%, rgba(21,17,15,0.68) 44%, rgba(21,17,15,0.18) 100%)",
+                }}
+              />
+              <div className="absolute inset-0 flex items-center px-13 sm:px-16 lg:px-20 pb-8 sm:pb-6">
+                <div className="max-w-lg space-y-2.5 sm:space-y-4">
+                  <span className="inline-flex items-center rounded-full bg-[#B91C1C] px-2.5 sm:px-3 py-1 text-[10px] sm:text-[11px] font-bold uppercase tracking-[0.06em] text-white">
+                    {slide.eyebrow}
+                  </span>
+                  <h2 className="font-display text-[20px] sm:text-[36px] lg:text-[42px] font-bold leading-[1.1] tracking-[-0.02em] text-white">
+                    {slide.title}
+                  </h2>
+                  <p className="hidden sm:block text-[14px] sm:text-[15px] text-[#F5EDE4] leading-relaxed">
+                    {slide.subtitle}
+                  </p>
+                  <Link
+                    to={slide.ctaTo}
+                    tabIndex={isActive ? 0 : -1}
+                    className="inline-flex items-center gap-2 h-10 sm:h-11 px-5 sm:px-6 rounded-full bg-[#FFFDF9] hover:bg-[#FFF2D8] text-[#1F1612] text-[13px] font-bold transition-colors"
+                  >
+                    {slide.ctaLabel}
+                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                  </Link>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+
+        {/* Semi-transparent Prev / Next Chevrons */}
+        <button
+          type="button"
+          onClick={goPrev}
+          aria-label="Previous slide"
+          data-testid="carousel-prev"
+          className="absolute left-2.5 sm:left-4 top-1/2 -translate-y-1/2 z-20 inline-flex items-center justify-center w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-[#15110F]/55 hover:bg-[#15110F]/80 text-white border border-white/25 backdrop-blur-sm transition-colors cursor-pointer"
+        >
+          <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          onClick={goNext}
+          aria-label="Next slide"
+          data-testid="carousel-next"
+          className="absolute right-2.5 sm:right-4 top-1/2 -translate-y-1/2 z-20 inline-flex items-center justify-center w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-[#15110F]/55 hover:bg-[#15110F]/80 text-white border border-white/25 backdrop-blur-sm transition-colors cursor-pointer"
+        >
+          <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />
+        </button>
+
+        {/* Bottom-left White Position Bullets */}
+        <div
+          className="absolute bottom-3.5 sm:bottom-4 left-13 sm:left-16 lg:left-20 z-20 flex items-center gap-2"
+          role="group"
+          aria-label="Slide pagination"
+        >
+          {CAROUSEL_SLIDES.map((slide, idx) => {
+            const isCurrent = idx === activeSlide;
+            return (
+              <button
+                key={slide.id}
+                type="button"
+                aria-label={`Go to slide ${idx + 1}`}
+                aria-pressed={isCurrent}
+                data-testid={`carousel-dot-${idx}`}
+                onClick={() => setActiveSlide(idx)}
+                className={`h-2 rounded-full transition-all cursor-pointer ${
+                  isCurrent ? "w-6 bg-white" : "w-2 bg-white/55 hover:bg-white/85"
+                }`}
+              />
+            );
+          })}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function CategoryAccordionStrips() {
+  const [activeKey, setActiveKey] = useState<string>("men");
+
+  return (
+    <section
+      aria-label="Shop by category"
+      data-testid="category-accordion-section"
+      className="mx-auto max-w-[1320px] px-4 sm:px-6 space-y-5"
+    >
+      <div className="flex items-end justify-between gap-4">
+        <div>
+          <h2 className="font-display text-[24px] sm:text-[28px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
+            Shop by Category
+          </h2>
+          <p className="text-[13.5px] text-[var(--text-secondary)]">
+            Hover, focus, or tap a collection to fan out the lookbook.
+          </p>
+        </div>
+      </div>
+
+      <div className="cat-accordion-group">
+        {CATEGORY_STRIPS.map((cat) => {
+          const isActive = activeKey === cat.key;
+          return (
+            <Link
+              key={cat.key}
+              to={cat.to}
+              data-testid={`category-strip-${cat.key}`}
+              data-active={isActive ? "true" : "false"}
+              onMouseEnter={() => setActiveKey(cat.key)}
+              onFocus={() => setActiveKey(cat.key)}
+              className={`cat-accordion-item group relative rounded-[var(--radius-xl)] border overflow-hidden p-5 sm:p-6 flex flex-col justify-between min-h-[260px] md:min-h-0 ${
+                isActive
+                  ? "border-[var(--border-strong)] bg-[var(--bg-peach)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+              }`}
+            >
+              <div className="relative z-10 space-y-1.5 max-w-xs">
+                <h3 className="font-display text-[20px] sm:text-[22px] font-bold text-[var(--text-primary)]">
+                  {cat.title}
+                </h3>
+                <p className="text-[12.5px] sm:text-[13px] text-[var(--text-secondary)] leading-relaxed line-clamp-2">
+                  {cat.desc}
+                </p>
+                <span className="inline-flex items-center gap-1 pt-1 text-[12.5px] font-semibold brand-link group-hover:underline">
+                  Explore
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </span>
+              </div>
+
+              {/* Fanned Stacked Lifestyle Photos */}
+              <div
+                aria-hidden="true"
+                className="relative mt-3 mb-2 h-[168px] md:h-[184px] w-full flex items-center justify-center"
+              >
+                <img
+                  src={cat.backImg}
+                  alt={cat.backAlt}
+                  width={1100}
+                  height={619}
+                  loading="lazy"
+                  className="cat-fan-photo cat-fan-photo-back absolute w-[72%] max-w-[260px] h-[142px] md:h-[156px] object-cover object-[center_78%] rounded-[var(--radius-lg)] border-2 border-[var(--bg-elevated)] shadow-md"
+                />
+                <img
+                  src={cat.frontImg}
+                  alt={cat.frontAlt}
+                  width={1100}
+                  height={619}
+                  loading="lazy"
+                  className="cat-fan-photo cat-fan-photo-front absolute w-[76%] max-w-[276px] h-[152px] md:h-[168px] object-cover object-[center_78%] rounded-[var(--radius-lg)] border-2 border-[var(--bg-elevated)] shadow-lg"
+                />
+              </div>
+            </Link>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 function FannedReviewDeck({ reviews }: { reviews: VerifiedReview[] }) {
   const cards = reviews.slice(0, 5);
   const centerIdx = Math.floor((cards.length - 1) / 2);
@@ -131,13 +383,12 @@ function FannedReviewDeck({ reviews }: { reviews: VerifiedReview[] }) {
 
   if (cards.length === 0) {
     return (
-      <p className="text-[13px] text-[var(--text-muted)]">
+      <p className="text-[13px] text-[var(--text-muted)] text-center">
         Verified buyer reviews will appear here after deliveries complete.
       </p>
     );
   }
 
-  // Graceful grid fallback if live API returns fewer than 3 reviews
   if (cards.length < 3) {
     return (
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -153,7 +404,6 @@ function FannedReviewDeck({ reviews }: { reviews: VerifiedReview[] }) {
 
   return (
     <div className="space-y-4">
-      {/* Desktop: Pure-CSS Interactive Fanned Deck (transform & z-index ONLY) */}
       <div
         className="hidden md:block overflow-x-clip py-3"
         onMouseLeave={() => {
@@ -164,7 +414,7 @@ function FannedReviewDeck({ reviews }: { reviews: VerifiedReview[] }) {
         <div
           className="review-fan-stage mx-auto max-w-[920px]"
           role="region"
-          aria-label="Verified customer reviews fan deck"
+          aria-label="Verified customer experience reviews"
         >
           {cards.map((r, idx) => {
             const relToCenter = idx - centerIdx;
@@ -228,7 +478,7 @@ function FannedReviewDeck({ reviews }: { reviews: VerifiedReview[] }) {
         </div>
       </div>
 
-      {/* Mobile: Tap-friendly single card + prev/next + indicator pills (0px overflow) */}
+      {/* Mobile: Tap-friendly single card + prev/next + indicator pills */}
       <div className="md:hidden space-y-3">
         <ReviewCardBody review={cards[activeIdx] ?? cards[0]!} active />
         <div className="flex items-center justify-between gap-3">
@@ -303,9 +553,7 @@ function ReviewCardBody({
   return (
     <article
       className={`h-full rounded-[var(--radius-lg)] border bg-[var(--bg-elevated)] p-4 sm:p-5 flex flex-col justify-between gap-3 ${
-        active
-          ? "border-[var(--brand-primary)]"
-          : "border-[var(--border-subtle)]"
+        active ? "border-[var(--brand-primary)]" : "border-[var(--border-subtle)]"
       }`}
       style={{
         boxShadow: active ? "var(--shadow-modal)" : "var(--shadow-float)",
@@ -351,7 +599,7 @@ function ReviewCardBody({
                 onClick={(e) => e.stopPropagation()}
                 className="text-[11.5px] font-semibold brand-link hover:underline line-clamp-1"
               >
-                {review.productName ?? "View Pair"}
+                {review.productName ?? "View Product"}
               </Link>
             ) : (
               <span className="text-[11.5px] font-semibold text-[var(--text-secondary)] line-clamp-1">
@@ -362,8 +610,7 @@ function ReviewCardBody({
         )}
         <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
           <span className="font-semibold text-[var(--text-primary)] truncate">
-            {review.author}{" "}
-            <span className="font-normal text-[var(--text-muted)]">({review.city})</span>
+            {review.author}
           </span>
           <span className="font-mono text-[var(--text-muted)] shrink-0">
             {formatDateWib(review.dateIso)}
@@ -378,7 +625,6 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
   const { liveMode, products: ctxProducts, authStatus, addToCart } = useCustomer();
   const navigate = useNavigate();
   const location = useLocation();
-  const [stateMode, setStateMode] = useUiStateMode("populated");
   const [exploreFilter, setExploreFilter] = useState<string>("all");
   const [quickToast, setQuickToast] = useState<string | null>(null);
   const [liveFlashSale, setLiveFlashSale] = useState<LiveFlashSale | null>(null);
@@ -412,7 +658,6 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
             productImage: r.productImage,
             productPath: r.productPath,
             author: r.author,
-            city: r.city,
             rating: r.rating,
             dateIso: r.dateIso,
             verified: r.verified,
@@ -435,9 +680,6 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
     : SEED_ACTIVE_FLASH_SALE.endsAt;
   const countdown = useCountdown(activeFlashEndsAt);
 
-  const heroPrimary = catalogSource[0] ?? SEED_PRODUCTS[0]!;
-  const heroSecondary = catalogSource[5] ?? catalogSource[1] ?? catalogSource[0] ?? SEED_PRODUCTS[1]!;
-
   const latestReleases = useMemo(() => {
     const pick = catalogSource.slice(4, 8);
     return pick.length >= 4 ? pick : catalogSource.slice(0, 4);
@@ -448,7 +690,6 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
     [catalogSource, exploreFilter]
   );
 
-  // Flash sale products use real mathematically accurate integer IDR prices from product variants
   const flashSaleProducts = useMemo(() => {
     const targetIds = liveMode
       ? (liveFlashSale?.targetProductIds ?? [])
@@ -484,7 +725,7 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
       return;
     }
     addToCart(product.id, inStockVariant.id);
-    setQuickToast(`Added ${product.name} (EU ${inStockVariant.sizeEu}) to bag.`);
+    setQuickToast(`Added ${product.name} (EU ${inStockVariant.sizeEu}) to cart.`);
     window.setTimeout(() => setQuickToast(null), 2400);
   };
 
@@ -500,479 +741,319 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
         </div>
       )}
 
-      {stateMode === "guard" ? (
-        <div className="mx-auto max-w-[1320px] px-4 sm:px-6 pt-8">
-          <PermissionGuardCard
-            title="Customer Sign-In Required"
-            message="This preview demonstrates the zero-flash permission guard state when a visitor hits a protected route."
-            actionLabel="Return to Populated Home"
-            onAction={() => setStateMode("populated")}
-          />
-        </div>
-      ) : stateMode === "error" ? (
-        <div className="mx-auto max-w-[1320px] px-4 sm:px-6 pt-8">
-          <ApiErrorBanner
-            title="Unable to load storefront shelves"
-            message="Mock API error state triggered for UI review."
-            onRetry={() => setStateMode("populated")}
-          />
-        </div>
-      ) : (
-        <>
-          {stateMode === "validation" && (
-            <div className="mx-auto max-w-[1320px] px-4 sm:px-6 pt-4">
-              <ValidationSummary errors={["Search query must be 80 characters or fewer."]} />
-            </div>
-          )}
-
-          {/* 1. Editorial Asymmetric Hero */}
-          <section
-            className="border-b border-[var(--border-subtle)]"
-            style={{ background: "var(--hero-gradient)" }}
-          >
-            <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-10 sm:py-14 lg:py-16 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-6 items-center">
-              <div className="lg:col-span-5 space-y-5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center rounded-full bg-[var(--bg-peach)] border border-[var(--border-strong)] px-3 py-1 text-[11px] font-bold uppercase tracking-[0.06em] text-[var(--text-primary)]">
-                    20-Pair Drop · Studio Collection
-                  </span>
-                </div>
-                <h1 className="font-display text-[40px] sm:text-[52px] lg:text-[60px] font-extrabold leading-[1.02] tracking-[-0.03em] text-[var(--text-primary)] uppercase">
-                  Step Up
-                  <br />
-                  Your
-                  <br />
-                  Everyday
-                </h1>
-                <p className="text-[14px] sm:text-[15px] text-[var(--text-secondary)] max-w-md leading-relaxed uppercase tracking-[0.02em]">
-                  Curated court, running, skate, boot, and slip-on silhouettes shipped across Indonesia in integer Rupiah.
-                </p>
-                <div className="flex flex-wrap items-center gap-3 pt-1">
-                  <Link
-                    to="/catalog?onSaleOnly=true"
-                    className="inline-flex items-center gap-2 h-11 px-6 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold transition-colors"
-                  >
-                    Explore New Drops
-                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
-                  </Link>
-                  <Link
-                    to="/catalog"
-                    className="inline-flex items-center gap-2 h-11 px-5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-muted)] text-[var(--text-primary)] text-[13px] font-semibold transition-colors"
-                  >
-                    View Catalog
-                  </Link>
-                </div>
-              </div>
-
-              <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
-                <Link
-                  to={buildProductPath(
-                    heroPrimary.brandOrigin,
-                    heroPrimary.seoSlug,
-                    heroPrimary.publicIds.idA,
-                    heroPrimary.publicIds.idB
-                  )}
-                  className="sm:col-span-7 group relative rounded-[var(--radius-xl)] border border-[var(--border-strong)] shoe-mat overflow-hidden p-6 sm:p-7 flex flex-col justify-between min-h-[280px] sm:min-h-[348px]"
-                >
-                  {/* Subtle AUS watermark pinned safely inside upper-left backdrop — never overlaps Shop →, card text, or white leather */}
-                  <svg
-                    aria-hidden="true"
-                    viewBox="0 0 280 96"
-                    className="pointer-events-none select-none absolute left-5 top-10 w-[140px] sm:w-[175px] text-[#1F1612] opacity-[0.04]"
-                  >
-                    <text
-                      x="0"
-                      y="76"
-                      textAnchor="start"
-                      fill="currentColor"
-                      fontWeight="800"
-                      fontSize="94"
-                      letterSpacing="-4"
-                      fontFamily="var(--font-display)"
-                    >
-                      AUS
-                    </text>
-                  </svg>
-                  <div className="flex items-center justify-between gap-2 relative z-10">
-                    <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#59483D]">
-                      Featured Drop
-                    </span>
-                    <span className="font-mono-num text-[12px] font-semibold text-[#C41630]">
-                      {formatIdr(heroPrimary.variants[0]?.salePriceIdr ?? heroPrimary.variants[0]?.priceIdr ?? 0)}
-                    </span>
-                  </div>
-                  <img
-                    src={heroPrimary.images[0]}
-                    alt={heroPrimary.name}
-                    className="relative z-10 w-full max-h-[228px] object-contain shoe-cutout-img my-2 group-hover:scale-[1.04] transition-transform duration-200"
-                  />
-                  <div className="relative z-10 flex items-center justify-between gap-2 pt-2 border-t border-[#1F1612]/10">
-                    <span className="text-[13.5px] font-bold text-[#1F1612] truncate">
-                      {heroPrimary.name}
-                    </span>
-                    <span className="text-[12px] font-semibold text-[#C41630] shrink-0">
-                      Shop →
-                    </span>
-                  </div>
-                </Link>
-
-                <Link
-                  to={buildProductPath(
-                    heroSecondary.brandOrigin,
-                    heroSecondary.seoSlug,
-                    heroSecondary.publicIds.idA,
-                    heroSecondary.publicIds.idB
-                  )}
-                  className="sm:col-span-5 group rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 sm:p-5 flex flex-col justify-between min-h-[240px] sm:min-h-[300px]"
-                  style={{ boxShadow: "var(--shadow-float)" }}
-                >
-                  <span className="self-start rounded-full bg-[var(--bg-peach)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--text-primary)]">
-                    {heroSecondary.brand}
-                  </span>
-                  <div className="rounded-[var(--radius-md)] shoe-mat p-3 my-3 flex items-center justify-center">
-                    <img
-                      src={heroSecondary.images[0]}
-                      alt={heroSecondary.name}
-                      className="w-full max-h-[168px] object-contain shoe-cutout-img group-hover:-rotate-3 group-hover:scale-105 transition-transform duration-200"
-                    />
-                  </div>
-                  <div className="border-t border-[var(--border-subtle)] pt-3 space-y-0.5">
-                    <span className="block text-[13px] font-semibold text-[var(--text-primary)] line-clamp-1">
-                      {heroSecondary.name}
-                    </span>
-                    <span className="block font-mono-num text-[12px] font-semibold brand-link">
-                      {formatIdr(heroSecondary.variants[0]?.salePriceIdr ?? heroSecondary.variants[0]?.priceIdr ?? 0)}
-                    </span>
-                  </div>
-                </Link>
-              </div>
-            </div>
-          </section>
-
-          {/* 2. Crimson Seasonal Promo Banner (Active coupon ALPHA10) */}
-          <section className="mx-auto max-w-[1320px] px-4 sm:px-6 -mt-6">
-            <div
-              className="rounded-[var(--radius-lg)] px-5 sm:px-7 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-3"
-              style={{
-                backgroundColor: "var(--promo-banner-bg)",
-                color: "var(--promo-banner-ink)",
-              }}
-            >
-              <p className="text-[12px] sm:text-[13px] font-bold tracking-[0.04em] uppercase text-center sm:text-left">
-                Seasonal Drop Live — Save 10% With Code{" "}
-                <span className="font-mono underline underline-offset-4">ALPHA10</span>{" "}
-                <span className="font-normal opacity-90">(Min. Rp 500.000)</span>
-              </p>
+      {/* 1. Editorial Photographic Hero (#4 — LCP optimized, zero overlapping watermark) */}
+      <section className="relative overflow-hidden bg-[#191310] border-b border-[var(--border-subtle)] min-h-[420px] sm:min-h-[500px] lg:min-h-[560px] flex items-center">
+        <img
+          src="/media/landing/hero-1.webp"
+          alt="White leather everyday sneakers worn against concrete architecture"
+          width={1600}
+          height={900}
+          fetchPriority="high"
+          loading="eager"
+          decoding="sync"
+          className="absolute inset-0 w-full h-full object-cover object-[72%_85%]"
+        />
+        <div
+          aria-hidden="true"
+          className="absolute inset-0"
+          style={{
+            background:
+              "linear-gradient(95deg, rgba(21,17,15,0.88) 0%, rgba(21,17,15,0.68) 42%, rgba(21,17,15,0.16) 76%, rgba(21,17,15,0.08) 100%)",
+          }}
+        />
+        <div className="relative z-10 mx-auto max-w-[1320px] w-full px-4 sm:px-6 py-14 sm:py-20">
+          <div className="max-w-lg space-y-5">
+            <span className="inline-flex items-center rounded-full bg-[#FFF2D8] px-3 py-1 text-[11px] font-bold uppercase tracking-[0.06em] text-[#1F1612]">
+              20-Pair Drop · Studio Collection
+            </span>
+            <h1 className="font-display text-[42px] sm:text-[54px] lg:text-[62px] font-bold leading-[1.02] tracking-[-0.03em] text-white uppercase">
+              Step Up
+              <br />
+              Your
+              <br />
+              Everyday
+            </h1>
+            <p className="text-[14.5px] sm:text-[15.5px] text-[#F5EDE4] max-w-md leading-relaxed">
+              Curated court, running, skate, boot, and slip-on silhouettes shipped across Indonesia in integer Rupiah.
+            </p>
+            <div className="flex flex-wrap items-center gap-3 pt-1">
               <Link
                 to="/catalog?onSaleOnly=true"
-                className="inline-flex items-center gap-1.5 h-8 px-4 rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)] text-[12px] font-bold hover:opacity-90 transition-opacity shrink-0"
+                className="inline-flex items-center gap-2 h-11 px-6 rounded-full bg-[#C41630] hover:bg-[#A81228] text-white text-[13px] font-semibold transition-colors"
               >
-                Claim Offer
-                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                Explore New Drops
+                <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              </Link>
+              <Link
+                to="/catalog"
+                className="inline-flex items-center gap-2 h-11 px-5 rounded-full border border-white/40 bg-[#15110F]/45 hover:bg-[#15110F]/70 text-white text-[13px] font-semibold backdrop-blur-sm transition-colors"
+              >
+                View Catalog
               </Link>
             </div>
-          </section>
+          </div>
+        </div>
+      </section>
 
-          {/* 3. Peach FLASH SALE Band (Moved directly beneath Crimson Promo Banner) */}
-          <section
-            id="flash-sale"
-            data-testid="flash-sale-band"
-            className="bg-[var(--bg-peach)] border-y border-[var(--border-subtle)] py-10"
-          >
-            <div className="mx-auto max-w-[1320px] px-4 sm:px-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-              <div className="lg:col-span-3 space-y-3">
-                <h2 className="font-display text-[28px] font-extrabold leading-none tracking-[-0.02em] text-[var(--text-primary)] uppercase">
-                  Flash Sale
-                </h2>
-                <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
-                  {countdown.expired && liveFlashChecked
-                    ? "Next drop scheduling soon"
-                    : "Limited time only · Verified IDR discounts"}
+      {/* 2. Large Automated Sliding Advertisement Carousel (#5) */}
+      <PromoCarousel />
+
+      {/* 3. Peach FLASH SALE Band (#6) */}
+      <section
+        id="flash-sale"
+        data-testid="flash-sale-band"
+        className="bg-[var(--bg-peach)] border-y border-[var(--border-subtle)] py-10"
+      >
+        <div className="mx-auto max-w-[1320px] px-4 sm:px-6 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div className="space-y-1.5">
+              <h2 className="font-display text-[28px] sm:text-[32px] font-bold leading-none tracking-[-0.02em] text-[var(--text-primary)]">
+                ⚡ Flash Sale 🔥
+              </h2>
+              <p className="text-[12.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                {countdown.expired && liveFlashChecked
+                  ? "Next drop scheduling soon"
+                  : "Limited time only · Verified IDR discounts"}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4">
+              <div
+                className="inline-flex items-center gap-2"
+                aria-label={`Flash sale ends in ${countdown.hh} hours ${countdown.mm} minutes ${countdown.ss} seconds`}
+              >
+                {[
+                  { v: countdown.hh, l: "HRS" },
+                  { v: countdown.mm, l: "MIN" },
+                  { v: countdown.ss, l: "SEC" },
+                ].map((seg, i) => (
+                  <div key={seg.l} className="flex items-center gap-2">
+                    <div className="text-center">
+                      <span className="inline-flex items-center justify-center w-11 h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-mono-num text-[18px] font-bold">
+                        {seg.v}
+                      </span>
+                      <span className="block text-[10px] font-bold tracking-[0.06em] text-[var(--text-secondary)] mt-1">
+                        {seg.l}
+                      </span>
+                    </div>
+                    {i < 2 && (
+                      <span className="font-mono font-bold text-[18px] text-[var(--text-primary)] -mt-4" aria-hidden="true">
+                        :
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {activeFlashEndsAt && (
+                <p className="text-[11px] font-mono text-[var(--text-muted)]">
+                  Ends {formatDateWib(activeFlashEndsAt, true)}
                 </p>
-                <div
-                  className="inline-flex items-center gap-2 pt-1"
-                  aria-label={`Flash sale ends in ${countdown.hh} hours ${countdown.mm} minutes ${countdown.ss} seconds`}
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+            {flashSaleProducts.map((p) => {
+              const saleVariant =
+                p.variants.find((v) => v.salePriceIdr && v.salePriceIdr < v.priceIdr) ?? p.variants[0]!;
+              const original = saleVariant.priceIdr;
+              const sale = saleVariant.salePriceIdr ?? original;
+              const pct = original > sale ? Math.round(((original - sale) / original) * 100) : 0;
+              const totalLeft = p.variants.reduce((acc, v) => acc + v.stockAvailable, 0);
+              const stockBarPct = Math.min(100, Math.max(12, Math.round((totalLeft / 60) * 100)));
+              const path = buildProductPath(p.brandOrigin, p.seoSlug, p.publicIds.idA, p.publicIds.idB);
+              return (
+                <Link
+                  key={p.id}
+                  to={path}
+                  className="group rounded-[var(--radius-lg)] border border-[var(--border-subtle)] card-caption-tint flex flex-col justify-between hover:border-[var(--border-strong)] transition-colors overflow-hidden"
                 >
-                  {[
-                    { v: countdown.hh, l: "HRS" },
-                    { v: countdown.mm, l: "MIN" },
-                    { v: countdown.ss, l: "SEC" },
-                  ].map((seg, i) => (
-                    <div key={seg.l} className="flex items-center gap-2">
-                      <div className="text-center">
-                        <span className="inline-flex items-center justify-center w-11 h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-mono-num text-[18px] font-bold">
-                          {seg.v}
-                        </span>
-                        <span className="block text-[10px] font-bold tracking-[0.06em] text-[var(--text-secondary)] mt-1">
-                          {seg.l}
-                        </span>
-                      </div>
-                      {i < 2 && (
-                        <span className="font-mono font-bold text-[18px] text-[var(--text-primary)] -mt-4" aria-hidden="true">
-                          :
+                  <div className="relative shoe-mat border-b border-[var(--border-subtle)] flex items-center justify-center p-4 overflow-hidden aspect-[4/3]">
+                    <img
+                      src={p.images[0]}
+                      alt={p.name}
+                      loading="lazy"
+                      className="w-full h-full object-contain shoe-cutout-img group-hover:scale-105 transition-transform duration-200"
+                    />
+                    {pct > 0 && (
+                      <span className="absolute top-2.5 right-2.5 rounded-full bg-[var(--brand-primary-aa)] px-2.5 py-0.5 text-[10.5px] font-bold text-[var(--text-on-brand)] font-mono-num">
+                        -{pct}%
+                      </span>
+                    )}
+                  </div>
+                  <div className="p-3.5 space-y-1.5 flex-1 min-w-0">
+                    <p className="text-[11px] font-bold uppercase tracking-[0.05em] text-[var(--text-muted)]">
+                      {p.brand} · {p.brandOrigin === "local" ? "Local" : "Imported"}
+                    </p>
+                    <h3 className="font-semibold text-[var(--text-primary)] text-[13.5px] line-clamp-1">
+                      {p.name}
+                    </h3>
+                    <div className="flex items-baseline gap-2 flex-wrap">
+                      <span className="font-mono-num font-bold brand-link text-[13.5px]">
+                        {formatIdr(sale)}
+                      </span>
+                      {pct > 0 && (
+                        <span className="font-mono-num text-[11px] text-[var(--text-muted)] line-through">
+                          {formatIdr(original)}
                         </span>
                       )}
                     </div>
-                  ))}
-                </div>
-                {activeFlashEndsAt && (
-                  <p className="text-[11px] font-mono text-[var(--text-muted)]">
-                    Ends {formatDateWib(activeFlashEndsAt, true)}
-                  </p>
-                )}
-              </div>
-
-              <div className="lg:col-span-9 grid grid-cols-2 lg:grid-cols-4 gap-4">
-                {flashSaleProducts.map((p) => {
-                  const saleVariant =
-                    p.variants.find((v) => v.salePriceIdr && v.salePriceIdr < v.priceIdr) ?? p.variants[0]!;
-                  const original = saleVariant.priceIdr;
-                  const sale = saleVariant.salePriceIdr ?? original;
-                  const pct = original > sale ? Math.round(((original - sale) / original) * 100) : 0;
-                  const totalLeft = p.variants.reduce((acc, v) => acc + v.stockAvailable, 0);
-                  const stockBarPct = Math.min(100, Math.max(12, Math.round((totalLeft / 60) * 100)));
-                  const path = buildProductPath(p.brandOrigin, p.seoSlug, p.publicIds.idA, p.publicIds.idB);
-                  return (
-                    <Link
-                      key={p.id}
-                      to={path}
-                      className="group rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 flex flex-col justify-between gap-3 hover:border-[var(--border-strong)] transition-colors"
-                    >
-                      <div className="relative rounded-[var(--radius-md)] shoe-mat flex items-center justify-center p-3 overflow-hidden aspect-[4/3]">
-                        <img
-                          src={p.images[0]}
-                          alt={p.name}
-                          loading="lazy"
-                          className="w-full h-full object-contain shoe-cutout-img group-hover:scale-105 transition-transform duration-200"
+                    <div className="space-y-1 pt-0.5">
+                      <div className="h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[var(--brand-primary-aa)]"
+                          style={{ width: `${stockBarPct}%` }}
                         />
-                        {pct > 0 && (
-                          <span className="absolute top-2 right-2 rounded-full bg-[var(--brand-primary-aa)] px-2 py-0.5 text-[10px] font-bold text-[var(--text-on-brand)] font-mono-num">
-                            -{pct}%
-                          </span>
-                        )}
                       </div>
-                      <div className="space-y-1.5 flex-1 min-w-0">
-                        <p className="text-[11px] font-bold uppercase tracking-[0.05em] text-[var(--text-muted)]">
-                          {p.brand} · {p.brandOrigin === "local" ? "Local" : "Imported"}
-                        </p>
-                        <h3 className="font-semibold text-[var(--text-primary)] text-[13px] line-clamp-1">
-                          {p.name}
-                        </h3>
-                        <div className="flex items-baseline gap-2 flex-wrap">
-                          <span className="font-mono-num font-bold brand-link text-[13px]">
-                            {formatIdr(sale)}
-                          </span>
-                          {pct > 0 && (
-                            <span className="font-mono-num text-[11px] text-[var(--text-muted)] line-through">
-                              {formatIdr(original)}
-                            </span>
-                          )}
-                        </div>
-                        <div className="space-y-1 pt-0.5">
-                          <div className="h-1.5 rounded-full bg-[var(--bg-surface)] overflow-hidden">
-                            <div
-                              className="h-full rounded-full bg-[var(--brand-primary-aa)]"
-                              style={{ width: `${stockBarPct}%` }}
-                            />
-                          </div>
-                          <p className="text-[11px] font-mono-num text-[var(--text-muted)] text-right">
-                            {totalLeft} pairs left
-                          </p>
-                        </div>
-                      </div>
-                    </Link>
-                  );
-                })}
-              </div>
-            </div>
-          </section>
-
-          {/* 4. 3-Column Category Feature Strip */}
-          <section className="mx-auto max-w-[1320px] px-4 sm:px-6">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
-              {CATEGORY_STRIP.map((cat) => (
-                <Link
-                  key={cat.key}
-                  to={`/catalog?gender=${cat.key}`}
-                  className="group rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] transition-colors overflow-hidden flex items-stretch justify-between min-h-[124px]"
-                >
-                  <div className="p-4 sm:p-5 flex flex-col justify-center space-y-1.5 flex-1 min-w-0">
-                    <h2 className="font-display text-[15px] font-extrabold tracking-[0.02em] text-[var(--text-primary)]">
-                      {cat.title}
-                    </h2>
-                    <p className="text-[12px] text-[var(--text-secondary)] leading-relaxed line-clamp-2">
-                      {cat.desc}
-                    </p>
-                  </div>
-                  <div className="w-[116px] sm:w-[132px] shoe-mat border-l border-[var(--border-subtle)] flex items-center justify-center p-2.5 shrink-0">
-                    <img
-                      src={cat.img}
-                      alt=""
-                      className="w-full h-full max-h-[90px] object-contain shoe-cutout-img group-hover:scale-105 transition-transform duration-200"
-                    />
+                      <p className="text-[11px] font-mono-num text-[var(--text-muted)] text-right">
+                        {totalLeft} pairs left
+                      </p>
+                    </div>
                   </div>
                 </Link>
-              ))}
-            </div>
-          </section>
+              );
+            })}
+          </div>
+        </div>
+      </section>
 
-          {/* 5. LATEST RELEASES Editorial Row */}
-          <section className="mx-auto max-w-[1320px] px-4 sm:px-6">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              <div className="lg:col-span-3 space-y-2 lg:pt-4">
-                <p className="text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-muted)]">
-                  Meet Your New Favorite Shoes
-                </p>
-                <h2 className="font-display text-[26px] font-extrabold leading-tight tracking-[-0.02em] text-[var(--text-primary)] uppercase">
-                  Latest Releases
-                </h2>
-                <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
-                  Handpicked studio silhouettes ready to ship from Jakarta.
-                </p>
-                <Link
-                  to="/catalog?sort=newest"
-                  className="inline-flex items-center gap-1 pt-1 text-[13px] font-semibold brand-link hover:underline"
-                >
-                  View all new drops →
-                </Link>
-              </div>
+      {/* 4. Fanned Stacked + Accordion Category Strips (#9) */}
+      <CategoryAccordionStrips />
 
-              <div className="lg:col-span-9">
-                {stateMode === "loading" || (liveMode && catalogSource.length === 0) ? (
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                    {[0, 1, 2, 3].map((i) => <ProductCardSkeleton key={i} />)}
-                  </div>
-                ) : stateMode === "empty" ? (
-                  <SneakerEmptyState
-                    title="Catalog seeding soon"
-                    description="No sneakers are published yet. Check back shortly."
-                    action={
-                      <button
-                        type="button"
-                        onClick={() => setStateMode("populated")}
-                        className="h-10 px-5 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
-                      >
-                        Reload Catalog
-                      </button>
-                    }
-                  />
-                ) : (
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                    {latestReleases.map((p, idx) => (
-                      <ProductCard
-                        key={p.id}
-                        product={p}
-                        editorialBadge={RELEASE_BADGES[idx % RELEASE_BADGES.length]}
-                        compact
-                      />
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          </section>
+      {/* 5. LATEST RELEASES Editorial Row */}
+      <section className="mx-auto max-w-[1320px] px-4 sm:px-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-3 space-y-2 lg:pt-4">
+            <p className="text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+              Meet Your New Favorite Shoes
+            </p>
+            <h2 className="font-display text-[26px] font-bold leading-tight tracking-[-0.02em] text-[var(--text-primary)] uppercase">
+              Latest Releases
+            </h2>
+            <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
+              Handpicked studio silhouettes ready to ship from Jakarta.
+            </p>
+            <Link
+              to="/catalog?sort=newest"
+              className="inline-flex items-center gap-1 pt-1 text-[13px] font-semibold brand-link hover:underline"
+            >
+              View all new drops →
+            </Link>
+          </div>
 
-          {/* 6. EXPLORE ALL SNEAKERS Interactive Catalog Section */}
-          <section className="mx-auto max-w-[1320px] px-4 sm:px-6 space-y-6">
-            <div className="text-center space-y-2">
-              <h2 className="font-display text-[26px] sm:text-[30px] font-extrabold tracking-[-0.02em] text-[var(--text-primary)] uppercase">
-                Explore All Sneakers
-              </h2>
-              <p className="text-[14px] text-[var(--text-secondary)]">
-                Browse our 20-pair lineup by fit, style, and origin
-              </p>
-              <div
-                className="flex flex-wrap items-center justify-center gap-2 pt-2"
-                role="group"
-                aria-label="Filter featured sneakers"
-              >
-                {EXPLORE_CHIPS.map((chip) => {
-                  const active = exploreFilter === chip.id;
-                  return (
-                    <button
-                      key={chip.id}
-                      type="button"
-                      onClick={() => setExploreFilter(chip.id)}
-                      aria-pressed={active}
-                      className={`h-8 px-4 rounded-full text-[12px] font-semibold transition-colors cursor-pointer ${
-                        active
-                          ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
-                          : "border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                      }`}
-                    >
-                      {chip.label}
-                    </button>
-                  );
-                })}
+          <div className="lg:col-span-9">
+            {liveMode && catalogSource.length === 0 ? (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                {[0, 1, 2, 3].map((i) => (
+                  <ProductCardSkeleton key={i} />
+                ))}
               </div>
-            </div>
-
-            {stateMode === "loading" ? (
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
-                {Array.from({ length: 8 }).map((_, i) => <ProductCardSkeleton key={i} />)}
-              </div>
-            ) : exploreItems.length === 0 ? (
-              <SneakerEmptyState
-                title="No sneakers in this category yet"
-                description="Switch filter chips or explore the full catalog."
-                action={
-                  <button
-                    type="button"
-                    onClick={() => setExploreFilter("all")}
-                    className="h-9 px-4 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
-                  >
-                    Show All
-                  </button>
-                }
-              />
             ) : (
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
-                {exploreItems.map((p) => (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                {latestReleases.map((p, idx) => (
                   <ProductCard
                     key={p.id}
                     product={p}
-                    wishlisted={wishlist.includes(p.id)}
-                    onToggleWishlist={onToggleWishlist}
-                    onQuickAdd={handleQuickAdd}
+                    editorialBadge={RELEASE_BADGES[idx % RELEASE_BADGES.length]}
+                    compact
                   />
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      </section>
 
-            <div className="text-center pt-1">
-              <Link
-                to="/catalog"
-                className="inline-flex items-center gap-2 h-10 px-6 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-muted)] text-[13px] font-semibold text-[var(--text-primary)] transition-colors"
-              >
-                View Full Catalog
-                <ArrowRight className="w-4 h-4" aria-hidden="true" />
-              </Link>
-            </div>
-          </section>
-
-          {/* 7. WHAT THE COMMUNITY IS SAYING — Interactive Fanned Review Cards */}
-          <section
-            id="community-reviews"
-            data-testid="fanned-reviews-section"
-            className="mx-auto max-w-[1320px] px-4 sm:px-6 space-y-6"
+      {/* 6. EXPLORE ALL SNEAKERS Interactive Catalog Section */}
+      <section className="mx-auto max-w-[1320px] px-4 sm:px-6 space-y-6">
+        <div className="text-center space-y-2">
+          <h2 className="font-display text-[26px] sm:text-[30px] font-bold tracking-[-0.02em] text-[var(--text-primary)] uppercase">
+            Explore All Sneakers
+          </h2>
+          <p className="text-[14px] text-[var(--text-secondary)]">
+            Browse our 20-pair lineup by fit, style, and origin
+          </p>
+          <div
+            className="flex flex-wrap items-center justify-center gap-2 pt-2"
+            role="group"
+            aria-label="Filter featured sneakers"
           >
-            <div className="text-center max-w-xl mx-auto space-y-1.5">
-              <h2 className="font-display text-[26px] sm:text-[30px] font-extrabold leading-tight tracking-[-0.02em] text-[var(--text-primary)] uppercase">
-                What the Community Is Saying
-              </h2>
-              <p className="text-[13px] text-[var(--text-secondary)]">
-                Hover, focus, or tap any card to lift verified 5-star reviews from Indonesian buyers.
-              </p>
-            </div>
-            <FannedReviewDeck reviews={reviewCards} />
-          </section>
-        </>
-      )}
+            {EXPLORE_CHIPS.map((chip) => {
+              const active = exploreFilter === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setExploreFilter(chip.id)}
+                  aria-pressed={active}
+                  className={`h-8 px-4 rounded-full text-[12px] font-semibold transition-colors cursor-pointer ${
+                    active
+                      ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
+                      : "border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
-      {/* Subtle Preview State Switcher (Local Review Only) */}
-      <div className="mx-auto max-w-[1320px] px-4 sm:px-6 flex justify-end pt-2">
-        <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
-      </div>
+        {exploreItems.length === 0 ? (
+          <SneakerEmptyState
+            title="No sneakers in this category yet"
+            description="Switch filter chips or explore the full catalog."
+            action={
+              <button
+                type="button"
+                onClick={() => setExploreFilter("all")}
+                className="h-9 px-4 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
+              >
+                Show All
+              </button>
+            }
+          />
+        ) : (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+            {exploreItems.map((p) => (
+              <ProductCard
+                key={p.id}
+                product={p}
+                wishlisted={wishlist.includes(p.id)}
+                onToggleWishlist={onToggleWishlist}
+                onQuickAdd={handleQuickAdd}
+              />
+            ))}
+          </div>
+        )}
+
+        <div className="text-center pt-1">
+          <Link
+            to="/catalog"
+            className="inline-flex items-center gap-2 h-10 px-6 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-muted)] text-[13px] font-semibold text-[var(--text-primary)] transition-colors"
+          >
+            View Full Catalog
+            <ArrowRight className="w-4 h-4" aria-hidden="true" />
+          </Link>
+        </div>
+      </section>
+
+      {/* 7. Customer Experience (#16 — no city/region on public review cards) */}
+      <section
+        id="customer-experience"
+        data-testid="fanned-reviews-section"
+        className="mx-auto max-w-[1320px] px-4 sm:px-6 space-y-6"
+      >
+        <div className="text-center max-w-xl mx-auto space-y-1.5">
+          <h2 className="font-display text-[26px] sm:text-[30px] font-bold leading-tight tracking-[-0.02em] text-[var(--text-primary)]">
+            Customer Experience
+          </h2>
+          <p className="text-[13.5px] text-[var(--text-secondary)]">
+            Hover, focus, or tap any card to read verified 5-star reviews.
+          </p>
+        </div>
+        <FannedReviewDeck reviews={reviewCards} />
+      </section>
     </div>
   );
 }

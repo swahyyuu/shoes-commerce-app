@@ -9,14 +9,17 @@ import {
   SEED_PROVINCIAL_SALES,
   SEED_STAFF_PERSONAS,
 } from "@aus/shared/fixtures";
-import type {
-  BrandOrigin,
-  Gender,
-  OrderStatus,
-  PiiAccessScope,
-  StaffRole,
-  ThemePreference,
+import {
+  ACTIVITY_CATEGORIES,
+  type ActivityCategory,
+  type BrandOrigin,
+  type Gender,
+  type OrderStatus,
+  type PiiAccessScope,
+  type StaffRole,
+  type ThemePreference,
 } from "@aus/shared/contracts/common";
+export { ACTIVITY_CATEGORIES };
 import type { SeedStaffPersona } from "@aus/shared/fixtures/personas";
 
 export {
@@ -705,6 +708,7 @@ export interface ProductFormDraft {
   brand: string;
   brandOrigin: BrandOrigin;
   gender: Gender;
+  activityCategory: ActivityCategory;
   skuBaseCode: string;
   description: string;
   weightGrams: string;
@@ -721,6 +725,7 @@ export const EMPTY_PRODUCT_DRAFT: ProductFormDraft = {
   brand: "",
   brandOrigin: "local",
   gender: "unisex",
+  activityCategory: "casual_lifestyle",
   skuBaseCode: "",
   description: "",
   weightGrams: "",

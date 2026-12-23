@@ -15,6 +15,7 @@ export const DRAFT_KEY_PREFIX = "aus:customer:draft:";
 
 export const ALLOWED_DRAFT_KEYS = [
   "cart",
+  "cartNotes",
   "checkout",
   "chatDraft",
   "wishlist",

@@ -161,9 +161,14 @@ test.describe("Production Quality Gates: LCP/CLS, WCAG 2.1 AA, and CDP Leak Chec
       "/",
       "/catalog",
       pdpHref!,
+      "/support",
       "/help",
       "/cart",
       "/checkout",
+      "/orders",
+      "/wishlist",
+      "/settings/profile",
+      "/settings/privacy",
     ];
 
     for (const theme of ["light", "dark"] as const) {
@@ -179,6 +184,10 @@ test.describe("Production Quality Gates: LCP/CLS, WCAG 2.1 AA, and CDP Leak Chec
       await setTheme(page, theme);
       await expect(page.getByRole("heading", { name: /Welcome Back/i })).toBeVisible();
       await assertNoSeriousAxeViolations(page, "customer:/login", theme);
+      await page.goto(`${CUSTOMER_BASE_URL}/register`);
+      await setTheme(page, theme);
+      await expect(page.getByRole("heading", { name: /Create Your Account/i })).toBeVisible();
+      await assertNoSeriousAxeViolations(page, "customer:/register", theme);
       await custAuth.loginAsBudi();
       await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/`);
     }
@@ -270,11 +279,11 @@ test.describe("Production Quality Gates: LCP/CLS, WCAG 2.1 AA, and CDP Leak Chec
       "ChatDrawer",
       async () => {
         await page.getByTestId("chat-staff-pill").click();
-        await expect(page.getByRole("dialog", { name: "Live Staff Chat" })).toBeVisible();
+        await expect(page.getByRole("dialog", { name: "Chat Admin" })).toBeVisible();
       },
       async () => {
         await page.getByRole("button", { name: "Close chat drawer" }).click();
-        await expect(page.getByRole("dialog", { name: "Live Staff Chat" })).toBeHidden();
+        await expect(page.getByRole("dialog", { name: "Chat Admin" })).toBeHidden();
       }
     );
 

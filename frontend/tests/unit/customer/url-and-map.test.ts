@@ -7,10 +7,13 @@ import {
 } from "@customer/data/catalogHelpers";
 import {
   checkDeletionEligibility,
+  completeRegisterMock,
   isReturnWindowEligible,
+  loginPasswordMock,
   loginWithPinMock,
   registerCustomerMock,
   submitCheckoutMock,
+  validatePasswordRules,
 } from "@customer/services/customerApi";
 import {
   CUSTOMER_ORDERS,
@@ -72,16 +75,28 @@ describe("two-layer URL tampering & Indonesia map bounds validation", () => {
     expect(validateIndonesiaAddress({ ...base, longitude: 94.5 }).success).toBe(false);
   });
 
-  it("enforces registration T&C, 5-attempt PIN lockout, 30-day dormant challenge, 7-day return & deletion guard", () => {
+  it("enforces registration T&C, email-only OTP, password rules, 5-attempt PIN lockout, 30-day dormant challenge, 7-day return & deletion guard", () => {
     expect(
       registerCustomerMock({
         fullName: "Budi Hartono",
         email: "budi@example.com",
-        phone: "081234567890",
-        otpChannel: "whatsapp",
+        otpChannel: "email",
         acceptedTerms: false,
       }).ok
     ).toBe(false);
+
+    expect(validatePasswordRules("weak").allValid).toBe(false);
+    expect(validatePasswordRules("StrongPass1").allValid).toBe(true);
+    expect(
+      completeRegisterMock({
+        fullName: "Dina Wijaya",
+        password: "StrongPass1",
+        confirmPassword: "WrongConfirm1",
+        acceptedTerms: true,
+      }).ok
+    ).toBe(false);
+    expect(loginPasswordMock("budi@aus.local", "").ok).toBe(false);
+    expect(loginPasswordMock("budi@aus.local", "CustLocal!Pass2026").ok).toBe(true);
 
     const lockRes = loginWithPinMock({
       email: "budi@aus.local",

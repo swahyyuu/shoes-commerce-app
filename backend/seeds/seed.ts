@@ -31,6 +31,10 @@ const DUMMY_CUSTOMER_PINS: Record<string, string> = {
   "budi@aus.local": "482917",
   "sari@aus.local": "593821",
 };
+const DUMMY_CUSTOMER_PASSWORDS: Record<string, string> = {
+  "budi@aus.local": "CustLocal!Pass2026", // gitleaks:allow
+  "sari@aus.local": "CustLocal!Pass2026", // gitleaks:allow
+};
 const DUMMY_TOTP_BASE32 = "JBSWY3DPEHPK3PXP"; // gitleaks:allow
 const DUMMY_BACKUP_CODES = [
   "AUS1-AA01", "AUS1-BB02", "AUS1-CC03", "AUS1-DD04",
@@ -116,18 +120,23 @@ async function runSeed() {
       const emailHmac = computeBlindIndex(cust.email, env.PII_HMAC_KEY_HEX);
       const phoneEnc = encryptPii(cust.phone, env.PII_ENCRYPTION_KEY_HEX);
       const phoneHmac = computeBlindIndex(cust.phone, env.PII_HMAC_KEY_HEX);
+      const custPasswordHash = await hashSecret(
+        DUMMY_CUSTOMER_PASSWORDS[cust.email] ?? "CustLocal!Pass2026" // gitleaks:allow
+      );
       const lastActiveSql = cust.isDormant30Days ? "NOW() - INTERVAL '45 days'" : "NOW() - INTERVAL '1 hour'";
 
       await client.query(
         `INSERT INTO auth_customer.users (
            id, full_name, email_enc, email_hmac, email_masked,
-           phone_enc, phone_hmac, phone_masked, email_verified, phone_verified,
+           phone_enc, phone_hmac, phone_masked, password_hash, pin_setup_required,
+           email_verified, phone_verified,
            terms_version, terms_accepted_at, theme_preference, status, last_active_at, created_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE,TRUE,$9,$10,$11,'active',${lastActiveSql},$12)
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,FALSE,TRUE,TRUE,$10,$11,$12,'active',${lastActiveSql},$13)
          ON CONFLICT (id) DO UPDATE SET
            full_name = EXCLUDED.full_name,
            email_masked = EXCLUDED.email_masked,
            phone_masked = EXCLUDED.phone_masked,
+           password_hash = COALESCE(auth_customer.users.password_hash, EXCLUDED.password_hash),
            last_active_at = ${lastActiveSql},
            updated_at = NOW()`,
         [
@@ -139,6 +148,7 @@ async function runSeed() {
           phoneEnc,
           phoneHmac,
           cust.phoneMasked,
+          custPasswordHash,
           cust.termsVersion,
           cust.termsAcceptedAt,
           cust.themePreference,
@@ -246,9 +256,9 @@ async function runSeed() {
       await client.query(
         `INSERT INTO commerce.products (
            id, public_id_a, public_id_b, seo_slug, sku_base_code, name, brand,
-           brand_origin, gender, description, weight_grams, images_json,
+           brand_origin, gender, activity_category, description, weight_grams, images_json,
            rating_avg, rating_count, archived_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15)
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16)
          ON CONFLICT (id) DO UPDATE SET
            public_id_a = EXCLUDED.public_id_a,
            public_id_b = EXCLUDED.public_id_b,
@@ -258,6 +268,7 @@ async function runSeed() {
            brand = EXCLUDED.brand,
            brand_origin = EXCLUDED.brand_origin,
            gender = EXCLUDED.gender,
+           activity_category = EXCLUDED.activity_category,
            description = EXCLUDED.description,
            weight_grams = EXCLUDED.weight_grams,
            images_json = EXCLUDED.images_json,
@@ -275,6 +286,7 @@ async function runSeed() {
           p.brand,
           p.brandOrigin,
           p.gender,
+          p.activityCategory,
           p.description,
           p.weightGrams,
           JSON.stringify(p.images),
@@ -473,10 +485,25 @@ async function runSeed() {
 
     // Verified reviews, return request, support ticket, named-admin chat thread, notification
     await client.query(
-      `INSERT INTO commerce.reviews (id, order_id, product_id, user_id, rating, comment)
-       VALUES ('rev_sbx_01','ord_sbx_dlvd_05',$1,$2,5,'Super clean leather and true to EU size. Fast Jakarta delivery!')
-       ON CONFLICT (id) DO UPDATE SET product_id = EXCLUDED.product_id`,
-      [SEED_PRODUCTS[0]!.id, budi.id]
+      `INSERT INTO commerce.reviews (id, order_id, product_id, user_id, rating, comment, photos_json, media_urls, topics)
+       VALUES (
+         'rev_sbx_01','ord_sbx_dlvd_05',$1,$2,5,
+         'Super clean leather and true to EU size. Fast double-boxed delivery!',
+         $3::jsonb,$4::text[],$5::text[]
+       )
+       ON CONFLICT (id) DO UPDATE SET
+         product_id = EXCLUDED.product_id,
+         comment = EXCLUDED.comment,
+         photos_json = EXCLUDED.photos_json,
+         media_urls = EXCLUDED.media_urls,
+         topics = EXCLUDED.topics`,
+      [
+        SEED_PRODUCTS[0]!.id,
+        budi.id,
+        JSON.stringify(["/shoes-catalog/nike-air-force-1-low/01-hero.webp"]),
+        ["/shoes-catalog/nike-air-force-1-low/01-hero.webp"],
+        ["sizing_fit", "quality", "delivery"],
+      ]
     );
 
     await client.query(
@@ -594,18 +621,147 @@ async function runSeed() {
     }
 
     // Additional verified reviews bound to distinct delivered analytics orders so live fanned review deck shows 5 real rows
-    const extraReviews = [
-      { id: "rev_sbx_02", orderId: "ord_anl_01", productIdx: 1, rating: 5, comment: "Signature shell-toe looks sharp out of the box. Double-packed via JNE with zero box dents." },
-      { id: "rev_sbx_03", orderId: "ord_anl_02", productIdx: 2, rating: 5, comment: "Metallic mesh breathes great on humid Jakarta walks and the heel stability feels rock solid." },
-      { id: "rev_sbx_04", orderId: "ord_anl_03", productIdx: 3, rating: 5, comment: "Classic skate silhouette arrived in two days. True to EU 42 with comfy padded collar." },
-      { id: "rev_sbx_05", orderId: "ord_anl_04", productIdx: 5, rating: 5, comment: "Rich red-black leather panels and neat stitching. Easily my favorite weekend pair." },
+    // plus 11 more idempotent flagship reviews (12 total on Air Force 1 Low spanning 1–5 stars, topics & WebP photos)
+    const extraReviews: Array<{
+      id: string;
+      orderId: string;
+      productIdx: number;
+      rating: number;
+      comment: string;
+      topics: string[];
+      mediaUrls: string[];
+      createdAt: string;
+    }> = [
+      {
+        id: "rev_sbx_02", orderId: "ord_anl_01", productIdx: 1, rating: 5,
+        comment: "Signature shell-toe looks sharp out of the box. Double-packed via JNE with zero box dents.",
+        topics: ["design", "delivery"],
+        mediaUrls: ["/shoes-catalog/adidas-superstar/01-hero.webp"],
+        createdAt: "2026-12-19T06:00:00.000Z",
+      },
+      {
+        id: "rev_sbx_03", orderId: "ord_anl_02", productIdx: 2, rating: 5,
+        comment: "Metallic mesh breathes great on humid walks and the heel stability feels rock solid.",
+        topics: ["comfort", "quality"],
+        mediaUrls: ["/shoes-catalog/asics-gel-kayano/01-hero.webp"],
+        createdAt: "2026-12-18T06:00:00.000Z",
+      },
+      {
+        id: "rev_sbx_04", orderId: "ord_anl_03", productIdx: 3, rating: 5,
+        comment: "Classic skate silhouette arrived in two days. True to EU 42 with comfy padded collar.",
+        topics: ["comfort", "sizing_fit", "delivery"],
+        mediaUrls: [],
+        createdAt: "2026-12-17T06:00:00.000Z",
+      },
+      {
+        id: "rev_sbx_05", orderId: "ord_anl_04", productIdx: 5, rating: 5,
+        comment: "Rich red-black leather panels and neat stitching. Easily my favorite weekend pair.",
+        topics: ["quality", "design"],
+        mediaUrls: ["/shoes-catalog/air-jordan-1-retro-high/01-hero.webp"],
+        createdAt: "2026-12-16T06:00:00.000Z",
+      },
+      // Flagship Air Force 1 Low (SEED_PRODUCTS[0]) — 11 additional rows (+ rev_sbx_01 = 12 total)
+      {
+        id: "rev_fls_01", orderId: "ord_anl_05", productIdx: 0, rating: 5,
+        comment: "Crisp white finish pairs cleanly with denim and chinos. Zero glue stains on arrival.",
+        topics: ["design", "quality"],
+        mediaUrls: ["/shoes-catalog/nike-air-force-1-low/02-angle.webp"],
+        createdAt: "2026-12-15T10:00:00.000Z",
+      },
+      {
+        id: "rev_fls_02", orderId: "ord_anl_06", productIdx: 0, rating: 5,
+        comment: "Wore them on a full day of errands and the cushioned sole stayed comfortable all evening.",
+        topics: ["comfort"],
+        mediaUrls: [],
+        createdAt: "2026-12-14T10:00:00.000Z",
+      },
+      {
+        id: "rev_fls_03", orderId: "ord_anl_07", productIdx: 0, rating: 5,
+        comment: "Same-day dispatch and spotless outer box. Definitely ordering my next pair here.",
+        topics: ["delivery"],
+        mediaUrls: ["/shoes-catalog/nike-air-force-1-low/03-angle.webp"],
+        createdAt: "2026-12-13T10:00:00.000Z",
+      },
+      {
+        id: "rev_fls_04", orderId: "ord_anl_08", productIdx: 0, rating: 5,
+        comment: "True to EU sizing with clean perforations and a sturdy stitched cupsole.",
+        topics: ["sizing_fit", "quality"],
+        mediaUrls: [],
+        createdAt: "2026-12-12T10:00:00.000Z",
+      },
+      {
+        id: "rev_fls_05", orderId: "ord_anl_09", productIdx: 0, rating: 5,
+        comment: "Timeless everyday silhouette. Leather wipes clean easily after light rain.",
+        topics: ["design", "comfort"],
+        mediaUrls: ["/shoes-catalog/nike-air-force-1-low/04-angle.webp"],
+        createdAt: "2026-12-11T10:00:00.000Z",
+      },
+      {
+        id: "rev_fls_06", orderId: "ord_anl_10", productIdx: 0, rating: 4,
+        comment: "Great build quality overall, though the leather needs a couple of wears to soften up.",
+        topics: ["quality", "comfort"],
+        mediaUrls: [],
+        createdAt: "2026-12-10T10:00:00.000Z",
+      },
+      {
+        id: "rev_fls_07", orderId: "ord_anl_11", productIdx: 0, rating: 4,
+        comment: "Slightly roomy in the forefoot — half size down works nicely for narrow feet.",
+        topics: ["sizing_fit"],
+        mediaUrls: ["/shoes-catalog/nike-air-force-1-low/05-angle.webp"],
+        createdAt: "2026-12-09T10:00:00.000Z",
+      },
+      {
+        id: "rev_fls_08", orderId: "ord_anl_12", productIdx: 0, rating: 3,
+        comment: "Nice look and crisp stitching, but courier took an extra day beyond the initial ETA.",
+        topics: ["design", "delivery"],
+        mediaUrls: [],
+        createdAt: "2026-12-08T10:00:00.000Z",
+      },
+      {
+        id: "rev_fls_09", orderId: "ord_anl_13", productIdx: 0, rating: 3,
+        comment: "A bit heavier than my running trainers, still solid for casual weekend outfits.",
+        topics: ["comfort"],
+        mediaUrls: [],
+        createdAt: "2026-12-07T10:00:00.000Z",
+      },
+      {
+        id: "rev_fls_10", orderId: "ord_anl_14", productIdx: 0, rating: 2,
+        comment: "Creased across the toe box faster than expected after two short wears.",
+        topics: ["quality", "design"],
+        mediaUrls: [],
+        createdAt: "2026-12-06T10:00:00.000Z",
+      },
+      {
+        id: "rev_fls_11", orderId: "ord_anl_15", productIdx: 0, rating: 1,
+        comment: "Had to exchange EU 42 for EU 41 because the fit ran noticeably larger than expected.",
+        topics: ["sizing_fit", "delivery"],
+        mediaUrls: [],
+        createdAt: "2026-12-05T10:00:00.000Z",
+      },
     ];
     for (const rv of extraReviews) {
       await client.query(
-        `INSERT INTO commerce.reviews (id, order_id, product_id, user_id, rating, comment)
-         VALUES ($1,$2,$3,$4,$5,$6)
-         ON CONFLICT (id) DO NOTHING`,
-        [rv.id, rv.orderId, SEED_PRODUCTS[rv.productIdx]!.id, budi.id, rv.rating, rv.comment]
+        `INSERT INTO commerce.reviews (id, order_id, product_id, user_id, rating, comment, photos_json, media_urls, topics, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::text[],$9::text[],$10::timestamptz)
+         ON CONFLICT (id) DO UPDATE SET
+           rating = EXCLUDED.rating,
+           comment = EXCLUDED.comment,
+           photos_json = EXCLUDED.photos_json,
+           media_urls = EXCLUDED.media_urls,
+           topics = EXCLUDED.topics,
+           created_at = EXCLUDED.created_at`,
+        [
+          rv.id,
+          rv.orderId,
+          SEED_PRODUCTS[rv.productIdx]!.id,
+          budi.id,
+          rv.rating,
+          rv.comment,
+          JSON.stringify(rv.mediaUrls),
+          rv.mediaUrls,
+          rv.topics,
+          rv.createdAt,
+        ]
       );
     }
 

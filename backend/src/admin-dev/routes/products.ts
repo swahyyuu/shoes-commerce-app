@@ -1,7 +1,12 @@
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { z } from "zod";
-import { BrandOriginSchema, GenderSchema } from "@aus/shared/contracts/common";
+import {
+  ActivityCategorySchema,
+  BrandOriginSchema,
+  GenderSchema,
+  type ActivityCategory,
+} from "@aus/shared/contracts/common";
 import { slugify } from "@aus/shared/utils/format";
 import {
   AppError,
@@ -33,6 +38,7 @@ interface ProductRow {
   brand: string;
   brand_origin: "local" | "imported";
   gender: "men" | "women" | "unisex" | "kids";
+  activity_category: ActivityCategory;
   description: string;
   weight_grams: number;
   images_json: string[];
@@ -62,6 +68,7 @@ const ProductsListQuerySchema = z.object({
   q: z.string().trim().max(80).optional(),
   origin: BrandOriginSchema.optional(),
   gender: GenderSchema.optional(),
+  activityCategory: ActivityCategorySchema.optional(),
   brand: z.string().trim().max(60).optional(),
   stockStatus: z.enum(["all", "low", "out"]).default("all"),
   includeArchived: z.coerce.boolean().default(false),
@@ -92,6 +99,7 @@ const CreateProductSchema = z.object({
   brand: z.string().trim().min(2).max(60),
   brandOrigin: BrandOriginSchema,
   gender: GenderSchema,
+  activityCategory: ActivityCategorySchema.default("casual_lifestyle"),
   description: z.string().trim().min(10).max(2000),
   weightGrams: z.number().int().min(100).max(5000).default(950),
   images: z.array(z.string().min(1)).max(6).default(["/shoes-catalog/nike-air-force-1-low/01-hero.webp"]),
@@ -103,6 +111,7 @@ const UpdateProductSchema = z.object({
   brand: z.string().trim().min(2).max(60).optional(),
   brandOrigin: BrandOriginSchema.optional(),
   gender: GenderSchema.optional(),
+  activityCategory: ActivityCategorySchema.optional(),
   description: z.string().trim().min(10).max(2000).optional(),
   weightGrams: z.number().int().min(100).max(5000).optional(),
   images: z.array(z.string().min(1)).max(6).optional(),
@@ -171,6 +180,7 @@ function formatProductWithVariants(p: ProductRow, variants: VariantRow[]) {
     brand: p.brand,
     brandOrigin: p.brand_origin,
     gender: p.gender,
+    activityCategory: p.activity_category ?? "casual_lifestyle",
     description: p.description,
     weightGrams: p.weight_grams,
     images: Array.isArray(p.images_json) ? p.images_json : [],
@@ -371,6 +381,10 @@ export async function registerProductsRoutes(
       params.push(query.gender);
       where.push(`p.gender = $${params.length}`);
     }
+    if (query.activityCategory) {
+      params.push(query.activityCategory);
+      where.push(`p.activity_category = $${params.length}`);
+    }
     if (query.brand) {
       params.push(query.brand);
       where.push(`LOWER(p.brand) = LOWER($${params.length})`);
@@ -462,8 +476,8 @@ export async function registerProductsRoutes(
       const prodIns = await client.query<ProductRow>(
         `INSERT INTO commerce.products (
            id, public_id_a, public_id_b, seo_slug, sku_base_code, name, brand,
-           brand_origin, gender, description, weight_grams, images_json
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb)
+           brand_origin, gender, activity_category, description, weight_grams, images_json
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)
          RETURNING *`,
         [
           productId,
@@ -475,6 +489,7 @@ export async function registerProductsRoutes(
           body.brand,
           body.brandOrigin,
           body.gender,
+          body.activityCategory,
           body.description,
           body.weightGrams,
           JSON.stringify(body.images),
@@ -581,10 +596,11 @@ export async function registerProductsRoutes(
                brand = $4,
                brand_origin = $5,
                gender = $6,
-               description = $7,
-               weight_grams = $8,
-               images_json = $9::jsonb,
-               archived_at = CASE WHEN $10::boolean THEN NULL ELSE archived_at END,
+               activity_category = $7,
+               description = $8,
+               weight_grams = $9,
+               images_json = $10::jsonb,
+               archived_at = CASE WHEN $11::boolean THEN NULL ELSE archived_at END,
                updated_at = NOW()
            WHERE id = $1
            RETURNING *`,
@@ -595,6 +611,7 @@ export async function registerProductsRoutes(
             body.brand ?? existing.brand,
             body.brandOrigin ?? existing.brand_origin,
             body.gender ?? existing.gender,
+            body.activityCategory ?? existing.activity_category,
             body.description ?? existing.description,
             body.weightGrams ?? existing.weight_grams,
             JSON.stringify(body.images ?? existing.images_json),

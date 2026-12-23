@@ -143,7 +143,7 @@ export async function buildCustomerApp(
   app.get("/readyz", readyHandler);
   app.get("/api/store/readyz", readyHandler);
 
-  await registerCustomerAuthRoutes(app, { env, pool, realm, notifications, rateLimiter });
+  await registerCustomerAuthRoutes(app, { env, pool, redis, realm, notifications, rateLimiter });
   await registerProfilePrivacyRoutes(app, { env, pool, realm, rateLimiter });
   await registerCatalogRoutes(app, {
     pool,

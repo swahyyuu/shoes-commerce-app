@@ -4,7 +4,6 @@ import { Link, useLocation, useNavigate, useSearchParams } from "react-router-do
 import type { PaymentChannel } from "@aus/shared/contracts/common";
 import {
   StatusBadge,
-  UiStatePreviewBar,
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
@@ -17,6 +16,8 @@ import {
 } from "../data/catalogHelpers";
 import { HELP_FAQS, SEED_PRODUCTS } from "../data/mockData";
 import { ProductCard } from "../components/ProductCard";
+import { ProfileDashboardLayout, type ProfileTabKey } from "../components/ProfileDashboardLayout";
+import { STOREFRONT_FAQS, SupportFaqAccordion } from "../components/SupportFaqAccordion";
 import { useCustomer } from "../context/CustomerContext";
 import {
   DATA_EXPORT_COOLDOWN_MS,
@@ -39,7 +40,8 @@ export function WishlistPage({
   onToggleWishlist: (id: string) => void;
 }) {
   const { liveMode, products, stockAlerts, toggleStockAlert, addToCart } = useCustomer();
-  const [stateMode, setStateMode] = useUiStateMode("populated");
+  const [stateMode] = useUiStateMode("populated");
+  const [addedToast, setAddedToast] = useState<string | null>(null);
   const sourceProducts = liveMode ? products : SEED_PRODUCTS;
   const saved = sourceProducts.filter((p) => wishlist.includes(p.id));
 
@@ -50,75 +52,90 @@ export function WishlistPage({
   );
 
   return (
-    <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-6 sm:py-8 space-y-8">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[28px] sm:text-[32px] font-bold">Wishlist</h1>
-        <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
-      </div>
-      {stateMode === "empty" || saved.length === 0 ? (
-        <SneakerEmptyState
-          title="No saved shoes yet"
-          description="Tap the heart icon on any sneaker to save it here or set back-in-stock alerts."
-          action={
-            <Link
-              to="/catalog"
-              className="inline-flex items-center h-10 px-5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold"
-            >
-              Browse Catalog
-            </Link>
-          }
-        />
-      ) : (
-        <section aria-labelledby="wishlist-grid-heading" className="space-y-4">
-          <h2 id="wishlist-grid-heading" className="sr-only">Saved Sneakers</h2>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
-            {saved.map((p) => {
-              const firstInStock = p.variants.find((v) => v.stockAvailable > 0);
-              return (
-                <div key={p.id} className="space-y-2">
-                  <ProductCard
-                    product={p}
-                    wishlisted
-                    onToggleWishlist={onToggleWishlist}
-                  />
-                  {firstInStock && (
-                    <button
-                      type="button"
-                      onClick={() => addToCart(p.id, firstInStock.id)}
-                      className="w-full h-9 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-muted)] text-[12px] font-semibold cursor-pointer"
-                    >
-                      Move EU {firstInStock.sizeEu} to Bag
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </section>
+    <ProfileDashboardLayout activeTab="wishlist">
+      {addedToast && (
+        <div
+          role="status"
+          className="fixed bottom-20 right-5 z-50 rounded-full bg-[var(--text-primary)] text-[var(--bg-canvas)] px-4 py-2 text-[12px] font-semibold"
+          style={{ boxShadow: "var(--shadow-float)" }}
+        >
+          {addedToast}
+        </div>
       )}
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="font-display text-[26px] sm:text-[30px] font-bold">My Wish List</h1>
+        </div>
+        {stateMode === "empty" || saved.length === 0 ? (
+          <SneakerEmptyState
+            title="No saved shoes yet"
+            description="Tap the heart icon on any sneaker to save it here or set back-in-stock alerts."
+            action={
+              <Link
+                to="/catalog"
+                className="inline-flex items-center h-10 px-5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold"
+              >
+                Browse Catalog
+              </Link>
+            }
+          />
+        ) : (
+          <section aria-labelledby="wishlist-grid-heading" className="space-y-4">
+            <h2 id="wishlist-grid-heading" className="sr-only">Saved Sneakers</h2>
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-4 sm:gap-5">
+              {saved.map((p) => {
+                const firstInStock = p.variants.find((v) => v.stockAvailable > 0);
+                return (
+                  <div key={p.id} className="space-y-2">
+                    <ProductCard
+                      product={p}
+                      wishlisted
+                      onToggleWishlist={onToggleWishlist}
+                    />
+                    {firstInStock && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          addToCart(p.id, firstInStock.id);
+                          setAddedToast(`Added ${p.name} (EU ${firstInStock.sizeEu}) to cart.`);
+                          window.setTimeout(() => setAddedToast(null), 2400);
+                        }}
+                        aria-label={`Add to cart: ${p.name} EU ${firstInStock.sizeEu}`}
+                        className="w-full h-9 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-muted)] text-[12px] font-semibold cursor-pointer"
+                      >
+                        Add to cart
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
-      {alertItems.length > 0 && (
-        <section className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
-          <h2 className="text-[18px] font-bold">Back-in-Stock Size Alerts</h2>
-          <div className="divide-y divide-[var(--border-subtle)] text-[13px]">
-            {alertItems.map(({ product, variant }) => (
-              <div key={variant.id} className="py-2.5 flex items-center justify-between gap-2">
-                <span>
-                  <strong>{product.name}</strong> · EU {variant.sizeEu} ({variant.colorway})
-                </span>
-                <button
-                  type="button"
-                  onClick={() => toggleStockAlert(variant.id)}
-                  className="text-[12px] font-semibold text-[var(--status-danger-ink)] hover:underline cursor-pointer"
-                >
-                  Remove Alert
-                </button>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-    </div>
+        {alertItems.length > 0 && (
+          <section className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
+            <h2 className="text-[18px] font-bold">Back-in-Stock Size Alerts</h2>
+            <div className="divide-y divide-[var(--border-subtle)] text-[13px]">
+              {alertItems.map(({ product, variant }) => (
+                <div key={variant.id} className="py-2.5 flex items-center justify-between gap-2">
+                  <span>
+                    <strong>{product.name}</strong> · EU {variant.sizeEu} ({variant.colorway})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => toggleStockAlert(variant.id)}
+                    className="text-[12px] font-semibold text-[var(--status-danger-ink)] hover:underline cursor-pointer"
+                  >
+                    Remove Alert
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
+    </ProfileDashboardLayout>
   );
 }
 
@@ -226,7 +243,7 @@ export function HelpPage() {
       <div>
         <h1 className="text-[28px] sm:text-[32px] font-bold">Help &amp; Support</h1>
         <p className="text-[14px] text-[var(--text-secondary)] mt-1">
-          Answers on sizing, Indonesian couriers, sandbox payments, 7-day exchanges, and security.
+          Answers on sizing, Indonesian couriers, online payments, 7-day exchanges, and security.
         </p>
       </div>
 
@@ -382,93 +399,124 @@ export function HelpPage() {
 }
 
 export function ChatPage() {
-  const { chatMessages, chatDraft, setChatDraft, sendChatMessage } = useCustomer();
+  const { chatThreads, activeChatThreadId, selectChatThread, chatMessages, chatDraft, setChatDraft, sendChatMessage } = useCustomer();
+  const activeThread = chatThreads.find((t) => t.id === activeChatThreadId) ?? null;
 
   return (
-    <div className="mx-auto max-w-[900px] px-4 sm:px-6 py-6 sm:py-8 space-y-5">
-      <div>
-        <h1 className="text-[28px] font-bold">My Support Conversations</h1>
-        <p className="text-[13px] text-[var(--text-secondary)]">
-          Every staff reply displays the responder&apos;s real display name &amp; role.
-        </p>
-      </div>
-      <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between">
-          <div>
-            <p className="text-[14px] font-semibold">Sizing: Old Skool Skate Style — Black White</p>
-            <p className="text-[12px] text-[var(--text-secondary)]">
-              Active Staff: Budi Santoso (Staff), Rina Putri (Manager)
-            </p>
-          </div>
-          <StatusBadge tone="success">Open</StatusBadge>
+    <ProfileDashboardLayout activeTab="chat">
+      <div className="space-y-5">
+        <div>
+          <h1 className="font-display text-[26px] sm:text-[30px] font-bold">Live Staff Chat</h1>
+          <p className="text-[13px] text-[var(--text-secondary)]">
+            Product-linked Chat Admin threads only. Start a new thread from any sneaker page.
+          </p>
         </div>
-        <div className="p-5 space-y-3">
-          {chatMessages.map((m) => {
-            const isMe = m.senderRole === "customer";
-            return (
-              <div key={m.id} className={`flex flex-col ${isMe ? "items-end" : "items-start"}`}>
-                <span className="text-[11px] text-[var(--text-muted)] mb-1">
-                  {isMe
-                    ? `You · ${formatDateWib(m.at, true)}`
-                    : `${m.senderName} · ${m.roleLabel ?? "Staff"} · ${formatDateWib(m.at, true)}`}
-                </span>
-                <div
-                  className={`max-w-[80%] rounded-[var(--radius-lg)] px-4 py-2.5 text-[13px] ${
-                    isMe
-                      ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
-                      : "bg-[var(--bg-surface)]"
-                  }`}
-                >
-                  {m.text}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-        <div className="p-4 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center gap-2">
-          <input
-            type="text"
-            value={chatDraft}
-            onChange={(e) => setChatDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") sendChatMessage(chatDraft);
-            }}
-            placeholder="Write a message (draft persists across refresh)..."
-            aria-label="Conversation message draft"
-            className="flex-1 h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
+        {chatThreads.length === 0 ? (
+          <SneakerEmptyState
+            title="No product chat threads yet"
+            description="Open any sneaker page and click Chat Admin to ask about sizing, stock, or fit."
+            action={
+              <Link
+                to="/catalog"
+                className="inline-flex items-center h-10 px-5 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold"
+              >
+                Browse Catalog
+              </Link>
+            }
           />
-          <button
-            type="button"
-            onClick={() => sendChatMessage(chatDraft)}
-            aria-label="Send message"
-            className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] inline-flex items-center gap-1.5 text-[13px] font-semibold cursor-pointer"
-          >
-            <Send className="w-4 h-4" aria-hidden="true" />
-            Send
-          </button>
-        </div>
+        ) : (
+          <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-[14px] font-semibold">{activeThread?.productName ?? "Product Inquiry"}</p>
+                {chatThreads.length > 1 && (
+                  <div className="flex flex-wrap gap-1.5 mt-1.5">
+                    {chatThreads.map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => selectChatThread(t.id)}
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] border cursor-pointer ${
+                          t.id === activeChatThreadId
+                            ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
+                            : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        {t.productName ?? "Thread"}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <StatusBadge tone="success">Open</StatusBadge>
+            </div>
+            <div className="p-5 space-y-3">
+              {chatMessages.map((m) => {
+                const isMe = m.senderRole === "customer";
+                return (
+                  <div key={m.id} className={`flex flex-col ${isMe ? "items-end" : "items-start"}`}>
+                    <span className="text-[11px] text-[var(--text-muted)] mb-1">
+                      {isMe
+                        ? `You · ${formatDateWib(m.at, true)}`
+                        : `${m.senderName} · ${m.roleLabel ?? "Staff"} · ${formatDateWib(m.at, true)}`}
+                    </span>
+                    <div
+                      className={`max-w-[80%] rounded-[var(--radius-lg)] px-4 py-2.5 text-[13px] ${
+                        isMe
+                          ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
+                          : "bg-[var(--bg-surface)]"
+                      }`}
+                    >
+                      {m.text}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="p-4 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center gap-2">
+              <input
+                type="text"
+                value={chatDraft}
+                onChange={(e) => setChatDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") sendChatMessage(chatDraft);
+                }}
+                placeholder="Write a message (draft persists across refresh)..."
+                aria-label="Conversation message draft"
+                className="flex-1 h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
+              />
+              <button
+                type="button"
+                onClick={() => sendChatMessage(chatDraft)}
+                aria-label="Send message"
+                className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] inline-flex items-center gap-1.5 text-[13px] font-semibold cursor-pointer"
+              >
+                <Send className="w-4 h-4" aria-hidden="true" />
+                Send
+              </button>
+            </div>
+          </div>
+        )}
       </div>
-    </div>
+    </ProfileDashboardLayout>
   );
 }
-
-const SETTINGS_TABS = [
-  { to: "/settings/profile", label: "Profile" },
-  { to: "/settings/addresses", label: "Addresses" },
-  { to: "/settings/appearance", label: "Appearance" },
-  { to: "/settings/security", label: "Devices & Security" },
-  { to: "/settings/privacy", label: "Export & Delete" },
-];
 
 export function SettingsPage() {
   const location = useLocation();
   const navigate = useNavigate();
-  const activeTab = location.pathname;
+  const path = location.pathname;
+  const activeTab: ProfileTabKey = path.includes("addresses")
+    ? "addresses"
+    : path.includes("support")
+      ? "support"
+      : path.includes("privacy") || path.includes("appearance") || path.includes("security")
+        ? "privacy"
+        : "profile";
   const {
     liveMode,
     user,
     updateProfileName,
-    togglePasskey,
     addresses,
     addAddress,
     setDefaultAddress,
@@ -603,37 +651,36 @@ export function SettingsPage() {
     navigate("/");
   };
 
+  const headingLabel =
+    activeTab === "addresses"
+      ? "Delivery Address"
+      : activeTab === "support"
+        ? "Help & Support"
+        : activeTab === "privacy"
+          ? "Settings & Privacy"
+          : "Profile Information";
+
   return (
-    <div className="mx-auto max-w-[1000px] px-4 sm:px-6 py-6 sm:py-8 space-y-6">
-      <h1 className="text-[28px] font-bold">Account Settings</h1>
-      <div className="flex flex-wrap gap-1.5 border-b border-[var(--border-subtle)] pb-3">
-        {SETTINGS_TABS.map((t) => (
-          <Link
-            key={t.to}
-            to={t.to}
-            className={`px-3.5 py-1.5 rounded-full text-[13px] font-medium ${
-              activeTab === t.to
-                ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
-            }`}
-          >
-            {t.label}
-          </Link>
-        ))}
-      </div>
+    <ProfileDashboardLayout activeTab={activeTab}>
+      <h1 className="font-display text-[26px] sm:text-[30px] font-bold">{headingLabel}</h1>
 
       <section className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 space-y-6">
-        {activeTab.includes("appearance") ? (
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <h2 className="text-[18px] font-bold">Theme Appearance</h2>
-              <p className="text-[13px] text-[var(--text-secondary)]">
-                Switch between Warm Cream Light, Warm Obsidian Dark, or OS System.
+        {activeTab === "support" ? (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[13.5px] text-[var(--text-secondary)]">
+                Quick answers on sizing, couriers, payments, 7-day exchanges, and account protection.
               </p>
+              <Link
+                to="/help"
+                className="text-[12.5px] font-semibold brand-link hover:underline"
+              >
+                Submit Support Ticket →
+              </Link>
             </div>
-            <ThemeToggle />
+            <SupportFaqAccordion items={STOREFRONT_FAQS} defaultOpenFirst />
           </div>
-        ) : activeTab.includes("addresses") ? (
+        ) : activeTab === "addresses" ? (
           <div className="space-y-6">
             <h2 className="text-[18px] font-bold">Saved Delivery Addresses</h2>
             <div className="space-y-3">
@@ -715,28 +762,84 @@ export function SettingsPage() {
               </button>
             </form>
           </div>
-        ) : activeTab.includes("privacy") ? (
-          <div className="space-y-5">
-            <h2 className="text-[18px] font-bold">Data Export &amp; Account Deletion</h2>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => void handleExport("json")}
-                className="h-10 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer"
-              >
-                <Download className="w-4 h-4" />
-                Export JSON (1 per 24h)
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleExport("csv")}
-                className="h-10 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer"
-              >
-                <Download className="w-4 h-4" />
-                Export CSV
-              </button>
+        ) : activeTab === "privacy" ? (
+          <div className="space-y-6">
+            {/* Relocated Light/Dark Theme Switch (8A) */}
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+              <div>
+                <h2 className="text-[16px] font-bold text-[var(--text-primary)]">Theme Appearance</h2>
+                <p className="text-[12.5px] text-[var(--text-secondary)]">
+                  Switch between Warm Cream Light, Warm Obsidian Dark, or OS System. Preference persists across reloads.
+                </p>
+              </div>
+              <ThemeToggle />
             </div>
-            {exportNotice && <StatusBadge tone="info">{exportNotice}</StatusBadge>}
+
+            {/* Active Devices & Sessions */}
+            <div className="border-t border-[var(--border-subtle)] pt-5 space-y-3">
+              <div>
+                <h2 className="text-[16px] font-bold">Active Devices &amp; Sessions</h2>
+                <p className="text-[12.5px] text-[var(--text-secondary)]">
+                  Review signed-in browsers and revoke active sessions remotely.
+                </p>
+              </div>
+              <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)] text-[13px]">
+                {devices.map((d) => (
+                  <div key={d.id} className="p-3.5 flex items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold">{d.deviceLabel} · {d.city}</p>
+                      <p className="font-mono text-[12px] text-[var(--text-muted)]">
+                        Last active {formatDateWib(d.lastActiveAt, true)}
+                      </p>
+                    </div>
+                    {d.isCurrent ? (
+                      <StatusBadge tone="success">Current</StatusBadge>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void revokeDevice(d.id)}
+                        className="text-[12px] font-semibold text-[var(--status-danger-ink)] hover:underline cursor-pointer"
+                      >
+                        Revoke Device
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {devices.length > 1 && (
+                <button
+                  type="button"
+                  onClick={revokeOtherDevices}
+                  className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] text-[12px] font-semibold text-[var(--status-danger-ink)] cursor-pointer"
+                >
+                  Sign Out All Other Devices
+                </button>
+              )}
+            </div>
+
+            {/* Data Export */}
+            <div className="border-t border-[var(--border-subtle)] pt-5 space-y-3">
+              <h2 className="text-[16px] font-bold">Data Export &amp; Account Deletion</h2>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleExport("json")}
+                  className="h-10 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  Export JSON (1 per 24h)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleExport("csv")}
+                  className="h-10 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  Export CSV
+                </button>
+              </div>
+              {exportNotice && <StatusBadge tone="info">{exportNotice}</StatusBadge>}
+            </div>
 
             <div className="border-t border-[var(--border-subtle)] pt-4 space-y-3">
               <h3 className="text-[15px] font-bold text-[var(--status-danger-ink)]">
@@ -771,56 +874,6 @@ export function SettingsPage() {
                 Completed financial rows are anonymized, never hard-deleted.
               </div>
             </div>
-          </div>
-        ) : activeTab.includes("security") ? (
-          <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-[18px] font-bold">Passkey &amp; Active Devices</h2>
-                <p className="text-[12px] text-[var(--text-secondary)]">
-                  Manage browser biometrics and revoke active sessions remotely.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={togglePasskey}
-                className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[12px] font-semibold cursor-pointer"
-              >
-                Passkey: {user.passkeyEnabled ? "Enabled" : "Disabled"}
-              </button>
-            </div>
-            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)] text-[13px]">
-              {devices.map((d) => (
-                <div key={d.id} className="p-3.5 flex items-center justify-between gap-2">
-                  <div>
-                    <p className="font-semibold">{d.deviceLabel} · {d.city}</p>
-                    <p className="font-mono text-[12px] text-[var(--text-muted)]">
-                      Last active {formatDateWib(d.lastActiveAt, true)}
-                    </p>
-                  </div>
-                  {d.isCurrent ? (
-                    <StatusBadge tone="success">Current</StatusBadge>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => void revokeDevice(d.id)}
-                      className="text-[12px] font-semibold text-[var(--status-danger-ink)] hover:underline cursor-pointer"
-                    >
-                      Revoke Device
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-            {devices.length > 1 && (
-              <button
-                type="button"
-                onClick={revokeOtherDevices}
-                className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] text-[12px] font-semibold text-[var(--status-danger-ink)] cursor-pointer"
-              >
-                Sign Out All Other Devices
-              </button>
-            )}
           </div>
         ) : (
           <div className="space-y-6">
@@ -910,6 +963,6 @@ export function SettingsPage() {
           </div>
         )}
       </section>
-    </div>
+    </ProfileDashboardLayout>
   );
 }

@@ -1,18 +1,18 @@
-import { CheckCircle2, Clock, Printer, RotateCcw, Star, X } from "lucide-react";
+import { CheckCircle2, ChevronLeft, ChevronRight, Clock, Printer, RotateCcw, ShoppingCart, Star, StickyNote, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useParams } from "react-router-dom";
 import {
   ApiErrorBanner,
   PermissionGuardCard,
   StatusBadge,
   TableSkeleton,
-  UiStatePreviewBar,
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { formatDateWib, formatIdr } from "@common/format";
 import { useUiStateMode } from "@common/useUiStateMode";
+import { ProfileDashboardLayout } from "../components/ProfileDashboardLayout";
 import { useCustomer } from "../context/CustomerContext";
 import {
   createReturnRequestMock,
@@ -21,8 +21,74 @@ import {
 } from "../services/customerApi";
 import {
   customerLiveApi,
+  type LiveCancelRestoreSummary,
   type LiveOrderDetail,
+  type LiveOrderSummary,
+  type LiveOrdersPagination,
 } from "../services/liveClient";
+
+const ORDERS_PAGE_SIZE = 4;
+
+function buildRestoreNoticeText(summary: LiveCancelRestoreSummary): string {
+  const base =
+    summary.itemCount > 0
+      ? `Order cancelled — ${summary.itemCount} item(s) returned to your Cart.`
+      : "Order cancelled.";
+  if (!summary.adjustments || summary.adjustments.length === 0) {
+    return base;
+  }
+  const notes = summary.adjustments.map((a) =>
+    a.reason === "out_of_stock"
+      ? `${a.productName} is currently out of stock and was not added`
+      : `${a.productName} adjusted to ${a.restoredQty} of ${a.requestedQty} due to live stock/cart limits`
+  );
+  return `${base} ${notes.join(". ")}.`;
+}
+
+function OrderStepper({ status, courierName }: { status: string; courierName: string }) {
+  const steps = [
+    { key: "placed", label: "Order Confirmed", done: true },
+    { key: "paid", label: "Payment Verified", done: ["paid", "packing", "shipped", "delivered"].includes(status) },
+    { key: "packing", label: "Processed & Packed", done: ["packing", "shipped", "delivered"].includes(status) },
+    { key: "shipped", label: `Shipped · ${courierName}`, done: ["shipped", "delivered"].includes(status) },
+    { key: "delivered", label: "Delivered", done: status === "delivered" },
+  ];
+  return (
+    <div
+      className="overflow-x-auto pb-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-primary-aa)] rounded-[var(--radius-sm)]"
+      tabIndex={0}
+      role="region"
+      aria-label="Order tracking progress"
+    >
+      <ol className="flex items-start justify-between min-w-[460px] gap-2">
+        {steps.map((st, idx, arr) => (
+          <li key={st.key} className="flex-1 flex flex-col items-center text-center relative">
+            {idx < arr.length - 1 && (
+              <span
+                aria-hidden="true"
+                className={`absolute top-[13px] left-[calc(50%+14px)] right-[calc(-50%+14px)] h-[2px] ${
+                  st.done && arr[idx + 1]?.done ? "bg-[var(--brand-primary-aa)]" : "bg-[var(--border-subtle)]"
+                }`}
+              />
+            )}
+            <span
+              className={`relative z-10 w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-bold border-2 ${
+                st.done
+                  ? "bg-[var(--brand-primary-aa)] border-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
+                  : "bg-[var(--bg-canvas)] border-[var(--border-strong)] text-[var(--text-muted)]"
+              }`}
+            >
+              {st.done ? "✓" : idx + 1}
+            </span>
+            <span className="mt-2 text-[11px] font-semibold text-[var(--text-primary)] leading-tight">
+              {st.label}
+            </span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
 
 const STATUS_TONE = {
   pending_payment: "warning",
@@ -35,155 +101,417 @@ const STATUS_TONE = {
 } as const;
 
 export function OrdersPage() {
-  const { orders } = useCustomer();
+  const { liveMode, orders, cancelUnpaidOrder } = useCustomer();
   const [stateMode, setStateMode] = useUiStateMode("populated");
   const [tab, setTab] = useState<"all" | "ongoing" | "succeed" | "cancelled">("all");
   const [paymentFilter, setPaymentFilter] = useState("");
   const [q, setQ] = useState("");
+  const [page, setPage] = useState(1);
+  const [liveRows, setLiveRows] = useState<LiveOrderSummary[]>([]);
+  const [livePagination, setLivePagination] = useState<LiveOrdersPagination>({
+    page: 1,
+    pageSize: ORDERS_PAGE_SIZE,
+    total: 0,
+    totalPages: 1,
+  });
+  const [liveLoading, setLiveLoading] = useState(liveMode);
+  const [liveReloadKey, setLiveReloadKey] = useState(0);
+  const [cancelNotice, setCancelNotice] = useState<string | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
 
-  const filtered = orders.filter((o) => {
+  useEffect(() => {
+    setPage(1);
+  }, [tab, paymentFilter, q]);
+
+  useEffect(() => {
+    if (!liveMode) return;
+    let active = true;
+    setLiveLoading(true);
+    customerLiveApi
+      .listOrders({
+        tab,
+        paymentChannel: paymentFilter || undefined,
+        q: q.trim() || undefined,
+        page,
+        pageSize: ORDERS_PAGE_SIZE,
+      })
+      .then((res) => {
+        if (!active) return;
+        setLiveRows(res.orders);
+        if (res.pagination) {
+          setLivePagination(res.pagination);
+        } else {
+          setLivePagination({
+            page: 1,
+            pageSize: ORDERS_PAGE_SIZE,
+            total: res.orders.length,
+            totalPages: 1,
+          });
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setLiveRows([]);
+      })
+      .finally(() => {
+        if (active) setLiveLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [liveMode, tab, paymentFilter, q, page, liveReloadKey]);
+
+  const mockFiltered = orders.filter((o) => {
     if (tab !== "all" && o.bucket !== tab) return false;
     if (paymentFilter && o.paymentChannel !== paymentFilter) return false;
     if (q.trim() && !o.lookupCode.toLowerCase().includes(q.toLowerCase())) return false;
     return true;
   });
 
+  const mockTotalPages = Math.max(1, Math.ceil(mockFiltered.length / ORDERS_PAGE_SIZE));
+  const safeMockPage = Math.min(page, mockTotalPages);
+  const pagedOrders = liveMode
+    ? liveRows.map((o) => ({
+        orderToken: o.orderToken,
+        lookupCode: o.lookupCode,
+        status: o.status,
+        createdAt: o.createdAt,
+        courierName: o.courierName,
+        courierTier: o.courierTier,
+        awb: o.awbTrackingNumber,
+        totalIdr: o.totalPaymentIdr,
+        orderNotes: o.orderNotes ?? null,
+        restoredToCartAt: o.restoredToCartAt ?? null,
+        items: o.items.map((it) => ({
+          name: it.productName,
+          colorway: it.colorway,
+          sizeEu: it.sizeEu,
+          qty: it.quantity,
+          unitPriceIdr: it.unitPriceIdr,
+          image: it.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+        })),
+      }))
+    : mockFiltered
+        .slice((safeMockPage - 1) * ORDERS_PAGE_SIZE, safeMockPage * ORDERS_PAGE_SIZE)
+        .map((o) => ({
+          orderToken: o.orderToken,
+          lookupCode: o.lookupCode,
+          status: o.status,
+          createdAt: o.createdAt,
+          courierName: o.courierName,
+          courierTier: o.courierTier,
+          awb: o.awb,
+          totalIdr: o.totalIdr,
+          orderNotes: o.orderNotes ?? null,
+          restoredToCartAt: o.restoredToCartAt ?? null,
+          items: o.items.map((it) => ({
+            name: it.name,
+            colorway: it.colorway,
+            sizeEu: it.sizeEu,
+            qty: it.qty,
+            unitPriceIdr: it.unitPriceIdr,
+            image: it.image,
+          })),
+        }));
+
+  const currentPage = liveMode ? livePagination.page : safeMockPage;
+  const totalPages = liveMode ? livePagination.totalPages : mockTotalPages;
+  const totalOrders = liveMode ? livePagination.total : mockFiltered.length;
+
+  const handleQuickCancel = async (orderToken: string) => {
+    setCancelError(null);
+    try {
+      const summary = await cancelUnpaidOrder(orderToken);
+      setCancelNotice(
+        summary
+          ? buildRestoreNoticeText(summary)
+          : "Order cancelled — eligible items returned to your Cart."
+      );
+      if (liveMode) setLiveReloadKey((k) => k + 1);
+    } catch (err) {
+      setCancelError(err instanceof Error ? err.message : "Failed to cancel order.");
+    }
+  };
+
   return (
-    <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-6 sm:py-8 space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[28px] sm:text-[32px] font-bold tracking-[-0.02em]">
-          My Orders
-        </h1>
-        <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex flex-wrap gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1">
-          {(["all", "ongoing", "succeed", "cancelled"] as const).map((t) => (
-            <button
-              key={t}
-              type="button"
-              onClick={() => setTab(t)}
-              className={`px-3.5 py-1.5 rounded-full text-[13px] font-medium capitalize cursor-pointer ${
-                tab === t
-                  ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
-              }`}
-            >
-              {t === "ongoing" ? "On-Going" : t}
-            </button>
-          ))}
+    <ProfileDashboardLayout activeTab="orders">
+      <div className="space-y-5">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="font-display text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">
+              Order History &amp; Tracking
+            </h1>
+            <p className="text-[13px] text-[var(--text-secondary)]">
+              Track shipments, review itemized receipts, or cancel unpaid orders to return items to your Cart.
+            </p>
+          </div>
+          <span className="text-[12px] font-mono text-[var(--text-muted)]">
+            {totalOrders} order{totalOrders === 1 ? "" : "s"}
+          </span>
         </div>
-        <div className="flex flex-wrap gap-2 w-full sm:w-auto">
-          <select
-            value={paymentFilter}
-            onChange={(e) => setPaymentFilter(e.target.value)}
-            aria-label="Filter by payment method"
-            className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
+
+        {cancelNotice && (
+          <div
+            role="status"
+            data-testid="cancel-restore-banner"
+            className="rounded-[var(--radius-lg)] border border-[var(--status-success-ink)]/30 bg-[var(--status-success-bg)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px] text-[var(--status-success-ink)]"
           >
-            <option value="">All Payments</option>
-            <option value="gopay">GoPay</option>
-            <option value="ovo">OVO</option>
-            <option value="dana">DANA</option>
-            <option value="qris">QRIS</option>
-            <option value="va_bca">BCA VA</option>
-            <option value="alfamart">Alfamart</option>
-            <option value="indomaret">Indomaret</option>
-          </select>
-          <input
-            type="search"
-            aria-label="Search order code"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="Search order code (e.g., AUS-8K4P2M)"
-            className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] flex-1 sm:w-[240px]"
-          />
-        </div>
-      </div>
-
-      {stateMode === "guard" ? (
-        <PermissionGuardCard
-          title="Order Owner Only"
-          message="Orders are protected by server-verified ownership checks (Anti-IDOR)."
-          actionLabel="Back to Orders"
-          onAction={() => setStateMode("populated")}
-        />
-      ) : stateMode === "error" ? (
-        <ApiErrorBanner onRetry={() => setStateMode("populated")} />
-      ) : stateMode === "loading" ? (
-        <TableSkeleton rows={4} />
-      ) : stateMode === "empty" || filtered.length === 0 ? (
-        <SneakerEmptyState
-          title="No orders match filters"
-          description="Switch status tabs or start shopping for your next pair."
-          action={
-            <button
-              type="button"
-              onClick={() => {
-                setTab("all");
-                setPaymentFilter("");
-                setQ("");
-                setStateMode("populated");
-              }}
-              className="h-10 px-5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer"
+            <span className="font-medium">{cancelNotice}</span>
+            <Link
+              to="/cart"
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12px] font-semibold"
             >
-              Show All Orders
-            </button>
-          }
-        />
-      ) : (
-        <div className="space-y-3">
-          {filtered.map((o) => {
-            const first = o.items[0]!;
-            return (
-              <Link
-                key={o.orderToken}
-                to={`/orders/${o.orderToken}`}
-                className="block rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 hover:border-[var(--border-strong)] transition-colors"
+              <ShoppingCart className="w-3.5 h-3.5" aria-hidden="true" />
+              View Cart
+            </Link>
+          </div>
+        )}
+        {cancelError && <ValidationSummary errors={[cancelError]} />}
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex flex-wrap gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1">
+            {(["all", "ongoing", "succeed", "cancelled"] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => setTab(t)}
+                className={`px-3.5 py-1.5 rounded-full text-[13px] font-medium capitalize cursor-pointer ${
+                  tab === t
+                    ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
+                }`}
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border-subtle)] text-[12px]">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono-num font-semibold text-[var(--text-primary)]">
+                {t === "ongoing" ? "On-Going" : t}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+            <select
+              value={paymentFilter}
+              onChange={(e) => setPaymentFilter(e.target.value)}
+              aria-label="Filter by payment method"
+              className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
+            >
+              <option value="">All Payments</option>
+              <option value="gopay">GoPay</option>
+              <option value="ovo">OVO</option>
+              <option value="dana">DANA</option>
+              <option value="qris">QRIS</option>
+              <option value="va_bca">BCA VA</option>
+              <option value="va_bni">BNI VA</option>
+              <option value="alfamart">Alfamart</option>
+              <option value="indomaret">Indomaret</option>
+            </select>
+            <input
+              type="search"
+              aria-label="Search order code"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Search order code (e.g., AUS-8K4P2M)"
+              className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] flex-1 sm:w-[220px]"
+            />
+          </div>
+        </div>
+
+        {stateMode === "guard" ? (
+          <PermissionGuardCard
+            title="Order Owner Only"
+            message="Orders are protected by server-verified ownership checks (Anti-IDOR)."
+            actionLabel="Back to Orders"
+            onAction={() => setStateMode("populated")}
+          />
+        ) : stateMode === "error" ? (
+          <ApiErrorBanner onRetry={() => setStateMode("populated")} />
+        ) : stateMode === "loading" || (liveMode && liveLoading) ? (
+          <TableSkeleton rows={4} />
+        ) : stateMode === "empty" || pagedOrders.length === 0 ? (
+          <SneakerEmptyState
+            title="No orders match filters"
+            description="Switch status tabs or start shopping for your next pair."
+            action={
+              <button
+                type="button"
+                onClick={() => {
+                  setTab("all");
+                  setPaymentFilter("");
+                  setQ("");
+                  setPage(1);
+                  setStateMode("populated");
+                }}
+                className="h-10 px-5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer"
+              >
+                Show All Orders
+              </button>
+            }
+          />
+        ) : (
+          <div className="space-y-4">
+            {pagedOrders.map((o) => (
+              <article
+                key={o.orderToken}
+                data-testid={`order-card-${o.lookupCode}`}
+                className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden"
+              >
+                <div className="px-5 py-3 bg-[var(--bg-peach-soft)] border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Link
+                      to={`/orders/${o.orderToken}`}
+                      className="font-mono-num font-bold text-[var(--text-primary)] hover:underline"
+                    >
                       {o.lookupCode}
-                    </span>
+                    </Link>
                     <span className="text-[var(--text-muted)]">·</span>
                     <span className="font-mono text-[var(--text-muted)]">
                       {formatDateWib(o.createdAt)}
                     </span>
+                    <StatusBadge tone={STATUS_TONE[o.status]}>
+                      {o.status.replace("_", " ")}
+                    </StatusBadge>
                   </div>
-                  <StatusBadge tone={STATUS_TONE[o.status]}>
-                    {o.status.replace("_", " ")}
-                  </StatusBadge>
-                </div>
-                <div className="pt-3 flex items-center gap-4">
-                  <img
-                    src={first.image}
-                    alt=""
-                    className="w-16 h-16 rounded-[var(--radius-md)] bg-[var(--bg-surface)] object-contain p-1.5 shrink-0"
-                  />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-[14px] font-semibold text-[var(--text-primary)] truncate">
-                      {first.name}
-                    </p>
-                    <p className="text-[12px] text-[var(--text-secondary)]">
-                      {first.colorway} · EU {first.sizeEu} · Qty {first.qty} · {o.courierName} {o.courierTier}
-                    </p>
-                  </div>
-                  <span className="font-mono-num text-[15px] font-semibold shrink-0">
+                  <span className="font-mono-num text-[14px] font-bold text-[var(--text-primary)]">
                     {formatIdr(o.totalIdr)}
                   </span>
                 </div>
-              </Link>
-            );
-          })}
-        </div>
-      )}
-    </div>
+
+                <div className="p-5 space-y-4">
+                  <OrderStepper status={o.status} courierName={o.courierName} />
+
+                  <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 grid grid-cols-1 md:grid-cols-12 gap-4 text-[13px]">
+                    <div className="md:col-span-7 space-y-2">
+                      {o.items.map((it, idx) => (
+                        <div key={idx} className="flex items-center gap-3">
+                          <img
+                            src={it.image}
+                            alt=""
+                            className="w-12 h-12 rounded-[var(--radius-sm)] shoe-mat object-contain shoe-cutout-img p-1 shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="font-semibold text-[var(--text-primary)] truncate">
+                              {it.name}
+                            </p>
+                            <p className="text-[11.5px] text-[var(--text-muted)]">
+                              {it.colorway} · EU {it.sizeEu} · Qty {it.qty} · {formatIdr(it.unitPriceIdr)}
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="md:col-span-5 space-y-1.5 text-[12px]">
+                      <p>
+                        <span className="text-[var(--text-muted)]">Courier:</span>{" "}
+                        <strong className="text-[var(--text-primary)]">{o.courierName} {o.courierTier}</strong>
+                      </p>
+                      <p>
+                        <span className="text-[var(--text-muted)]">AWB:</span>{" "}
+                        <span className="font-mono-num text-[var(--text-primary)]">{o.awb ?? "Pending dispatch"}</span>
+                      </p>
+                      {o.orderNotes && (
+                        <p className="inline-flex items-start gap-1 text-[var(--text-secondary)]">
+                          <StickyNote className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[var(--brand-primary-aa)]" aria-hidden="true" />
+                          <span className="break-words">{o.orderNotes}</span>
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap gap-2">
+                      <Link
+                        to={`/orders/${o.orderToken}`}
+                        className="h-9 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-peach)] text-[12.5px] font-semibold inline-flex items-center"
+                      >
+                        View Order Details
+                      </Link>
+                      {o.status === "pending_payment" && (
+                        <>
+                          <Link
+                            to={`/pay/${o.orderToken}`}
+                            className="h-9 px-4 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold inline-flex items-center"
+                          >
+                            Complete Payment
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => void handleQuickCancel(o.orderToken)}
+                            className="h-9 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px] font-semibold text-[var(--status-danger-ink)] hover:bg-[var(--bg-surface)] cursor-pointer"
+                          >
+                            Cancel Order
+                          </button>
+                        </>
+                      )}
+                      {o.status === "cancelled" && o.restoredToCartAt && (
+                        <Link
+                          to="/cart"
+                          className="h-9 px-3.5 rounded-full bg-[var(--status-success-bg)] text-[var(--status-success-ink)] text-[12px] font-semibold inline-flex items-center gap-1.5"
+                        >
+                          <ShoppingCart className="w-3.5 h-3.5" aria-hidden="true" />
+                          Returned to Cart
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </article>
+            ))}
+
+            {/* Pagination Controls (#43) */}
+            {totalPages > 1 && (
+              <nav
+                aria-label="Order history pagination"
+                data-testid="orders-pagination"
+                className="flex flex-wrap items-center justify-between gap-3 pt-2"
+              >
+                <span className="text-[12px] font-mono text-[var(--text-muted)]">
+                  Page {currentPage} of {totalPages}
+                </span>
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={currentPage <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    className="h-9 px-3 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px] font-semibold inline-flex items-center gap-1 disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                    Previous
+                  </button>
+                  {Array.from({ length: totalPages }, (_, i) => i + 1).map((pNum) => (
+                    <button
+                      key={pNum}
+                      type="button"
+                      onClick={() => setPage(pNum)}
+                      aria-current={pNum === currentPage ? "page" : undefined}
+                      className={`w-9 h-9 rounded-full text-[12.5px] font-mono-num font-semibold cursor-pointer ${
+                        pNum === currentPage
+                          ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
+                          : "border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
+                      }`}
+                    >
+                      {pNum}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    disabled={currentPage >= totalPages}
+                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    className="h-9 px-3 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px] font-semibold inline-flex items-center gap-1 disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    Next
+                    <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </nav>
+            )}
+          </div>
+        )}
+      </div>
+    </ProfileDashboardLayout>
   );
 }
 
 export function OrderDetailPage() {
   const { orderToken } = useParams();
+  const location = useLocation();
+  const navRestore = (location.state as { restoredToCart?: LiveCancelRestoreSummary | null } | null)?.restoredToCart ?? null;
   const {
     liveMode,
     orders,
@@ -193,11 +521,12 @@ export function OrderDetailPage() {
     cancelUnpaidOrder,
     addReview,
     addReturnRequest,
-    refreshOrders,
   } = useCustomer();
 
   const [liveDetail, setLiveDetail] = useState<LiveOrderDetail | null>(null);
   const [liveLoading, setLiveLoading] = useState(liveMode);
+  const [restoredBanner, setRestoredBanner] = useState<LiveCancelRestoreSummary | null>(navRestore);
+  const [cancelError, setCancelError] = useState<string | null>(null);
 
   const mockOrder = orders.find((o) => o.orderToken === orderToken);
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
@@ -246,6 +575,8 @@ export function OrderDetailPage() {
           taxIdr: liveDetail.pricing.taxAmountIdr,
           totalIdr: liveDetail.pricing.totalPaymentIdr,
           couponCode: liveDetail.pricing.couponCode,
+          orderNotes: liveDetail.orderNotes ?? null,
+          restoredToCartAt: liveDetail.restoredToCartAt ?? null,
           shippingCoordinates: liveDetail.shippingCoordinates ?? undefined,
           items: liveDetail.items.map((it) => ({
             productId: it.productId,
@@ -255,7 +586,7 @@ export function OrderDetailPage() {
             sizeEu: it.sizeEu,
             qty: it.quantity,
             unitPriceIdr: it.unitPriceIdr,
-            image: "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+            image: it.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
           })),
           timeline: liveDetail.timeline,
         }
@@ -264,15 +595,15 @@ export function OrderDetailPage() {
 
   if (liveMode && liveLoading) {
     return (
-      <div className="mx-auto max-w-[1100px] px-4 sm:px-6 py-10">
+      <ProfileDashboardLayout activeTab="orders">
         <div className="h-[360px] rounded-[var(--radius-xl)] skeleton-pulse" />
-      </div>
+      </ProfileDashboardLayout>
     );
   }
 
   if (!order) {
     return (
-      <div className="mx-auto max-w-[900px] px-4 sm:px-6 py-10">
+      <ProfileDashboardLayout activeTab="orders">
         <SneakerEmptyState
           title="Order not found (HTTP 404)"
           description="Orders are strictly protected by non-sequential tokens and ownership checks."
@@ -285,7 +616,7 @@ export function OrderDetailPage() {
             </Link>
           }
         />
-      </div>
+      </ProfileDashboardLayout>
     );
   }
 
@@ -389,99 +720,97 @@ export function OrderDetailPage() {
   };
 
   return (
-    <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-6 sm:py-8 space-y-6">
-      <div className="space-y-2 border-b border-[var(--border-subtle)] pb-5">
-        <nav aria-label="Breadcrumb" className="text-[12px] text-[var(--text-muted)] flex items-center gap-1.5">
-          <Link to="/" className="hover:text-[var(--text-primary)]">Home</Link>
-          <span>/</span>
-          <Link to="/orders" className="hover:text-[var(--text-primary)]">Orders</Link>
-          <span>/</span>
-          <span className="font-mono text-[var(--text-primary)]">{order.lookupCode}</span>
-        </nav>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <Link to="/orders" className="text-[12px] brand-link font-semibold hover:underline">
-              ← Back to Orders
-            </Link>
-            <div className="flex flex-wrap items-center gap-2.5 mt-1">
-              <h1 className="font-display text-[26px] sm:text-[30px] font-extrabold tracking-[-0.02em]">
-                Order <span className="font-mono-num">{order.lookupCode}</span>
-              </h1>
-              <StatusBadge tone={STATUS_TONE[order.status]}>
-                {order.status.replace("_", " ")}
-              </StatusBadge>
+    <ProfileDashboardLayout activeTab="orders">
+      <div className="space-y-5">
+        <div className="space-y-2 border-b border-[var(--border-subtle)] pb-5">
+          <nav aria-label="Breadcrumb" className="text-[12px] text-[var(--text-muted)] flex items-center gap-1.5">
+            <Link to="/" className="hover:text-[var(--text-primary)]">Home</Link>
+            <span>/</span>
+            <Link to="/orders" className="hover:text-[var(--text-primary)]">Orders</Link>
+            <span>/</span>
+            <span className="font-mono text-[var(--text-primary)]">{order.lookupCode}</span>
+          </nav>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <Link to="/orders" className="text-[12px] brand-link font-semibold hover:underline">
+                ← Back to Orders
+              </Link>
+              <div className="flex flex-wrap items-center gap-2.5 mt-1">
+                <h1 className="font-display text-[26px] sm:text-[30px] font-extrabold tracking-[-0.02em]">
+                  Order <span className="font-mono-num">{order.lookupCode}</span>
+                </h1>
+                <StatusBadge tone={STATUS_TONE[order.status]}>
+                  {order.status.replace("_", " ")}
+                </StatusBadge>
+              </div>
+              <p className="text-[12px] font-mono text-[var(--text-muted)] mt-0.5">
+                Placed {formatDateWib(order.createdAt, true)}
+                {order.awb ? ` · AWB ${order.awb}` : ""}
+              </p>
             </div>
-            <p className="text-[12px] font-mono text-[var(--text-muted)] mt-0.5">
-              Placed {formatDateWib(order.createdAt, true)}
-              {order.awb ? ` · AWB ${order.awb}` : ""}
-            </p>
-          </div>
-          <div className="no-print flex flex-wrap gap-2">
-            {order.status === "pending_payment" && (
-              <>
-                <Link
-                  to={`/pay/${order.orderToken}`}
-                  className="h-9 px-4 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center"
-                >
-                  Complete Payment
-                </Link>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (liveMode) {
-                      await customerLiveApi.cancelOrder(order.orderToken);
-                      await refreshOrders();
-                      loadLiveOrder();
-                      return;
-                    }
-                    cancelUnpaidOrder(order.orderToken);
-                  }}
-                  className="h-9 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] font-medium text-[var(--status-danger-ink)] cursor-pointer"
-                >
-                  Cancel Order
-                </button>
-              </>
-            )}
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="h-9 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Printer className="w-4 h-4" aria-hidden="true" />
-              Print Receipt
-            </button>
+            <div className="no-print flex flex-wrap gap-2">
+              {order.status === "pending_payment" && (
+                <>
+                  <Link
+                    to={`/pay/${order.orderToken}`}
+                    className="h-9 px-4 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center"
+                  >
+                    Complete Payment
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setCancelError(null);
+                      try {
+                        const summary = await cancelUnpaidOrder(order.orderToken);
+                        if (summary) setRestoredBanner(summary);
+                        if (liveMode) loadLiveOrder();
+                      } catch (err) {
+                        setCancelError(err instanceof Error ? err.message : "Failed to cancel order.");
+                      }
+                    }}
+                    className="h-9 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] font-medium text-[var(--status-danger-ink)] cursor-pointer"
+                  >
+                    Cancel Order
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="h-9 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Printer className="w-4 h-4" aria-hidden="true" />
+                Print Receipt
+              </button>
+            </div>
           </div>
         </div>
-      </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Account Quick-Nav Sidebar (05_order_tracking.jpeg — zero loyalty points/locker) */}
-        <aside className="no-print hidden lg:block lg:col-span-3 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 space-y-1">
-          {[
-            { label: "Profile Information", to: "/settings/profile" },
-            { label: "Order History & Tracking", to: "/orders", active: true },
-            { label: "My Wishlist", to: "/wishlist" },
-            { label: "Delivery Addresses", to: "/settings/addresses" },
-            { label: "Live Staff Chat", to: "/chat" },
-            { label: "Help & Support", to: "/help" },
-            { label: "Settings & Privacy", to: "/settings/privacy" },
-          ].map((item) => (
+        {(restoredBanner || (order.status === "cancelled" && order.restoredToCartAt)) && (
+          <div
+            role="status"
+            data-testid="cancel-restore-banner"
+            className="rounded-[var(--radius-lg)] border border-[var(--status-success-ink)]/30 bg-[var(--status-success-bg)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px] text-[var(--status-success-ink)]"
+          >
+            <span className="font-medium">
+              {restoredBanner
+                ? buildRestoreNoticeText(restoredBanner)
+                : "Order cancelled — eligible items have been returned to your Cart."}
+            </span>
             <Link
-              key={item.to}
-              to={item.to}
-              className={`block px-3.5 py-2.5 rounded-[var(--radius-md)] text-[13px] font-medium transition-colors ${
-                item.active
-                  ? "bg-[var(--bg-peach)] text-[var(--text-primary)] font-semibold border-l-[3px] border-l-[var(--brand-primary-aa)]"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-              }`}
+              to="/cart"
+              className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12px] font-semibold"
             >
-              {item.label}
+              <ShoppingCart className="w-3.5 h-3.5" aria-hidden="true" />
+              View Cart
             </Link>
-          ))}
-        </aside>
+          </div>
+        )}
+        {cancelError && <ValidationSummary errors={[cancelError]} />}
 
-        <div className="lg:col-span-9 space-y-5">
-          {/* Active Order Card w/ Horizontal Progress Stepper (05_order_tracking.jpeg) */}
+        <div className="space-y-5">
+          {/* Active Order Card w/ Horizontal Progress Stepper */}
           <section className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
             <div className="px-5 py-3.5 bg-[var(--bg-peach-soft)] border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-[13px]">
               <span className="font-bold text-[var(--text-primary)]">
@@ -493,41 +822,7 @@ export function OrderDetailPage() {
             </div>
 
             <div className="p-5 space-y-6">
-              {/* 5-Stage Horizontal Progress Stepper */}
-              <div className="overflow-x-auto pb-1">
-                <ol className="flex items-start justify-between min-w-[520px] gap-2">
-                  {[
-                    { key: "placed", label: "Order Confirmed", done: true },
-                    { key: "paid", label: "Payment Verified", done: ["paid", "packing", "shipped", "delivered"].includes(order.status) },
-                    { key: "packing", label: "Processed & Packed", done: ["packing", "shipped", "delivered"].includes(order.status) },
-                    { key: "shipped", label: `Shipped · ${order.courierName}`, done: ["shipped", "delivered"].includes(order.status) },
-                    { key: "delivered", label: "Delivered", done: order.status === "delivered" },
-                  ].map((st, idx, arr) => (
-                    <li key={st.key} className="flex-1 flex flex-col items-center text-center relative">
-                      {idx < arr.length - 1 && (
-                        <span
-                          aria-hidden="true"
-                          className={`absolute top-[13px] left-[calc(50%+14px)] right-[calc(-50%+14px)] h-[2px] ${
-                            st.done && arr[idx + 1]?.done ? "bg-[var(--brand-primary-aa)]" : "bg-[var(--border-subtle)]"
-                          }`}
-                        />
-                      )}
-                      <span
-                        className={`relative z-10 w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-bold border-2 ${
-                          st.done
-                            ? "bg-[var(--brand-primary-aa)] border-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
-                            : "bg-[var(--bg-canvas)] border-[var(--border-strong)] text-[var(--text-muted)]"
-                        }`}
-                      >
-                        {st.done ? "✓" : idx + 1}
-                      </span>
-                      <span className="mt-2 text-[11px] font-semibold text-[var(--text-primary)] leading-tight">
-                        {st.label}
-                      </span>
-                    </li>
-                  ))}
-                </ol>
-              </div>
+              <OrderStepper status={order.status} courierName={order.courierName} />
 
               {/* Courier + AWB + Items Block */}
               <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-[13px]">
@@ -570,10 +865,10 @@ export function OrderDetailPage() {
                   to="/chat"
                   className="h-9 px-3.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-peach)] text-[12px] font-semibold inline-flex items-center"
                 >
-                  Chat With Staff
+                  Chat Admin
                 </Link>
                 <Link
-                  to="/help"
+                  to="/settings/support"
                   className="h-9 px-3.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold inline-flex items-center"
                 >
                   Need Help?
@@ -653,10 +948,23 @@ export function OrderDetailPage() {
                 <div className="flex justify-between"><dt className="text-[var(--text-secondary)]">Tax (PPN)</dt><dd className="font-mono-num">{formatIdr(order.taxIdr)}</dd></div>
                 <div className="flex justify-between border-t border-[var(--border-strong)] pt-3 text-[15px] font-bold"><dt>Total {order.status === "pending_payment" ? "Due" : "Paid"}</dt><dd className="font-mono-num">{formatIdr(order.totalIdr)}</dd></div>
               </dl>
+              {order.orderNotes && (
+                <div
+                  data-testid="order-detail-notes"
+                  className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-3 space-y-1 text-[12px]"
+                >
+                  <p className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                    <StickyNote className="w-3.5 h-3.5 text-[var(--brand-primary-aa)]" aria-hidden="true" />
+                    Order Notes
+                  </p>
+                  <p className="text-[var(--text-secondary)] whitespace-pre-wrap break-words">
+                    {order.orderNotes}
+                  </p>
+                </div>
+              )}
             </aside>
           </div>
         </div>
-      </div>
 
       {/* Verified Review Modal (FR-12) */}
       <AnimatePresence>
@@ -796,6 +1104,7 @@ export function OrderDetailPage() {
           </>
         )}
       </AnimatePresence>
-    </div>
+      </div>
+    </ProfileDashboardLayout>
   );
 }

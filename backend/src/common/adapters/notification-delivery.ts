@@ -1,7 +1,6 @@
 import net from "node:net";
 import type { Pool } from "pg";
 import type { OtpChannel } from "@aus/shared/contracts/common";
-import { generateNonSequentialId } from "../crypto.js";
 import type { AppEnv } from "../env.js";
 import { AppError } from "../errors.js";
 
@@ -139,7 +138,7 @@ async function sendRawSmtp(
 export class MailpitAndSandboxOtpAdapter implements INotificationDeliveryAdapter {
   constructor(
     private readonly env: Pick<AppEnv, "SMTP_HOST" | "SMTP_PORT" | "SMTP_FROM" | "NODE_ENV">,
-    private readonly customerPool: Pool
+    _customerPool?: Pool
   ) {}
 
   async sendEmail(input: EmailMessage): Promise<void> {
@@ -147,40 +146,22 @@ export class MailpitAndSandboxOtpAdapter implements INotificationDeliveryAdapter
   }
 
   async sendOtp(input: OtpDeliveryInput): Promise<void> {
-    if (input.channel === "email") {
-      await this.sendEmail({
-        to: input.recipient,
-        subject: `Alpha Universal Sneakers — Verification Code (${input.purpose})`,
-        text: [
-          `Your Alpha Universal Sneakers verification code is: ${input.code}`,
-          `Purpose: ${input.purpose}`,
-          `This code expires in 5 minutes (${input.expiresAt.toISOString()}).`,
-          "If you did not request this code, you can safely ignore this email.",
-        ].join("\n"),
-      });
-      return;
-    }
-
-    if (this.env.NODE_ENV === "production") {
+    if (input.channel !== "email") {
       throw new AppError(
-        503,
+        422,
         "CHANNEL_UNAVAILABLE",
-        `${input.channel.toUpperCase()} OTP delivery is not enabled in live production yet. Please choose Email OTP.`
+        "Only Email OTP delivery is supported."
       );
     }
-
-    await this.customerPool.query(
-      `INSERT INTO auth_customer.sandbox_otp_inbox (
-         id, channel, recipient_masked, purpose, preview_body, expires_at
-       ) VALUES ($1,$2,$3,$4,$5,$6)`,
-      [
-        `sbx_${generateNonSequentialId(16)}`,
-        input.channel,
-        input.recipientMasked,
-        input.purpose,
-        `[${input.channel.toUpperCase()} SANDBOX] Code: ${input.code} (${input.purpose})`,
-        input.expiresAt.toISOString(),
-      ]
-    );
+    await this.sendEmail({
+      to: input.recipient,
+      subject: `Alpha Universal Sneakers — Verification Code (${input.purpose})`,
+      text: [
+        `Your Alpha Universal Sneakers verification code is: ${input.code}`,
+        `Purpose: ${input.purpose}`,
+        `This code expires in 5 minutes (${input.expiresAt.toISOString()}).`,
+        "If you did not request this code, you can safely ignore this email.",
+      ].join("\n"),
+    });
   }
 }

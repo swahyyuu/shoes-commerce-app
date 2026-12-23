@@ -52,6 +52,27 @@ const originUrl = z
     }
   }, "must be an explicit http:// or https:// origin (wildcards forbidden)");
 
+const optionalNonEmpty = z.preprocess(
+  (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+  z.string().trim().min(1).optional()
+);
+
+const optionalHttpUrl = z.preprocess(
+  (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+  z
+    .string()
+    .trim()
+    .refine((v) => {
+      try {
+        const u = new URL(v);
+        return u.protocol === "http:" || u.protocol === "https:";
+      } catch {
+        return false;
+      }
+    }, "must be a valid http:// or https:// URL")
+    .optional()
+);
+
 export const envSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]),
@@ -73,6 +94,9 @@ export const envSchema = z
     SMTP_PORT: z.coerce.number().int().min(1).max(65535),
     SMTP_FROM: z.string().email(),
     UPLOAD_DIR: z.string().min(1),
+    GOOGLE_CLIENT_ID: optionalNonEmpty,
+    GOOGLE_CLIENT_SECRET: optionalNonEmpty,
+    GOOGLE_CALLBACK_URL: optionalHttpUrl,
     CADDY_HTTP_PORT: z.coerce.number().int().min(1).max(65535).default(8080),
     HOST: z.string().min(1).default("127.0.0.1"),
     CUSTOMER_API_PORT: z.coerce.number().int().min(1).max(65535).default(3001),
@@ -139,6 +163,16 @@ export function getAllowedShopOrigins(env: AppEnv): string[] {
     origins.add("http://localhost:5173");
   }
   return [...origins];
+}
+
+export function isGoogleOAuthConfigured(env: Pick<AppEnv, "GOOGLE_CLIENT_ID" | "GOOGLE_CLIENT_SECRET" | "GOOGLE_CALLBACK_URL">): boolean {
+  return Boolean(
+    env.GOOGLE_CLIENT_ID &&
+    env.GOOGLE_CLIENT_SECRET &&
+    env.GOOGLE_CALLBACK_URL &&
+    !/<replace/i.test(env.GOOGLE_CLIENT_ID) &&
+    !/<replace/i.test(env.GOOGLE_CLIENT_SECRET)
+  );
 }
 
 /** Explicit deduplicated operations/dev origins allowed for CORS & Better Auth Staff CSRF. */

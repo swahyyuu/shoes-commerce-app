@@ -2,9 +2,11 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { z } from "zod";
 import {
+  ActivityCategorySchema,
   BrandOriginSchema,
   CatalogFilterQuerySchema,
   GenderSchema,
+  ReviewTopicSchema,
 } from "@aus/shared/contracts";
 import {
   AppError,
@@ -21,6 +23,14 @@ const PAGE_SIZE = 12;
 
 const SearchSuggestQuerySchema = z.object({
   q: z.string().trim().min(1).max(80),
+});
+
+const ProductReviewsQuerySchema = z.object({
+  rating: z.coerce.number().int().min(1).max(5).optional(),
+  hasMedia: z.union([z.boolean(), z.string()]).optional(),
+  topic: ReviewTopicSchema.optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).default(7),
 });
 
 const ImpressionBodySchema = z.object({
@@ -41,6 +51,7 @@ interface ProductRow {
   brand: string;
   brand_origin: "local" | "imported";
   gender: "men" | "women" | "unisex" | "kids";
+  activity_category: z.infer<typeof ActivityCategorySchema>;
   description: string;
   weight_grams: number;
   images_json: string[];
@@ -70,6 +81,8 @@ interface ReviewRow {
   rating: number;
   comment: string;
   photos_json: string[];
+  media_urls: string[] | null;
+  topics: string[] | null;
   created_at: Date;
   author_name: string;
 }
@@ -109,6 +122,7 @@ function formatProduct(p: ProductRow, variants: VariantRow[]) {
     brand: p.brand,
     brandOrigin: p.brand_origin,
     gender: p.gender,
+    activityCategory: p.activity_category ?? "casual_lifestyle",
     description: p.description,
     weightGrams: p.weight_grams,
     images: Array.isArray(p.images_json) ? p.images_json : [],
@@ -171,6 +185,10 @@ export async function registerCatalogRoutes(
     if (q.gender) {
       params.push(q.gender);
       conditions.push(`p.gender = $${params.length}`);
+    }
+    if (q.activityCategory) {
+      params.push(q.activityCategory);
+      conditions.push(`p.activity_category = $${params.length}`);
     }
     if (q.brand) {
       params.push(q.brand);
@@ -310,22 +328,74 @@ export async function registerCatalogRoutes(
         throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found");
       }
 
-      const [variantsRes, reviewsRes] = await Promise.all([
+      const reviewQueryParsed = ProductReviewsQuerySchema.safeParse(req.query ?? {});
+      const rq = reviewQueryParsed.success
+        ? reviewQueryParsed.data
+        : { rating: undefined, hasMedia: undefined, topic: undefined, page: 1, pageSize: 7 };
+      const hasMediaOnly = rq.hasMedia !== undefined ? parseBoolQuery(rq.hasMedia) === true : false;
+
+      const revParams: unknown[] = [product.id];
+      const revConds: string[] = ["r.product_id = $1"];
+      if (rq.rating !== undefined) {
+        revParams.push(rq.rating);
+        revConds.push(`r.rating = $${revParams.length}`);
+      }
+      if (hasMediaOnly) {
+        revConds.push(
+          "(COALESCE(array_length(r.media_urls, 1), 0) > 0 OR jsonb_array_length(COALESCE(r.photos_json, '[]'::jsonb)) > 0)"
+        );
+      }
+      if (rq.topic) {
+        revParams.push(rq.topic);
+        revConds.push(`$${revParams.length} = ANY(r.topics)`);
+      }
+      const revWhere = revConds.join(" AND ");
+      const revOffset = (rq.page - 1) * rq.pageSize;
+
+      const [variantsRes, breakdownRes, revCountRes, reviewsRes] = await Promise.all([
         deps.pool.query<VariantRow>(
           "SELECT * FROM commerce.product_variants WHERE product_id = $1 ORDER BY size_eu ASC, colorway ASC",
           [product.id]
         ),
+        deps.pool.query<{ rating: number; count: number }>(
+          `SELECT rating, COUNT(*)::int AS count
+           FROM commerce.reviews
+           WHERE product_id = $1
+           GROUP BY rating`,
+          [product.id]
+        ),
+        deps.pool.query<{ total: number }>(
+          `SELECT COUNT(*)::int AS total FROM commerce.reviews r WHERE ${revWhere}`,
+          revParams
+        ),
         deps.pool.query<ReviewRow>(
-          `SELECT r.id, r.rating, r.comment, r.photos_json, r.created_at,
+          `SELECT r.id, r.rating, r.comment, r.photos_json, r.media_urls, r.topics, r.created_at,
                   COALESCE(u.full_name, 'Verified Buyer') AS author_name
            FROM commerce.reviews r
            LEFT JOIN auth_customer.users u ON u.id = r.user_id
-           WHERE r.product_id = $1
+           WHERE ${revWhere}
            ORDER BY r.created_at DESC
-           LIMIT 20`,
-          [product.id]
+           LIMIT $${revParams.length + 1} OFFSET $${revParams.length + 2}`,
+          [...revParams, rq.pageSize, revOffset]
         ),
       ]);
+
+      const starCounts: Record<"1" | "2" | "3" | "4" | "5", number> = {
+        "1": 0,
+        "2": 0,
+        "3": 0,
+        "4": 0,
+        "5": 0,
+      };
+      let totalAllReviews = 0;
+      for (const row of breakdownRes.rows) {
+        const key = String(row.rating) as "1" | "2" | "3" | "4" | "5";
+        if (key in starCounts) {
+          starCounts[key] = row.count;
+          totalAllReviews += row.count;
+        }
+      }
+      const filteredReviewsTotal = revCountRes.rows[0]?.total ?? 0;
 
       // Lightweight anonymized page impression event
       const dayKey = new Date().toISOString().slice(0, 10);
@@ -346,15 +416,35 @@ export async function registerCatalogRoutes(
       return {
         ...formatProduct(product, variantsRes.rows),
         unavailable: product.archived_at !== null,
-        reviews: reviewsRes.rows.map((r) => ({
-          id: r.id,
-          rating: r.rating,
-          comment: r.comment,
-          photos: Array.isArray(r.photos_json) ? r.photos_json : [],
-          authorName: r.author_name,
-          verified: true,
-          createdAt: r.created_at.toISOString(),
-        })),
+        reviewsBreakdown: {
+          total: totalAllReviews,
+          counts: starCounts,
+        },
+        reviewsPagination: {
+          page: rq.page,
+          pageSize: rq.pageSize,
+          total: filteredReviewsTotal,
+          totalPages: Math.max(1, Math.ceil(filteredReviewsTotal / rq.pageSize)),
+        },
+        reviews: reviewsRes.rows.map((r) => {
+          const mediaUrls =
+            Array.isArray(r.media_urls) && r.media_urls.length > 0
+              ? r.media_urls
+              : Array.isArray(r.photos_json)
+                ? r.photos_json
+                : [];
+          return {
+            id: r.id,
+            rating: r.rating,
+            comment: r.comment,
+            photos: mediaUrls,
+            mediaUrls,
+            topics: Array.isArray(r.topics) ? r.topics : [],
+            authorName: r.author_name,
+            verified: true,
+            createdAt: r.created_at.toISOString(),
+          };
+        }),
       };
     }
   );
@@ -467,7 +557,7 @@ export async function registerCatalogRoutes(
     };
   });
 
-  // Public featured verified buyer reviews for storefront community deck
+  // Public featured verified buyer reviews for storefront Customer Experience deck (PRIV-120-01: zero city/region projection)
   app.get("/api/store/reviews/featured", async () => {
     const res = await deps.pool.query<{
       id: string;
@@ -482,18 +572,15 @@ export async function registerCatalogRoutes(
       public_id_a: string;
       public_id_b: string;
       images_json: string[];
-      city: string | null;
     }>(
       `SELECT r.id, r.rating, r.comment, r.created_at,
               COALESCE(u.full_name, 'Verified Buyer') AS author_name,
               p.id AS product_id, p.name AS product_name,
               p.brand_origin, p.seo_slug, p.public_id_a, p.public_id_b,
-              p.images_json,
-              o.shipping_province AS city
+              p.images_json
        FROM commerce.reviews r
        JOIN commerce.products p ON p.id = r.product_id
        LEFT JOIN auth_customer.users u ON u.id = r.user_id
-       LEFT JOIN commerce.orders o ON o.id = r.order_id
        WHERE p.archived_at IS NULL
        ORDER BY r.rating DESC, r.created_at DESC
        LIMIT 5`
@@ -504,7 +591,6 @@ export async function registerCatalogRoutes(
         rating: r.rating,
         comment: r.comment,
         author: r.author_name,
-        city: r.city ?? "Indonesia",
         dateIso: r.created_at.toISOString(),
         verified: true,
         productId: r.product_id,

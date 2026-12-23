@@ -5,7 +5,7 @@ import {
   SEED_COURIERS,
   SEED_FEE_CONFIG,
 } from "@aus/shared/fixtures/commerce";
-import type { OrderStatus, PaymentChannel } from "@aus/shared/contracts/common";
+import type { OrderStatus, PaymentChannel, ReviewTopic } from "@aus/shared/contracts/common";
 
 export {
   SEED_ACTIVE_FLASH_SALE,
@@ -185,12 +185,15 @@ export interface VerifiedReview {
   productPath?: string;
   orderToken?: string;
   author: string;
-  city: string;
+  city?: string;
   rating: number;
   dateIso: string;
   verified: boolean;
   sizeBought: string;
   comment: string;
+  photos?: string[];
+  mediaUrls?: string[];
+  topics?: ReviewTopic[];
 }
 
 export interface ReturnExchangeRequest {
@@ -255,17 +258,10 @@ export interface CustomerOrder {
   taxIdr: number;
   totalIdr: number;
   couponCode: string | null;
+  orderNotes?: string | null;
+  restoredToCartAt?: string | null;
   shippingCoordinates?: { lat: number; lng: number };
-  items: Array<{
-    productId: string;
-    name: string;
-    brand: string;
-    colorway: string;
-    sizeEu: number;
-    qty: number;
-    unitPriceIdr: number;
-    image: string;
-  }>;
+  items: CustomerOrderItem[];
   timeline: Array<{
     label: string;
     detail: string;
@@ -307,7 +303,7 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
     ],
     timeline: [
       { label: "Order Placed", detail: "30-minute stock hold confirmed", at: "2026-12-18T03:15:00.000Z", done: true },
-      { label: "Payment Confirmed", detail: "GoPay sandbox verified", at: "2026-12-18T03:18:00.000Z", done: true },
+      { label: "Payment Confirmed", detail: "GoPay payment verified", at: "2026-12-18T03:18:00.000Z", done: true },
       { label: "Packing", detail: "Double-boxed at Jakarta hub", at: "2026-12-18T07:42:00.000Z", done: true },
       { label: "Shipped", detail: "Handed to JNE REG · AWB JNE0084927164ID", at: "2026-12-19T02:10:00.000Z", done: true },
       { label: "Delivered", detail: "Estimated arrival 21 Dec 2026", at: "2026-12-21T09:00:00.000Z", done: false },
@@ -372,6 +368,7 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
     items: [
       {
         productId: "prd_cnv_ChkHiBk8T2k5LqV7",
+        variantId: SEED_PRODUCTS.find((p) => p.id === "prd_cnv_ChkHiBk8T2k5LqV7")?.variants[2]?.id ?? SEED_PRODUCTS.find((p) => p.id === "prd_cnv_ChkHiBk8T2k5LqV7")?.variants[0]?.id,
         name: "Chuck Taylor High-Top Style — Black Canvas",
         brand: "Converse",
         colorway: "Black/White",
@@ -421,9 +418,123 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
       { label: "Cancelled", detail: "Auto-expired after 30 minutes unpaid; stock restored", at: "2026-12-09T09:40:00.000Z", done: true },
     ],
   },
+  {
+    orderToken: "ord_tkn_P6xM9kLrT4vN2wQa", // gitleaks:allow
+    lookupCode: "AUS-2J6T4P",
+    status: "delivered",
+    bucket: "succeed",
+    createdAt: "2026-12-04T04:10:00.000Z",
+    deliveredAt: "2026-12-07T08:00:00.000Z",
+    courierName: "JNE",
+    courierTier: "YES",
+    awb: "JNE0084112299ID",
+    paymentChannel: "va_bni",
+    paymentLabel: "BNI Virtual Account",
+    subtotalIdr: 1299000,
+    discountIdr: 0,
+    shippingFeeIdr: 24000,
+    serviceChargeIdr: 2500,
+    taxIdr: 142890,
+    totalIdr: 1468390,
+    couponCode: null,
+    items: [
+      {
+        productId: SEED_PRODUCTS[2]!.id,
+        variantId: SEED_PRODUCTS[2]!.variants[0]?.id,
+        name: SEED_PRODUCTS[2]!.name,
+        brand: SEED_PRODUCTS[2]!.brand,
+        colorway: SEED_PRODUCTS[2]!.variants[0]?.colorway ?? "Core",
+        sizeEu: SEED_PRODUCTS[2]!.variants[0]?.sizeEu ?? 42,
+        qty: 1,
+        unitPriceIdr: 1299000,
+        image: SEED_PRODUCTS[2]!.images[0] ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+      },
+    ],
+    timeline: [
+      { label: "Order Placed", detail: "Order confirmed", at: "2026-12-04T04:10:00.000Z", done: true },
+      { label: "Payment Confirmed", detail: "BNI VA verified", at: "2026-12-04T04:15:00.000Z", done: true },
+      { label: "Shipped", detail: "JNE YES · AWB JNE0084112299ID", at: "2026-12-05T02:00:00.000Z", done: true },
+      { label: "Delivered", detail: "Received at front desk", at: "2026-12-07T08:00:00.000Z", done: true },
+    ],
+  },
+  {
+    orderToken: "ord_tkn_L2wK8pQrM5nV7xBc", // gitleaks:allow
+    lookupCode: "AUS-9C3L7V",
+    status: "delivered",
+    bucket: "succeed",
+    createdAt: "2026-11-28T07:30:00.000Z",
+    deliveredAt: "2026-12-01T10:15:00.000Z",
+    courierName: "SiCepat",
+    courierTier: "REG",
+    awb: "SCP9900112233",
+    paymentChannel: "ovo",
+    paymentLabel: "OVO",
+    subtotalIdr: 999000,
+    discountIdr: 50000,
+    shippingFeeIdr: 15000,
+    serviceChargeIdr: 2500,
+    taxIdr: 104390,
+    totalIdr: 1070890,
+    couponCode: "LOCAL50K",
+    items: [
+      {
+        productId: SEED_PRODUCTS[4]!.id,
+        variantId: SEED_PRODUCTS[4]!.variants[0]?.id,
+        name: SEED_PRODUCTS[4]!.name,
+        brand: SEED_PRODUCTS[4]!.brand,
+        colorway: SEED_PRODUCTS[4]!.variants[0]?.colorway ?? "Core",
+        sizeEu: SEED_PRODUCTS[4]!.variants[0]?.sizeEu ?? 41,
+        qty: 1,
+        unitPriceIdr: 999000,
+        image: SEED_PRODUCTS[4]!.images[0] ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+      },
+    ],
+    timeline: [
+      { label: "Order Placed", detail: "Order confirmed", at: "2026-11-28T07:30:00.000Z", done: true },
+      { label: "Delivered", detail: "Delivered via SiCepat REG", at: "2026-12-01T10:15:00.000Z", done: true },
+    ],
+  },
+  {
+    orderToken: "ord_tkn_R9tJ4mNqW8vP3cKz", // gitleaks:allow
+    lookupCode: "AUS-4D8N1W",
+    status: "delivered",
+    bucket: "succeed",
+    createdAt: "2026-11-20T05:00:00.000Z",
+    deliveredAt: "2026-11-23T09:40:00.000Z",
+    courierName: "J&T Express",
+    courierTier: "EZ",
+    awb: "JT0019283746",
+    paymentChannel: "gopay",
+    paymentLabel: "GoPay",
+    subtotalIdr: 1149000,
+    discountIdr: 0,
+    shippingFeeIdr: 16000,
+    serviceChargeIdr: 2500,
+    taxIdr: 126390,
+    totalIdr: 1293890,
+    couponCode: null,
+    items: [
+      {
+        productId: SEED_PRODUCTS[5]!.id,
+        variantId: SEED_PRODUCTS[5]!.variants[0]?.id,
+        name: SEED_PRODUCTS[5]!.name,
+        brand: SEED_PRODUCTS[5]!.brand,
+        colorway: SEED_PRODUCTS[5]!.variants[0]?.colorway ?? "Core",
+        sizeEu: SEED_PRODUCTS[5]!.variants[0]?.sizeEu ?? 42,
+        qty: 1,
+        unitPriceIdr: 1149000,
+        image: SEED_PRODUCTS[5]!.images[0] ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+      },
+    ],
+    timeline: [
+      { label: "Order Placed", detail: "Order confirmed", at: "2026-11-20T05:00:00.000Z", done: true },
+      { label: "Delivered", detail: "Delivered via J&T Express", at: "2026-11-23T09:40:00.000Z", done: true },
+    ],
+  },
 ];
 
 export const CUSTOMER_REVIEWS: VerifiedReview[] = [
+  // Flagship Air Force 1 Low (12 reviews spanning 1–5 stars, topics & WebP media for 7/page pagination)
   {
     id: "rev_K9mP2xLqR7vN4wTz",
     productId: "prd_nke_Af1LwWh7K3m9PqR2",
@@ -431,14 +542,170 @@ export const CUSTOMER_REVIEWS: VerifiedReview[] = [
     productImage: "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
     productPath: "/imported/nike-air-force-1-low-9018273645102938475-5162738495016273849",
     author: "Dimas A.",
-    city: "Jakarta Selatan",
     rating: 5,
     dateIso: "2026-12-17T10:15:00.000Z",
     verified: true,
     sizeBought: "EU 42",
+    topics: ["sizing_fit", "quality", "delivery"],
+    mediaUrls: ["/shoes-catalog/nike-air-force-1-low/01-hero.webp"],
     comment:
       "Crisp white tumbled leather and true to size. Box arrived double-packed via JNE REG with zero creases.",
   },
+  {
+    id: "rev_fls_mock_02",
+    productId: "prd_nke_Af1LwWh7K3m9PqR2",
+    productName: "Air Force 1 Low Style",
+    author: "Putri S.",
+    rating: 5,
+    dateIso: "2026-12-16T09:10:00.000Z",
+    verified: true,
+    sizeBought: "EU 39",
+    topics: ["design", "quality"],
+    mediaUrls: ["/shoes-catalog/nike-air-force-1-low/02-angle.webp"],
+    comment:
+      "Crisp white finish pairs cleanly with denim and chinos. Zero glue stains on arrival.",
+  },
+  {
+    id: "rev_fls_mock_03",
+    productId: "prd_nke_Af1LwWh7K3m9PqR2",
+    productName: "Air Force 1 Low Style",
+    author: "Bagus W.",
+    rating: 5,
+    dateIso: "2026-12-15T11:25:00.000Z",
+    verified: true,
+    sizeBought: "EU 43",
+    topics: ["comfort"],
+    mediaUrls: [],
+    comment:
+      "Wore them on a full day of errands and the cushioned sole stayed comfortable all evening.",
+  },
+  {
+    id: "rev_fls_mock_04",
+    productId: "prd_nke_Af1LwWh7K3m9PqR2",
+    productName: "Air Force 1 Low Style",
+    author: "Sinta L.",
+    rating: 5,
+    dateIso: "2026-12-14T08:00:00.000Z",
+    verified: true,
+    sizeBought: "EU 40",
+    topics: ["delivery"],
+    mediaUrls: ["/shoes-catalog/nike-air-force-1-low/03-angle.webp"],
+    comment:
+      "Same-day dispatch and spotless outer box. Definitely ordering my next pair here.",
+  },
+  {
+    id: "rev_fls_mock_05",
+    productId: "prd_nke_Af1LwWh7K3m9PqR2",
+    productName: "Air Force 1 Low Style",
+    author: "Reza D.",
+    rating: 5,
+    dateIso: "2026-12-13T15:30:00.000Z",
+    verified: true,
+    sizeBought: "EU 41",
+    topics: ["sizing_fit", "quality"],
+    mediaUrls: [],
+    comment:
+      "True to EU sizing with clean perforations and a sturdy stitched cupsole.",
+  },
+  {
+    id: "rev_fls_mock_06",
+    productId: "prd_nke_Af1LwWh7K3m9PqR2",
+    productName: "Air Force 1 Low Style",
+    author: "Laras N.",
+    rating: 5,
+    dateIso: "2026-12-12T12:15:00.000Z",
+    verified: true,
+    sizeBought: "EU 38",
+    topics: ["design", "comfort"],
+    mediaUrls: ["/shoes-catalog/nike-air-force-1-low/04-angle.webp"],
+    comment:
+      "Timeless everyday silhouette. Leather wipes clean easily after light rain.",
+  },
+  {
+    id: "rev_fls_mock_07",
+    productId: "prd_nke_Af1LwWh7K3m9PqR2",
+    productName: "Air Force 1 Low Style",
+    author: "Andi P.",
+    rating: 4,
+    dateIso: "2026-12-11T10:05:00.000Z",
+    verified: true,
+    sizeBought: "EU 42",
+    topics: ["quality", "comfort"],
+    mediaUrls: [],
+    comment:
+      "Great build quality overall, though the leather needs a couple of wears to soften up.",
+  },
+  {
+    id: "rev_fls_mock_08",
+    productId: "prd_nke_Af1LwWh7K3m9PqR2",
+    productName: "Air Force 1 Low Style",
+    author: "Citra M.",
+    rating: 4,
+    dateIso: "2026-12-10T16:20:00.000Z",
+    verified: true,
+    sizeBought: "EU 40",
+    topics: ["sizing_fit"],
+    mediaUrls: ["/shoes-catalog/nike-air-force-1-low/05-angle.webp"],
+    comment:
+      "Slightly roomy in the forefoot — half size down works nicely for narrow feet.",
+  },
+  {
+    id: "rev_fls_mock_09",
+    productId: "prd_nke_Af1LwWh7K3m9PqR2",
+    productName: "Air Force 1 Low Style",
+    author: "Yoga H.",
+    rating: 3,
+    dateIso: "2026-12-09T09:40:00.000Z",
+    verified: true,
+    sizeBought: "EU 43",
+    topics: ["design", "delivery"],
+    mediaUrls: [],
+    comment:
+      "Nice look and crisp stitching, but courier took an extra day beyond the initial ETA.",
+  },
+  {
+    id: "rev_fls_mock_10",
+    productId: "prd_nke_Af1LwWh7K3m9PqR2",
+    productName: "Air Force 1 Low Style",
+    author: "Maya R.",
+    rating: 3,
+    dateIso: "2026-12-08T14:50:00.000Z",
+    verified: true,
+    sizeBought: "EU 39",
+    topics: ["comfort"],
+    mediaUrls: [],
+    comment:
+      "A bit heavier than my running trainers, still solid for casual weekend outfits.",
+  },
+  {
+    id: "rev_fls_mock_11",
+    productId: "prd_nke_Af1LwWh7K3m9PqR2",
+    productName: "Air Force 1 Low Style",
+    author: "Hendra K.",
+    rating: 2,
+    dateIso: "2026-12-07T07:30:00.000Z",
+    verified: true,
+    sizeBought: "EU 44",
+    topics: ["quality", "design"],
+    mediaUrls: [],
+    comment:
+      "Creased across the toe box faster than expected after two short wears.",
+  },
+  {
+    id: "rev_fls_mock_12",
+    productId: "prd_nke_Af1LwWh7K3m9PqR2",
+    productName: "Air Force 1 Low Style",
+    author: "Ilham T.",
+    rating: 1,
+    dateIso: "2026-12-06T18:10:00.000Z",
+    verified: true,
+    sizeBought: "EU 42",
+    topics: ["sizing_fit", "delivery"],
+    mediaUrls: [],
+    comment:
+      "Had to exchange EU 42 for EU 41 because the fit ran noticeably larger than expected.",
+  },
+  // Additional products for Home Customer Experience deck
   {
     id: "rev_B4nQ8yWrM3kP6vCx",
     productId: "prd_adi_SpsWhBk4L8n2VxT6",
@@ -446,11 +713,12 @@ export const CUSTOMER_REVIEWS: VerifiedReview[] = [
     productImage: "/shoes-catalog/adidas-superstar/01-hero.webp",
     productPath: "/imported/adidas-superstar-6273849501928374652-2738495016273849503",
     author: "Nadia P.",
-    city: "Bandung",
     rating: 5,
     dateIso: "2026-12-14T14:30:00.000Z",
     verified: true,
     sizeBought: "EU 38",
+    topics: ["sizing_fit", "design"],
+    mediaUrls: ["/shoes-catalog/adidas-superstar/01-hero.webp"],
     comment:
       "Budi Santoso in live chat helped confirm the CM length before I ordered. Fits my commute effortlessly.",
   },
@@ -461,11 +729,12 @@ export const CUSTOMER_REVIEWS: VerifiedReview[] = [
     productImage: "/shoes-catalog/asics-gel-kayano/01-hero.webp",
     productPath: "/imported/asics-gel-kayano-5849302174658392014-8392017465839201745",
     author: "Raka M.",
-    city: "Surabaya",
     rating: 5,
     dateIso: "2026-12-12T08:05:00.000Z",
     verified: true,
     sizeBought: "EU 41",
+    topics: ["comfort", "quality"],
+    mediaUrls: ["/shoes-catalog/asics-gel-kayano/01-hero.webp"],
     comment:
       "Silver-blue mesh breathes really well in humid weather and the cushioned heel feels supportive all day.",
   },
@@ -476,11 +745,12 @@ export const CUSTOMER_REVIEWS: VerifiedReview[] = [
     productImage: "/shoes-catalog/air-jordan-1-retro-high/01-hero.webp",
     productPath: "/imported/air-jordan-1-retro-high-8192736450192837461-6501928374651029384",
     author: "Tania K.",
-    city: "Yogyakarta",
     rating: 5,
     dateIso: "2026-12-10T16:40:00.000Z",
     verified: true,
     sizeBought: "EU 40",
+    topics: ["quality", "design", "delivery"],
+    mediaUrls: [],
     comment:
       "Rich Chicago red panels and clean stitching. Shipped same day and SiCepat BEST reached me in two days.",
   },
@@ -491,11 +761,12 @@ export const CUSTOMER_REVIEWS: VerifiedReview[] = [
     productImage: "/shoes-catalog/vans-old-skool/01-hero.webp",
     productPath: "/local/vans-old-skool-4758691023456789012-8172635490817263541",
     author: "Fajar H.",
-    city: "Medan",
     rating: 5,
     dateIso: "2026-12-08T11:20:00.000Z",
     verified: true,
     sizeBought: "EU 43",
+    topics: ["quality", "design"],
+    mediaUrls: [],
     comment:
       "Flash sale price was unbeatable. Classic waffle grip and suede toe look even sharper in person.",
   },

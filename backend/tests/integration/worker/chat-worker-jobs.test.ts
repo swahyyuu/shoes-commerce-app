@@ -13,7 +13,7 @@ import { computeTotpAtStep, TOTP_PERIOD_SECONDS } from "../../../src/admin-dev/t
 import { CUSTOMER_SESSION_COOKIE_BASE } from "../../../src/customer/auth-realm.js";
 import { STAFF_SESSION_COOKIE_BASE } from "../../../src/admin-dev/auth-realm.js";
 import { registerWorkerJobs, WORKER_LOCK_KEYS } from "../../../src/worker/jobs.js";
-import { extractCookiePair, loadTestEnv } from "../../helpers/integration.js";
+import { extractCookiePair, loadTestEnv, loginCustomerTwoStep } from "../../helpers/integration.js";
 
 const DUMMY_TOTP_BASE32 = "JBSWY3DPEHPK3PXP"; // gitleaks:allow
 const DUMMY_STAFF_PASSWORDS = {
@@ -184,13 +184,13 @@ describe("US-022: Realtime SSE, Named-Admin Chat, Notification Bell & Worker Cro
     devId = staff.rows.find((s) => s.email === "dev@aus.local")!.id;
 
     // Issue customer sessions for Budi and Sari
-    const budiLogin = await customerApp.app.inject({
-      method: "POST",
-      url: "/api/store/auth/pin/login",
-      payload: { email: "budi@aus.local", pin: "482917" },
+    const budiLogin = await loginCustomerTwoStep(customerApp.app, {
+      email: "budi@aus.local",
+      password: "CustLocal!Pass2026", // gitleaks:allow
+      pin: "482917",
     });
     expect(budiLogin.statusCode).toBe(200);
-    budiCookie = cookiePair(budiLogin.headers["set-cookie"], CUSTOMER_SESSION_COOKIE_BASE);
+    budiCookie = budiLogin.cookie;
 
     // Issue Sari session directly (bypassing dormant gate for Anti-IDOR test)
     const sariRawToken = `tok_${generateNonSequentialId(24)}`;
@@ -678,14 +678,40 @@ describe("US-022: Realtime SSE, Named-Admin Chat, Notification Bell & Worker Cro
     }
   });
 
+  it("CHAT-120-04 rejects POST /api/store/chats without valid productId (422)", async () => {
+    const missingRes = await customerApp.app.inject({
+      method: "POST",
+      url: "/api/store/chats",
+      headers: { cookie: budiCookie },
+      payload: { topic: "general_help", body: "General question without product" },
+    });
+    expect([400, 422]).toContain(missingRes.statusCode);
+
+    const invalidRes = await customerApp.app.inject({
+      method: "POST",
+      url: "/api/store/chats",
+      headers: { cookie: budiCookie },
+      payload: {
+        topic: "product_inquiry",
+        productId: "prd_nonexistent_0000000",
+        body: "Question about missing product",
+      },
+    });
+    expect([400, 404, 422]).toContain(invalidRes.statusCode);
+  });
+
   it("rate-limits excessive customer chat thread creation (429 RATE_LIMITED)", async () => {
+    const productRes = await migrator.query<{ id: string }>(
+      "SELECT id FROM commerce.products WHERE archived_at IS NULL LIMIT 1"
+    );
+    const productId = productRes.rows[0]!.id;
     let hit429 = false;
     for (let i = 0; i < 12; i++) {
       const res = await customerApp.app.inject({
         method: "POST",
         url: "/api/store/chats",
         headers: { cookie: sariCookie },
-        payload: { topic: "general_help", body: `Rate limit probe #${i}` },
+        payload: { topic: "product_inquiry", productId, body: `Rate limit probe #${i}` },
       });
       if (res.statusCode === 201) {
         createdIds.threads.push((res.json() as { thread: { id: string } }).thread.id);

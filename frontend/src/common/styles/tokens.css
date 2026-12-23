@@ -8,27 +8,27 @@
  */
 
 @font-face {
-  font-family: "Plus Jakarta Sans Fallback";
+  font-family: "Space Grotesk Fallback";
   src: local("Segoe UI"), local("Arial");
-  size-adjust: 105%;
-  ascent-override: 93%;
+  size-adjust: 102%;
+  ascent-override: 96%;
   descent-override: 24%;
   line-gap-override: 0%;
 }
 
 @font-face {
-  font-family: "Inter Fallback";
+  font-family: "Plus Jakarta Sans Fallback";
   src: local("Segoe UI"), local("Arial");
-  size-adjust: 107%;
-  ascent-override: 90%;
-  descent-override: 22%;
+  size-adjust: 104%;
+  ascent-override: 93%;
+  descent-override: 24%;
   line-gap-override: 0%;
 }
 
 :root {
   /* Typography */
-  --font-display: "Plus Jakarta Sans", "Plus Jakarta Sans Fallback", system-ui, -apple-system, sans-serif;
-  --font-sans: "Inter", "Inter Fallback", system-ui, -apple-system, sans-serif;
+  --font-display: "Space Grotesk", "Space Grotesk Fallback", system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans", "Plus Jakarta Sans Fallback", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
   /* Spacing Scale (strict 4px base unit) */
@@ -68,7 +68,10 @@
   --bg-peach: #FFE5BF;
   --bg-peach-soft: #FFEFD6;
   --bg-kpi: #FFF2DB;
-  --shoe-mat-bg: #FFF2DB;
+  --shoe-mat-bg: #FFFFFF;
+  --card-caption-bg: #FFF2D8;
+  --trust-strip-bg: #B91C1C;
+  --trust-strip-ink: #FFFFFF;
   --border-subtle: #EFE0C9;
   --border-strong: #D7BE9A;
 
@@ -143,7 +146,10 @@
   --bg-peach: #2B211B;
   --bg-peach-soft: #231B16;
   --bg-kpi: #221B17;
-  --shoe-mat-bg: #EAE1D5;
+  --shoe-mat-bg: #F4EFE8;
+  --card-caption-bg: #1E1815;
+  --trust-strip-bg: #991B1B;
+  --trust-strip-ink: #FFFFFF;
   --border-subtle: #3A2F29;
   --border-strong: #54453D;
 

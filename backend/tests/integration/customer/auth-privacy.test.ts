@@ -13,6 +13,7 @@ import {
   extractCookiePair,
   fetchLatestMailpitOtpWithSubject as fetchLatestMailpitOtp,
   loadTestEnv,
+  loginCustomerTwoStep,
   MAILPIT_API,
 } from "../../helpers/integration.js";
 
@@ -20,6 +21,7 @@ const BUDI = SEED_CUSTOMER_PERSONAS[0]!;
 const SARI = SEED_CUSTOMER_PERSONAS[1]!;
 const BUDI_PIN = "482917"; // gitleaks:allow
 const SARI_PIN = "593821"; // gitleaks:allow
+const CUST_PW = "CustLocal!Pass2026"; // gitleaks:allow
 const TEST_EMAIL_PREFIX = "t22_";
 
 const extractCookieValue = (header: string | string[] | undefined, prefix = "aus_cust."): string =>
@@ -242,7 +244,7 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
     expect(dbUser.rows[0]?.email_enc).not.toContain(email);
     expect(dbUser.rows[0]?.phone_enc.startsWith("v1:")).toBe(true);
     expect(dbUser.rows[0]?.email_hmac).toBe(computeBlindIndex(email, env.PII_HMAC_KEY_HEX));
-    expect(dbUser.rows[0]?.terms_version).toBe("v1.0");
+    expect(dbUser.rows[0]?.terms_version).toBe("v1.2");
     expect(dbUser.rows[0]?.terms_accepted_at).toBeTruthy();
 
     // Duplicate email returns 409 Conflict
@@ -314,33 +316,237 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
     expect(reuseVerify.statusCode).toBe(422);
   });
 
-  it("FR-03 writes WhatsApp sandbox OTP preview to auth_customer.sandbox_otp_inbox", async () => {
-    const email = `${TEST_EMAIL_PREFIX}wa_${Date.now()}@aus.local`;
-    const phone = `0856${String(Math.floor(10_000_000 + Math.random() * 89_000_000))}`;
+  it("v1.2.0 Wave 3 rejects SMS/WhatsApp OTP channels with 422 (email-only)", async () => {
+    for (const ch of ["sms", "whatsapp"] as const) {
+      const reg = await ctx.app.inject({
+        method: "POST",
+        url: "/api/store/auth/register",
+        payload: {
+          fullName: "Bad Channel User",
+          email: `${TEST_EMAIL_PREFIX}badch_${ch}_${Date.now()}@aus.local`,
+          phone: `0856${String(Math.floor(10_000_000 + Math.random() * 89_000_000))}`,
+          otpChannel: ch,
+          acceptedTerms: true,
+        },
+      });
+      expect(reg.statusCode).toBe(422);
+
+      const resend = await ctx.app.inject({
+        method: "POST",
+        url: "/api/store/auth/otp/resend",
+        payload: { email: BUDI.email, channel: ch, purpose: "signup" },
+      });
+      expect(resend.statusCode).toBe(422);
+
+      const reset = await ctx.app.inject({
+        method: "POST",
+        url: "/api/store/auth/pin/reset-request",
+        payload: { email: BUDI.email, channel: ch },
+      });
+      expect(reset.statusCode).toBe(422);
+    }
+  });
+
+  it("v1.2.0 Wave 3 supports 3-step email OTP register, single-use tokens, first-time pin_setup_required & rejects PIN bypass", async () => {
+    const email = `${TEST_EMAIL_PREFIX}w3_${Date.now()}@aus.local`;
     createdUserEmails.push(email);
 
-    const reg = await ctx.app.inject({
+    // Step 1: Request 6-digit email verification code
+    const s1 = await ctx.app.inject({
       method: "POST",
-      url: "/api/store/auth/register",
+      url: "/api/store/auth/register/request-otp",
+      payload: { email },
+    });
+    expect(s1.statusCode).toBe(200);
+    const { challengeId } = s1.json() as { challengeId: string };
+    expect(challengeId).toBeTruthy();
+
+    const mail = await fetchLatestMailpitOtp(email);
+    expect(mail.code).toMatch(/^\d{6}$/);
+
+    // Wrong OTP rejected (401)
+    const wrongOtp = mail.code === "000000" ? "111111" : "000000";
+    const s2Bad = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/auth/register/verify-otp",
+      payload: { challengeId, code: wrongOtp },
+    });
+    expect(s2Bad.statusCode).toBe(401);
+
+    // Valid OTP returns short-lived registrationToken with NO session cookie
+    const s2Ok = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/auth/register/verify-otp",
+      payload: { challengeId, code: mail.code },
+    });
+    expect(s2Ok.statusCode).toBe(200);
+    expect(extractCookieValue(s2Ok.headers["set-cookie"], "aus_cust.session_token=")).toBe("");
+    const { registrationToken } = s2Ok.json() as { registrationToken: string };
+    expect(registrationToken).toBeTruthy();
+
+    // Reusing OTP rejected (422)
+    const s2Reuse = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/auth/register/verify-otp",
+      payload: { challengeId, code: mail.code },
+    });
+    expect(s2Reuse.statusCode).toBe(422);
+
+    // Step 3 without Terms rejected (422)
+    const s3NoTerms = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/auth/register/complete",
       payload: {
-        fullName: "WA Sandbox User",
-        email,
-        phone,
-        otpChannel: "whatsapp",
+        registrationToken,
+        fullName: "Wave Three User",
+        password: "StrongPassword1",
+        confirmPassword: "StrongPassword1",
+        acceptedTerms: false,
+      },
+    });
+    expect(s3NoTerms.statusCode).toBe(422);
+
+    // Step 3 valid completes creation with pin_setup_required = true and NO session cookie
+    const s3Ok = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/auth/register/complete",
+      payload: {
+        registrationToken,
+        fullName: "Wave Three User",
+        password: "StrongPassword1",
+        confirmPassword: "StrongPassword1",
         acceptedTerms: true,
       },
     });
-    expect(reg.statusCode).toBe(201);
-    createdUserIds.push((reg.json() as { userId: string }).userId);
+    expect(s3Ok.statusCode).toBe(201);
+    expect(extractCookieValue(s3Ok.headers["set-cookie"], "aus_cust.session_token=")).toBe("");
+    const { userId, pinSetupRequired } = s3Ok.json() as { userId: string; pinSetupRequired: boolean };
+    createdUserIds.push(userId);
+    expect(pinSetupRequired).toBe(true);
 
-    const inbox = await migrator.query<{ channel: string; preview_body: string }>(
-      "SELECT channel, preview_body FROM auth_customer.sandbox_otp_inbox WHERE channel = 'whatsapp' ORDER BY created_at DESC LIMIT 1"
+    // Verify DB state: Argon2id password_hash, pin_setup_required=true, terms_accepted_at set, phone NULL
+    const dbUser = await migrator.query<{
+      password_hash: string;
+      pin_setup_required: boolean;
+      terms_accepted_at: Date;
+      phone_enc: string | null;
+    }>("SELECT password_hash, pin_setup_required, terms_accepted_at, phone_enc FROM auth_customer.users WHERE id = $1", [userId]);
+    expect(dbUser.rows[0]?.password_hash).toMatch(/^\$argon2id\$/);
+    expect(dbUser.rows[0]?.pin_setup_required).toBe(true);
+    expect(dbUser.rows[0]?.terms_accepted_at).toBeTruthy();
+    expect(dbUser.rows[0]?.phone_enc).toBeNull();
+
+    // Reusing consumed registrationToken rejected (401)
+    const s3Replay = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/auth/register/complete",
+      payload: {
+        registrationToken,
+        fullName: "Replay User",
+        password: "StrongPassword1",
+        confirmPassword: "StrongPassword1",
+        acceptedTerms: true,
+      },
+    });
+    expect(s3Replay.statusCode).toBe(401);
+
+    // Step 2 access without Step 1 cookie rejected (401)
+    const noMfa = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/auth/login/pin",
+      payload: { pin: "739204" },
+    });
+    expect(noMfa.statusCode).toBe(401);
+
+    // Legacy single-step PIN bypass rejected (410)
+    const bypass = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/auth/pin/login",
+      payload: { email: BUDI.email, pin: BUDI_PIN },
+    });
+    expect(bypass.statusCode).toBe(410);
+
+    // First-time login Step 1 -> mode: "pin_setup", HttpOnly MFA cookie, NO session cookie
+    const l1 = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/auth/login/password",
+      payload: { email, password: "StrongPassword1" },
+    });
+    expect(l1.statusCode).toBe(200);
+    expect((l1.json() as { mode: string }).mode).toBe("pin_setup");
+    const mfaRaw = rawSetCookies(l1.headers["set-cookie"]).find((c) => c.startsWith("aus_cust_mfa=")) ?? "";
+    expect(mfaRaw).toContain("HttpOnly");
+    expect(mfaRaw.toLowerCase()).toContain("samesite=lax");
+    expect(extractCookieValue(l1.headers["set-cookie"], "aus_cust.session_token=")).toBe("");
+    const mfaCookie = extractCookiePair(l1.headers["set-cookie"], "aus_cust_mfa=");
+
+    // First-time PIN setup -> clears pin_setup_required & issues real session cookie
+    const setupOk = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/auth/login/pin-setup",
+      headers: { cookie: mfaCookie },
+      payload: { pin: "739204", confirmPin: "739204" },
+    });
+    expect(setupOk.statusCode).toBe(200);
+    const sessionCookie = extractCookieValue(setupOk.headers["set-cookie"], "aus_cust.session_token=");
+    expect(sessionCookie).toContain("aus_cust.session_token=");
+
+    // Reusing consumed MFA challenge cookie rejected (401)
+    const mfaReplay = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/auth/login/pin-setup",
+      headers: { cookie: mfaCookie },
+      payload: { pin: "739204", confirmPin: "739204" },
+    });
+    expect(mfaReplay.statusCode).toBe(401);
+
+    const dbAfter = await migrator.query<{ pin_setup_required: boolean }>(
+      "SELECT pin_setup_required FROM auth_customer.users WHERE id = $1",
+      [userId]
     );
-    expect(inbox.rows[0]?.channel).toBe("whatsapp");
-    expect(inbox.rows[0]?.preview_body).toMatch(/\b\d{6}\b/);
+    expect(dbAfter.rows[0]?.pin_setup_required).toBe(false);
   });
 
-  it("FR-04 enforces PIN validation, Argon2id storage, Better Auth session & passkeys, cookie isolation, and 5-fail 423 lockout", async () => {
+  it("v1.2.0 Wave 3 returns 503 when Google OAuth env vars are unset and rejects state mismatch when configured", async () => {
+    const status = await ctx.app.inject({ method: "GET", url: "/api/store/auth/google/status" });
+    expect(status.statusCode).toBe(200);
+    expect((status.json() as { configured: boolean }).configured).toBe(false);
+
+    const unconf = await ctx.app.inject({ method: "GET", url: "/api/store/auth/google" });
+    expect(unconf.statusCode).toBe(503);
+
+    const oauthCtx = await buildCustomerApp({
+      env: {
+        ...env,
+        GOOGLE_CLIENT_ID: "dummy-client-id.apps.googleusercontent.com",
+        GOOGLE_CLIENT_SECRET: "dummy-client-secret-value-for-test", // gitleaks:allow
+        GOOGLE_CALLBACK_URL: "http://shop.localhost:8080/api/store/auth/google/callback",
+      },
+    });
+    try {
+      await oauthCtx.app.ready();
+      const start = await oauthCtx.app.inject({
+        method: "GET",
+        url: "/api/store/auth/google?next=https://evil.example",
+      });
+      expect(start.statusCode).toBe(302);
+      const loc = String(start.headers.location ?? "");
+      expect(loc).toContain("https://accounts.google.com/o/oauth2/v2/auth");
+      expect(loc).toContain("code_challenge_method=S256");
+      expect(loc).toContain("nonce=");
+
+      const mismatch = await oauthCtx.app.inject({
+        method: "GET",
+        url: "/api/store/auth/google/callback?code=abc&state=wrong-state",
+        headers: { cookie: "aus_oauth_state=different-state" },
+      });
+      expect(mismatch.statusCode).toBe(403);
+    } finally {
+      await oauthCtx.close();
+    }
+  });
+
+  it("FR-04 enforces PIN validation, Argon2id storage, Better Auth session, disabled passkeys (410), cookie isolation, and 5-fail 423 lockout", async () => {
     const created = await registerAndVerifyEmailCustomer("pin", "739204");
 
     // Trivial PIN rejected (422)
@@ -359,14 +565,14 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
     );
     expect(pinRow.rows[0]?.pin_hash).toMatch(/^\$argon2id\$v=19\$m=65536,t=3,p=1\$/);
 
-    // Valid PIN login for seeded active customer Budi (200 + Better Auth session + Passkey options)
-    const loginOk = await ctx.app.inject({
-      method: "POST",
-      url: "/api/store/auth/pin/login",
-      payload: { email: BUDI.email, pin: BUDI_PIN },
+    // Valid 2-step login for seeded active customer Budi (200 + Better Auth session)
+    const loginOk = await loginCustomerTwoStep(ctx.app, {
+      email: BUDI.email,
+      password: CUST_PW,
+      pin: BUDI_PIN,
     });
     expect(loginOk.statusCode).toBe(200);
-    const budiCookie = extractCookieValue(loginOk.headers["set-cookie"]);
+    const budiCookie = loginOk.cookie;
     expect(budiCookie).toContain("aus_cust.");
 
     const baOk = await ctx.app.inject({ method: "GET", url: "/api/store/auth/ok" });
@@ -384,15 +590,34 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
       method: "GET",
       url: "/api/store/auth/passkey/generate-register-options",
     });
-    expect(pkUnauth.statusCode).toBe(401);
+    expect(pkUnauth.statusCode).toBe(410);
+    expect(pkUnauth.json()).toEqual({
+      error: "PASSKEY_DISABLED",
+      message: "Use Email, Password, and 6-digit PIN sign-in.",
+    });
 
     const pkOpts = await ctx.app.inject({
       method: "GET",
       url: "/api/store/auth/passkey/generate-register-options",
       headers: { cookie: budiCookie },
     });
-    expect(pkOpts.statusCode).toBe(200);
-    expect((pkOpts.json() as { challenge?: string }).challenge).toBeTruthy();
+    expect(pkOpts.statusCode).toBe(410);
+    expect(pkOpts.json()).toEqual({
+      error: "PASSKEY_DISABLED",
+      message: "Use Email, Password, and 6-digit PIN sign-in.",
+    });
+
+    const pkVerifyBypass = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/auth/passkey/verify-authentication",
+      payload: { email: BUDI.email },
+    });
+    expect(pkVerifyBypass.statusCode).toBe(410);
+    expect(pkVerifyBypass.headers["set-cookie"]).toBeUndefined();
+    expect(pkVerifyBypass.json()).toEqual({
+      error: "PASSKEY_DISABLED",
+      message: "Use Email, Password, and 6-digit PIN sign-in.",
+    });
 
     // Staff realm cookie rejected on customer-api
     const staffCookieRejected = await ctx.app.inject({
@@ -402,26 +627,32 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
     });
     expect(staffCookieRejected.statusCode).toBe(401);
 
+    // Ensure created user has a password hash for 2-step lockout testing
+    await migrator.query(
+      "UPDATE auth_customer.users SET password_hash = $2 WHERE id = $1",
+      [created.userId, await hashSecret(CUST_PW)]
+    );
+
     // 5 consecutive failed PIN attempts -> 423 Locked (even with correct PIN on 6th try)
     for (let i = 1; i <= 4; i++) {
-      const fail = await ctx.app.inject({
-        method: "POST",
-        url: "/api/store/auth/pin/login",
-        payload: { email: created.email, pin: "918273" },
+      const fail = await loginCustomerTwoStep(ctx.app, {
+        email: created.email,
+        password: CUST_PW,
+        pin: "918273",
       });
       expect(fail.statusCode).toBe(401);
     }
-    const fifthFail = await ctx.app.inject({
-      method: "POST",
-      url: "/api/store/auth/pin/login",
-      payload: { email: created.email, pin: "918273" },
+    const fifthFail = await loginCustomerTwoStep(ctx.app, {
+      email: created.email,
+      password: CUST_PW,
+      pin: "918273",
     });
     expect(fifthFail.statusCode).toBe(423);
 
-    const lockedEvenCorrect = await ctx.app.inject({
-      method: "POST",
-      url: "/api/store/auth/pin/login",
-      payload: { email: created.email, pin: created.pin },
+    const lockedEvenCorrect = await loginCustomerTwoStep(ctx.app, {
+      email: created.email,
+      password: CUST_PW,
+      pin: created.pin,
     });
     expect(lockedEvenCorrect.statusCode).toBe(423);
 
@@ -430,10 +661,10 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
       "UPDATE auth_customer.pin_credentials SET locked_until = NOW() - INTERVAL '1 second' WHERE user_id = $1",
       [created.userId]
     );
-    const afterUnlock = await ctx.app.inject({
-      method: "POST",
-      url: "/api/store/auth/pin/login",
-      payload: { email: created.email, pin: created.pin },
+    const afterUnlock = await loginCustomerTwoStep(ctx.app, {
+      email: created.email,
+      password: CUST_PW,
+      pin: created.pin,
     });
     expect(afterUnlock.statusCode).toBe(200);
     const cleared = await migrator.query<{ failed_attempts: number; locked_until: Date | null }>(
@@ -446,14 +677,14 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
 
   it("FR-04 triggers 202 Accepted Email OTP double-verification for dormant >= 30d customer (sari@aus.local) even with valid PIN", async () => {
     try {
-      const challenge = await ctx.app.inject({
-        method: "POST",
-        url: "/api/store/auth/pin/login",
-        payload: { email: SARI.email, pin: SARI_PIN },
+      const challenge = await loginCustomerTwoStep(ctx.app, {
+        email: SARI.email,
+        password: CUST_PW,
+        pin: SARI_PIN,
       });
       expect(challenge.statusCode).toBe(202);
-      expect(extractCookieValue(challenge.headers["set-cookie"])).toBe("");
-      const body = challenge.json() as { status: string; challengeId: string };
+      expect(challenge.cookie).toBe("");
+      const body = challenge.body as { status: string; challengeId: string };
       expect(body.status).toBe("dormant_email_otp_required");
       expect(body.challengeId).toBeTruthy();
 
@@ -578,12 +809,16 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
     expect(idorDel.statusCode).toBe(404);
 
     // Second login for userA creates second session; userB cannot revoke it (404)
-    const login2 = await ctx.app.inject({
-      method: "POST",
-      url: "/api/store/auth/pin/login",
-      payload: { email: userA.email, pin: userA.pin },
+    await migrator.query(
+      "UPDATE auth_customer.users SET password_hash = $2 WHERE id = $1",
+      [userA.userId, await hashSecret(CUST_PW)]
+    );
+    const login2 = await loginCustomerTwoStep(ctx.app, {
+      email: userA.email,
+      password: CUST_PW,
+      pin: userA.pin,
     });
-    const userACookie2 = extractCookieValue(login2.headers["set-cookie"]);
+    const userACookie2 = login2.cookie;
     const sessionsRes = await ctx.app.inject({
       method: "GET",
       url: "/api/store/sessions",
@@ -633,12 +868,12 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
 
   it("FR-25 enforces 1/24h data export rate limit (429), blocks delete with active orders (409), and anonymizes clean accounts", async () => {
     // Active order delete guard on Budi
-    const budiLogin = await ctx.app.inject({
-      method: "POST",
-      url: "/api/store/auth/pin/login",
-      payload: { email: BUDI.email, pin: BUDI_PIN },
+    const budiLogin = await loginCustomerTwoStep(ctx.app, {
+      email: BUDI.email,
+      password: CUST_PW,
+      pin: BUDI_PIN,
     });
-    const budiCookie = extractCookieValue(budiLogin.headers["set-cookie"]);
+    const budiCookie = budiLogin.cookie;
     const blockedDel = await ctx.app.inject({
       method: "POST",
       url: "/api/store/privacy/delete",

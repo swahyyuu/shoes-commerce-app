@@ -43,7 +43,7 @@ test.describe("Security Guards, RBAC, Storage & Bundle Isolation (US-011)", () =
       await page.goto(`${CUSTOMER_BASE_URL}${route}`);
       await expect(page).toHaveURL(/\/login\?next=/);
       await expect(
-        page.locator("main").getByText(/Shopping Bag|Checkout|My Orders/i)
+        page.locator("main").getByText(/Shopping Cart|Checkout|Order History/i)
       ).toHaveCount(0);
     }
 

@@ -16,6 +16,7 @@ import {
   fetchLatestMailpitVerifyToken,
   generateTotp as generateRfc6238Totp,
   loadTestEnv as loadSharedTestEnv,
+  loginCustomerTwoStep,
   REPO_ROOT,
   resetRedisAuthKeys,
 } from "../../helpers/integration.js";
@@ -140,14 +141,14 @@ describe("admin-dev-api staff Better Auth realm, TOTP replay block, idle timeout
   });
 
   it("rejects valid customer session cookies (aus_cust) and renamed cross-realm tokens on /api/ops/* with 401", async () => {
-    const custLogin = await custCtx.app.inject({
-      method: "POST",
-      url: "/api/store/auth/pin/login",
-      headers: { "user-agent": "staff-auth-cross-realm-test" },
-      payload: { email: "budi@aus.local", pin: "482917" },
+    const custLogin = await loginCustomerTwoStep(custCtx.app, {
+      email: "budi@aus.local",
+      password: "CustLocal!Pass2026", // gitleaks:allow
+      pin: "482917",
+      userAgent: "staff-auth-cross-realm-test",
     });
     expect(custLogin.statusCode).toBe(200);
-    const custCookie = extractCookiePair(custLogin.headers["set-cookie"], "aus_cust.");
+    const custCookie = custLogin.cookie;
     expect(custCookie).toMatch(/^aus_cust\.session_token=/);
 
     const directAttempt = await opsCtx.app.inject({

@@ -5,45 +5,48 @@ export class CustomerAuthPage {
   readonly page: Page;
   readonly otpInput: Locator;
   readonly loginEmailInput: Locator;
+  readonly loginPasswordInput: Locator;
   readonly loginPinInput: Locator;
+  readonly loginContinueButton: Locator;
   readonly loginSubmitButton: Locator;
 
   constructor(page: Page) {
     this.page = page;
-    this.otpInput = this.page.getByLabel("6-digit OTP code");
+    this.otpInput = this.page.getByLabel("6-Digit OTP Code");
     this.loginEmailInput = this.page.getByLabel("Email Address");
-    this.loginPinInput = this.page.getByLabel("6-Digit Customer PIN");
-    this.loginSubmitButton = this.page.getByRole("button", {
-      name: "Sign In with PIN",
-    });
+    this.loginPasswordInput = this.page.getByLabel("Password", { exact: true });
+    this.loginPinInput = this.page.getByLabel("6-Digit Security PIN");
+    this.loginContinueButton = this.page.getByRole("button", { name: "Continue", exact: true });
+    this.loginSubmitButton = this.page.getByRole("button", { name: /Verify PIN & Sign In/i });
   }
 
   async gotoRegister(): Promise<void> {
     await this.page.goto(`${CUSTOMER_BASE_URL}/register`);
   }
 
-  async fillAndSubmitRegister(input: {
+  async registerStep1Email(email: string): Promise<void> {
+    await this.page.getByLabel("Email Address").fill(email);
+    await this.page.getByRole("button", { name: "Send Verification Code" }).click();
+  }
+
+  async registerStep2Otp(code: string): Promise<void> {
+    await this.page.getByLabel("6-Digit Email Verification Code").fill(code);
+    await this.page.getByRole("button", { name: "Verify Code" }).click();
+  }
+
+  async registerStep3Details(input: {
     fullName: string;
-    email: string;
-    phone: string;
-    channel?: "email" | "sms" | "whatsapp";
+    password: string;
+    confirmPassword: string;
     acceptTerms: boolean;
   }): Promise<void> {
     await this.page.getByLabel("Full Name").fill(input.fullName);
-    await this.page.getByLabel("Email Address").fill(input.email);
-    await this.page.getByLabel("Indonesian Mobile Number").fill(input.phone);
-    if (input.channel) {
-      const label =
-        input.channel === "whatsapp" ? "WhatsApp" : input.channel.toUpperCase();
-      await this.page.getByRole("button", { name: label, exact: true }).click();
-    }
+    await this.page.getByLabel("Password", { exact: true }).fill(input.password);
+    await this.page.getByLabel("Confirm Password", { exact: true }).fill(input.confirmPassword);
     const checkbox = this.page.getByRole("checkbox");
-    if (input.acceptTerms) {
-      await checkbox.check();
-    } else {
-      await checkbox.uncheck();
-    }
-    await this.page.getByRole("button", { name: "Send 6-Digit OTP" }).click();
+    if (input.acceptTerms) await checkbox.check();
+    else await checkbox.uncheck();
+    await this.page.getByRole("button", { name: "Create Account" }).click();
   }
 
   async submitOtp(code: string): Promise<void> {
@@ -56,25 +59,34 @@ export class CustomerAuthPage {
     await this.page.goto(`${CUSTOMER_BASE_URL}/login${qs}`);
   }
 
+  async submitPasswordStep(email: string, password = "CustLocal!Pass2026"): Promise<void> {
+    await this.loginEmailInput.fill(email);
+    await this.loginPasswordInput.fill(password);
+    await this.loginContinueButton.click();
+  }
+
+  async submitPinStep(pin: string): Promise<void> {
+    await this.loginPinInput.fill(pin);
+    await this.loginSubmitButton.click();
+  }
+
   async submitPinLogin(input: {
     email: string;
+    password?: string;
     pin: string;
-    forceDormant?: boolean;
   }): Promise<void> {
-    await this.loginEmailInput.fill(input.email);
-    await this.loginPinInput.fill(input.pin);
-    if (input.forceDormant !== undefined) {
-      const dormantBox = this.page.getByRole("checkbox");
-      if (input.forceDormant) await dormantBox.check();
-      else await dormantBox.uncheck();
+    await this.loginPasswordInput.or(this.loginPinInput).first().waitFor({ state: "visible" });
+    if (await this.loginPasswordInput.isVisible()) {
+      await this.submitPasswordStep(input.email, input.password ?? "CustLocal!Pass2026");
     }
-    await this.loginSubmitButton.click();
+    await this.submitPinStep(input.pin);
   }
 
   async loginAsBudi(next?: string): Promise<void> {
     await this.gotoLogin(next);
     await this.submitPinLogin({
       email: "budi@aus.local",
+      password: "CustLocal!Pass2026", // gitleaks:allow
       pin: "482917",
     });
   }
