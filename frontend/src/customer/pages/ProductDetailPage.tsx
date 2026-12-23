@@ -312,30 +312,32 @@ export function ProductDetailPage({
   const categoryLabel =
     ACTIVITY_CATEGORY_LABELS[product.activityCategory] ?? product.activityCategory;
 
-  const requireLoginOr = (fn: () => void) => {
+  const requireLoginOr = (fn: () => void, reason?: string) => {
     if (authStatus !== "authenticated") {
-      navigate(buildLoginRedirectPath(location.pathname, location.search));
+      navigate(buildLoginRedirectPath(location.pathname, location.search, reason));
       return;
     }
     fn();
   };
 
   const handleAdd = () => {
+    if (authStatus !== "authenticated") {
+      navigate(buildLoginRedirectPath(location.pathname, location.search, "cart"));
+      return;
+    }
     if (!activeVariant) {
       setSizeError("Select an EU shoe size before adding to your cart.");
       return;
     }
     if (isOutOfStock) return;
     setSizeError(null);
-    requireLoginOr(() => {
-      onAddToCart(product.id, activeVariant.id);
-      setCartPopup({
-        title: product.name,
-        image: galleryImages[0]!,
-        sizeEu: activeVariant.sizeEu,
-        priceIdr: activeVariant.salePriceIdr ?? activeVariant.priceIdr,
-        qty: 1,
-      });
+    onAddToCart(product.id, activeVariant.id);
+    setCartPopup({
+      title: product.name,
+      image: galleryImages[0]!,
+      sizeEu: activeVariant.sizeEu,
+      priceIdr: activeVariant.salePriceIdr ?? activeVariant.priceIdr,
+      qty: 1,
     });
   };
 

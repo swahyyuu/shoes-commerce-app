@@ -1,7 +1,7 @@
 import { ArrowLeft, Check, CheckCircle2, Eye, EyeOff, ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
-import { BrandMark } from "@common/components/BrandMark";
+import { AusLogo } from "../components/AusLogo";
 import { FloatingInput } from "@common/components/FloatingInput";
 import { StatusBadge, ValidationSummary } from "@common/components/States";
 import { useCustomer } from "../context/CustomerContext";
@@ -169,8 +169,8 @@ function SplitAuthCard({
             className="absolute inset-0 bg-gradient-to-t from-[#15110F]/85 via-[#15110F]/30 to-[#15110F]/15"
           />
           <div className="relative z-10 h-full p-5 sm:p-8 flex flex-col justify-between">
-            <div className="inline-flex w-fit items-center rounded-full bg-[#FFFDF9]/92 px-3 py-1.5 backdrop-blur-sm">
-              <BrandMark />
+            <div className="inline-flex w-fit items-center rounded-[var(--radius-lg)] bg-[#FFFDF9]/94 px-3.5 py-2 backdrop-blur-sm">
+              <AusLogo size="auth" lightBg />
             </div>
             <div className="space-y-1 max-w-[340px]">
               <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#FFE5BF]">
@@ -663,6 +663,7 @@ export function LoginPage() {
   const [params] = useSearchParams();
   const { authStatus, liveMode, signInAsPersona, hydrateLiveUser } = useCustomer();
   const nextPath = sanitizeNextPath(params.get("next"));
+  const reasonParam = params.get("reason");
   const mfaParam = params.get("mfa");
   const registeredParam = params.get("registered");
   const oauthErrorParam = params.get("error");
@@ -916,6 +917,17 @@ export function LoginPage() {
       title={headingMeta.title}
       subtitle={headingMeta.subtitle}
     >
+      {reasonParam === "cart" && step === "password" && (
+        <div
+          role="status"
+          data-testid="login-cart-notice"
+          className="mb-4 rounded-[var(--radius-md)] bg-[var(--status-info-bg)] text-[var(--status-info-ink)] px-3 py-2.5 text-[13px] flex items-center gap-2"
+        >
+          <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>Sign in as a customer to add items to your cart.</span>
+        </div>
+      )}
+
       {registeredParam === "1" && step === "password" && (
         <div className="mb-4 rounded-[var(--radius-md)] bg-[var(--status-success-bg)] text-[var(--status-success-ink)] px-3 py-2.5 text-[13px] flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />

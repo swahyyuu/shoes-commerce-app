@@ -22,16 +22,40 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       page.getByRole("heading", { name: /Step up your everyday/i })
     ).toBeVisible();
 
-    // Verify sticky header, pruned controls (no K badge, no Shop the Drop), and zero debug UI State bar
+    // Verify sticky header, primary AUS logo, no standalone Home link, no K badge, visitor Cart hidden (#4, #5, #6, #7)
     const header = page.getByTestId("sticky-navbar");
     await expect(header).toHaveCSS("position", "sticky");
+    await expect(header.locator('img[src="/media/brand/aus-logo.webp"]')).toBeVisible();
+    await expect(header.getByRole("link", { name: /^Home$/i })).toHaveCount(0);
     await expect(header.getByText("⌘K")).toHaveCount(0);
     await expect(header.getByRole("link", { name: /Shop the Drop/i })).toHaveCount(0);
+    await expect(header.getByTestId("navbar-cart-link")).toHaveCount(0);
     await expect(page.getByText(/UI State:/i)).toHaveCount(0);
     await expect(page.getByText(/Stay in the Drop/i)).toHaveCount(0);
     await expect(page.getByText(/Support: 09:00/i)).toHaveCount(0);
 
-    // Verify automated promo carousel sits above FLASH SALE & controls work
+    // Verify Catalog mega menu on desktop (or collapsible accordion on mobile)
+    const catalogTrigger = header.getByTestId("navbar-catalog-trigger");
+    if (await catalogTrigger.isVisible()) {
+      await catalogTrigger.click();
+      const megaMenu = page.getByTestId("catalog-mega-menu");
+      await expect(megaMenu).toBeVisible();
+      await expect(megaMenu.getByRole("link", { name: "Men", exact: true })).toBeVisible();
+      await expect(megaMenu.getByRole("link", { name: "Women", exact: true })).toBeVisible();
+      await expect(megaMenu.getByRole("link", { name: "Unisex", exact: true })).toBeVisible();
+      await expect(megaMenu.getByRole("link", { name: "Kids", exact: true })).toBeVisible();
+      await expect(megaMenu.getByRole("link", { name: "Hiking & Trail" }).first()).toBeVisible();
+      await expect(megaMenu.getByRole("link", { name: "Slip-On, Clogs & Sandals" }).first()).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(megaMenu).toBeHidden();
+    } else {
+      await storefront.mobileMenuButton.click();
+      await expect(page.getByTestId("mobile-catalog-accordion")).toBeVisible();
+      await expect(page.getByRole("dialog", { name: "Mobile Navigation" }).getByRole("link", { name: /^Home$/i })).toHaveCount(0);
+      await page.getByRole("button", { name: "Close navigation menu" }).click();
+    }
+
+    // Verify automated promo carousel sits above FLASH SALE, no Flash Sale emoji (#3), & half-transparent dots (#16)
     const carousel = page.getByTestId("promo-carousel");
     const flashBand = page.getByTestId("flash-sale-band");
     const carouselBox = await carousel.boundingBox();
@@ -39,7 +63,9 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     expect(carouselBox).toBeTruthy();
     expect(flashBox).toBeTruthy();
     expect(flashBox!.y).toBeGreaterThanOrEqual(carouselBox!.y + carouselBox!.height - 4);
-    await expect(flashBand.getByRole("heading", { name: /Flash Sale/i })).toContainText("⚡");
+    const flashHeadingText = await flashBand.getByRole("heading", { name: /Flash Sale/i }).innerText();
+    expect(flashHeadingText.toUpperCase()).toBe("FLASH SALE");
+    expect(flashHeadingText).not.toMatch(/⚡|🔥/);
     await carousel.getByTestId("carousel-dot-1").click();
     await expect(carousel.locator('[data-active="true"]').first()).toContainText(/Fresh Silhouettes Weekly/i);
     await carousel.getByTestId("carousel-next").click();
@@ -47,10 +73,11 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await carousel.getByTestId("carousel-prev").click();
     await expect(carousel.locator('[data-active="true"]').first()).toContainText(/Fresh Silhouettes Weekly/i);
 
-    // Verify category fanned accordion expansion
+    // Verify overlapping category cards with full-bleed background photos (#17)
     const womenStrip = page.getByTestId("category-strip-women");
     await womenStrip.hover();
     await expect(womenStrip).toHaveAttribute("data-active", "true");
+    await expect(womenStrip.locator('img[src="/media/landing/women-1.webp"]')).toBeVisible();
 
     // Verify white product-card image well polarity & tinted caption footer
     const firstWell = page.getByTestId("product-card-image-well").first();
@@ -101,16 +128,32 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page.locator("details").nth(1)).toHaveAttribute("open", "");
     await page.goto(`${CUSTOMER_BASE_URL}/`);
 
+    // Zero-input Recent & Trending search dropdown (#20)
+    await storefront.openQuickSearch("");
+    const searchDropdown = page.getByTestId("search-dropdown");
+    await expect(searchDropdown).toBeVisible();
+    await expect(searchDropdown.getByTestId("trending-searches-section")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(searchDropdown).toBeHidden();
+
+    // Typing saves query to recent searches after submit
     await storefront.openQuickSearch("vans");
     await expect(page.getByText("Brand: Vans")).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/catalog\?q=vans/);
+
+    // Reopen empty search to confirm Recent Searches persisted & clearable
+    await storefront.openQuickSearch("");
+    await expect(page.getByTestId("recent-searches-section")).toContainText("vans");
+    await page.getByTestId("clear-recent-searches").click();
+    await expect(page.getByTestId("recent-searches-section")).toHaveCount(0);
+    await page.keyboard.press("Escape");
 
     await storefront.gotoCatalog();
-    // Wave 2: 8 activity categories + Price Range Slider + "View Product" in list mode
-    const categoryPills = page.getByTestId("activity-category-pills");
-    await expect(categoryPills).toBeVisible();
-    await expect(categoryPills.getByRole("button", { name: "Hiking & Trail" })).toBeVisible();
-    await expect(categoryPills.getByRole("button", { name: "Boots" })).toBeVisible();
-    await expect(categoryPills.getByRole("button", { name: "Slip-On, Clogs & Sandals" })).toBeVisible();
+    // Wave 2: Top category pill strip & "integer Rupiah" subtitle removed (#13, #14)
+    await expect(page.getByTestId("activity-category-pills")).toHaveCount(0);
+    await expect(page.locator("main").getByText(/integer Rupiah/i)).toHaveCount(0);
+
     const listViewBtn = page.getByRole("button", { name: "List view" });
     if (await listViewBtn.isVisible()) {
       await listViewBtn.click();
@@ -119,9 +162,15 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     }
     const minSlider = page.getByTestId("price-slider-min");
     if (await minSlider.isVisible()) {
+      // Staged draft does NOT mutate URL until manual Apply Filters click (#12, 3B)
       await minSlider.fill("1000000");
+      await expect(page).not.toHaveURL(/priceMin=1000000/);
+      await page.evaluate(() => window.scrollTo(0, 600));
+      await page.getByTestId("catalog-apply-filters").click();
       await expect(page).toHaveURL(/priceMin=1000000/);
-      await page.getByRole("button", { name: /Reset Filters/i }).click();
+      // Scroll back to top on Apply Filters (#15, 3B)
+      await page.waitForFunction(() => window.scrollY === 0);
+      await page.getByRole("button", { name: /Reset Filters/i }).first().click();
     }
     await storefront.filterCatalog({
       origin: "local",
@@ -172,10 +221,19 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page.getByTestId("pdp-review-card")).toHaveCount(1);
     await page.getByTestId("review-reset-filters").click();
 
-    // Verify Add-to-Cart confirmation popup (signed in or redirect safely)
+    // Visitor Add-to-Cart gate redirects to /login?next=...&reason=cart with notice (#4, 4A)
+    await page.goto(`${CUSTOMER_BASE_URL}${validPdpUrl.pathname}`);
+    await page.getByRole("button", { name: "Add to Cart" }).click();
+    await expect(page).toHaveURL(/\/login\?next=.*reason=cart/);
+    await expect(page.getByTestId("login-cart-notice")).toContainText(
+      /Sign in as a customer to add items to your cart/i
+    );
+
+    // Verify Add-to-Cart confirmation popup (signed in)
     await page.goto(`${CUSTOMER_BASE_URL}${validPdpUrl.pathname}`);
     await page.evaluate(() => window.localStorage.setItem("aus:customer:mock-session-id", "cst_act_M8pK4tYqL2xN7wRz"));
     await page.reload();
+    await expect(page.getByTestId("navbar-cart-link")).toBeVisible();
     await page.getByRole("button", { name: /^(3[5-9]|4[0-8])$/ }).first().click();
     await page.getByRole("button", { name: "Add to Cart" }).click();
     await expect(page.getByTestId("add-to-cart-popup")).toBeVisible();

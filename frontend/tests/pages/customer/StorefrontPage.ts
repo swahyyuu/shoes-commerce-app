@@ -30,10 +30,12 @@ export class StorefrontPage {
     await this.page.goto(`${CUSTOMER_BASE_URL}${clean}`);
   }
 
-  async openQuickSearch(term: string): Promise<void> {
-    await this.searchTrigger.click();
-    const input = this.page.getByPlaceholder("Search Air Force, Superstar, Vans...");
-    await input.fill(term);
+  async openQuickSearch(term = ""): Promise<void> {
+    const desktopInput = this.page.getByTestId("navbar-search-trigger");
+    const mobileInput = this.page.getByLabel("Search sneakers mobile");
+    const target = (await desktopInput.isVisible()) ? desktopInput : mobileInput;
+    await target.click();
+    await target.fill(term);
   }
 
   async filterCatalog(opts: {
@@ -59,18 +61,24 @@ export class StorefrontPage {
     }
     if (opts.origin !== undefined) {
       await this.page.getByLabel("Filter by origin").selectOption(opts.origin);
-      await this.page.waitForURL(new RegExp(`origin=${opts.origin}`));
     }
     if (opts.gender !== undefined) {
       await this.page.getByLabel("Filter by gender").selectOption(opts.gender);
-      await this.page.waitForURL(new RegExp(`gender=${opts.gender}`));
     }
     if (opts.sizeEu !== undefined) {
       await this.page.getByLabel("Filter by EU size").selectOption(opts.sizeEu);
-      await this.page.waitForURL(new RegExp(`sizeEu=${opts.sizeEu}`));
     }
-    if (needDrawer) {
-      await this.page.getByRole("button", { name: "Close filters" }).click();
+    if (opts.origin !== undefined || opts.gender !== undefined || opts.sizeEu !== undefined) {
+      await this.page.getByTestId("catalog-apply-filters").click();
+      if (opts.origin !== undefined) {
+        await this.page.waitForURL(new RegExp(`origin=${opts.origin}`));
+      }
+      if (opts.gender !== undefined) {
+        await this.page.waitForURL(new RegExp(`gender=${opts.gender}`));
+      }
+      if (opts.sizeEu !== undefined) {
+        await this.page.waitForURL(new RegExp(`sizeEu=${opts.sizeEu}`));
+      }
     }
   }
 

@@ -170,7 +170,7 @@ function PromoCarousel() {
     if (mq.matches) return;
     const timer = window.setInterval(() => {
       setActiveSlide((prev) => (prev + 1) % CAROUSEL_SLIDES.length);
-    }, 5000);
+    }, 3000);
     return () => window.clearInterval(timer);
   }, [paused]);
 
@@ -267,7 +267,7 @@ function PromoCarousel() {
           <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />
         </button>
 
-        {/* Bottom-left White Position Bullets */}
+        {/* Bottom-left Half-Transparent Indicator Dots */}
         <div
           className="absolute bottom-3.5 sm:bottom-4 left-13 sm:left-16 lg:left-20 z-20 flex items-center gap-2"
           role="group"
@@ -283,8 +283,8 @@ function PromoCarousel() {
                 aria-pressed={isCurrent}
                 data-testid={`carousel-dot-${idx}`}
                 onClick={() => setActiveSlide(idx)}
-                className={`h-2 rounded-full transition-all cursor-pointer ${
-                  isCurrent ? "w-6 bg-white" : "w-2 bg-white/55 hover:bg-white/85"
+                className={`h-2 rounded-full border border-black/25 transition-all cursor-pointer ${
+                  isCurrent ? "w-6 bg-white/85" : "w-2 bg-white/45 hover:bg-white/75"
                 }`}
               />
             );
@@ -326,46 +326,52 @@ function CategoryAccordionStrips() {
               data-active={isActive ? "true" : "false"}
               onMouseEnter={() => setActiveKey(cat.key)}
               onFocus={() => setActiveKey(cat.key)}
-              className={`cat-accordion-item group relative rounded-[var(--radius-xl)] border overflow-hidden p-5 sm:p-6 flex flex-col justify-between min-h-[260px] md:min-h-0 ${
+              onClick={() => setActiveKey(cat.key)}
+              className={`cat-accordion-item group relative rounded-[var(--radius-xl)] border overflow-hidden p-5 sm:p-7 flex flex-col justify-end min-h-[260px] md:min-h-0 bg-[#15110F] ${
                 isActive
-                  ? "border-[var(--border-strong)] bg-[var(--bg-peach)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                  ? "border-[#FFF2D8]/80"
+                  : "border-[var(--border-strong)]"
               }`}
             >
+              {/* Full-bleed background photos (primary + fanned secondary layer on hover/focus) */}
+              <img
+                src={cat.frontImg}
+                alt={cat.frontAlt}
+                width={1100}
+                height={619}
+                loading="lazy"
+                className="cat-bg-layer cat-bg-front absolute inset-0 w-full h-full object-cover object-[center_72%]"
+              />
+              <img
+                src={cat.backImg}
+                alt=""
+                aria-hidden="true"
+                width={1100}
+                height={619}
+                loading="lazy"
+                className="cat-bg-layer cat-bg-back absolute inset-0 w-full h-full object-cover object-[center_72%] pointer-events-none"
+              />
+              {/* WCAG 2.1 AA contrast scrim */}
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 pointer-events-none"
+                style={{
+                  background:
+                    "linear-gradient(180deg, rgba(21,17,15,0.14) 0%, rgba(21,17,15,0.52) 48%, rgba(21,17,15,0.90) 100%)",
+                }}
+              />
+
               <div className="relative z-10 space-y-1.5 max-w-xs">
-                <h3 className="font-display text-[20px] sm:text-[22px] font-bold text-[var(--text-primary)]">
+                <h3 className="font-display text-[22px] sm:text-[24px] font-bold text-[#FFFFFF] leading-tight">
                   {cat.title}
                 </h3>
-                <p className="text-[12.5px] sm:text-[13px] text-[var(--text-secondary)] leading-relaxed line-clamp-2">
+                <p className="text-[12.5px] sm:text-[13.5px] text-[#F5EDE4] leading-relaxed line-clamp-2">
                   {cat.desc}
                 </p>
-                <span className="inline-flex items-center gap-1 pt-1 text-[12.5px] font-semibold brand-link group-hover:underline">
+                <span className="inline-flex items-center gap-1.5 pt-1 text-[13px] font-semibold text-[#FFE5BF] group-hover:underline">
                   Explore
                   <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </span>
-              </div>
-
-              {/* Fanned Stacked Lifestyle Photos */}
-              <div
-                aria-hidden="true"
-                className="relative mt-3 mb-2 h-[168px] md:h-[184px] w-full flex items-center justify-center"
-              >
-                <img
-                  src={cat.backImg}
-                  alt={cat.backAlt}
-                  width={1100}
-                  height={619}
-                  loading="lazy"
-                  className="cat-fan-photo cat-fan-photo-back absolute w-[72%] max-w-[260px] h-[142px] md:h-[156px] object-cover object-[center_78%] rounded-[var(--radius-lg)] border-2 border-[var(--bg-elevated)] shadow-md"
-                />
-                <img
-                  src={cat.frontImg}
-                  alt={cat.frontAlt}
-                  width={1100}
-                  height={619}
-                  loading="lazy"
-                  className="cat-fan-photo cat-fan-photo-front absolute w-[76%] max-w-[276px] h-[152px] md:h-[168px] object-cover object-[center_78%] rounded-[var(--radius-lg)] border-2 border-[var(--bg-elevated)] shadow-lg"
-                />
               </div>
             </Link>
           );
@@ -721,7 +727,7 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
       return;
     }
     if (authStatus !== "authenticated") {
-      navigate(buildLoginRedirectPath(location.pathname, location.search));
+      navigate(buildLoginRedirectPath(location.pathname, location.search, "cart"));
       return;
     }
     addToCart(product.id, inStockVariant.id);
@@ -807,8 +813,8 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
         <div className="mx-auto max-w-[1320px] px-4 sm:px-6 space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
             <div className="space-y-1.5">
-              <h2 className="font-display text-[28px] sm:text-[32px] font-bold leading-none tracking-[-0.02em] text-[var(--text-primary)]">
-                ⚡ Flash Sale 🔥
+              <h2 className="font-display text-[28px] sm:text-[32px] font-bold leading-none tracking-[0.02em] uppercase text-[var(--text-primary)]">
+                FLASH SALE
               </h2>
               <p className="text-[12.5px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
                 {countdown.expired && liveFlashChecked

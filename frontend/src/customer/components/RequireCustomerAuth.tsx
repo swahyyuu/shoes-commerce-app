@@ -16,10 +16,12 @@ export function sanitizeNextPath(next: string | null | undefined): string {
 
 export function buildLoginRedirectPath(
   pathname: string,
-  search = ""
+  search = "",
+  reason?: string
 ): string {
   const target = `${pathname}${search}`;
-  return `/login?next=${encodeURIComponent(sanitizeNextPath(target))}`;
+  const reasonQs = reason ? `&reason=${encodeURIComponent(reason)}` : "";
+  return `/login?next=${encodeURIComponent(sanitizeNextPath(target))}${reasonQs}`;
 }
 
 export function AuthGuardCheckingShell() {

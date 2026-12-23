@@ -44,5 +44,10 @@ describe("RequireCustomerAuth zero-flash guard logic", () => {
     expect(sanitizeNextPath("/javascript:alert(1)")).toBe("/");
     expect(sanitizeNextPath(null)).toBe("/");
     expect(buildLoginRedirectPath("/checkout")).toBe("/login?next=%2Fcheckout");
+    expect(
+      buildLoginRedirectPath("/local/compass-gazelle-123456789012345678-987654321098765432", "", "cart")
+    ).toBe(
+      "/login?next=%2Flocal%2Fcompass-gazelle-123456789012345678-987654321098765432&reason=cart"
+    );
   });
 });
