@@ -21,6 +21,7 @@ export const AddressSchema = z.object({
   district: z.string().trim().min(2).max(60),
   postalCode: z.string().regex(/^\d{5}$/, "Postal code must be 5 digits"),
   streetAddress: z.string().trim().min(5).max(300),
+  courierNotes: z.string().trim().max(240).optional(),
   latitude: z.number().min(-11.0).max(6.5),
   longitude: z.number().min(95.0).max(141.5),
   isDefault: z.boolean().default(false),

@@ -23,6 +23,7 @@ export interface SafeCustomerProfile {
   phoneMasked: string;
   termsVersion: string;
   termsAcceptedAt: string;
+  createdAt?: string;
   isDormant30Days: boolean;
   lastActiveAt: string;
   passkeyEnabled: boolean;
@@ -37,6 +38,7 @@ export const CUSTOMER_MOCK_PERSONAS: SafeCustomerProfile[] = [
     phoneMasked: "+628****4821",
     termsVersion: "v1.0",
     termsAcceptedAt: "2026-09-10T04:15:00.000Z",
+    createdAt: "2026-09-10T04:15:00.000Z",
     isDormant30Days: false,
     lastActiveAt: "2026-12-20T11:30:00.000Z",
     passkeyEnabled: true,
@@ -49,6 +51,7 @@ export const CUSTOMER_MOCK_PERSONAS: SafeCustomerProfile[] = [
     phoneMasked: "+628****7732",
     termsVersion: "v1.0",
     termsAcceptedAt: "2026-08-01T07:20:00.000Z",
+    createdAt: "2026-08-01T07:20:00.000Z",
     isDormant30Days: true,
     lastActiveAt: "2026-11-05T09:00:00.000Z",
     passkeyEnabled: false,
@@ -67,6 +70,7 @@ export interface SavedAddress {
   district: string;
   postalCode: string;
   streetAddress: string;
+  courierNotes?: string;
   latitude: number;
   longitude: number;
   isDefault: boolean;
@@ -83,6 +87,7 @@ export const INITIAL_SAVED_ADDRESSES: SavedAddress[] = [
     district: "Kebayoran Baru",
     postalCode: "12190",
     streetAddress: "Jl. Senopati No. 48",
+    courierNotes: "Ring the black gate bell twice.",
     latitude: -6.2297,
     longitude: 106.8091,
     isDefault: true,
@@ -97,6 +102,7 @@ export const INITIAL_SAVED_ADDRESSES: SavedAddress[] = [
     district: "Coblong",
     postalCode: "40132",
     streetAddress: "Jl. Ir. H. Juanda No. 112",
+    courierNotes: "Drop at lobby reception.",
     latitude: -6.8851,
     longitude: 107.6138,
     isDefault: false,

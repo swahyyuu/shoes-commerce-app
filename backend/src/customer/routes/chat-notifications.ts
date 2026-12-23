@@ -11,6 +11,7 @@ import {
   ACTIVE_RESPONDERS_REDIS_KEY,
   AppError,
   buildProductPath,
+  escapeLike,
   generateNonSequentialId,
   parseOrThrow,
   RealtimeChannels,
@@ -29,6 +30,10 @@ export interface CustomerChatNotificationsDeps {
   rateLimiter: IRateLimitStoreAdapter;
 }
 
+const ChatListQuerySchema = z.object({
+  q: z.string().trim().max(80).optional(),
+});
+
 // CHAT-120-04: New threads must always reference a valid active productId
 const CreateThreadSchema = z.object({
   topic: z.enum(["product_inquiry", "order_support", "general_help"]).default("product_inquiry"),
@@ -41,35 +46,47 @@ const SendMessageSchema = z.object({
   body: z.string().trim().min(1).max(1500),
 });
 
-/** Strictly returns only displayName + public roleLabel (never emails, IDs, or internal role keys). */
-async function readActiveResponders(
-  redis: Redis
-): Promise<Array<{ displayName: string; roleLabel: "Staff" | "Manager" }>> {
+/** AUTHZ-140-03: Return ONLY the count of active admins (zero names, titles, or role keys). */
+async function readActiveAdminCount(redis: Redis): Promise<number> {
   try {
-    const raw = await redis.hgetall(ACTIVE_RESPONDERS_REDIS_KEY);
-    const out: Array<{ displayName: string; roleLabel: "Staff" | "Manager" }> = [];
-    for (const val of Object.values(raw)) {
-      const parsed = JSON.parse(val) as { displayName?: string; roleLabel?: string };
-      if (parsed.displayName) {
-        out.push({
-          displayName: parsed.displayName,
-          roleLabel: parsed.roleLabel === "Manager" ? "Manager" : "Staff",
-        });
-      }
-    }
-    return out;
+    const count = await redis.hlen(ACTIVE_RESPONDERS_REDIS_KEY);
+    return Number.isFinite(count) && count > 0 ? count : 0;
   } catch {
-    return [];
+    return 0;
   }
+}
+
+/** #7: Atomically close product chat threads permanently after 30 days of inactivity. */
+async function closeInactiveThreads(pool: Pool, userId: string): Promise<void> {
+  await pool.query(
+    `UPDATE commerce.chat_threads
+     SET status = 'closed',
+         closed_reason = 'inactivity_30d',
+         closed_at = COALESCE(closed_at, NOW())
+     WHERE user_id = $1
+       AND status <> 'closed'
+       AND COALESCE(last_activity_at, last_message_at, created_at) <= NOW() - INTERVAL '30 days'`,
+    [userId]
+  );
 }
 
 export async function registerCustomerChatAndNotificationRoutes(
   app: FastifyInstance,
   deps: CustomerChatNotificationsDeps
 ): Promise<void> {
-  // FR-15: Customer's own chat threads (enriched with linked product metadata)
+  // FR-15 / v1.4.0 W2 (#6, #7, #14, #15): Product Live Chat thread list + product-name filter
   app.get("/api/store/chats", async (req) => {
     const { user } = await deps.realm.requireCustomerSession(req);
+    const query = parseOrThrow(ChatListQuerySchema, req.query ?? {});
+    await closeInactiveThreads(deps.pool, user.id);
+
+    const params: unknown[] = [user.id];
+    const where = ["ct.user_id = $1"];
+    if (query.q) {
+      params.push(`%${escapeLike(query.q)}%`);
+      where.push(`COALESCE(p.name, '') ILIKE $${params.length} ESCAPE '\\'`);
+    }
+
     const threadsRes = await deps.pool.query<{
       id: string;
       topic: string;
@@ -83,22 +100,25 @@ export async function registerCustomerChatAndNotificationRoutes(
       order_lookup_code: string | null;
       status: string;
       last_message_at: Date;
+      last_activity_at: Date;
+      closed_reason: string | null;
+      closed_at: Date | null;
       created_at: Date;
     }>(
       `SELECT ct.id, ct.topic, ct.product_id, ct.order_lookup_code, ct.status,
-              ct.last_message_at, ct.created_at,
+              ct.last_message_at, ct.last_activity_at, ct.closed_reason, ct.closed_at, ct.created_at,
               p.name AS product_name, p.brand_origin, p.seo_slug,
               p.public_id_a, p.public_id_b, p.images_json
        FROM commerce.chat_threads ct
        LEFT JOIN commerce.products p ON p.id = ct.product_id
-       WHERE ct.user_id = $1
-       ORDER BY ct.last_message_at DESC
-       LIMIT 30`,
-      [user.id]
+       WHERE ${where.join(" AND ")}
+       ORDER BY ct.last_activity_at DESC
+       LIMIT 50`,
+      params
     );
-    const activeResponders = await readActiveResponders(deps.redis);
+    const activeAdminCount = await readActiveAdminCount(deps.redis);
     return {
-      activeResponders,
+      activeAdminCount,
       threads: threadsRes.rows.map((t) => ({
         id: t.id,
         topic: t.topic,
@@ -111,7 +131,11 @@ export async function registerCustomerChatAndNotificationRoutes(
             : null,
         orderLookupCode: t.order_lookup_code,
         status: t.status,
+        isClosed: t.status === "closed",
+        closedReason: t.closed_reason,
+        closedAt: t.closed_at ? new Date(t.closed_at).toISOString() : null,
         lastMessageAt: new Date(t.last_message_at).toISOString(),
+        lastActivityAt: new Date(t.last_activity_at).toISOString(),
         lastMessageAtWib: formatDateWib(t.last_message_at, true),
         createdAt: new Date(t.created_at).toISOString(),
       })),
@@ -120,18 +144,33 @@ export async function registerCustomerChatAndNotificationRoutes(
 
   app.get<{ Params: { threadId: string } }>("/api/store/chats/:threadId", async (req) => {
     const { user } = await deps.realm.requireCustomerSession(req);
+    await closeInactiveThreads(deps.pool, user.id);
+
     const threadRes = await deps.pool.query<{
       id: string;
       topic: string;
       product_id: string | null;
+      product_name: string | null;
+      brand_origin: "local" | "imported" | null;
+      seo_slug: string | null;
+      public_id_a: string | null;
+      public_id_b: string | null;
+      images_json: string[] | null;
       order_lookup_code: string | null;
       status: string;
       last_message_at: Date;
+      last_activity_at: Date;
+      closed_reason: string | null;
+      closed_at: Date | null;
       created_at: Date;
     }>(
-      `SELECT id, topic, product_id, order_lookup_code, status, last_message_at, created_at
-       FROM commerce.chat_threads
-       WHERE id = $1 AND user_id = $2
+      `SELECT ct.id, ct.topic, ct.product_id, ct.order_lookup_code, ct.status,
+              ct.last_message_at, ct.last_activity_at, ct.closed_reason, ct.closed_at, ct.created_at,
+              p.name AS product_name, p.brand_origin, p.seo_slug,
+              p.public_id_a, p.public_id_b, p.images_json
+       FROM commerce.chat_threads ct
+       LEFT JOIN commerce.products p ON p.id = ct.product_id
+       WHERE ct.id = $1 AND ct.user_id = $2
        LIMIT 1`,
       [req.params.threadId, user.id]
     );
@@ -154,17 +193,27 @@ export async function registerCustomerChatAndNotificationRoutes(
        ORDER BY created_at ASC`,
       [thread.id]
     );
-    const activeResponders = await readActiveResponders(deps.redis);
+    const activeAdminCount = await readActiveAdminCount(deps.redis);
 
     return {
-      activeResponders,
+      activeAdminCount,
       thread: {
         id: thread.id,
         topic: thread.topic,
         productId: thread.product_id,
+        productName: thread.product_name,
+        productImage: Array.isArray(thread.images_json) ? (thread.images_json[0] ?? null) : null,
+        productPath:
+          thread.brand_origin && thread.seo_slug && thread.public_id_a && thread.public_id_b
+            ? buildProductPath(thread.brand_origin, thread.seo_slug, thread.public_id_a, thread.public_id_b)
+            : null,
         orderLookupCode: thread.order_lookup_code,
         status: thread.status,
+        isClosed: thread.status === "closed",
+        closedReason: thread.closed_reason,
+        closedAt: thread.closed_at ? new Date(thread.closed_at).toISOString() : null,
         lastMessageAt: new Date(thread.last_message_at).toISOString(),
+        lastActivityAt: new Date(thread.last_activity_at).toISOString(),
         lastMessageAtWib: formatDateWib(thread.last_message_at, true),
         createdAt: new Date(thread.created_at).toISOString(),
       },
@@ -194,8 +243,19 @@ export async function registerCustomerChatAndNotificationRoutes(
     }
     const body = parseOrThrow(CreateThreadSchema, req.body);
 
-    const productCheck = await deps.pool.query<{ id: string; name: string }>(
-      "SELECT id, name FROM commerce.products WHERE id = $1 AND archived_at IS NULL LIMIT 1",
+    const productCheck = await deps.pool.query<{
+      id: string;
+      name: string;
+      brand_origin: "local" | "imported";
+      seo_slug: string;
+      public_id_a: string;
+      public_id_b: string;
+      images_json: string[] | null;
+    }>(
+      `SELECT id, name, brand_origin, seo_slug, public_id_a, public_id_b, images_json
+       FROM commerce.products
+       WHERE id = $1 AND archived_at IS NULL
+       LIMIT 1`,
       [body.productId]
     );
     const linkedProduct = productCheck.rows[0];
@@ -217,8 +277,8 @@ export async function registerCustomerChatAndNotificationRoutes(
       await client.query("BEGIN");
       const tIns = await client.query<{ created_at: Date }>(
         `INSERT INTO commerce.chat_threads (
-           id, user_id, topic, product_id, order_lookup_code, status, last_message_at
-         ) VALUES ($1,$2,'product_inquiry',$3,$4,'open',NOW())
+           id, user_id, topic, product_id, order_lookup_code, status, last_message_at, last_activity_at
+         ) VALUES ($1,$2,'product_inquiry',$3,$4,'open',NOW(),NOW())
          RETURNING created_at`,
         [threadId, user.id, linkedProduct.id, body.orderLookupCode ?? null]
       );
@@ -282,9 +342,20 @@ export async function registerCustomerChatAndNotificationRoutes(
         topic: "product_inquiry",
         productId: linkedProduct.id,
         productName: linkedProduct.name,
+        productImage: Array.isArray(linkedProduct.images_json) ? (linkedProduct.images_json[0] ?? null) : null,
+        productPath: buildProductPath(
+          linkedProduct.brand_origin,
+          linkedProduct.seo_slug,
+          linkedProduct.public_id_a,
+          linkedProduct.public_id_b
+        ),
         orderLookupCode: body.orderLookupCode ?? null,
         status: "open",
+        isClosed: false,
+        closedReason: null,
+        closedAt: null,
         lastMessageAt: createdAt.toISOString(),
+        lastActivityAt: createdAt.toISOString(),
         lastMessageAtWib: formatDateWib(createdAt, true),
       },
       message: messagePayload,
@@ -302,20 +373,50 @@ export async function registerCustomerChatAndNotificationRoutes(
       }
       const body = parseOrThrow(SendMessageSchema, req.body);
 
-      const threadRes = await deps.pool.query<{ id: string; user_id: string }>(
-        "SELECT id, user_id FROM commerce.chat_threads WHERE id = $1 AND user_id = $2 LIMIT 1",
-        [req.params.threadId, user.id]
-      );
-      if (!threadRes.rows[0]) {
-        throw new AppError(404, "CHAT_THREAD_NOT_FOUND", "Chat thread not found");
-      }
-
       const msgId = `chm_${generateNonSequentialId(16)}`;
       const notifId = `ntf_${generateNonSequentialId(16)}`;
       const client = await deps.pool.connect();
       let createdAt: Date;
       try {
         await client.query("BEGIN");
+        const threadRes = await client.query<{
+          id: string;
+          user_id: string;
+          status: string;
+          is_expired: boolean;
+        }>(
+          `SELECT id, user_id, status,
+                  COALESCE(last_activity_at, last_message_at, created_at) <= NOW() - INTERVAL '30 days' AS is_expired
+           FROM commerce.chat_threads
+           WHERE id = $1 AND user_id = $2
+           FOR UPDATE`,
+          [req.params.threadId, user.id]
+        );
+        const thread = threadRes.rows[0];
+        if (!thread) {
+          throw new AppError(404, "CHAT_THREAD_NOT_FOUND", "Chat thread not found");
+        }
+        if (thread.status === "closed" || thread.is_expired) {
+          if (thread.status !== "closed") {
+            await client.query(
+              `UPDATE commerce.chat_threads
+               SET status = 'closed',
+                   closed_reason = 'inactivity_30d',
+                   closed_at = COALESCE(closed_at, NOW())
+               WHERE id = $1`,
+              [thread.id]
+            );
+            await client.query("COMMIT");
+          } else {
+            await client.query("ROLLBACK");
+          }
+          throw new AppError(
+            410,
+            "CHAT_CLOSED_INACTIVITY",
+            "This product chat was permanently closed after 30 days of inactivity. Open a new question from the product page."
+          );
+        }
+
         const mIns = await client.query<{ created_at: Date }>(
           `INSERT INTO commerce.chat_messages (
              id, thread_id, sender_type, sender_id, sender_display_name, sender_role_label, body
@@ -325,7 +426,7 @@ export async function registerCustomerChatAndNotificationRoutes(
         );
         createdAt = mIns.rows[0]!.created_at;
         await client.query(
-          "UPDATE commerce.chat_threads SET status = 'open', last_message_at = NOW() WHERE id = $1",
+          "UPDATE commerce.chat_threads SET status = 'open', last_message_at = NOW(), last_activity_at = NOW() WHERE id = $1",
           [req.params.threadId]
         );
         await client.query(
@@ -336,7 +437,10 @@ export async function registerCustomerChatAndNotificationRoutes(
         );
         await client.query("COMMIT");
       } catch (err) {
-        await client.query("ROLLBACK");
+        if (err instanceof AppError && err.code === "CHAT_CLOSED_INACTIVITY") {
+          throw err;
+        }
+        await client.query("ROLLBACK").catch(() => undefined);
         throw err;
       } finally {
         client.release();

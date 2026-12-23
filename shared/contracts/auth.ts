@@ -76,6 +76,21 @@ export const CustomerPinSchema = z
 
 export const OtpCodeSchema = z.string().regex(/^\d{6}$/, "OTP must be 6 digits");
 
+export const CustomerProfileUpdateSchema = z.object({
+  fullName: z.string().trim().min(2, "Full name must be at least 2 characters").max(80).optional(),
+  phone: IndonesianPhoneSchema.optional(),
+  themePreference: z.enum(["light", "dark", "system"]).optional(),
+});
+
+export const CustomerEmailChangeRequestOtpSchema = z.object({
+  newEmail: z.string().trim().toLowerCase().email("Enter a valid email address"),
+});
+
+export const CustomerEmailChangeVerifyOtpSchema = z.object({
+  challengeId: z.string().min(8).max(64),
+  code: z.string().regex(/^\d{6}$/, "Verification code must be 6 digits"),
+});
+
 export const StaffPasswordSchema = /* @__PURE__ */ (() =>
   z
     .string()

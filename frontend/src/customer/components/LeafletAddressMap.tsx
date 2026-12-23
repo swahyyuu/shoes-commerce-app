@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { INDONESIA_COORDINATE_BOUNDS } from "../data/catalogHelpers";
@@ -11,6 +11,7 @@ interface LeafletAddressMapProps {
 }
 
 const DEFAULT_TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+const NUDGE_STEP = 0.002;
 
 const CRIMSON_PIN_ICON = L.divIcon({
   className: "aus-map-pin",
@@ -45,6 +46,12 @@ export function LeafletAddressMap({
   const markerRef = useRef<L.Marker | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const [tileUnavailable, setTileUnavailable] = useState(false);
+
+  const nudge = (dLat: number, dLng: number) => {
+    const [cLat, cLng] = clampIndonesia(latitude + dLat, longitude + dLng);
+    onChangeRef.current(cLat, cLng);
+  };
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -66,10 +73,17 @@ export function LeafletAddressMap({
     });
 
     const tileUrl = import.meta.env.VITE_MAP_TILE_URL || DEFAULT_TILE_URL;
-    L.tileLayer(tileUrl, {
+    const tileLayer = L.tileLayer(tileUrl, {
       attribution: "&copy; OpenStreetMap contributors",
       maxZoom: 19,
-    }).addTo(map);
+    });
+    tileLayer.on("tileerror", () => {
+      setTileUnavailable(true);
+    });
+    tileLayer.on("tileload", () => {
+      setTileUnavailable(false);
+    });
+    tileLayer.addTo(map);
 
     const marker = L.marker([initLat, initLng], {
       draggable: true,
@@ -95,7 +109,11 @@ export function LeafletAddressMap({
     mapRef.current = map;
     markerRef.current = marker;
 
+    // Ensure proper tile sizing when mounted inside stepped wizard or Suspense boundary.
+    const resizeTimer = window.setTimeout(() => map.invalidateSize(), 120);
+
     return () => {
+      window.clearTimeout(resizeTimer);
       map.remove();
       mapRef.current = null;
       markerRef.current = null;
@@ -112,19 +130,64 @@ export function LeafletAddressMap({
   }, [latitude, longitude]);
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2.5">
       <div
         ref={containerRef}
         role="application"
         aria-label={label}
         data-testid="leaflet-address-map"
         className="w-full h-[260px] md:h-[320px] rounded-[var(--radius-lg)] border border-[var(--border-strong)] overflow-hidden bg-[var(--bg-surface)] z-0"
+        style={
+          tileUnavailable
+            ? {
+                backgroundImage:
+                  "linear-gradient(to right, var(--border-subtle) 1px, transparent 1px), linear-gradient(to bottom, var(--border-subtle) 1px, transparent 1px)",
+                backgroundSize: "32px 32px",
+              }
+            : undefined
+        }
       />
       <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--text-secondary)]">
-        <span>Click map or drag the crimson pin to adjust coordinates (Indonesia only).</span>
-        <span className="font-mono-num px-2.5 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)]">
+        <span>
+          Click map, drag the pin, or use fine-adjust buttons (Indonesia only).
+          {tileUnavailable && " Offline grid shown — pin coordinates still save accurately."}
+        </span>
+        <span
+          data-testid="leaflet-coords-readout"
+          className="font-mono-num px-2.5 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
+        >
           {latitude.toFixed(4)}, {longitude.toFixed(4)}
         </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Fine-adjust pinpoint coordinates">
+        <button
+          type="button"
+          onClick={() => nudge(NUDGE_STEP, 0)}
+          className="h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-muted)] text-[11.5px] font-medium cursor-pointer"
+        >
+          Move North
+        </button>
+        <button
+          type="button"
+          onClick={() => nudge(-NUDGE_STEP, 0)}
+          className="h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-muted)] text-[11.5px] font-medium cursor-pointer"
+        >
+          Move South
+        </button>
+        <button
+          type="button"
+          onClick={() => nudge(0, -NUDGE_STEP)}
+          className="h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-muted)] text-[11.5px] font-medium cursor-pointer"
+        >
+          Move West
+        </button>
+        <button
+          type="button"
+          onClick={() => nudge(0, NUDGE_STEP)}
+          className="h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-muted)] text-[11.5px] font-medium cursor-pointer"
+        >
+          Move East
+        </button>
       </div>
     </div>
   );

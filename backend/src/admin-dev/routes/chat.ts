@@ -21,7 +21,7 @@ export interface OpsChatRoutesDeps {
 }
 
 const ChatListQuerySchema = z.object({
-  status: z.enum(["open", "waiting_customer", "resolved"]).optional(),
+  status: z.enum(["open", "waiting_customer", "resolved", "closed"]).optional(),
   topic: z.enum(["product_inquiry", "order_support", "general_help"]).optional(),
   q: z.string().trim().max(80).optional(),
 });
@@ -31,7 +31,7 @@ const StaffReplySchema = z.object({
 });
 
 const PatchThreadSchema = z.object({
-  status: z.enum(["open", "waiting_customer", "resolved"]).optional(),
+  status: z.enum(["open", "waiting_customer", "resolved", "closed"]).optional(),
   assignToSelf: z.boolean().optional(),
 });
 
@@ -210,6 +210,44 @@ export async function registerOpsChatRoutes(
       let createdAt: Date;
       try {
         await client.query("BEGIN");
+        const threadCheck = await client.query<{
+          id: string;
+          user_id: string;
+          status: string;
+          is_expired: boolean;
+        }>(
+          `SELECT id, user_id, status,
+                  COALESCE(last_activity_at, last_message_at, created_at) <= NOW() - INTERVAL '30 days' AS is_expired
+           FROM commerce.chat_threads
+           WHERE id = $1
+           FOR UPDATE`,
+          [thread.id]
+        );
+        const locked = threadCheck.rows[0];
+        if (!locked) {
+          throw new AppError(404, "CHAT_THREAD_NOT_FOUND", "Chat thread not found");
+        }
+        if (locked.status === "closed" || locked.is_expired) {
+          if (locked.status !== "closed") {
+            await client.query(
+              `UPDATE commerce.chat_threads
+               SET status = 'closed',
+                   closed_reason = 'inactivity_30d',
+                   closed_at = COALESCE(closed_at, NOW())
+               WHERE id = $1`,
+              [locked.id]
+            );
+            await client.query("COMMIT");
+          } else {
+            await client.query("ROLLBACK");
+          }
+          throw new AppError(
+            410,
+            "CHAT_CLOSED_INACTIVITY",
+            "This product chat was permanently closed after 30 days of inactivity."
+          );
+        }
+
         const mIns = await client.query<{ created_at: Date }>(
           `INSERT INTO commerce.chat_messages (
              id, thread_id, sender_type, sender_id, sender_display_name, sender_role_label, body
@@ -221,7 +259,7 @@ export async function registerOpsChatRoutes(
 
         await client.query(
           `UPDATE commerce.chat_threads
-           SET assigned_staff_id = $2, status = 'waiting_customer', last_message_at = NOW()
+           SET assigned_staff_id = $2, status = 'waiting_customer', last_message_at = NOW(), last_activity_at = NOW()
            WHERE id = $1`,
           [thread.id, staff.id]
         );
@@ -240,7 +278,10 @@ export async function registerOpsChatRoutes(
 
         await client.query("COMMIT");
       } catch (err) {
-        await client.query("ROLLBACK");
+        if (err instanceof AppError && err.code === "CHAT_CLOSED_INACTIVITY") {
+          throw err;
+        }
+        await client.query("ROLLBACK").catch(() => undefined);
         throw err;
       } finally {
         client.release();

@@ -723,4 +723,78 @@ describe("US-022: Realtime SSE, Named-Admin Chat, Notification Bell & Worker Cro
     }
     expect(hit429).toBe(true);
   });
+
+  it("v1.4.0 W2 (#7, #15): activeAdminCount-only header (no names/titles), product-name filter & 30-day permanent close (410)", async () => {
+    const prodRes = await migrator.query<{ id: string; name: string }>(
+      "SELECT id, name FROM commerce.products WHERE archived_at IS NULL LIMIT 1"
+    );
+    const product = prodRes.rows[0]!;
+
+    // Clear chat RL for clean thread creation
+    const rlKeys = await customerApp.redis.keys("rl:chat:*");
+    if (rlKeys.length > 0) await customerApp.redis.del(...rlKeys);
+
+    // 1. Seed active responder entries into Redis & verify presence API exposes ONLY activeAdminCount
+    const createRes = await customerApp.app.inject({
+      method: "POST",
+      url: "/api/store/chats",
+      headers: { cookie: budiCookie },
+      payload: { topic: "product_inquiry", productId: product.id, body: "Checking 30d lifecycle" },
+    });
+    expect(createRes.statusCode).toBe(201);
+    const threadId = createRes.json().thread.id as string;
+    createdIds.threads.push(threadId);
+
+    const listRes = await customerApp.app.inject({
+      method: "GET",
+      url: `/api/store/chats?q=${encodeURIComponent(product.name.slice(0, 8))}`,
+      headers: { cookie: budiCookie },
+    });
+    expect(listRes.statusCode).toBe(200);
+    const listBody = listRes.json() as {
+      activeAdminCount: number;
+      activeResponders?: unknown;
+      threads: Array<{ id: string; productName: string; isClosed: boolean; productPath: string | null }>;
+    };
+    expect(typeof listBody.activeAdminCount).toBe("number");
+    expect(listBody.activeResponders).toBeUndefined();
+    expect(JSON.stringify(listBody)).not.toContain("Rina Putri");
+    expect(JSON.stringify(listBody)).not.toContain("Manager");
+    expect(listBody.threads.some((t) => t.id === threadId)).toBe(true);
+    expect(listBody.threads.find((t) => t.id === threadId)?.productPath).toMatch(/^\/(local|imported)\//);
+
+    // 2. Age thread past 30 days -> GET closes permanently, transcript stays readable, replies return 410
+    await migrator.query(
+      "UPDATE commerce.chat_threads SET last_activity_at = NOW() - INTERVAL '31 days', last_message_at = NOW() - INTERVAL '31 days' WHERE id = $1",
+      [threadId]
+    );
+    const agedGet = await customerApp.app.inject({
+      method: "GET",
+      url: `/api/store/chats/${threadId}`,
+      headers: { cookie: budiCookie },
+    });
+    expect(agedGet.statusCode).toBe(200);
+    expect(agedGet.json().thread.status).toBe("closed");
+    expect(agedGet.json().thread.isClosed).toBe(true);
+    expect(agedGet.json().thread.closedReason).toBe("inactivity_30d");
+    expect(agedGet.json().messages.length).toBeGreaterThanOrEqual(1);
+    expect(agedGet.json().activeResponders).toBeUndefined();
+
+    const blockedReply = await customerApp.app.inject({
+      method: "POST",
+      url: `/api/store/chats/${threadId}/messages`,
+      headers: { cookie: budiCookie },
+      payload: { body: "Should fail on closed thread" },
+    });
+    expect(blockedReply.statusCode).toBe(410);
+    expect(blockedReply.json().error).toBe("CHAT_CLOSED_INACTIVITY");
+
+    const blockedStaffReply = await opsApp.app.inject({
+      method: "POST",
+      url: `/api/ops/chats/${threadId}/messages`,
+      headers: { cookie: staff1Cookie },
+      payload: { body: "Staff reply should also fail" },
+    });
+    expect(blockedStaffReply.statusCode).toBe(410);
+  });
 });

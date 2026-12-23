@@ -18,9 +18,8 @@ export function ChatDrawer({
   const location = useLocation();
   const navigate = useNavigate();
   const {
-    liveMode,
     authStatus,
-    activeResponders,
+    activeAdminCount,
     chatThreads,
     activeChatThreadId,
     selectChatThread,
@@ -44,9 +43,18 @@ export function ChatDrawer({
 
   const activeThread =
     chatThreads.find((t) => t.id === activeChatThreadId) ?? null;
+  const isActiveClosed =
+    !contextProduct && Boolean(activeThread?.isClosed || activeThread?.status === "closed");
 
-  // Product-only initiation: composer is shown strictly when on a product context OR replying to an existing product thread.
-  const canSendMessage = Boolean(contextProduct?.id || activeThread?.productId);
+  // Product-only initiation: composer shown only for product context or active (non-closed) product thread.
+  const canSendMessage =
+    Boolean(contextProduct?.id) ||
+    (Boolean(activeThread?.productId) && !isActiveClosed);
+
+  const presenceLabel =
+    activeAdminCount > 0
+      ? `${activeAdminCount} ${activeAdminCount === 1 ? "admin" : "admins"} active`
+      : "No admins online";
 
   const handleSend = () => {
     const trimmed = chatDraft.trim();
@@ -108,17 +116,12 @@ export function ChatDrawer({
                   <h3 className="text-[15px] font-semibold text-[var(--text-primary)]">
                     Chat Admin
                   </h3>
-                  <p className="text-[12px] text-[var(--text-secondary)] flex items-center gap-1.5">
+                  <p className="text-[12px] text-[var(--text-secondary)] flex items-center gap-1.5" data-testid="chat-drawer-presence">
                     <span
-                      className="w-2 h-2 rounded-full bg-[#16A34A]"
+                      className={`w-2 h-2 rounded-full ${activeAdminCount > 0 ? "bg-[#16A34A]" : "bg-[var(--text-muted)]"}`}
                       aria-hidden="true"
                     />
-                    Active:{" "}
-                    {liveMode
-                      ? activeResponders.length > 0
-                        ? activeResponders.map((r) => `${r.displayName} (${r.roleLabel})`).join(", ")
-                        : "Support team online"
-                      : "Budi Santoso, Rina Putri"}
+                    {presenceLabel}
                   </p>
                 </div>
                 <button
@@ -147,8 +150,32 @@ export function ChatDrawer({
                     </strong>
                   </div>
                 </div>
-              ) : chatThreads.length > 0 ? (
-                <div className="px-4 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5">
+              ) : activeThread?.productPath ? (
+                <Link
+                  to={activeThread.productPath}
+                  onClick={() => onOpenChange(false)}
+                  data-testid="chat-drawer-product-link"
+                  className="px-4 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[12px] flex items-center gap-2.5 transition-colors"
+                >
+                  {activeThread.productImage && (
+                    <img
+                      src={activeThread.productImage}
+                      alt=""
+                      className="w-9 h-9 rounded-[var(--radius-sm)] shoe-mat object-contain p-0.5 shrink-0"
+                    />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <span className="block text-[11px] text-[var(--text-muted)]">View product page</span>
+                    <strong className="text-[var(--text-primary)] truncate block hover:underline">
+                      {activeThread.productName ?? "Product Inquiry"}
+                    </strong>
+                  </div>
+                  <ArrowRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+                </Link>
+              ) : null}
+
+              {!contextProduct && chatThreads.length > 0 && (
+                <div className="px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5">
                   <p className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)]">
                     Your Product Threads
                   </p>
@@ -172,7 +199,7 @@ export function ChatDrawer({
                     })}
                   </div>
                 </div>
-              ) : null}
+              )}
 
               <div className="flex-1 overflow-y-auto p-4 space-y-3">
                 {!contextProduct && chatThreads.length === 0 ? (
@@ -247,6 +274,19 @@ export function ChatDrawer({
                   >
                     <Send className="w-4 h-4" aria-hidden="true" />
                   </button>
+                </div>
+              ) : isActiveClosed ? (
+                <div className="p-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-center space-y-1">
+                  <p className="text-[12px] font-medium text-[var(--text-secondary)]">
+                    Permanently closed after 30 days of inactivity.
+                  </p>
+                  <Link
+                    to={activeThread?.productPath ?? "/catalog"}
+                    onClick={() => onOpenChange(false)}
+                    className="text-[12px] font-semibold brand-link hover:underline"
+                  >
+                    {activeThread?.productPath ? "Open product page to ask again" : "Browse Catalog"}
+                  </Link>
                 </div>
               ) : (
                 <div className="p-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-center">

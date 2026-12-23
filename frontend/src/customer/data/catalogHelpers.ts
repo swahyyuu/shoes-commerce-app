@@ -27,6 +27,41 @@ export const INDONESIA_COORDINATE_BOUNDS = {
   maxLng: 141.5,
 } as const;
 
+export interface IndonesiaCityPreset {
+  id: string;
+  label: string;
+  province: string;
+  city: string;
+  district: string;
+  postalCode: string;
+  latitude: number;
+  longitude: number;
+}
+
+/** Curated offline-safe Indonesia coordinate presets for Step 1 Delivery Location (#18). */
+export const INDONESIA_CITY_PRESETS: IndonesiaCityPreset[] = [
+  { id: "jkt-sel", label: "Jakarta Selatan — Kebayoran Baru", province: "DKI Jakarta", city: "Jakarta Selatan", district: "Kebayoran Baru", postalCode: "12190", latitude: -6.2297, longitude: 106.8091 },
+  { id: "jkt-pus", label: "Jakarta Pusat — Menteng", province: "DKI Jakarta", city: "Jakarta Pusat", district: "Menteng", postalCode: "10310", latitude: -6.1944, longitude: 106.8294 },
+  { id: "jkt-bar", label: "Jakarta Barat — Grogol Petamburan", province: "DKI Jakarta", city: "Jakarta Barat", district: "Grogol Petamburan", postalCode: "11470", latitude: -6.1683, longitude: 106.7889 },
+  { id: "jkt-tim", label: "Jakarta Timur — Matraman", province: "DKI Jakarta", city: "Jakarta Timur", district: "Matraman", postalCode: "13120", latitude: -6.2088, longitude: 106.8639 },
+  { id: "jkt-utr", label: "Jakarta Utara — Kelapa Gading", province: "DKI Jakarta", city: "Jakarta Utara", district: "Kelapa Gading", postalCode: "14240", latitude: -6.1604, longitude: 106.9041 },
+  { id: "bekasi", label: "Bekasi — Bekasi Barat", province: "Jawa Barat", city: "Bekasi", district: "Bekasi Barat", postalCode: "17134", latitude: -6.2383, longitude: 106.9756 },
+  { id: "depok", label: "Depok — Beji", province: "Jawa Barat", city: "Depok", district: "Beji", postalCode: "16421", latitude: -6.3728, longitude: 106.8195 },
+  { id: "tangerang", label: "Tangerang — Karawaci", province: "Banten", city: "Tangerang", district: "Karawaci", postalCode: "15115", latitude: -6.1965, longitude: 106.6152 },
+  { id: "tangsel", label: "Tangerang Selatan — Serpong / BSD", province: "Banten", city: "Tangerang Selatan", district: "Serpong", postalCode: "15310", latitude: -6.3018, longitude: 106.6531 },
+  { id: "bogor", label: "Bogor — Bogor Tengah", province: "Jawa Barat", city: "Bogor", district: "Bogor Tengah", postalCode: "16121", latitude: -6.5971, longitude: 106.8060 },
+  { id: "bandung", label: "Bandung — Coblong", province: "Jawa Barat", city: "Bandung", district: "Coblong", postalCode: "40132", latitude: -6.8851, longitude: 107.6138 },
+  { id: "semarang", label: "Semarang — Semarang Tengah", province: "Jawa Tengah", city: "Semarang", district: "Semarang Tengah", postalCode: "50132", latitude: -6.9932, longitude: 110.4203 },
+  { id: "yogyakarta", label: "Yogyakarta — Gondokusuman", province: "DI Yogyakarta", city: "Yogyakarta", district: "Gondokusuman", postalCode: "55221", latitude: -7.7829, longitude: 110.3756 },
+  { id: "surabaya", label: "Surabaya — Gubeng", province: "Jawa Timur", city: "Surabaya", district: "Gubeng", postalCode: "60281", latitude: -7.2653, longitude: 112.7521 },
+  { id: "malang", label: "Malang — Klojen", province: "Jawa Timur", city: "Malang", district: "Klojen", postalCode: "65111", latitude: -7.9797, longitude: 112.6304 },
+  { id: "medan", label: "Medan — Medan Petisah", province: "Sumatera Utara", city: "Medan", district: "Medan Petisah", postalCode: "20112", latitude: 3.5952, longitude: 98.6722 },
+  { id: "palembang", label: "Palembang — Ilir Timur I", province: "Sumatera Selatan", city: "Palembang", district: "Ilir Timur I", postalCode: "30126", latitude: -2.9761, longitude: 104.7754 },
+  { id: "makassar", label: "Makassar — Ujung Pandang", province: "Sulawesi Selatan", city: "Makassar", district: "Ujung Pandang", postalCode: "90111", latitude: -5.1477, longitude: 119.4327 },
+  { id: "denpasar", label: "Denpasar — Denpasar Selatan", province: "Bali", city: "Denpasar", district: "Denpasar Selatan", postalCode: "80227", latitude: -8.6705, longitude: 115.2126 },
+  { id: "balikpapan", label: "Balikpapan — Balikpapan Selatan", province: "Kalimantan Timur", city: "Balikpapan", district: "Balikpapan Selatan", postalCode: "76114", latitude: -1.2379, longitude: 116.8529 },
+];
+
 /** Strict two-layer product URL resolution — tampered +1 IDs always return null (404). */
 export function resolveProductByRouteParams(
   origin: string | undefined,

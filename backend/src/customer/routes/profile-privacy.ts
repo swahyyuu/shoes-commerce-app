@@ -1,26 +1,36 @@
-import type { FastifyInstance } from "fastify";
+import { randomInt } from "node:crypto";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { Redis } from "ioredis";
 import type { Pool } from "pg";
 import { z } from "zod";
-import { AddressSchema, ThemePreferenceSchema } from "@aus/shared/contracts";
+import {
+  AddressSchema,
+  CustomerEmailChangeRequestOtpSchema,
+  CustomerEmailChangeVerifyOtpSchema,
+  CustomerProfileUpdateSchema,
+} from "@aus/shared/contracts";
 import {
   AppError,
   computeBlindIndex,
   decryptPii,
   encryptPii,
   generateNonSequentialId,
+  hashSecret,
   maskEmail,
   maskPhone,
   normalizeIndonesianPhone,
   parseOrThrow,
+  verifySecret,
   type AppEnv,
+  type INotificationDeliveryAdapter,
   type IRateLimitStoreAdapter,
 } from "../../common/index.js";
 import type { CustomerAuthRealm, CustomerSessionRow, CustomerUserRow } from "../auth-realm.js";
 
-const UpdateProfileSchema = z.object({
-  fullName: z.string().trim().min(2).max(80).optional(),
-  themePreference: ThemePreferenceSchema.optional(),
-});
+const EMAIL_CHANGE_OTP_TTL_SECONDS = 10 * 60;
+const EMAIL_CHANGE_OTP_COOLDOWN_SECONDS = 60;
+const EMAIL_CHANGE_OTP_MAX_ATTEMPTS = 5;
+const EMAIL_CHANGE_OTP_MAX_PER_HOUR = 5;
 
 const AddressPatchSchema = AddressSchema.partial().omit({ id: true });
 
@@ -40,11 +50,21 @@ interface AddressRow {
   district: string;
   postal_code: string;
   street_address_enc: string;
+  courier_notes: string | null;
   latitude_enc: string;
   longitude_enc: string;
   is_default: boolean;
   created_at: Date;
   updated_at: Date;
+}
+
+interface PendingEmailChangeRecord {
+  userId: string;
+  newEmailEnc: string;
+  newEmailHmac: string;
+  newEmailMasked: string;
+  codeHash: string;
+  attempts: number;
 }
 
 function decryptAddress(row: AddressRow, keyHex: string) {
@@ -58,6 +78,7 @@ function decryptAddress(row: AddressRow, keyHex: string) {
     district: row.district,
     postalCode: row.postal_code,
     streetAddress: decryptPii(row.street_address_enc, keyHex),
+    courierNotes: row.courier_notes ?? "",
     latitude: Number(decryptPii(row.latitude_enc, keyHex)),
     longitude: Number(decryptPii(row.longitude_enc, keyHex)),
     isDefault: row.is_default,
@@ -76,6 +97,7 @@ function safeProfile(user: CustomerUserRow) {
     pinSetupRequired: user.pin_setup_required,
     termsVersion: user.terms_version,
     termsAcceptedAt: user.terms_accepted_at.toISOString(),
+    createdAt: user.created_at.toISOString(),
     themePreference: user.theme_preference,
     lastActiveAt: user.last_active_at.toISOString(),
   };
@@ -86,29 +108,229 @@ export async function registerProfilePrivacyRoutes(
   deps: {
     env: AppEnv;
     pool: Pool;
+    redis: Redis;
     realm: CustomerAuthRealm;
+    notifications: INotificationDeliveryAdapter;
     rateLimiter: IRateLimitStoreAdapter;
   }
 ): Promise<void> {
-  // FR-07: Profile read & update
+  const emailChangeRedisKey = (challengeId: string) => `emailchg:${challengeId}`;
+
+  const handleProfileUpdate = async (req: FastifyRequest, reply: FastifyReply) => {
+    const { user } = await deps.realm.requireCustomerSession(req);
+    const patch = parseOrThrow(CustomerProfileUpdateSchema, req.body, "Invalid request payload", true);
+
+    let phoneEnc: string | null = null;
+    let phoneHmac: string | null = null;
+    let phoneMasked: string | null = null;
+    if (patch.phone !== undefined) {
+      const normalized = normalizeIndonesianPhone(patch.phone);
+      const nextHmac = computeBlindIndex(normalized, deps.env.PII_HMAC_KEY_HEX);
+      if (nextHmac !== user.phone_hmac) {
+        const dup = await deps.pool.query<{ id: string }>(
+          "SELECT id FROM auth_customer.users WHERE phone_hmac = $1 AND id <> $2 LIMIT 1",
+          [nextHmac, user.id]
+        );
+        if (dup.rows[0]) {
+          throw new AppError(409, "PHONE_IN_USE", "That phone number is already linked to another account.");
+        }
+      }
+      phoneEnc = encryptPii(normalized, deps.env.PII_ENCRYPTION_KEY_HEX);
+      phoneHmac = nextHmac;
+      phoneMasked = maskPhone(normalized);
+    }
+
+    try {
+      const updated = await deps.pool.query<CustomerUserRow>(
+        `UPDATE auth_customer.users
+         SET full_name = COALESCE($2, full_name),
+             phone_enc = COALESCE($3, phone_enc),
+             phone_hmac = COALESCE($4, phone_hmac),
+             phone_masked = COALESCE($5, phone_masked),
+             theme_preference = COALESCE($6, theme_preference),
+             updated_at = NOW()
+         WHERE id = $1 AND status = 'active'
+         RETURNING *`,
+        [
+          user.id,
+          patch.fullName ?? null,
+          phoneEnc,
+          phoneHmac,
+          phoneMasked,
+          patch.themePreference ?? null,
+        ]
+      );
+      return reply.status(200).send(safeProfile(updated.rows[0]!));
+    } catch (err) {
+      if ((err as { code?: string }).code === "23505") {
+        throw new AppError(409, "PHONE_IN_USE", "That phone number is already linked to another account.");
+      }
+      throw err;
+    }
+  };
+
+  // FR-07: Profile read & update (#13 createdAt, #16 immediate Name/Phone save)
   app.get("/api/store/me", async (req) => {
     const { user } = await deps.realm.requireCustomerSession(req);
     return safeProfile(user);
   });
 
-  app.patch("/api/store/me", async (req) => {
+  app.patch("/api/store/me", handleProfileUpdate);
+  app.patch("/api/store/profile", handleProfileUpdate);
+
+  // #16 (AUTH-140-02): Verified Email Change via single-use Redis 6-digit OTP to NEW email
+  app.post("/api/store/profile/email/request-otp", async (req, reply) => {
     const { user } = await deps.realm.requireCustomerSession(req);
-    const patch = parseOrThrow(UpdateProfileSchema, req.body, "Invalid request payload", true);
-    const updated = await deps.pool.query<CustomerUserRow>(
-      `UPDATE auth_customer.users
-       SET full_name = COALESCE($2, full_name),
-           theme_preference = COALESCE($3, theme_preference),
-           updated_at = NOW()
-       WHERE id = $1 AND status = 'active'
-       RETURNING *`,
-      [user.id, patch.fullName ?? null, patch.themePreference ?? null]
+    const body = parseOrThrow(CustomerEmailChangeRequestOtpSchema, req.body, "Invalid email address", true);
+    const newEmail = body.newEmail.trim().toLowerCase();
+    const newEmailHmac = computeBlindIndex(newEmail, deps.env.PII_HMAC_KEY_HEX);
+
+    if (newEmailHmac === user.email_hmac) {
+      throw new AppError(422, "SAME_EMAIL", "Enter a different email address than your current login email.");
+    }
+
+    const cooldown = await deps.rateLimiter.consume(
+      `rl:emailchg:cd:${user.id}`,
+      1,
+      EMAIL_CHANGE_OTP_COOLDOWN_SECONDS
     );
-    return safeProfile(updated.rows[0]!);
+    if (!cooldown.allowed) {
+      reply.header("Retry-After", String(cooldown.retryAfterSeconds));
+      throw new AppError(
+        429,
+        "OTP_COOLDOWN",
+        `Please wait ${cooldown.retryAfterSeconds}s before requesting another verification code.`
+      );
+    }
+
+    const hourly = await deps.rateLimiter.consume(
+      `rl:emailchg:hr:${user.id}`,
+      EMAIL_CHANGE_OTP_MAX_PER_HOUR,
+      3600
+    );
+    if (!hourly.allowed) {
+      reply.header("Retry-After", String(hourly.retryAfterSeconds));
+      throw new AppError(429, "OTP_RATE_LIMIT", "Hourly email verification limit reached.");
+    }
+
+    const challengeId = `ech_${generateNonSequentialId(16)}`;
+    const newEmailMasked = maskEmail(newEmail);
+    const expiresAt = new Date(Date.now() + EMAIL_CHANGE_OTP_TTL_SECONDS * 1000);
+
+    // Duplicate-email safe / anti-enumeration: return identical 200 shape without leaking other accounts or sending mail.
+    const dup = await deps.pool.query<{ id: string }>(
+      "SELECT id FROM auth_customer.users WHERE email_hmac = $1 AND id <> $2 LIMIT 1",
+      [newEmailHmac, user.id]
+    );
+    if (dup.rows[0]) {
+      return reply.status(200).send({
+        sent: true,
+        challengeId,
+        newEmailMasked,
+        expiresAt: expiresAt.toISOString(),
+        cooldownSeconds: EMAIL_CHANGE_OTP_COOLDOWN_SECONDS,
+      });
+    }
+
+    const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+    const codeHash = await hashSecret(code);
+    const record: PendingEmailChangeRecord = {
+      userId: user.id,
+      newEmailEnc: encryptPii(newEmail, deps.env.PII_ENCRYPTION_KEY_HEX),
+      newEmailHmac,
+      newEmailMasked,
+      codeHash,
+      attempts: 0,
+    };
+
+    await deps.redis.set(
+      emailChangeRedisKey(challengeId),
+      JSON.stringify(record),
+      "EX",
+      EMAIL_CHANGE_OTP_TTL_SECONDS
+    );
+
+    await deps.notifications.sendOtp({
+      channel: "email",
+      recipient: newEmail,
+      recipientMasked: newEmailMasked,
+      purpose: "contact_change",
+      code,
+      expiresAt,
+    });
+
+    return reply.status(200).send({
+      sent: true,
+      challengeId,
+      newEmailMasked,
+      expiresAt: expiresAt.toISOString(),
+      cooldownSeconds: EMAIL_CHANGE_OTP_COOLDOWN_SECONDS,
+    });
+  });
+
+  app.post("/api/store/profile/email/verify-otp", async (req, reply) => {
+    const { user } = await deps.realm.requireCustomerSession(req);
+    const body = parseOrThrow(CustomerEmailChangeVerifyOtpSchema, req.body, "Invalid verification code", true);
+    const key = emailChangeRedisKey(body.challengeId);
+    const [rawJson, ttl] = await Promise.all([deps.redis.get(key), deps.redis.ttl(key)]);
+    if (!rawJson || ttl <= 0) {
+      throw new AppError(422, "OTP_EXPIRED", "Verification code expired or was already used.");
+    }
+
+    const record = JSON.parse(rawJson) as PendingEmailChangeRecord;
+    if (record.userId !== user.id) {
+      throw new AppError(404, "OTP_INVALID_CHALLENGE", "Verification challenge not found.");
+    }
+    if (record.attempts >= EMAIL_CHANGE_OTP_MAX_ATTEMPTS) {
+      await deps.redis.del(key);
+      throw new AppError(429, "OTP_MAX_ATTEMPTS", "Maximum verification attempts exceeded. Request a new code.");
+    }
+
+    const matched = await verifySecret(body.code, record.codeHash);
+    if (!matched) {
+      const nextAttempts = record.attempts + 1;
+      if (nextAttempts >= EMAIL_CHANGE_OTP_MAX_ATTEMPTS) {
+        await deps.redis.del(key);
+        throw new AppError(429, "OTP_MAX_ATTEMPTS", "Maximum verification attempts exceeded. Request a new code.");
+      }
+      await deps.redis.set(
+        key,
+        JSON.stringify({ ...record, attempts: nextAttempts }),
+        "EX",
+        Math.max(1, ttl)
+      );
+      throw new AppError(401, "OTP_MISMATCH", "Invalid verification code.");
+    }
+
+    // Atomic single-use consumption via GETDEL prevents concurrent replay.
+    const consumedJson = await deps.redis.getdel(key);
+    if (!consumedJson) {
+      throw new AppError(422, "OTP_ALREADY_USED", "Verification code has already been used.");
+    }
+    const consumed = JSON.parse(consumedJson) as PendingEmailChangeRecord;
+    if (consumed.userId !== user.id) {
+      throw new AppError(404, "OTP_INVALID_CHALLENGE", "Verification challenge not found.");
+    }
+
+    try {
+      const updated = await deps.pool.query<CustomerUserRow>(
+        `UPDATE auth_customer.users
+         SET email_enc = $2,
+             email_hmac = $3,
+             email_masked = $4,
+             email_verified = TRUE,
+             updated_at = NOW()
+         WHERE id = $1 AND status = 'active'
+         RETURNING *`,
+        [user.id, consumed.newEmailEnc, consumed.newEmailHmac, consumed.newEmailMasked]
+      );
+      return reply.status(200).send(safeProfile(updated.rows[0]!));
+    } catch (err) {
+      if ((err as { code?: string }).code === "23505") {
+        throw new AppError(409, "EMAIL_UNAVAILABLE", "This email address cannot be used.");
+      }
+      throw err;
+    }
   });
 
   // FR-07: Encrypted Address CRUD with Indonesia coordinate bounds
@@ -129,107 +351,191 @@ export async function registerProfilePrivacyRoutes(
     const id = `adr_${generateNonSequentialId(16)}`;
     const phone = normalizeIndonesianPhone(body.recipientPhone);
 
-    if (body.isDefault) {
-      await deps.pool.query(
-        "UPDATE commerce.customer_addresses SET is_default = FALSE WHERE user_id = $1",
+    const client = await deps.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const countRes = await client.query<{ cnt: string }>(
+        "SELECT COUNT(*)::text AS cnt FROM commerce.customer_addresses WHERE user_id = $1",
         [user.id]
       );
+      const shouldBeDefault = Boolean(body.isDefault) || Number(countRes.rows[0]?.cnt ?? "0") === 0;
+      if (shouldBeDefault) {
+        await client.query(
+          "UPDATE commerce.customer_addresses SET is_default = FALSE, updated_at = NOW() WHERE user_id = $1 AND is_default = TRUE",
+          [user.id]
+        );
+      }
+      const res = await client.query<AddressRow>(
+        `INSERT INTO commerce.customer_addresses (
+           id, user_id, label, recipient_name_enc, recipient_phone_enc,
+           province, city, district, postal_code, street_address_enc, courier_notes,
+           latitude_enc, longitude_enc, is_default
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+         RETURNING *`,
+        [
+          id,
+          user.id,
+          body.label,
+          encryptPii(body.recipientName, deps.env.PII_ENCRYPTION_KEY_HEX),
+          encryptPii(phone, deps.env.PII_ENCRYPTION_KEY_HEX),
+          body.province,
+          body.city,
+          body.district,
+          body.postalCode,
+          encryptPii(body.streetAddress, deps.env.PII_ENCRYPTION_KEY_HEX),
+          body.courierNotes?.trim() ? body.courierNotes.trim() : null,
+          encryptPii(String(body.latitude), deps.env.PII_ENCRYPTION_KEY_HEX),
+          encryptPii(String(body.longitude), deps.env.PII_ENCRYPTION_KEY_HEX),
+          shouldBeDefault,
+        ]
+      );
+      await client.query("COMMIT");
+      return reply.status(201).send(decryptAddress(res.rows[0]!, deps.env.PII_ENCRYPTION_KEY_HEX));
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
     }
-
-    const res = await deps.pool.query<AddressRow>(
-      `INSERT INTO commerce.customer_addresses (
-         id, user_id, label, recipient_name_enc, recipient_phone_enc,
-         province, city, district, postal_code, street_address_enc,
-         latitude_enc, longitude_enc, is_default
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-       RETURNING *`,
-      [
-        id,
-        user.id,
-        body.label,
-        encryptPii(body.recipientName, deps.env.PII_ENCRYPTION_KEY_HEX),
-        encryptPii(phone, deps.env.PII_ENCRYPTION_KEY_HEX),
-        body.province,
-        body.city,
-        body.district,
-        body.postalCode,
-        encryptPii(body.streetAddress, deps.env.PII_ENCRYPTION_KEY_HEX),
-        encryptPii(String(body.latitude), deps.env.PII_ENCRYPTION_KEY_HEX),
-        encryptPii(String(body.longitude), deps.env.PII_ENCRYPTION_KEY_HEX),
-        body.isDefault,
-      ]
-    );
-    return reply.status(201).send(decryptAddress(res.rows[0]!, deps.env.PII_ENCRYPTION_KEY_HEX));
   });
 
   app.patch<{ Params: { addressId: string } }>("/api/store/addresses/:addressId", async (req) => {
     const { user } = await deps.realm.requireCustomerSession(req);
     const patch = parseOrThrow(AddressPatchSchema, req.body, "Invalid request payload", true);
-    const existingRes = await deps.pool.query<AddressRow>(
-      "SELECT * FROM commerce.customer_addresses WHERE id = $1 AND user_id = $2 LIMIT 1",
-      [req.params.addressId, user.id]
-    );
-    const existing = existingRes.rows[0];
-    if (!existing) throw new AppError(404, "ADDRESS_NOT_FOUND", "Address not found");
-
-    if (patch.isDefault) {
-      await deps.pool.query(
-        "UPDATE commerce.customer_addresses SET is_default = FALSE WHERE user_id = $1 AND id <> $2",
-        [user.id, existing.id]
+    const client = await deps.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const existingRes = await client.query<AddressRow>(
+        "SELECT * FROM commerce.customer_addresses WHERE id = $1 AND user_id = $2 FOR UPDATE",
+        [req.params.addressId, user.id]
       );
-    }
+      const existing = existingRes.rows[0];
+      if (!existing) throw new AppError(404, "ADDRESS_NOT_FOUND", "Address not found");
 
-    const res = await deps.pool.query<AddressRow>(
-      `UPDATE commerce.customer_addresses
-       SET label = COALESCE($3, label),
-           recipient_name_enc = COALESCE($4, recipient_name_enc),
-           recipient_phone_enc = COALESCE($5, recipient_phone_enc),
-           province = COALESCE($6, province),
-           city = COALESCE($7, city),
-           district = COALESCE($8, district),
-           postal_code = COALESCE($9, postal_code),
-           street_address_enc = COALESCE($10, street_address_enc),
-           latitude_enc = COALESCE($11, latitude_enc),
-           longitude_enc = COALESCE($12, longitude_enc),
-           is_default = COALESCE($13, is_default),
-           updated_at = NOW()
-       WHERE id = $1 AND user_id = $2
-       RETURNING *`,
-      [
-        existing.id,
-        user.id,
-        patch.label ?? null,
-        patch.recipientName ? encryptPii(patch.recipientName, deps.env.PII_ENCRYPTION_KEY_HEX) : null,
-        patch.recipientPhone
-          ? encryptPii(normalizeIndonesianPhone(patch.recipientPhone), deps.env.PII_ENCRYPTION_KEY_HEX)
-          : null,
-        patch.province ?? null,
-        patch.city ?? null,
-        patch.district ?? null,
-        patch.postalCode ?? null,
-        patch.streetAddress ? encryptPii(patch.streetAddress, deps.env.PII_ENCRYPTION_KEY_HEX) : null,
-        patch.latitude !== undefined
-          ? encryptPii(String(patch.latitude), deps.env.PII_ENCRYPTION_KEY_HEX)
-          : null,
-        patch.longitude !== undefined
-          ? encryptPii(String(patch.longitude), deps.env.PII_ENCRYPTION_KEY_HEX)
-          : null,
-        patch.isDefault ?? null,
-      ]
-    );
-    return decryptAddress(res.rows[0]!, deps.env.PII_ENCRYPTION_KEY_HEX);
+      if (patch.isDefault === true) {
+        await client.query(
+          "UPDATE commerce.customer_addresses SET is_default = FALSE, updated_at = NOW() WHERE user_id = $1 AND id <> $2 AND is_default = TRUE",
+          [user.id, existing.id]
+        );
+      }
+
+      const res = await client.query<AddressRow>(
+        `UPDATE commerce.customer_addresses
+         SET label = COALESCE($3, label),
+             recipient_name_enc = COALESCE($4, recipient_name_enc),
+             recipient_phone_enc = COALESCE($5, recipient_phone_enc),
+             province = COALESCE($6, province),
+             city = COALESCE($7, city),
+             district = COALESCE($8, district),
+             postal_code = COALESCE($9, postal_code),
+             street_address_enc = COALESCE($10, street_address_enc),
+             courier_notes = CASE WHEN $11::boolean THEN $12 ELSE courier_notes END,
+             latitude_enc = COALESCE($13, latitude_enc),
+             longitude_enc = COALESCE($14, longitude_enc),
+             is_default = COALESCE($15, is_default),
+             updated_at = NOW()
+         WHERE id = $1 AND user_id = $2
+         RETURNING *`,
+        [
+          existing.id,
+          user.id,
+          patch.label ?? null,
+          patch.recipientName ? encryptPii(patch.recipientName, deps.env.PII_ENCRYPTION_KEY_HEX) : null,
+          patch.recipientPhone
+            ? encryptPii(normalizeIndonesianPhone(patch.recipientPhone), deps.env.PII_ENCRYPTION_KEY_HEX)
+            : null,
+          patch.province ?? null,
+          patch.city ?? null,
+          patch.district ?? null,
+          patch.postalCode ?? null,
+          patch.streetAddress ? encryptPii(patch.streetAddress, deps.env.PII_ENCRYPTION_KEY_HEX) : null,
+          patch.courierNotes !== undefined,
+          patch.courierNotes?.trim() ? patch.courierNotes.trim() : null,
+          patch.latitude !== undefined
+            ? encryptPii(String(patch.latitude), deps.env.PII_ENCRYPTION_KEY_HEX)
+            : null,
+          patch.longitude !== undefined
+            ? encryptPii(String(patch.longitude), deps.env.PII_ENCRYPTION_KEY_HEX)
+            : null,
+          patch.isDefault ?? null,
+        ]
+      );
+      await client.query("COMMIT");
+      return decryptAddress(res.rows[0]!, deps.env.PII_ENCRYPTION_KEY_HEX);
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  });
+
+  // #19: Atomic one-click default delivery address switch (Anti-IDOR scoped)
+  app.patch<{ Params: { addressId: string } }>("/api/store/addresses/:addressId/default", async (req) => {
+    const { user } = await deps.realm.requireCustomerSession(req);
+    const client = await deps.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const targetRes = await client.query<{ id: string }>(
+        "SELECT id FROM commerce.customer_addresses WHERE id = $1 AND user_id = $2 FOR UPDATE",
+        [req.params.addressId, user.id]
+      );
+      if (!targetRes.rows[0]) {
+        throw new AppError(404, "ADDRESS_NOT_FOUND", "Address not found");
+      }
+      await client.query(
+        "UPDATE commerce.customer_addresses SET is_default = FALSE, updated_at = NOW() WHERE user_id = $1 AND id <> $2 AND is_default = TRUE",
+        [user.id, req.params.addressId]
+      );
+      const updated = await client.query<AddressRow>(
+        "UPDATE commerce.customer_addresses SET is_default = TRUE, updated_at = NOW() WHERE id = $1 AND user_id = $2 RETURNING *",
+        [req.params.addressId, user.id]
+      );
+      await client.query("COMMIT");
+      return decryptAddress(updated.rows[0]!, deps.env.PII_ENCRYPTION_KEY_HEX);
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
   });
 
   app.delete<{ Params: { addressId: string } }>("/api/store/addresses/:addressId", async (req) => {
     const { user } = await deps.realm.requireCustomerSession(req);
-    const res = await deps.pool.query(
-      "DELETE FROM commerce.customer_addresses WHERE id = $1 AND user_id = $2",
-      [req.params.addressId, user.id]
-    );
-    if ((res.rowCount ?? 0) === 0) {
-      throw new AppError(404, "ADDRESS_NOT_FOUND", "Address not found");
+    const client = await deps.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const del = await client.query<{ is_default: boolean }>(
+        "DELETE FROM commerce.customer_addresses WHERE id = $1 AND user_id = $2 RETURNING is_default",
+        [req.params.addressId, user.id]
+      );
+      if ((del.rowCount ?? 0) === 0) {
+        throw new AppError(404, "ADDRESS_NOT_FOUND", "Address not found");
+      }
+      if (del.rows[0]?.is_default) {
+        await client.query(
+          `WITH next_addr AS (
+             SELECT id FROM commerce.customer_addresses
+             WHERE user_id = $1
+             ORDER BY created_at ASC, id ASC
+             LIMIT 1
+           )
+           UPDATE commerce.customer_addresses ca
+           SET is_default = TRUE, updated_at = NOW()
+           FROM next_addr na
+           WHERE ca.id = na.id`,
+          [user.id]
+        );
+      }
+      await client.query("COMMIT");
+      return { deleted: true };
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
     }
-    return { deleted: true };
   });
 
   // FR-07: Active device sessions list, single revoke, logout-all

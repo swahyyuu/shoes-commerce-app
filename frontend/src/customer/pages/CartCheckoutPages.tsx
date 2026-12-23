@@ -1169,7 +1169,9 @@ export function CheckoutPage() {
     "ewallet";
 
   const activeAddress =
-    addresses.find((a) => a.id === checkoutDraft.addressId) ?? addresses[0];
+    addresses.find((a) => a.id === checkoutDraft.addressId) ??
+    addresses.find((a) => a.isDefault) ??
+    addresses[0];
   const [pinCoords, setPinCoords] = useState<{ lat: number; lng: number }>({
     lat: activeAddress?.latitude ?? -6.2297,
     lng: activeAddress?.longitude ?? 106.8091,
@@ -1547,7 +1549,7 @@ export function CheckoutPage() {
                               <MapPin className="w-3.5 h-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
                               {addr.label}
                             </span>
-                            {addr.isDefault && <StatusBadge tone="success">Default</StatusBadge>}
+                            {addr.isDefault && <StatusBadge tone="success">Default Address</StatusBadge>}
                           </div>
                           <p className="text-[12px] text-[var(--text-primary)]">
                             {addr.recipientName} · {addr.recipientPhone}
@@ -1555,6 +1557,11 @@ export function CheckoutPage() {
                           <p className="text-[12px] text-[var(--text-secondary)]">
                             {addr.streetAddress}, {addr.district}, {addr.city}, {addr.province} {addr.postalCode}
                           </p>
+                          {addr.courierNotes && (
+                            <p className="text-[11.5px] italic text-[var(--text-muted)]">
+                              Courier note: {addr.courierNotes}
+                            </p>
+                          )}
                         </button>
                       );
                     })}

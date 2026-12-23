@@ -925,4 +925,159 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
     });
     expect(afterDelMe.statusCode).toBe(401);
   });
+
+  it("v1.4.0 W2 (#13, #16, #18, #19): profile edit+Email OTP (single-use GETDEL), createdAt, courier notes & atomic default switch", async () => {
+    const u1 = await registerAndVerifyEmailCustomer("w2prof");
+    const u2 = await registerAndVerifyEmailCustomer("w2other");
+
+    // /me includes createdAt (#13)
+    const meRes = await ctx.app.inject({
+      method: "GET",
+      url: "/api/store/me",
+      headers: { cookie: u1.cookie },
+    });
+    expect(meRes.statusCode).toBe(200);
+    expect(meRes.json().createdAt).toBeTruthy();
+
+    // PATCH /api/store/profile updates Name & Phone immediately, ignores unverified email (#16)
+    const newPhone = `0813${String(Math.floor(10_000_000 + Math.random() * 89_000_000))}`;
+    const patchRes = await ctx.app.inject({
+      method: "PATCH",
+      url: "/api/store/profile",
+      headers: { cookie: u1.cookie },
+      payload: {
+        fullName: "W2 Renamed User",
+        phone: newPhone,
+        email: "hijack@evil.invalid",
+      },
+    });
+    expect(patchRes.statusCode).toBe(200);
+    expect(patchRes.json().fullName).toBe("W2 Renamed User");
+    expect(patchRes.json().phoneMasked).toContain(newPhone.slice(-4));
+    expect(patchRes.json().emailMasked).not.toContain("evil.invalid");
+
+    // Email OTP request -> reject wrong code -> verify valid OTP swaps email -> reject replay
+    const targetEmail = `${TEST_EMAIL_PREFIX}w2swapped_${Date.now()}@aus.local`;
+    createdUserEmails.push(targetEmail);
+    const reqOtp = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/profile/email/request-otp",
+      headers: { cookie: u1.cookie },
+      payload: { newEmail: targetEmail },
+    });
+    expect(reqOtp.statusCode).toBe(200);
+    const reqOtpBody = reqOtp.json() as { challengeId: string };
+    expect(JSON.stringify(reqOtpBody)).not.toMatch(/"code"/);
+
+    // Wrong OTP rejected (401)
+    const wrongOtp = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/profile/email/verify-otp",
+      headers: { cookie: u1.cookie },
+      payload: { challengeId: reqOtpBody.challengeId, code: "000000" },
+    });
+    expect(wrongOtp.statusCode).toBe(401);
+
+    // Anti-IDOR: u2 cannot verify u1's challenge
+    const mail = await fetchLatestMailpitOtp(targetEmail);
+    const idorVerify = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/profile/email/verify-otp",
+      headers: { cookie: u2.cookie },
+      payload: { challengeId: reqOtpBody.challengeId, code: mail.code },
+    });
+    expect(idorVerify.statusCode).toBe(404);
+
+    // Valid OTP swaps email cleanly
+    const verifyOk = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/profile/email/verify-otp",
+      headers: { cookie: u1.cookie },
+      payload: { challengeId: reqOtpBody.challengeId, code: mail.code },
+    });
+    expect(verifyOk.statusCode).toBe(200);
+    expect(verifyOk.json().emailMasked).toBe(`t***@aus.local`);
+
+    // Replay rejected (single-use GETDEL)
+    const replay = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/profile/email/verify-otp",
+      headers: { cookie: u1.cookie },
+      payload: { challengeId: reqOtpBody.challengeId, code: mail.code },
+    });
+    expect(replay.statusCode).toBe(422);
+
+    // Address with courierNotes + atomic one-click default switch + Anti-IDOR (#18, #19)
+    const a1 = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/addresses",
+      headers: { cookie: u1.cookie },
+      payload: {
+        label: "Home",
+        recipientName: "W2 User",
+        recipientPhone: "081200001111",
+        province: "DKI Jakarta",
+        city: "Jakarta Selatan",
+        district: "Kebayoran Baru",
+        postalCode: "12190",
+        streetAddress: "Jl. Senopati No. 10",
+        courierNotes: "Ring bell twice",
+        latitude: -6.2297,
+        longitude: 106.8091,
+        isDefault: true,
+      },
+    });
+    expect(a1.statusCode).toBe(201);
+    expect(a1.json().courierNotes).toBe("Ring bell twice");
+    expect(a1.json().isDefault).toBe(true);
+
+    const a2 = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/addresses",
+      headers: { cookie: u1.cookie },
+      payload: {
+        label: "Studio",
+        recipientName: "W2 User",
+        recipientPhone: "081200002222",
+        province: "Jawa Timur",
+        city: "Surabaya",
+        district: "Gubeng",
+        postalCode: "60281",
+        streetAddress: "Jl. Pemuda No. 88",
+        courierNotes: "Security gate",
+        latitude: -7.2653,
+        longitude: 112.7521,
+        isDefault: false,
+      },
+    });
+    expect(a2.statusCode).toBe(201);
+    const a1Id = a1.json().id as string;
+    const a2Id = a2.json().id as string;
+
+    // Anti-IDOR: u2 cannot switch u1's default address
+    const idorDef = await ctx.app.inject({
+      method: "PATCH",
+      url: `/api/store/addresses/${a2Id}/default`,
+      headers: { cookie: u2.cookie },
+    });
+    expect(idorDef.statusCode).toBe(404);
+
+    // One-click switch moves default atomically to a2
+    const switchDef = await ctx.app.inject({
+      method: "PATCH",
+      url: `/api/store/addresses/${a2Id}/default`,
+      headers: { cookie: u1.cookie },
+    });
+    expect(switchDef.statusCode).toBe(200);
+    expect(switchDef.json().isDefault).toBe(true);
+
+    const listAddr = await ctx.app.inject({
+      method: "GET",
+      url: "/api/store/addresses",
+      headers: { cookie: u1.cookie },
+    });
+    const rows = listAddr.json().addresses as Array<{ id: string; isDefault: boolean }>;
+    expect(rows.find((r) => r.id === a1Id)?.isDefault).toBe(false);
+    expect(rows.find((r) => r.id === a2Id)?.isDefault).toBe(true);
+  });
 });

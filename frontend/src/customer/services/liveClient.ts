@@ -71,6 +71,8 @@ export interface LiveCustomerProfile {
   phoneVerified: boolean;
   pinSetupRequired?: boolean;
   termsVersion: string;
+  termsAcceptedAt?: string;
+  createdAt?: string;
   themePreference: "light" | "dark" | "system";
   lastActiveAt: string;
 }
@@ -106,6 +108,10 @@ export interface LiveCustomerChatThread {
   productPath?: string | null;
   orderLookupCode: string | null;
   status: string;
+  isClosed?: boolean;
+  closedReason?: string | null;
+  closedAt?: string | null;
+  lastActivityAt?: string;
   lastMessageAt: string;
   lastMessageAtWib: string;
 }
@@ -355,6 +361,7 @@ export interface LiveAddress {
   district: string;
   postalCode: string;
   streetAddress: string;
+  courierNotes?: string;
   latitude: number;
   longitude: number;
   isDefault: boolean;
@@ -792,10 +799,25 @@ export const customerLiveApi = {
       createdAt: string;
     }>("/help/tickets", { method: "POST", body: JSON.stringify(input) }),
 
-  // Profile, Addresses, Sessions & Privacy (FR-07, FR-25)
+  // Profile, Addresses, Sessions & Privacy (FR-07, FR-25, v1.4.0 W2)
   getMe: () => apiJson<LiveCustomerProfile>("/me"),
-  updateMe: (patch: { fullName?: string; themePreference?: "light" | "dark" | "system" }) =>
+  updateMe: (patch: { fullName?: string; phone?: string; themePreference?: "light" | "dark" | "system" }) =>
     apiJson<LiveCustomerProfile>("/me", { method: "PATCH", body: JSON.stringify(patch) }),
+  updateProfile: (patch: { fullName?: string; phone?: string; themePreference?: "light" | "dark" | "system" }) =>
+    apiJson<LiveCustomerProfile>("/profile", { method: "PATCH", body: JSON.stringify(patch) }),
+  requestEmailChangeOtp: (newEmail: string) =>
+    apiJson<{
+      sent: boolean;
+      challengeId: string;
+      newEmailMasked: string;
+      expiresAt: string;
+      cooldownSeconds: number;
+    }>("/profile/email/request-otp", { method: "POST", body: JSON.stringify({ newEmail }) }),
+  verifyEmailChangeOtp: (challengeId: string, code: string) =>
+    apiJson<LiveCustomerProfile>("/profile/email/verify-otp", {
+      method: "POST",
+      body: JSON.stringify({ challengeId, code }),
+    }),
   listAddresses: () => apiJson<{ addresses: LiveAddress[] }>("/addresses"),
   createAddress: (input: Omit<LiveAddress, "id">) =>
     apiJson<LiveAddress>("/addresses", { method: "POST", body: JSON.stringify(input) }),
@@ -803,6 +825,10 @@ export const customerLiveApi = {
     apiJson<LiveAddress>(`/addresses/${encodeURIComponent(addressId)}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
+    }),
+  setDefaultAddress: (addressId: string) =>
+    apiJson<LiveAddress>(`/addresses/${encodeURIComponent(addressId)}/default`, {
+      method: "PATCH",
     }),
   deleteAddress: (addressId: string) =>
     apiJson<{ deleted: boolean }>(`/addresses/${encodeURIComponent(addressId)}`, {
@@ -822,7 +848,7 @@ export const customerLiveApi = {
       body: JSON.stringify({ confirmPhrase: "DELETE-MY-ACCOUNT" }),
     }),
 
-  // Notifications & Named-Admin Chat (FR-15, FR-26)
+  // Notifications & Product Live Chat (FR-15, FR-26, v1.4.0 W2)
   getNotifications: () =>
     apiJson<{ unreadCount: number; notifications: LiveCustomerNotification[] }>("/notifications"),
   markNotificationRead: (notificationId: string) =>
@@ -835,14 +861,14 @@ export const customerLiveApi = {
       method: "PATCH",
       body: JSON.stringify({ mode: "all" }),
     }),
-  listChats: () =>
+  listChats: (q?: string) =>
     apiJson<{
-      activeResponders: Array<{ displayName: string; roleLabel: "Staff" | "Manager" }>;
+      activeAdminCount: number;
       threads: LiveCustomerChatThread[];
-    }>("/chats"),
+    }>(`/chats${q?.trim() ? toQueryString({ q: q.trim() }) : ""}`),
   getChatThread: (threadId: string) =>
     apiJson<{
-      activeResponders: Array<{ displayName: string; roleLabel: "Staff" | "Manager" }>;
+      activeAdminCount: number;
       thread: LiveCustomerChatThread;
       messages: LiveCustomerChatMessage[];
     }>(`/chats/${encodeURIComponent(threadId)}`),

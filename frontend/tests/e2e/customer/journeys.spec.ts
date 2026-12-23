@@ -401,11 +401,12 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       page.getByRole("heading", { name: /My Wish List/i })
     ).toBeVisible();
 
-    // Named-staff ChatDrawer persists unsent draft across reload
+    // Active-admin-count-only ChatDrawer header (#15) + named replies kept in transcript + draft persistence
     await flow.openChatDrawer();
-    await expect(
-      page.getByText(/Active: Budi Santoso, Rina Putri/i)
-    ).toBeVisible();
+    const drawerPresence = page.getByTestId("chat-drawer-presence");
+    await expect(drawerPresence).toContainText(/2 admins active/i);
+    await expect(drawerPresence).not.toContainText(/Budi|Rina|Manager|Developer|Ordinary Admin/i);
+    await expect(page.getByText(/Budi Santoso/i).first()).toBeVisible();
     await flow.typeChatDraft("Does EU 42 fit wide feet?");
     await page.reload();
     await flow.openChatDrawer();
@@ -587,7 +588,7 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       { testId: "profile-tab-orders", label: /Order History & Tracking/i, panel: "profile-panel-orders", heading: /Order History & Tracking/i },
       { testId: "profile-tab-wishlist", label: /My Wish List/i, panel: "profile-panel-wishlist", heading: /My Wish List/i },
       { testId: "profile-tab-addresses", label: /Delivery Address/i, panel: "profile-panel-addresses", heading: /Delivery Address/i },
-      { testId: "profile-tab-chat", label: /Live Staff Chat/i, panel: "profile-panel-chat", heading: /Live Staff Chat/i },
+      { testId: "profile-tab-chat", label: /Product Live Chat/i, panel: "profile-panel-chat", heading: /Product Live Chat/i },
       { testId: "profile-tab-support", label: /Help & Support/i, panel: "profile-panel-support", heading: /Help & Support/i },
       { testId: "profile-tab-privacy", label: /Settings & Privacy/i, panel: "profile-panel-privacy", heading: /Settings & Privacy/i },
       { testId: "profile-tab-profile", label: /Profile Information/i, panel: "profile-panel-profile", heading: /Profile Information/i },
@@ -786,5 +787,95 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await orderSearch.pressSequentially("OldSkool", { delay: 30 });
     await expect(orderSearch).toBeFocused();
     await expect(orderSearch).toHaveValue("OldSkool");
+  });
+
+  test("J-10 @mock Wave 2 Profile edit+OTP, saved-only 3-step Leaflet address & default switch, Product Live Chat 30d close, filter, PDP link & admin count only", async ({
+    page,
+  }) => {
+    const auth = new CustomerAuthPage(page);
+    await auth.loginAsBudi();
+
+    // 1. Profile Information (#12, #13, #16)
+    await page.goto(`${CUSTOMER_BASE_URL}/settings/profile`);
+    await expect(page.getByText(/Attached Masked Payment Methods/i)).toHaveCount(0);
+    await expect(page.getByText(/Terms Accepted/i)).toHaveCount(0);
+    await expect(page.getByText("Date of Account Created")).toBeVisible();
+    await expect(page.getByTestId("profile-created-at")).toBeVisible();
+
+    await page.getByTestId("edit-profile-toggle").click();
+    await page.getByTestId("edit-profile-name").fill("Budi Hartono Updated");
+    await page.getByTestId("edit-profile-phone").fill("+6281299990001");
+    await page.getByTestId("edit-profile-save").click();
+    await expect(page.getByTestId("profile-full-name")).toHaveText("Budi Hartono Updated");
+    await expect(page.getByTestId("profile-phone")).toContainText("0001");
+
+    await page.getByTestId("edit-email-input").fill("budi.new@example.com");
+    await page.getByTestId("edit-email-send-otp").click();
+    await expect(page.getByTestId("edit-email-otp-input")).toBeVisible();
+    await page.getByTestId("edit-email-otp-input").fill("482917");
+    await page.getByTestId("edit-email-verify-otp").click();
+    await expect(page.getByTestId("profile-email")).toContainText("b***@example.com");
+
+    // 2. Delivery Address saved-only -> 3-step Location + Map Pinpoint + Details -> one-click default switch (#18, #19)
+    await page.goto(`${CUSTOMER_BASE_URL}/settings/addresses`);
+    await expect(page.getByTestId("saved-addresses-list")).toBeVisible();
+    await expect(page.getByTestId("address-wizard")).toHaveCount(0);
+
+    await page.getByTestId("add-new-address-btn").click();
+    await expect(page.getByTestId("address-wizard")).toBeVisible();
+    await page.getByTestId("address-city-search").fill("Surabaya");
+    await page.getByTestId("city-preset-surabaya").click();
+    await page.getByTestId("address-step1-next").click();
+
+    // Step 2 Leaflet map + keyboard/button fine-adjust
+    await expect(page.getByTestId("leaflet-address-map")).toBeVisible();
+    const beforeCoords = await page.getByTestId("leaflet-coords-readout").innerText();
+    await page.getByRole("button", { name: "Move North" }).click();
+    const afterCoords = await page.getByTestId("leaflet-coords-readout").innerText();
+    expect(afterCoords).not.toBe(beforeCoords);
+    await page.getByTestId("address-step2-next").click();
+
+    // Step 3 Details
+    await page.getByTestId("addr-input-label").fill("Surabaya Studio");
+    await page.getByTestId("addr-input-recipient").fill("Budi Hartono");
+    await page.getByTestId("addr-input-phone").fill("+6281234564821");
+    await page.getByTestId("addr-input-street").fill("Jl. Pemuda No. 88");
+    await page.getByTestId("addr-input-notes").fill("Security desk near west gate");
+    await page.getByTestId("addr-save-submit").click();
+    await expect(page.getByTestId("address-wizard")).toHaveCount(0);
+    await expect(page.getByText("Surabaya Studio")).toBeVisible();
+    await expect(page.getByText(/Security desk near west gate/)).toBeVisible();
+
+    // One-click Set as Default on non-default Office card reflects in Checkout Step 1
+    const setDefaultBtn = page.getByTestId("set-default-address-adr_bdg_B4nQ8yWrM3kP6vCx");
+    await setDefaultBtn.click();
+    await expect(page.getByTestId("saved-address-card-adr_bdg_B4nQ8yWrM3kP6vCx")).toContainText("Default Address");
+    await page.goto(`${CUSTOMER_BASE_URL}/checkout`);
+    await expect(page.locator("#chk-panel-1").getByRole("button", { pressed: true })).toContainText("Office");
+
+    // 3. Product Live Chat rename, Open Question, 30d closed read-only, product filter, PDP link & admin count only (#6, #7, #14, #15)
+    await page.goto(`${CUSTOMER_BASE_URL}/chat`);
+    await expect(page.getByRole("heading", { level: 1, name: "Product Live Chat" })).toBeVisible();
+    const presence = page.getByTestId("chat-page-admin-count");
+    await expect(presence).toContainText(/2 admins active/i);
+    await expect(presence).not.toContainText(/Manager|Developer|Ordinary Admin|Rina|Budi/i);
+
+    await expect(page.getByTestId("chat-thread-cht_mock_vns_osk")).toContainText("Open Question");
+    await expect(page.getByTestId("chat-thread-cht_mock_af1_closed")).toContainText("Closed");
+    // Replying admin display name preserved in transcript
+    await expect(page.getByTestId("profile-panel-chat")).toContainText("Budi Santoso");
+
+    // Product filter switches smoothly to closed 30-day thread
+    const filterInput = page.getByTestId("chat-product-filter");
+    await filterInput.fill("Air Force");
+    await expect(page.getByTestId("chat-thread-cht_mock_af1_closed")).toBeVisible();
+    await expect(page.getByTestId("chat-thread-cht_mock_vns_osk")).toHaveCount(0);
+    await expect(page.getByTestId("chat-closed-banner")).toContainText(/Permanently closed after 30 days of inactivity/i);
+    await expect(page.getByTestId("chat-reply-input")).toHaveCount(0);
+
+    // Clickable product link redirects to PDP at scrollY === 0
+    await page.getByTestId("chat-active-product-link").click();
+    await expect(page).toHaveURL(/\/imported\/nike-air-force-1-low-\d+-\d+$/);
+    await page.waitForFunction(() => window.scrollY === 0);
   });
 });

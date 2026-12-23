@@ -80,8 +80,46 @@ const DEFAULT_MOCK_CHAT_THREADS: LiveCustomerChatThread[] = [
     productPath: `/local/${SEED_PRODUCTS[3]!.seoSlug}-${SEED_PRODUCTS[3]!.publicIds.idA}-${SEED_PRODUCTS[3]!.publicIds.idB}`,
     orderLookupCode: null,
     status: "open",
+    isClosed: false,
+    closedReason: null,
+    closedAt: null,
+    lastActivityAt: "2026-12-20T11:19:00.000Z",
     lastMessageAt: "2026-12-20T11:19:00.000Z",
     lastMessageAtWib: "20 Dec 2026, 18:19 WIB",
+  },
+  {
+    id: "cht_mock_af1_closed",
+    topic: "product_inquiry",
+    productId: SEED_PRODUCTS[0]!.id,
+    productName: SEED_PRODUCTS[0]!.name,
+    productImage: SEED_PRODUCTS[0]!.images[0] ?? null,
+    productPath: `/imported/${SEED_PRODUCTS[0]!.seoSlug}-${SEED_PRODUCTS[0]!.publicIds.idA}-${SEED_PRODUCTS[0]!.publicIds.idB}`,
+    orderLookupCode: null,
+    status: "closed",
+    isClosed: true,
+    closedReason: "inactivity_30d",
+    closedAt: "2026-12-10T04:00:00.000Z",
+    lastActivityAt: "2026-11-09T04:00:00.000Z",
+    lastMessageAt: "2026-11-09T04:00:00.000Z",
+    lastMessageAtWib: "09 Nov 2026, 11:00 WIB",
+  },
+];
+
+const DEFAULT_MOCK_CLOSED_MESSAGES: ChatMessage[] = [
+  {
+    id: "msg_closed_1",
+    senderRole: "customer",
+    senderName: "Budi Hartono",
+    at: "2026-11-09T03:50:00.000Z",
+    text: "Does the Triple White Air Force 1 come with extra laces?",
+  },
+  {
+    id: "msg_closed_2",
+    senderRole: "staff",
+    senderName: "Budi Santoso",
+    roleLabel: "Staff",
+    at: "2026-11-09T04:00:00.000Z",
+    text: "It includes one matching flat white cotton lace set inside the original box.",
   },
 ];
 
@@ -139,7 +177,8 @@ function mapLiveProfile(me: LiveCustomerProfile): SafeCustomerProfile {
     emailMasked: me.emailMasked,
     phoneMasked: me.phoneMasked,
     termsVersion: me.termsVersion,
-    termsAcceptedAt: me.lastActiveAt,
+    termsAcceptedAt: me.termsAcceptedAt ?? me.lastActiveAt,
+    createdAt: me.createdAt ?? me.termsAcceptedAt ?? me.lastActiveAt,
     passkeyEnabled: false,
     lastActiveAt: me.lastActiveAt,
     isDormant30Days: false,
@@ -194,13 +233,15 @@ interface CustomerContextValue {
   hydrateLiveUser: (me: LiveCustomerProfile) => void;
   signOut: () => void;
   updateProfileName: (fullName: string) => void;
+  updateProfile: (patch: { fullName?: string; phone?: string }) => Promise<{ ok: true } | { ok: false; error: string }>;
+  applyVerifiedEmailMock: (newEmail: string) => void;
   togglePasskey: () => void;
 
   products: Product[];
   couriers: Courier[];
   liveCartItems: LiveCartItem[];
   liveCartPricing: LivePricingBreakdown | null;
-  activeResponders: Array<{ displayName: string; roleLabel: "Staff" | "Manager" }>;
+  activeAdminCount: number;
   refreshCart: () => Promise<void>;
   refreshOrders: () => Promise<void>;
   refreshAddresses: () => Promise<void>;
@@ -296,9 +337,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   const [liveCartPricing, setLiveCartPricing] = useState<LivePricingBreakdown | null>(null);
   const [wishlistIdByProduct, setWishlistIdByProduct] = useState<Record<string, string>>({});
   const [alertIdByVariant, setAlertIdByVariant] = useState<Record<string, string>>({});
-  const [activeResponders, setActiveResponders] = useState<
-    Array<{ displayName: string; roleLabel: "Staff" | "Manager" }>
-  >([]);
+  const [activeAdminCount, setActiveAdminCount] = useState<number>(liveMode ? 0 : 2);
 
   const authStatus: CustomerAuthStatus = !liveAuthResolved
     ? "checking"
@@ -346,6 +385,12 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   const [returnRequests, setReturnRequests] = useState<ReturnExchangeRequest[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>(
     liveMode ? [] : CUSTOMER_CHAT_MESSAGES
+  );
+  const [mockMessagesByThread, setMockMessagesByThread] = useState<Record<string, ChatMessage[]>>(
+    () => ({
+      cht_mock_vns_osk: CUSTOMER_CHAT_MESSAGES,
+      cht_mock_af1_closed: DEFAULT_MOCK_CLOSED_MESSAGES,
+    })
   );
   const [notifications, setNotifications] = useState<CustomerNotification[]>(
     liveMode ? [] : CUSTOMER_NOTIFICATIONS
@@ -528,7 +573,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
         .listChats()
         .then((res) => {
           if (cancelled) return;
-          setActiveResponders(res.activeResponders);
+          setActiveAdminCount(res.activeAdminCount);
           setChatThreads(res.threads);
           const first = res.threads[0];
           if (!first) {
@@ -539,7 +584,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
           setActiveChatThreadId(first.id);
           return customerLiveApi.getChatThread(first.id).then((detail) => {
             if (cancelled) return;
-            setActiveResponders(detail.activeResponders);
+            setActiveAdminCount(detail.activeAdminCount);
             setChatMessages(
               detail.messages.map((m) => ({
                 id: m.id,
@@ -690,12 +735,63 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       if (trimmed.length < 2) return;
       if (liveMode) {
         void customerLiveApi
-          .updateMe({ fullName: trimmed })
+          .updateProfile({ fullName: trimmed })
           .then((me) => setUser(mapLiveProfile(me)))
           .catch(() => undefined);
         return;
       }
       setUser((prev) => (prev ? { ...prev, fullName: trimmed } : prev));
+    },
+    [liveMode]
+  );
+
+  const updateProfile = useCallback(
+    async (patch: { fullName?: string; phone?: string }): Promise<{ ok: true } | { ok: false; error: string }> => {
+      const cleanName = patch.fullName?.trim();
+      const cleanPhone = patch.phone?.trim().replace(/[\s-]/g, "");
+      if (cleanName !== undefined && cleanName.length < 2) {
+        return { ok: false, error: "Full name must be at least 2 characters." };
+      }
+      if (cleanPhone && !/^(\+628|08)\d{8,13}$/.test(cleanPhone)) {
+        return { ok: false, error: "Enter a valid Indonesian mobile number (+628... or 08...)." };
+      }
+      if (liveMode) {
+        try {
+          const payload: { fullName?: string; phone?: string } = {};
+          if (cleanName) payload.fullName = cleanName;
+          if (cleanPhone) payload.phone = cleanPhone;
+          const me = await customerLiveApi.updateProfile(payload);
+          setUser(mapLiveProfile(me));
+          return { ok: true };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : "Failed to save profile." };
+        }
+      }
+      setUser((prev) => {
+        if (!prev) return prev;
+        let nextPhoneMasked = prev.phoneMasked;
+        if (cleanPhone) {
+          const norm = cleanPhone.startsWith("08") ? `+62${cleanPhone.slice(1)}` : cleanPhone;
+          nextPhoneMasked = `${norm.slice(0, 4)}****${norm.slice(-4)}`;
+        }
+        return {
+          ...prev,
+          fullName: cleanName ?? prev.fullName,
+          phoneMasked: nextPhoneMasked,
+        };
+      });
+      return { ok: true };
+    },
+    [liveMode]
+  );
+
+  const applyVerifiedEmailMock = useCallback(
+    (newEmail: string) => {
+      if (liveMode) return;
+      const norm = newEmail.trim().toLowerCase();
+      const at = norm.indexOf("@");
+      const masked = at > 0 ? `${norm[0]}***@${norm.slice(at + 1)}` : norm;
+      setUser((prev) => (prev ? { ...prev, email: norm, emailMasked: masked } : prev));
     },
     [liveMode]
   );
@@ -966,7 +1062,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     (id: string) => {
       if (liveMode) {
         void customerLiveApi
-          .patchAddress(id, { isDefault: true })
+          .setDefaultAddress(id)
           .then(() => {
             void refreshAddresses();
             setCheckoutDraft((prev) => ({ ...prev, addressId: id }));
@@ -1202,7 +1298,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
         void customerLiveApi
           .getChatThread(threadId)
           .then((detail) => {
-            setActiveResponders(detail.activeResponders);
+            setActiveAdminCount(detail.activeAdminCount);
             setChatMessages(
               detail.messages.map((m) => ({
                 id: m.id,
@@ -1215,9 +1311,11 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
             );
           })
           .catch(() => undefined);
+        return;
       }
+      setChatMessages(mockMessagesByThread[threadId] ?? []);
     },
-    [liveMode]
+    [liveMode, mockMessagesByThread]
   );
 
   const sendChatMessage = useCallback(
@@ -1226,13 +1324,16 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       if (!trimmed) return;
       if (liveMode) {
         const matchingProductThread = productContext
-          ? chatThreads.find((t) => t.productId === productContext.id)
+          ? chatThreads.find((t) => t.productId === productContext.id && !t.isClosed && t.status !== "closed")
           : undefined;
+        const activeRow = chatThreads.find((t) => t.id === activeChatThreadId);
         const targetThreadId = productContext
           ? matchingProductThread?.id ?? null
-          : activeChatThreadId;
+          : activeRow && !activeRow.isClosed && activeRow.status !== "closed"
+            ? activeChatThreadId
+            : null;
         if (!targetThreadId && !productContext?.id) {
-          // Product-only initiation: never create a general non-product thread.
+          // Product-only initiation & block replies on permanently closed 30-day threads.
           return;
         }
         const req = targetThreadId
@@ -1242,6 +1343,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
               setChatThreads((prev) =>
                 prev.some((t) => t.id === res.thread.id) ? prev : [res.thread, ...prev]
               );
+              setChatMessages([]);
               return { message: res.message };
             });
         void req
@@ -1267,36 +1369,57 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
           .catch(() => undefined);
         return;
       }
-      if (!activeChatThreadId && !productContext?.id) return;
-      if (productContext?.id && !chatThreads.some((t) => t.productId === productContext.id)) {
-        const newThreadId = `cht_mock_${generateNonSequentialId(16)}`;
+      const existingActiveForProduct = productContext?.id
+        ? chatThreads.find((t) => t.productId === productContext.id && !t.isClosed && t.status !== "closed")
+        : undefined;
+      const currentRow = chatThreads.find((t) => t.id === activeChatThreadId);
+      if (!productContext?.id && (!currentRow || currentRow.isClosed || currentRow.status === "closed")) {
+        return;
+      }
+      let targetThreadId = productContext?.id
+        ? existingActiveForProduct?.id ?? null
+        : activeChatThreadId;
+      const msg: ChatMessage = {
+        id: `msg_${generateNonSequentialId(16)}`,
+        senderRole: "customer",
+        senderName: user?.fullName ?? "Guest",
+        at: new Date().toISOString(),
+        text: trimmed,
+        productContext: productContext?.name,
+      };
+      if (!targetThreadId && productContext?.id) {
+        targetThreadId = `cht_mock_${generateNonSequentialId(16)}`;
         setChatThreads((prev) => [
           {
-            id: newThreadId,
+            id: targetThreadId!,
             topic: "product_inquiry",
             productId: productContext.id,
             productName: productContext.name,
             productImage: productContext.image ?? null,
             orderLookupCode: null,
             status: "open",
-            lastMessageAt: new Date().toISOString(),
+            isClosed: false,
+            closedReason: null,
+            closedAt: null,
+            lastActivityAt: msg.at,
+            lastMessageAt: msg.at,
             lastMessageAtWib: "Just now",
           },
           ...prev,
         ]);
-        setActiveChatThreadId(newThreadId);
+        setActiveChatThreadId(targetThreadId);
+        setMockMessagesByThread((prev) => ({ ...prev, [targetThreadId!]: [msg] }));
+        setChatMessages([msg]);
+        setChatDraft("");
+        return;
       }
-      setChatMessages((prev) => [
-        ...prev,
-        {
-          id: `msg_${generateNonSequentialId(16)}`,
-          senderRole: "customer",
-          senderName: user?.fullName ?? "Guest",
-          at: new Date().toISOString(),
-          text: trimmed,
-          productContext: productContext?.name,
-        },
-      ]);
+      if (targetThreadId) {
+        setMockMessagesByThread((prev) => ({
+          ...prev,
+          [targetThreadId!]: [...(prev[targetThreadId!] ?? []), msg],
+        }));
+      }
+      setChatMessages((prev) => [...prev, msg]);
       setChatDraft("");
     },
     [liveMode, activeChatThreadId, chatThreads, user?.fullName]
@@ -1366,12 +1489,14 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     hydrateLiveUser,
     signOut,
     updateProfileName,
+    updateProfile,
+    applyVerifiedEmailMock,
     togglePasskey,
     products,
     couriers,
     liveCartItems,
     liveCartPricing,
-    activeResponders,
+    activeAdminCount,
     refreshCart,
     refreshOrders,
     refreshAddresses,
