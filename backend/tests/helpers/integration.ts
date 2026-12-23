@@ -212,14 +212,30 @@ export async function waitForMailpitSubject(
 export function extractPdfText(pdfBuffer: Buffer): string {
   const raw = pdfBuffer.toString("latin1");
   const chunks: string[] = [];
-  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  // Use each object's /Length byte count so binary streams ending in 0x0d are never truncated by \r?\n.
+  const streamStartRegex = /\bstream(?:\r\n|\n)/g;
   let match: RegExpExecArray | null;
-  while ((match = streamRegex.exec(raw)) !== null) {
-    const streamBytes = Buffer.from(match[1]!, "latin1");
+  while ((match = streamStartRegex.exec(raw)) !== null) {
+    const start = match.index + match[0].length;
+    const dictStart = raw.lastIndexOf("<<", match.index);
+    const dictEnd = raw.lastIndexOf(">>", match.index);
+    const dict = dictStart >= 0 && dictEnd > dictStart ? raw.slice(dictStart, dictEnd) : "";
+    const lenMatch = dict.match(/\/Length\s+(\d+)\b/);
+    let streamBytes: Buffer;
+    if (lenMatch) {
+      const length = Number(lenMatch[1]);
+      streamBytes = pdfBuffer.subarray(start, start + length);
+      streamStartRegex.lastIndex = start + length;
+    } else {
+      const endIdx = raw.indexOf("\nendstream", start);
+      if (endIdx < 0) continue;
+      streamBytes = pdfBuffer.subarray(start, endIdx);
+      streamStartRegex.lastIndex = endIdx + "\nendstream".length;
+    }
     try {
       chunks.push(inflateSync(streamBytes).toString("latin1"));
     } catch {
-      chunks.push(match[1]!);
+      chunks.push(streamBytes.toString("latin1"));
     }
   }
   return chunks.join("\n");
