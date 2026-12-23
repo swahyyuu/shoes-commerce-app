@@ -1135,75 +1135,17 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   const cancelUnpaidOrder = useCallback(
     async (orderToken: string): Promise<LiveCancelRestoreSummary | null> => {
       if (liveMode) {
-        const res = await customerLiveApi.cancelOrder(orderToken);
-        await Promise.all([refreshOrders(), refreshCart()]);
-        return res.restoredToCart ?? null;
+        await customerLiveApi.cancelOrder(orderToken);
+        await refreshOrders();
+        return null;
       }
       const target = orders.find((o) => o.orderToken === orderToken);
-      if (!target || target.status !== "pending_payment" || target.restoredToCartAt) {
+      if (!target || target.status !== "pending_payment") {
         return null;
       }
       const nowIso = new Date().toISOString();
-      const adjustments: LiveCancelRestoreSummary["adjustments"] = [];
-      let restoredItemCount = 0;
 
-      // Restore order items atomically back into cart (single-time guard + stock clamp)
-      setCart((prevCart) => {
-        const nextCart = [...prevCart];
-        for (const item of target.items) {
-          const prod = SEED_PRODUCTS.find((p) => p.id === item.productId);
-          const variant =
-            prod?.variants.find((v) => v.id === item.variantId) ??
-            prod?.variants.find((v) => v.sizeEu === item.sizeEu) ??
-            prod?.variants[0];
-          if (!prod || !variant || variant.stockAvailable <= 0) {
-            adjustments.push({
-              variantId: item.variantId ?? item.productId,
-              productName: item.name,
-              requestedQty: item.qty,
-              restoredQty: 0,
-              reason: "out_of_stock",
-            });
-            continue;
-          }
-          const idx = nextCart.findIndex((ci) => ci.variantId === variant.id);
-          const existingQty = idx >= 0 ? nextCart[idx]!.qty : 0;
-          const nextQty = Math.min(existingQty + item.qty, variant.stockAvailable, 10);
-          const added = Math.max(0, nextQty - existingQty);
-          if (added > 0) {
-            if (idx >= 0) {
-              nextCart[idx] = {
-                ...nextCart[idx]!,
-                qty: nextQty,
-                note: nextCart[idx]!.note || item.itemNote || "",
-              };
-            } else {
-              nextCart.push({
-                productId: prod.id,
-                variantId: variant.id,
-                qty: nextQty,
-                note: item.itemNote ?? "",
-              });
-            }
-            restoredItemCount += added;
-          }
-          if (added < item.qty) {
-            adjustments.push({
-              variantId: variant.id,
-              productName: item.name,
-              requestedQty: item.qty,
-              restoredQty: added,
-              reason: existingQty + item.qty > 10 ? "max_cart_limit" : "stock_clamped",
-            });
-          }
-        }
-        return nextCart;
-      });
-
-      if (target.orderNotes && !cartNotes.trim()) {
-        setCartNotes(target.orderNotes);
-      }
-
+      // v1.4.0 W1 (#3): Cancel order WITHOUT restoring items back into cart or touching cartNotes
       setOrders((prev) =>
         prev.map((o) => {
           if (o.orderToken !== orderToken || o.status !== "pending_payment") {
@@ -1213,12 +1155,11 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
             ...o,
             status: "cancelled",
             bucket: "cancelled",
-            restoredToCartAt: nowIso,
             timeline: [
               ...o.timeline,
               {
                 label: "Cancelled",
-                detail: "Cancelled by customer before payment; items returned to cart & stock restored",
+                detail: "Cancelled by customer before payment; stock hold released",
                 at: nowIso,
                 done: true,
               },
@@ -1227,9 +1168,9 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
         })
       );
 
-      return { itemCount: restoredItemCount, restoredAt: nowIso, adjustments };
+      return null;
     },
-    [liveMode, orders, cartNotes, refreshOrders, refreshCart]
+    [liveMode, orders, refreshOrders]
   );
 
   const addReview = useCallback((review: VerifiedReview) => {

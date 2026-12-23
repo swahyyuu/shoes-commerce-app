@@ -25,8 +25,6 @@ const ProofPhotoSchema = z.object({
   dataBase64: z.string().min(4).max(3_200_000),
 });
 
-const MAX_CART_QTY = 10;
-
 const OrdersQuerySchema = z.object({
   tab: z.enum(["all", "ongoing", "succeed", "cancelled"]).default("all"),
   paymentChannel: PaymentChannelSchema.optional(),
@@ -141,10 +139,11 @@ interface ReturnRow {
 
 function orderBucket(
   status: OrderRow["status"],
-  hasActiveReturn: boolean
+  _hasActiveReturn: boolean
 ): "ongoing" | "succeed" | "cancelled" {
   if (status === "cancelled" || status === "refunded") return "cancelled";
-  if (status === "delivered" && !hasActiveReturn) return "succeed";
+  // v1.4.0 W1 (#4): delivered orders are NEVER included under "ongoing"
+  if (status === "delivered") return "succeed";
   return "ongoing";
 }
 
@@ -510,8 +509,9 @@ export async function registerOrdersReviewsReturnsRoutes(
     };
   });
 
-  // FR-10 / Wave 4 (#40, CONC-120-05): Manual cancel strictly while unpaid —
-  // atomically restores stock, coupon, and cart items exactly once via FOR UPDATE + restored_to_cart_at guard.
+  // FR-10 / v1.4.0 W1 (#3): Manual cancel strictly while unpaid —
+  // atomically cancels order and releases reserved stock/coupon WITHOUT restoring items into cart.
+  // Legacy commerce.orders.restored_to_cart_at column remains untouched (expand-and-contract).
   app.post<{ Params: { orderToken: string } }>(
     "/api/store/orders/:orderToken/cancel",
     async (req) => {
@@ -532,11 +532,7 @@ export async function registerOrdersReviewsReturnsRoutes(
         if (!order) {
           throw new AppError(404, "ORDER_NOT_FOUND", "Order not found");
         }
-        if (
-          order.status !== "pending_payment" ||
-          order.payment_status !== "unpaid" ||
-          order.restored_to_cart_at !== null
-        ) {
+        if (order.status !== "pending_payment" || order.payment_status !== "unpaid") {
           throw new AppError(
             409,
             "ORDER_NOT_CANCELLABLE",
@@ -544,122 +540,22 @@ export async function registerOrdersReviewsReturnsRoutes(
           );
         }
 
-        await restoreUnpaidOrderResources(client, order.id, order.coupon_id);
-
-        // Fetch order line items sorted by variant_id ASC for deadlock-free upsert into cart
-        const orderItemsRes = await client.query<{
-          product_id: string;
-          variant_id: string;
-          product_name_snapshot: string;
-          quantity: number;
-          item_note: string;
-        }>(
-          `SELECT product_id, variant_id, product_name_snapshot, quantity, item_note
-           FROM commerce.order_items
-           WHERE order_id = $1
-           ORDER BY variant_id ASC`,
-          [order.id]
-        );
-
-        const adjustments: Array<{
-          variantId: string;
-          productName: string;
-          requestedQty: number;
-          restoredQty: number;
-          reason: "out_of_stock" | "stock_clamped" | "max_cart_limit";
-        }> = [];
-        let restoredItemCount = 0;
-
-        for (const item of orderItemsRes.rows) {
-          const liveVarRes = await client.query<{
-            stock_available: number;
-            archived_at: Date | null;
-          }>(
-            `SELECT pv.stock_available, p.archived_at
-             FROM commerce.product_variants pv
-             JOIN commerce.products p ON p.id = pv.product_id
-             WHERE pv.id = $1
-             LIMIT 1`,
-            [item.variant_id]
-          );
-          const liveVar = liveVarRes.rows[0];
-          const liveStock = !liveVar || liveVar.archived_at !== null ? 0 : Math.max(0, liveVar.stock_available);
-
-          if (liveStock <= 0) {
-            adjustments.push({
-              variantId: item.variant_id,
-              productName: item.product_name_snapshot,
-              requestedQty: item.quantity,
-              restoredQty: 0,
-              reason: "out_of_stock",
-            });
-            continue;
-          }
-
-          const existingCartRes = await client.query<{ id: string; quantity: number }>(
-            "SELECT id, quantity FROM commerce.cart_items WHERE user_id = $1 AND variant_id = $2 LIMIT 1 FOR UPDATE",
-            [user.id, item.variant_id]
-          );
-          const existingQty = existingCartRes.rows[0]?.quantity ?? 0;
-          const targetTotal = Math.min(existingQty + item.quantity, liveStock, MAX_CART_QTY);
-          const addedQty = Math.max(0, targetTotal - existingQty);
-
-          if (targetTotal > 0 && addedQty > 0) {
-            const cartItemId = existingCartRes.rows[0]?.id ?? `crt_${generateNonSequentialId(16)}`;
-            await client.query(
-              `INSERT INTO commerce.cart_items (id, user_id, variant_id, quantity, item_note, updated_at)
-               VALUES ($1,$2,$3,$4,$5,NOW())
-               ON CONFLICT (user_id, variant_id) DO UPDATE SET
-                 quantity = EXCLUDED.quantity,
-                 item_note = CASE WHEN commerce.cart_items.item_note = '' THEN EXCLUDED.item_note ELSE commerce.cart_items.item_note END,
-                 updated_at = NOW()`,
-              [cartItemId, user.id, item.variant_id, targetTotal, item.item_note ?? ""]
-            );
-            restoredItemCount += addedQty;
-          }
-
-          if (addedQty < item.quantity) {
-            adjustments.push({
-              variantId: item.variant_id,
-              productName: item.product_name_snapshot,
-              requestedQty: item.quantity,
-              restoredQty: addedQty,
-              reason:
-                existingQty + item.quantity > MAX_CART_QTY && MAX_CART_QTY <= liveStock
-                  ? "max_cart_limit"
-                  : liveStock <= 0
-                    ? "out_of_stock"
-                    : "stock_clamped",
-            });
-          }
-        }
-
-        // Restore carried order note to customer cart notes if none currently saved
-        if (order.order_notes) {
-          await client.query(
-            `UPDATE auth_customer.users
-             SET cart_notes = CASE WHEN COALESCE(cart_notes, '') = '' THEN $2 ELSE cart_notes END,
-                 updated_at = NOW()
-             WHERE id = $1`,
-            [user.id, order.order_notes]
-          );
-        }
-
         const reason = parsed.data.reason || "Cancelled by customer before payment";
-        const updRes = await client.query<{ restored_to_cart_at: Date }>(
+        const updRes = await client.query<{ updated_at: Date }>(
           `UPDATE commerce.orders
            SET status = 'cancelled',
                payment_status = 'expired',
                cancel_reason = $2,
-               restored_to_cart_at = NOW(),
                updated_at = NOW()
-           WHERE id = $1 AND restored_to_cart_at IS NULL
-           RETURNING restored_to_cart_at`,
+           WHERE id = $1 AND status = 'pending_payment' AND payment_status = 'unpaid'
+           RETURNING updated_at`,
           [order.id, reason]
         );
         if (!updRes.rows[0]) {
           throw new AppError(409, "ORDER_NOT_CANCELLABLE", "Order was already cancelled");
         }
+
+        await restoreUnpaidOrderResources(client, order.id, order.coupon_id);
 
         await client.query(
           `INSERT INTO ops.audit_logs (
@@ -673,8 +569,6 @@ export async function registerOrdersReviewsReturnsRoutes(
             JSON.stringify({
               status: "cancelled",
               paymentStatus: "expired",
-              restoredItemCount,
-              adjustmentsCount: adjustments.length,
             }),
             summarizeIp(req.ip),
             reason,
@@ -688,11 +582,7 @@ export async function registerOrdersReviewsReturnsRoutes(
           lookupCode: order.lookup_code,
           status: "cancelled",
           paymentStatus: "expired",
-          restoredToCart: {
-            itemCount: restoredItemCount,
-            restoredAt: updRes.rows[0].restored_to_cart_at.toISOString(),
-            adjustments,
-          },
+          cancelledAt: updRes.rows[0].updated_at.toISOString(),
         };
       } catch (err) {
         await client.query("ROLLBACK").catch(() => undefined);

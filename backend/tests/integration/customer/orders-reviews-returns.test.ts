@@ -351,7 +351,7 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
     expect(allList.orders).toHaveLength(2);
   });
 
-  it("Wave 4 (CONC-120-05): persists cart notes into order, paginates order history, clamps/restores cart atomically once on concurrent cancel", async () => {
+  it("Wave 4 / v1.4.0 W1 (#3): persists cart notes into order, paginates order history, cancels atomically once WITHOUT restoring items to cart", async () => {
     const shopper = await createCustomerWithAddress("w4shop");
     const intruder = await createCustomerWithAddress("w4intr");
 
@@ -381,9 +381,12 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
       headers: { cookie: shopper.cookie },
     });
     expect(cartBefore.statusCode).toBe(200);
-    expect((cartBefore.json() as { cartNotes: string }).cartNotes).toBe(
-      "Double box + leave with lobby security"
-    );
+    const cartBeforeJson = cartBefore.json() as {
+      cartNotes: string;
+      items: Array<{ productPath?: string }>;
+    };
+    expect(cartBeforeJson.cartNotes).toBe("Double box + leave with lobby security");
+    expect(cartBeforeJson.items[0]?.productPath).toMatch(/^\/(local|imported)\/.+-\d+-\d+$/);
 
     // 2. Checkout carries cartNotes into order_notes and clears users.cart_notes
     const co1 = await ctx.app.inject({
@@ -452,7 +455,7 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
     });
     expect(idorCancel.statusCode).toBe(404);
 
-    // 4. Concurrent repeat cancel on ord1 -> EXACTLY one 200 and one 409, NO double-restore
+    // 4. Concurrent repeat cancel on ord1 -> EXACTLY one 200 and one 409, NO cart restoration
     const [cA, cB] = await Promise.all([
       ctx.app.inject({
         method: "POST",
@@ -472,14 +475,15 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
     const winner = cA.statusCode === 200 ? cA : cB;
     const winBody = winner.json() as {
       status: string;
-      restoredToCart: { itemCount: number; restoredAt: string; adjustments: unknown[] };
+      cancelledAt?: string;
+      restoredToCart?: unknown;
     };
     expect(winBody.status).toBe("cancelled");
-    expect(winBody.restoredToCart.itemCount).toBe(2);
-    expect(winBody.restoredToCart.restoredAt).toBeTruthy();
+    expect(winBody.cancelledAt).toBeTruthy();
+    expect(winBody.restoredToCart).toBeUndefined();
 
-    // Verify cart holds quantity 2 (NOT 4!) and cartNotes was restored
-    const cartRestored = (
+    // Verify cart remains EMPTY and cartNotes was NOT restored
+    const cartAfterCancel = (
       await ctx.app.inject({
         method: "GET",
         url: "/api/store/cart",
@@ -489,11 +493,10 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
       cartNotes: string;
       items: Array<{ variantId: string; quantity: number }>;
     };
-    expect(cartRestored.cartNotes).toBe("Double box + leave with lobby security");
-    const restoredItem = cartRestored.items.find((i) => i.variantId === varA1.id);
-    expect(restoredItem?.quantity).toBe(2);
+    expect(cartAfterCancel.cartNotes).toBe("");
+    expect(cartAfterCancel.items).toHaveLength(0);
 
-    // 5. Repeat cancel after completion still returns 409 (single-restore guard)
+    // 5. Repeat cancel after completion still returns 409
     const repeatCancel = await ctx.app.inject({
       method: "POST",
       url: `/api/store/orders/${ord1.orderToken}/cancel`,
@@ -502,27 +505,14 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
     });
     expect(repeatCancel.statusCode).toBe(409);
 
-    // 6. Clamping when live stock dropped or cart limit exceeded (max 10)
-    // Temporarily ensure varA2 live stock is plenty BEFORE adding 9 so max_cart_limit triggers cleanly
-    const curVarA2 = (
-      await migrator.query<{ stock_available: number }>(
-        "SELECT stock_available FROM commerce.product_variants WHERE id = $1",
-        [varA2.id]
-      )
-    ).rows[0]!.stock_available;
-    if (curVarA2 < 12) {
-      await migrator.query(
-        "UPDATE commerce.product_variants SET stock_available = 12 WHERE id = $1",
-        [varA2.id]
-      );
-    }
-    const addNine = await ctx.app.inject({
+    // 6. Existing cart item stays untouched when cancelling another unpaid order
+    const addExisting = await ctx.app.inject({
       method: "POST",
       url: "/api/store/cart/items",
       headers: { cookie: shopper.cookie },
-      payload: { variantId: varA2.id, quantity: 9 },
+      payload: { variantId: varA2.id, quantity: 1 },
     });
-    expect(addNine.statusCode).toBe(201);
+    expect(addExisting.statusCode).toBe(201);
     const cancelOrd2 = await ctx.app.inject({
       method: "POST",
       url: `/api/store/orders/${ord2.orderToken}/cancel`,
@@ -536,7 +526,8 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
         headers: { cookie: shopper.cookie },
       })
     ).json() as { items: Array<{ variantId: string; quantity: number }> };
-    expect(cartAfterOrd2.items.find((i) => i.variantId === varA2.id)?.quantity).toBe(10);
+    expect(cartAfterOrd2.items).toHaveLength(1);
+    expect(cartAfterOrd2.items.find((i) => i.variantId === varA2.id)?.quantity).toBe(1);
   });
 
   it("allows 5-star reviews only for verified delivered buyers (403 unverified, 409 duplicate, 422 bad rating)", async () => {
@@ -963,12 +954,12 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
     expect(searchMiss.statusCode).toBe(200);
     expect((searchMiss.json() as { orders: unknown[] }).orders).toHaveLength(0);
 
-    // 6. Unpaid cancel-to-cart preserves per-item note (CONC-120-05)
+    // 6. Unpaid cancel does NOT restore items or notes back to cart (v1.4.0 W1 #3)
     const cancelRes = await ctx.app.inject({
       method: "POST",
       url: `/api/store/orders/${created.orderToken}/cancel`,
       headers: { cookie: owner.cookie },
-      payload: { reason: "Testing note restore" },
+      payload: { reason: "Testing cancel without cart restore" },
     });
     expect(cancelRes.statusCode).toBe(200);
 
@@ -978,7 +969,68 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
       headers: { cookie: owner.cookie },
     });
     expect(cartAfter.statusCode).toBe(200);
-    const restoredItems = (cartAfter.json() as { items: Array<{ variantId: string; itemNote: string }> }).items;
-    expect(restoredItems.find((i) => i.variantId === varA1.id)?.itemNote).toBe(longNote);
+    const afterItems = (cartAfter.json() as { items: Array<{ variantId: string; itemNote: string }> }).items;
+    expect(afterItems).toHaveLength(0);
+  });
+
+  it("exposes public active promo codes on GET /api/store/coupons without internal usage fields and excludes delivered orders with active returns from On-Going (v1.4.0 W1 #4, #21)", async () => {
+    const cpnRes = await ctx.app.inject({
+      method: "GET",
+      url: "/api/store/coupons",
+    });
+    expect(cpnRes.statusCode).toBe(200);
+    const cpnBody = cpnRes.json() as { coupons: Array<Record<string, unknown>> };
+    expect(cpnBody.coupons.length).toBeGreaterThanOrEqual(1);
+    for (const c of cpnBody.coupons) {
+      expect(typeof c.code).toBe("string");
+      expect(typeof c.termsSummary).toBe("string");
+      expect(Number.isInteger(c.minOrderIdr)).toBe(true);
+      expect(c).not.toHaveProperty("globalUsedCount");
+      expect(c).not.toHaveProperty("globalUsageLimit");
+      expect(c).not.toHaveProperty("userId");
+    }
+
+    const buyer = await createCustomerWithAddress("w1ong");
+    const deliveredOrd = await placeOrder(buyer, varA1.id);
+    await migrator.query(
+      "UPDATE commerce.orders SET status = 'delivered', payment_status = 'paid', delivered_at = NOW() - INTERVAL '1 day' WHERE id = $1",
+      [deliveredOrd.orderId]
+    );
+    const itemId = (
+      await migrator.query<{ id: string }>("SELECT id FROM commerce.order_items WHERE order_id = $1", [deliveredOrd.orderId])
+    ).rows[0]!.id;
+
+    // Even with an active return request, delivered order MUST NOT appear in tab=ongoing
+    const retRes = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/returns",
+      headers: { cookie: buyer.cookie },
+      payload: {
+        orderId: deliveredOrd.orderId,
+        orderItemId: itemId,
+        requestType: "refund",
+        reason: "Testing delivered exclusion from ongoing tab",
+      },
+    });
+    expect(retRes.statusCode).toBe(201);
+
+    const ongoingRes = await ctx.app.inject({
+      method: "GET",
+      url: "/api/store/orders?tab=ongoing",
+      headers: { cookie: buyer.cookie },
+    });
+    expect(ongoingRes.statusCode).toBe(200);
+    const ongoingOrders = (ongoingRes.json() as { orders: Array<{ orderToken: string; status: string }> }).orders;
+    expect(ongoingOrders.some((o) => o.orderToken === deliveredOrd.orderToken)).toBe(false);
+    expect(ongoingOrders.every((o) => o.status !== "delivered")).toBe(true);
+
+    const succeedRes = await ctx.app.inject({
+      method: "GET",
+      url: "/api/store/orders?tab=succeed",
+      headers: { cookie: buyer.cookie },
+    });
+    expect(succeedRes.statusCode).toBe(200);
+    const succeedOrders = (succeedRes.json() as { orders: Array<{ orderToken: string }> }).orders;
+    expect(succeedOrders.some((o) => o.orderToken === deliveredOrd.orderToken)).toBe(true);
   });
 });

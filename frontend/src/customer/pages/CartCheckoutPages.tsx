@@ -12,12 +12,14 @@ import {
   QrCode,
   ShoppingBag,
   StickyNote,
+  Tag,
   Trash2,
   Wallet,
   X,
 } from "lucide-react";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { AnimatePresence, motion } from "motion/react";
 import {
   CART_ITEM_NOTE_MAX_LENGTH,
   PAYMENT_METHODS,
@@ -36,7 +38,7 @@ import {
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
-import { formatDateWib, formatIdr } from "@common/format";
+import { buildProductPath, formatDateWib, formatIdr } from "@common/format";
 import { useUiStateMode } from "@common/useUiStateMode";
 import {
   SEED_COUPONS,
@@ -50,7 +52,11 @@ import {
   type CartItem,
 } from "../data/pricing";
 import { useCustomer } from "../context/CustomerContext";
-import { customerLiveApi, type LiveOrderDetail } from "../services/liveClient";
+import {
+  customerLiveApi,
+  type LiveOrderDetail,
+  type LivePublicCoupon,
+} from "../services/liveClient";
 
 export type { CartItem };
 
@@ -175,6 +181,156 @@ export function CartPage() {
   const [couponErr, setCouponErr] = useState<string | null>(null);
   const [liveDiscountIdr, setLiveDiscountIdr] = useState(0);
   const [wishlistToast, setWishlistToast] = useState<string | null>(null);
+  const [promoModalOpen, setPromoModalOpen] = useState(false);
+  const [promoCoupons, setPromoCoupons] = useState<LivePublicCoupon[]>([]);
+  const [promoLoading, setPromoLoading] = useState(false);
+  const [promoLoadError, setPromoLoadError] = useState<string | null>(null);
+  const [promoReloadKey, setPromoReloadKey] = useState(0);
+  const promoTriggerRef = useRef<HTMLButtonElement>(null);
+  const promoCloseRef = useRef<HTMLButtonElement>(null);
+  const prevPromoOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (promoModalOpen && !prevPromoOpenRef.current) {
+      window.setTimeout(() => promoCloseRef.current?.focus(), 20);
+    } else if (!promoModalOpen && prevPromoOpenRef.current) {
+      promoTriggerRef.current?.focus();
+    }
+    prevPromoOpenRef.current = promoModalOpen;
+  }, [promoModalOpen]);
+
+  useEffect(() => {
+    if (!promoModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPromoModalOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [promoModalOpen]);
+
+  useEffect(() => {
+    if (!promoModalOpen) return;
+    if (!liveMode) {
+      setPromoCoupons(
+        SEED_COUPONS.filter((c) => c.isActive).map((c) => ({
+          code: c.code,
+          termsSummary: c.termsSummary,
+          discountType: c.discountType,
+          discountValue: c.discountValue,
+          maxDiscountIdr: c.maxDiscountIdr ?? null,
+          minOrderIdr: c.minOrderIdr,
+          scopeOrigin: c.scopeOrigin ?? null,
+          scopeGender: c.scopeGender ?? null,
+          scopeBrand: c.scopeBrand ?? null,
+          perUserLimit: c.perUserLimit,
+          startsAt: c.startsAt,
+          expiresAt: c.expiresAt,
+        }))
+      );
+      setPromoLoadError(null);
+      setPromoLoading(false);
+      return;
+    }
+    let active = true;
+    setPromoLoading(true);
+    setPromoLoadError(null);
+    customerLiveApi
+      .listCoupons()
+      .then((res) => {
+        if (active) setPromoCoupons(res.coupons);
+      })
+      .catch((err) => {
+        if (active) {
+          setPromoCoupons([]);
+          setPromoLoadError(
+            err instanceof Error ? err.message : "Unable to load promo codes right now."
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setPromoLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [promoModalOpen, liveMode, promoReloadKey]);
+
+  const evaluatePromoEligibility = (c: LivePublicCoupon) => {
+    let eligibleSubtotal = 0;
+    const itemsForCheck = liveMode
+      ? liveCartItems.map((it) => ({
+          brandOrigin: it.brandOrigin,
+          gender: it.gender,
+          brand: it.brand,
+          lineTotal: it.effectiveUnitPriceIdr * it.quantity,
+        }))
+      : cart.flatMap((it) => {
+          const p = SEED_PRODUCTS.find((x) => x.id === it.productId);
+          const v = p?.variants.find((x) => x.id === it.variantId);
+          if (!p || !v) return [];
+          return [
+            {
+              brandOrigin: p.brandOrigin,
+              gender: p.gender,
+              brand: p.brand,
+              lineTotal: (v.salePriceIdr ?? v.priceIdr) * it.qty,
+            },
+          ];
+        });
+
+    for (const row of itemsForCheck) {
+      const matchOrigin = !c.scopeOrigin || row.brandOrigin === c.scopeOrigin;
+      const matchGender = !c.scopeGender || row.gender === c.scopeGender;
+      const matchBrand =
+        !c.scopeBrand || row.brand.toLowerCase() === c.scopeBrand.toLowerCase();
+      if (matchOrigin && matchGender && matchBrand) {
+        eligibleSubtotal += row.lineTotal;
+      }
+    }
+
+    const scopeParts = [
+      c.scopeOrigin === "local"
+        ? "Indonesian local brand"
+        : c.scopeOrigin === "imported"
+          ? "imported brand"
+          : null,
+      c.scopeGender ? c.scopeGender : null,
+      c.scopeBrand ? c.scopeBrand : null,
+    ].filter(Boolean);
+
+    if (eligibleSubtotal === 0) {
+      return {
+        eligible: false,
+        reason:
+          scopeParts.length > 0
+            ? `Applies only to ${scopeParts.join(" ")} shoes`
+            : "Add items to your cart to unlock",
+        estimatedDiscountIdr: 0,
+      };
+    }
+
+    if (eligibleSubtotal < c.minOrderIdr) {
+      const shortfall = c.minOrderIdr - eligibleSubtotal;
+      return {
+        eligible: false,
+        reason: `Add ${formatIdr(shortfall)} more to unlock`,
+        estimatedDiscountIdr: 0,
+      };
+    }
+
+    const raw =
+      c.discountType === "fixed_idr"
+        ? c.discountValue
+        : Math.min(
+            Math.round((eligibleSubtotal * c.discountValue) / 100),
+            c.maxDiscountIdr ?? Number.MAX_SAFE_INTEGER
+          );
+    return {
+      eligible: true,
+      reason: `Saves ${formatIdr(Math.max(0, Math.min(raw, eligibleSubtotal)))} on this cart`,
+      estimatedDiscountIdr: Math.max(0, Math.min(raw, eligibleSubtotal)),
+    };
+  };
 
   const handleAddToWishlist = (productId: string, productName: string) => {
     const res = addToWishlist(productId);
@@ -221,13 +377,13 @@ export function CartPage() {
       }
     : mockPricing;
 
-  const applyCoupon = async (raw?: string) => {
+  const applyCoupon = async (raw?: string): Promise<boolean> => {
     const code = (raw ?? couponInput).trim().toUpperCase();
     if (!code) {
       setCouponErr(null);
       setLiveDiscountIdr(0);
       updateCheckoutDraft({ couponCode: null });
-      return;
+      return true;
     }
     if (liveMode) {
       try {
@@ -236,20 +392,22 @@ export function CartPage() {
         setLiveDiscountIdr(res.discountAmountIdr);
         setCouponInput(res.couponCode);
         updateCheckoutDraft({ couponCode: res.couponCode });
+        return true;
       } catch (err) {
         setLiveDiscountIdr(0);
         setCouponErr(err instanceof Error ? err.message : `Coupon "${code}" cannot be applied.`);
+        return false;
       }
-      return;
     }
     const check = validateCoupon(code, cart, SEED_PRODUCTS, SEED_COUPONS);
     if (!check.valid) {
       setCouponErr(check.error ?? `Coupon "${code}" cannot be applied.`);
-      return;
+      return false;
     }
     setCouponErr(null);
     setCouponInput(check.coupon!.code);
     updateCheckoutDraft({ couponCode: check.coupon!.code });
+    return true;
   };
 
   return (
@@ -307,6 +465,7 @@ export function CartPage() {
             {liveMode
               ? liveCartItems.map((it) => {
                   const savedInWishlist = wishlist.includes(it.productId);
+                  const productPath = it.productPath ?? null;
                   const priceInfo = getPriceDisplay({
                     priceIdr: it.priceIdr,
                     salePriceIdr: it.salePriceIdr,
@@ -318,11 +477,26 @@ export function CartPage() {
                       data-testid={`cart-item-${it.variantId}`}
                       className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 flex flex-col sm:flex-row gap-4"
                     >
-                      <img
-                        src={it.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp"}
-                        alt={it.productName}
-                        className="w-24 h-24 rounded-[var(--radius-md)] shoe-mat object-contain shoe-cutout-img p-2 shrink-0"
-                      />
+                      {productPath ? (
+                        <Link
+                          to={productPath}
+                          aria-label={`View ${it.productName}`}
+                          data-testid={`cart-item-img-link-${it.variantId}`}
+                          className="shrink-0 rounded-[var(--radius-md)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-primary-aa)]"
+                        >
+                          <img
+                            src={it.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp"}
+                            alt={it.productName}
+                            className="w-24 h-24 rounded-[var(--radius-md)] shoe-mat object-contain shoe-cutout-img p-2 hover:scale-[1.03] transition-transform"
+                          />
+                        </Link>
+                      ) : (
+                        <img
+                          src={it.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp"}
+                          alt={it.productName}
+                          className="w-24 h-24 rounded-[var(--radius-md)] shoe-mat object-contain shoe-cutout-img p-2 shrink-0"
+                        />
+                      )}
                       <div className="flex-1 space-y-3 min-w-0">
                         <div className="flex items-start justify-between gap-3">
                           <div>
@@ -330,7 +504,17 @@ export function CartPage() {
                               {it.brand} · {it.brandOrigin === "local" ? "Local" : "Imported"}
                             </p>
                             <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
-                              {it.productName}
+                              {productPath ? (
+                                <Link
+                                  to={productPath}
+                                  data-testid={`cart-item-title-link-${it.variantId}`}
+                                  className="hover:text-[var(--brand-link-aa)] hover:underline"
+                                >
+                                  {it.productName}
+                                </Link>
+                              ) : (
+                                it.productName
+                              )}
                             </h2>
                             <p className="text-[12px] text-[var(--text-secondary)]">
                               {it.colorway} · EU {it.sizeEu} · {it.stockAvailable} available
@@ -420,6 +604,12 @@ export function CartPage() {
                   const v = p?.variants.find((x) => x.id === item.variantId);
                   if (!p || !v) return null;
                   const savedInWishlist = wishlist.includes(p.id);
+                  const productPath = buildProductPath(
+                    p.brandOrigin,
+                    p.seoSlug,
+                    p.publicIds.idA,
+                    p.publicIds.idB
+                  );
                   const priceInfo = getPriceDisplay({
                     priceIdr: v.priceIdr,
                     salePriceIdr: v.salePriceIdr,
@@ -431,11 +621,18 @@ export function CartPage() {
                       data-testid={`cart-item-${item.variantId}`}
                       className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 flex flex-col sm:flex-row gap-4"
                     >
-                      <img
-                        src={p.images[0]}
-                        alt={p.name}
-                        className="w-24 h-24 rounded-[var(--radius-md)] shoe-mat object-contain shoe-cutout-img p-2 shrink-0"
-                      />
+                      <Link
+                        to={productPath}
+                        aria-label={`View ${p.name}`}
+                        data-testid={`cart-item-img-link-${item.variantId}`}
+                        className="shrink-0 rounded-[var(--radius-md)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-primary-aa)]"
+                      >
+                        <img
+                          src={p.images[0]}
+                          alt={p.name}
+                          className="w-24 h-24 rounded-[var(--radius-md)] shoe-mat object-contain shoe-cutout-img p-2 hover:scale-[1.03] transition-transform"
+                        />
+                      </Link>
                       <div className="flex-1 space-y-3 min-w-0">
                         <div className="flex items-start justify-between gap-3">
                           <div>
@@ -443,7 +640,13 @@ export function CartPage() {
                               {p.brand} · {p.brandOrigin === "local" ? "Local" : "Imported"}
                             </p>
                             <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
-                              {p.name}
+                              <Link
+                                to={productPath}
+                                data-testid={`cart-item-title-link-${item.variantId}`}
+                                className="hover:text-[var(--brand-link-aa)] hover:underline"
+                              >
+                                {p.name}
+                              </Link>
                             </h2>
                             <p className="text-[12px] text-[var(--text-secondary)]">
                               {v.colorway} · EU {v.sizeEu} ({v.sizeCm} cm) · {v.stockAvailable} available
@@ -550,23 +753,16 @@ export function CartPage() {
                   Apply
                 </button>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {SEED_COUPONS.map((c) => (
-                  <button
-                    key={c.code}
-                    type="button"
-                    onClick={() => void applyCoupon(c.code)}
-                    title={c.termsSummary}
-                    className={`px-2 py-0.5 rounded-full border text-[11px] font-mono cursor-pointer ${
-                      pricing.appliedCoupon === c.code
-                        ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)] text-[var(--brand-link-aa)]"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
-                    }`}
-                  >
-                    {c.code}
-                  </button>
-                ))}
-              </div>
+              <button
+                ref={promoTriggerRef}
+                type="button"
+                data-testid="open-promo-tc-modal"
+                onClick={() => setPromoModalOpen(true)}
+                className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Tag className="w-3.5 h-3.5 text-[var(--brand-primary-aa)]" aria-hidden="true" />
+                Promo Codes &amp; T&amp;C
+              </button>
               {(couponErr || stateMode === "validation" || pricing.couponError) && (
                 <ValidationSummary
                   errors={[
@@ -636,6 +832,168 @@ export function CartPage() {
           </aside>
         </div>
       )}
+
+      {/* v1.4.0 W1 (#21): Dedicated Promo Codes & T&C Modal */}
+      <AnimatePresence>
+        {promoModalOpen && (
+          <>
+            <motion.div
+              key="promo-tc-bg"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setPromoModalOpen(false)}
+              className="fixed inset-0 z-50 bg-[#15110F]/50"
+            />
+            <motion.div
+              key="promo-tc-dlg"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="promo-tc-modal-title"
+              data-testid="promo-tc-modal"
+              initial={{ opacity: 0, scale: 0.97, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.97, y: 8 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 w-[94vw] max-w-[540px] max-h-[85vh] overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 sm:p-6 space-y-4"
+              style={{ boxShadow: "var(--shadow-modal)" }}
+            >
+              <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
+                <div>
+                  <h2
+                    id="promo-tc-modal-title"
+                    className="font-display text-[19px] font-bold text-[var(--text-primary)]"
+                  >
+                    Promo Codes &amp; Terms
+                  </h2>
+                  <p className="text-[12px] text-[var(--text-secondary)]">
+                    One promo code can be applied per order (non-stackable).
+                  </p>
+                </div>
+                <button
+                  ref={promoCloseRef}
+                  type="button"
+                  onClick={() => setPromoModalOpen(false)}
+                  aria-label="Close promo codes dialog"
+                  className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+
+              {promoLoading ? (
+                <div className="space-y-3 py-2">
+                  <div className="h-24 rounded-[var(--radius-lg)] skeleton-pulse" />
+                  <div className="h-24 rounded-[var(--radius-lg)] skeleton-pulse" />
+                </div>
+              ) : promoLoadError ? (
+                <ApiErrorBanner title={promoLoadError} onRetry={() => setPromoReloadKey((k) => k + 1)} />
+              ) : promoCoupons.length === 0 ? (
+                <p className="text-[13px] text-[var(--text-muted)] py-6 text-center">
+                  No active promo codes are available right now.
+                </p>
+              ) : (
+                <ul className="space-y-3">
+                  {promoCoupons.map((c) => {
+                    const check = evaluatePromoEligibility(c);
+                    const isApplied = pricing.appliedCoupon === c.code;
+                    const ruleLabel =
+                      c.discountType === "fixed_idr"
+                        ? `${formatIdr(c.discountValue)} off`
+                        : `${c.discountValue}% off${
+                            c.maxDiscountIdr ? ` (max ${formatIdr(c.maxDiscountIdr)})` : ""
+                          }`;
+                    const scopeLabel = [
+                      c.scopeOrigin === "local"
+                        ? "Indonesian local brands"
+                        : c.scopeOrigin === "imported"
+                          ? "Imported brands"
+                          : null,
+                      c.scopeGender ? c.scopeGender : null,
+                      c.scopeBrand ? c.scopeBrand : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ");
+                    return (
+                      <li
+                        key={c.code}
+                        data-testid={`promo-card-${c.code}`}
+                        className={`rounded-[var(--radius-lg)] border p-4 space-y-2.5 ${
+                          isApplied
+                            ? "border-[var(--status-success-ink)] bg-[var(--status-success-bg)]/40"
+                            : check.eligible
+                              ? "border-[var(--border-strong)] bg-[var(--bg-surface)]"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-[14px] font-bold px-2.5 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]">
+                              {c.code}
+                            </span>
+                            <StatusBadge tone={isApplied || check.eligible ? "success" : "warning"}>
+                              {isApplied ? "Applied" : check.eligible ? "Eligible" : "Not Eligible"}
+                            </StatusBadge>
+                          </div>
+                          {check.eligible && !isApplied && (
+                            <button
+                              type="button"
+                              data-testid={`apply-promo-${c.code}`}
+                              onClick={async () => {
+                                const ok = await applyCoupon(c.code);
+                                if (ok) setPromoModalOpen(false);
+                              }}
+                              className="h-8 px-4 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12px] font-bold cursor-pointer"
+                            >
+                              Apply
+                            </button>
+                          )}
+                        </div>
+
+                        <p className="text-[13px] font-semibold text-[var(--text-primary)]">
+                          {ruleLabel}
+                        </p>
+                        <p className="text-[12.5px] text-[var(--text-secondary)]">
+                          {c.termsSummary}
+                        </p>
+
+                        <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11.5px] text-[var(--text-secondary)] pt-1 border-t border-[var(--border-subtle)]">
+                          <div>
+                            <dt className="inline font-semibold text-[var(--text-primary)]">Min. order: </dt>
+                            <dd className="inline font-mono-num tabular-nums">{formatIdr(c.minOrderIdr)}</dd>
+                          </div>
+                          <div>
+                            <dt className="inline font-semibold text-[var(--text-primary)]">Usage limit: </dt>
+                            <dd className="inline">{c.perUserLimit}× per customer</dd>
+                          </div>
+                          <div>
+                            <dt className="inline font-semibold text-[var(--text-primary)]">Applies to: </dt>
+                            <dd className="inline">{scopeLabel || "All sneakers"}</dd>
+                          </div>
+                          <div>
+                            <dt className="inline font-semibold text-[var(--text-primary)]">Valid until: </dt>
+                            <dd className="inline font-mono">{formatDateWib(c.expiresAt)}</dd>
+                          </div>
+                        </dl>
+
+                        <p
+                          className={`text-[12px] font-medium ${
+                            check.eligible
+                              ? "text-[var(--status-success-ink)]"
+                              : "text-[var(--status-warning-ink)]"
+                          }`}
+                        >
+                          {check.reason}
+                        </p>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -2031,9 +2389,9 @@ export function SandboxPaymentPage() {
             <button
               type="button"
               onClick={async () => {
-                const restored = await cancelUnpaidOrder(order.orderToken);
+                await cancelUnpaidOrder(order.orderToken);
                 navigate(`/orders/${order.orderToken}`, {
-                  state: { restoredToCart: restored },
+                  state: { justCancelled: true },
                 });
               }}
               className="w-full h-10 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] font-semibold text-[var(--status-danger-ink)] hover:bg-[var(--bg-surface)] cursor-pointer"

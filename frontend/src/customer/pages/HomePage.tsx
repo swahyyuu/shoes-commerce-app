@@ -322,6 +322,7 @@ function CategoryAccordionStrips() {
             <Link
               key={cat.key}
               to={cat.to}
+              state={{ scrollTop: true }}
               data-testid={`category-strip-${cat.key}`}
               data-active={isActive ? "true" : "false"}
               onMouseEnter={() => setActiveKey(cat.key)}

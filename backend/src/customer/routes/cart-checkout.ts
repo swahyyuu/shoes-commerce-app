@@ -14,6 +14,7 @@ import {
 import { formatIdr } from "@aus/shared/utils/format";
 import {
   AppError,
+  buildProductPath,
   decryptPii,
   encryptPii,
   generateLookupCode,
@@ -70,6 +71,9 @@ interface CartJoinRow {
   brand: string;
   brand_origin: "local" | "imported";
   gender: "men" | "women" | "unisex" | "kids";
+  seo_slug: string;
+  public_id_a: string;
+  public_id_b: string;
   sku_base_code: string;
   weight_grams: number;
   images_json: string[];
@@ -534,7 +538,8 @@ export async function registerCartCheckoutRoutes(
       `SELECT ci.id AS cart_item_id, ci.variant_id, ci.quantity, ci.item_note,
               pv.product_id, pv.colorway, pv.size_eu, pv.price_idr, pv.sale_price_idr,
               pv.stock_available,
-              p.name AS product_name, p.brand, p.brand_origin, p.gender, p.sku_base_code,
+              p.name AS product_name, p.brand, p.brand_origin, p.gender,
+              p.seo_slug, p.public_id_a, p.public_id_b, p.sku_base_code,
               p.weight_grams, p.images_json, p.compare_at_price_idr, p.archived_at
        FROM commerce.cart_items ci
        JOIN commerce.product_variants pv ON pv.id = ci.variant_id
@@ -892,6 +897,7 @@ export async function registerCartCheckoutRoutes(
         stockAvailable: r.stock_available,
         archived: r.archived_at !== null,
         image: Array.isArray(r.images_json) ? (r.images_json[0] ?? null) : null,
+        productPath: buildProductPath(r.brand_origin, r.seo_slug, r.public_id_a, r.public_id_b),
         quantity: r.quantity,
         itemNote: r.item_note,
         lineTotalIdr: lines[i]!.unitPriceIdr * r.quantity,
@@ -1059,6 +1065,39 @@ export async function registerCartCheckoutRoutes(
       throw new AppError(404, "CART_ITEM_NOT_FOUND", "Cart item not found");
     }
     return { deleted: true };
+  });
+
+  // v1.4.0 W1 (#21): Public active promo codes & T&C (zero internal usage counts / PII)
+  app.get("/api/store/coupons", async () => {
+    const res = await deps.pool.query<CouponRow>(
+      `SELECT id, code, terms_summary, discount_type, discount_value,
+              max_discount_idr, min_order_idr, scope_origin, scope_gender, scope_brand,
+              per_user_limit, global_usage_limit, global_used_count,
+              starts_at, expires_at, is_active
+       FROM commerce.coupons
+       WHERE is_active = TRUE
+         AND starts_at <= NOW()
+         AND expires_at >= NOW()
+         AND global_used_count < global_usage_limit
+       ORDER BY min_order_idr ASC, code ASC`
+    );
+
+    return {
+      coupons: res.rows.map((c) => ({
+        code: c.code,
+        termsSummary: c.terms_summary,
+        discountType: c.discount_type,
+        discountValue: c.discount_value,
+        maxDiscountIdr: c.max_discount_idr !== null ? Number(c.max_discount_idr) : null,
+        minOrderIdr: Number(c.min_order_idr),
+        scopeOrigin: c.scope_origin,
+        scopeGender: c.scope_gender,
+        scopeBrand: c.scope_brand,
+        perUserLimit: c.per_user_limit,
+        startsAt: c.starts_at.toISOString(),
+        expiresAt: c.expires_at.toISOString(),
+      })),
+    };
   });
 
   // FR-08: Single non-stackable coupon validation

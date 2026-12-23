@@ -186,9 +186,25 @@ export interface LiveCartItem {
   stockAvailable: number;
   archived: boolean;
   image: string | null;
+  productPath?: string;
   quantity: number;
   itemNote: string;
   lineTotalIdr: number;
+}
+
+export interface LivePublicCoupon {
+  code: string;
+  termsSummary: string;
+  discountType: "percentage" | "fixed_idr";
+  discountValue: number;
+  maxDiscountIdr: number | null;
+  minOrderIdr: number;
+  scopeOrigin: "local" | "imported" | null;
+  scopeGender: "men" | "women" | "unisex" | "kids" | null;
+  scopeBrand: string | null;
+  perUserLimit: number;
+  startsAt: string;
+  expiresAt: string;
 }
 
 export interface LivePricingBreakdown {
@@ -605,6 +621,8 @@ export const customerLiveApi = {
     apiJson<{ deleted: boolean }>(`/cart/items/${encodeURIComponent(variantId)}`, {
       method: "DELETE",
     }),
+  listCoupons: () =>
+    apiJson<{ coupons: LivePublicCoupon[] }>("/coupons"),
   validateCoupon: (couponCode: string) =>
     apiJson<{
       valid: boolean;
@@ -685,7 +703,7 @@ export const customerLiveApi = {
       orderToken: string;
       lookupCode: string;
       status: OrderStatus;
-      restoredToCart?: LiveCancelRestoreSummary;
+      cancelledAt?: string;
     }>(
       `/orders/${encodeURIComponent(orderToken)}/cancel`,
       { method: "POST", body: JSON.stringify({ reason }) }

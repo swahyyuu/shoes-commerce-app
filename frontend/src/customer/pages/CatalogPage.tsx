@@ -1,7 +1,7 @@
 import { LayoutGrid, List, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import type { Product } from "@aus/shared/contracts/catalog";
 import {
   ACTIVITY_CATEGORIES,
@@ -94,6 +94,7 @@ function filtersEqual(a: DraftFilters, b: DraftFilters): boolean {
 
 export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
   const { liveMode, products: ctxProducts } = useCustomer();
+  const location = useLocation();
   const [params, setParams] = useSearchParams();
   const [stateMode, setStateMode] = useUiStateMode("populated");
   const [liveItems, setLiveItems] = useState<Product[]>([]);
@@ -101,6 +102,12 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
   const [liveError, setLiveError] = useState<string | null>(null);
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
+
+  // v1.4.0 W1 (#1): Force instant scroll-to-top when entering /catalog (e.g. from Home
+  // "Shop by Category" cards) or clicking category links from the mega menu.
+  useLayoutEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: "instant" as ScrollBehavior });
+  }, [location.pathname, (location.state as { scrollTop?: boolean } | null)?.scrollTop]);
 
   const q = params.get("q") ?? "";
   const sort = params.get("sort") ?? "newest";
@@ -276,61 +283,62 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
   if (onSaleOnly) activeChips.push({ label: "Flash Sale", clear: () => clearSingleAppliedFilter(["onSaleOnly"], { onSaleOnly: false }) });
 
   const renderFilterControls = () => (
-    <div className="space-y-5">
-      <div className="flex items-center justify-between pb-3 border-b border-[var(--border-subtle)]">
-        <h2 className="text-[14px] font-bold text-[var(--text-primary)]">Filters</h2>
+    <div className="space-y-2.5">
+      <div className="flex items-center justify-between pb-2 border-b border-[var(--border-subtle)]">
+        <h2 className="text-[13px] font-bold text-[var(--text-primary)]">Filters</h2>
         {(activeChips.length > 0 || isDirty || sort !== "newest") && (
           <button
             type="button"
             onClick={resetFilters}
-            className="text-[12px] font-semibold brand-link hover:underline cursor-pointer"
+            className="text-[11.5px] font-semibold brand-link hover:underline cursor-pointer"
           >
             Clear All
           </button>
         )}
       </div>
 
-      {/* Origin */}
-      <div className="space-y-2">
-        <label htmlFor="catalog-filter-origin" className="block text-[12px] font-bold uppercase tracking-[0.05em] text-[var(--text-secondary)]">
-          Origin
-        </label>
-        <select
-          id="catalog-filter-origin"
-          value={draft.origin}
-          onChange={(e) => setDraft((prev) => ({ ...prev, origin: e.target.value }))}
-          aria-label="Filter by origin"
-          className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)]"
-        >
-          <option value="">All Origins</option>
-          <option value="local">Local Indonesian</option>
-          <option value="imported">Imported Global</option>
-        </select>
-      </div>
+      {/* Origin + Fit (compact 2-col row) */}
+      <div className="grid grid-cols-2 gap-2">
+        <div className="space-y-1">
+          <label htmlFor="catalog-filter-origin" className="block text-[11px] font-bold uppercase tracking-[0.04em] text-[var(--text-secondary)]">
+            Origin
+          </label>
+          <select
+            id="catalog-filter-origin"
+            value={draft.origin}
+            onChange={(e) => setDraft((prev) => ({ ...prev, origin: e.target.value }))}
+            aria-label="Filter by origin"
+            className="w-full h-8 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px] text-[var(--text-primary)]"
+          >
+            <option value="">All Origins</option>
+            <option value="local">Local Indonesian</option>
+            <option value="imported">Imported Global</option>
+          </select>
+        </div>
 
-      {/* Fit (Gender) */}
-      <div className="space-y-2">
-        <label htmlFor="catalog-filter-gender" className="block text-[12px] font-bold uppercase tracking-[0.05em] text-[var(--text-secondary)]">
-          Fit
-        </label>
-        <select
-          id="catalog-filter-gender"
-          value={draft.gender}
-          onChange={(e) => setDraft((prev) => ({ ...prev, gender: e.target.value }))}
-          aria-label="Filter by gender"
-          className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)]"
-        >
-          <option value="">All Fits</option>
-          <option value="men">Men</option>
-          <option value="women">Women</option>
-          <option value="unisex">Unisex</option>
-          <option value="kids">Kids</option>
-        </select>
+        <div className="space-y-1">
+          <label htmlFor="catalog-filter-gender" className="block text-[11px] font-bold uppercase tracking-[0.04em] text-[var(--text-secondary)]">
+            Fit
+          </label>
+          <select
+            id="catalog-filter-gender"
+            value={draft.gender}
+            onChange={(e) => setDraft((prev) => ({ ...prev, gender: e.target.value }))}
+            aria-label="Filter by gender"
+            className="w-full h-8 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px] text-[var(--text-primary)]"
+          >
+            <option value="">All Fits</option>
+            <option value="men">Men</option>
+            <option value="women">Women</option>
+            <option value="unisex">Unisex</option>
+            <option value="kids">Kids</option>
+          </select>
+        </div>
       </div>
 
       {/* 8 Activity / Silhouette Categories */}
-      <div className="space-y-2">
-        <label htmlFor="catalog-filter-activity" className="block text-[12px] font-bold uppercase tracking-[0.05em] text-[var(--text-secondary)]">
+      <div className="space-y-1">
+        <label htmlFor="catalog-filter-activity" className="block text-[11px] font-bold uppercase tracking-[0.04em] text-[var(--text-secondary)]">
           Category
         </label>
         <select
@@ -338,7 +346,7 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
           value={draft.activityCategory}
           onChange={(e) => setDraft((prev) => ({ ...prev, activityCategory: e.target.value }))}
           aria-label="Filter by activity category"
-          className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)]"
+          className="w-full h-8 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px] text-[var(--text-primary)]"
         >
           <option value="">All Categories</option>
           {ACTIVITY_CATEGORIES.map((c) => (
@@ -348,8 +356,8 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
       </div>
 
       {/* EU Size Pills + Synced Select for Accessibility */}
-      <div className="space-y-2">
-        <label htmlFor="catalog-filter-size" className="block text-[12px] font-bold uppercase tracking-[0.05em] text-[var(--text-secondary)]">
+      <div className="space-y-1">
+        <label htmlFor="catalog-filter-size" className="block text-[11px] font-bold uppercase tracking-[0.04em] text-[var(--text-secondary)]">
           Size (EU)
         </label>
         <select
@@ -364,7 +372,7 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
             <option key={s} value={String(s)}>EU {s}</option>
           ))}
         </select>
-        <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="Quick EU size selector">
+        <div className="grid grid-cols-4 gap-1" role="group" aria-label="Quick EU size selector">
           {EU_SIZES.map((s) => {
             const active = draft.sizeEu === String(s);
             return (
@@ -373,7 +381,7 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
                 type="button"
                 onClick={() => setDraft((prev) => ({ ...prev, sizeEu: active ? "" : String(s) }))}
                 aria-pressed={active}
-                className={`h-8 rounded-[var(--radius-sm)] border font-mono-num text-[12px] font-medium transition-colors cursor-pointer ${
+                className={`h-7 rounded-[var(--radius-sm)] border font-mono-num text-[11.5px] font-medium transition-colors cursor-pointer ${
                   active
                     ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-bold"
                     : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-peach)]"
@@ -386,32 +394,51 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
         </div>
       </div>
 
-      {/* Brand */}
-      <div className="space-y-2">
-        <label htmlFor="catalog-filter-brand" className="block text-[12px] font-bold uppercase tracking-[0.05em] text-[var(--text-secondary)]">
-          Brand
-        </label>
-        <select
-          id="catalog-filter-brand"
-          value={draft.brand}
-          onChange={(e) => setDraft((prev) => ({ ...prev, brand: e.target.value }))}
-          aria-label="Filter by brand"
-          className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)]"
-        >
-          <option value="">All Brands</option>
-          {allBrands.map((b) => (
-            <option key={b} value={b}>{b}</option>
-          ))}
-        </select>
+      {/* Brand + Rating (compact 2-col row) */}
+      <div className="grid grid-cols-2 gap-2">
+        <div className="space-y-1">
+          <label htmlFor="catalog-filter-brand" className="block text-[11px] font-bold uppercase tracking-[0.04em] text-[var(--text-secondary)]">
+            Brand
+          </label>
+          <select
+            id="catalog-filter-brand"
+            value={draft.brand}
+            onChange={(e) => setDraft((prev) => ({ ...prev, brand: e.target.value }))}
+            aria-label="Filter by brand"
+            className="w-full h-8 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px] text-[var(--text-primary)]"
+          >
+            <option value="">All Brands</option>
+            {allBrands.map((b) => (
+              <option key={b} value={b}>{b}</option>
+            ))}
+          </select>
+        </div>
+
+        <div className="space-y-1">
+          <label htmlFor="catalog-filter-rating" className="block text-[11px] font-bold uppercase tracking-[0.04em] text-[var(--text-secondary)]">
+            Rating
+          </label>
+          <select
+            id="catalog-filter-rating"
+            value={draft.minRating}
+            onChange={(e) => setDraft((prev) => ({ ...prev, minRating: e.target.value }))}
+            aria-label="Minimum rating"
+            className="w-full h-8 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px]"
+          >
+            <option value="">Any Rating</option>
+            <option value="4">4+ Stars</option>
+            <option value="5">5 Stars</option>
+          </select>
+        </div>
       </div>
 
       {/* Price Range Slider + Synced Numeric Inputs */}
-      <div className="space-y-2.5">
-        <div className="flex flex-col gap-0.5">
-          <span className="block text-[12px] font-bold uppercase tracking-[0.05em] text-[var(--text-secondary)]">
-            Price Range (IDR)
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-1">
+          <span className="text-[11px] font-bold uppercase tracking-[0.04em] text-[var(--text-secondary)]">
+            Price (IDR)
           </span>
-          <span className="font-mono-num text-[11.5px] font-medium text-[var(--text-primary)]">
+          <span className="font-mono-num text-[10.5px] font-medium text-[var(--text-primary)] truncate">
             {formatIdr(draftMinNum)} – {formatIdr(draftMaxNum)}
           </span>
         </div>
@@ -462,7 +489,7 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
             style={{ zIndex: 4 }}
           />
         </div>
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-1.5">
           <input
             type="number"
             min={0}
@@ -472,7 +499,7 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
             onChange={(e) => setDraft((prev) => ({ ...prev, priceMin: e.target.value }))}
             placeholder="Min Rp"
             aria-label="Minimum price IDR"
-            className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono-num text-[12px]"
+            className="w-full h-8 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono-num text-[11.5px]"
           />
           <input
             type="number"
@@ -483,32 +510,14 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
             onChange={(e) => setDraft((prev) => ({ ...prev, priceMax: e.target.value }))}
             placeholder="Max Rp"
             aria-label="Maximum price IDR"
-            className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono-num text-[12px]"
+            className="w-full h-8 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono-num text-[11.5px]"
           />
         </div>
       </div>
 
-      {/* Rating */}
-      <div className="space-y-2">
-        <label htmlFor="catalog-filter-rating" className="block text-[12px] font-bold uppercase tracking-[0.05em] text-[var(--text-secondary)]">
-          Minimum Rating
-        </label>
-        <select
-          id="catalog-filter-rating"
-          value={draft.minRating}
-          onChange={(e) => setDraft((prev) => ({ ...prev, minRating: e.target.value }))}
-          aria-label="Minimum rating"
-          className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
-        >
-          <option value="">Any Rating</option>
-          <option value="4">4+ Stars</option>
-          <option value="5">5 Stars</option>
-        </select>
-      </div>
-
-      {/* Checkboxes */}
-      <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
-        <label className="flex items-center gap-2 text-[13px] text-[var(--text-primary)] cursor-pointer">
+      {/* Checkboxes (compact side-by-side) */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-2 border-t border-[var(--border-subtle)]">
+        <label className="flex items-center gap-1.5 text-[12px] text-[var(--text-primary)] cursor-pointer">
           <input
             type="checkbox"
             checked={draft.inStockOnly}
@@ -516,7 +525,7 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
           />
           In stock only
         </label>
-        <label className="flex items-center gap-2 text-[13px] text-[var(--text-primary)] cursor-pointer">
+        <label className="flex items-center gap-1.5 text-[12px] text-[var(--text-primary)] cursor-pointer">
           <input
             type="checkbox"
             checked={draft.onSaleOnly}
@@ -526,22 +535,22 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
         </label>
       </div>
 
-      {/* Manual Apply Filters CTA (#12 & #15, 3B — No auto-apply toggle) */}
-      <div className="sticky bottom-0 -mx-5 -mb-5 px-5 pt-3 pb-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] rounded-b-[var(--radius-lg)] space-y-2 z-10">
+      {/* Manual Apply Filters CTA (#12, #15, 3B — No auto-apply toggle, compact non-scrolling box #22) */}
+      <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1.5">
         <button
           type="button"
           onClick={applyDraftFilters}
           data-testid="catalog-apply-filters"
-          className="w-full h-10 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-bold transition-colors cursor-pointer"
+          className="w-full h-9 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-bold transition-colors cursor-pointer"
         >
           Apply Filters{isDirty ? " *" : ""}
         </button>
         <button
           type="button"
           onClick={resetFilters}
-          className="w-full h-9 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-muted)] text-[12.5px] font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          className="w-full h-8 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-muted)] text-[12px] font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
         >
-          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+          <RotateCcw className="w-3 h-3" aria-hidden="true" />
           Reset Filters
         </button>
       </div>
@@ -635,7 +644,10 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
 
       {/* Main Split: Warm Cream Left Filter Sidebar + Product Grid (#13 — top category tabs removed) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <aside className="hidden lg:block lg:col-span-3 lg:sticky lg:top-[92px] lg:max-h-[calc(100vh-112px)] lg:overflow-y-auto rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+        <aside
+          data-testid="catalog-filter-sidebar"
+          className="hidden lg:block lg:col-span-3 lg:sticky lg:top-[88px] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
+        >
           {!mobileFilterOpen && renderFilterControls()}
         </aside>
 

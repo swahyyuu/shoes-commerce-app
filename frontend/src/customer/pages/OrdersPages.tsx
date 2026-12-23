@@ -1,4 +1,4 @@
-import { CheckCircle2, ChevronLeft, ChevronRight, Clock, Printer, RotateCcw, ShoppingCart, Star, StickyNote, X } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clock, Printer, RotateCcw, Star, StickyNote, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
@@ -21,7 +21,6 @@ import {
 } from "../services/customerApi";
 import {
   customerLiveApi,
-  type LiveCancelRestoreSummary,
   type LiveOrderDetail,
   type LiveOrderSummary,
   type LiveOrdersPagination,
@@ -29,21 +28,13 @@ import {
 
 const ORDERS_PAGE_SIZE = 4;
 
-function buildRestoreNoticeText(summary: LiveCancelRestoreSummary): string {
-  const base =
-    summary.itemCount > 0
-      ? `Order cancelled — ${summary.itemCount} item(s) returned to your Cart.`
-      : "Order cancelled.";
-  if (!summary.adjustments || summary.adjustments.length === 0) {
-    return base;
-  }
-  const notes = summary.adjustments.map((a) =>
-    a.reason === "out_of_stock"
-      ? `${a.productName} is currently out of stock and was not added`
-      : `${a.productName} adjusted to ${a.restoredQty} of ${a.requestedQty} due to live stock/cart limits`
-  );
-  return `${base} ${notes.join(". ")}.`;
-}
+const TERMINAL_OR_DELIVERED_STATUSES = new Set([
+  "delivered",
+  "completed",
+  "cancelled",
+  "returned",
+  "refunded",
+]);
 
 function OrderStepper({ status, courierName }: { status: string; courierName: string }) {
   const steps = [
@@ -115,16 +106,27 @@ export function OrdersPage() {
     total: 0,
     totalPages: 1,
   });
-  const [liveLoading, setLiveLoading] = useState(liveMode);
+  const [liveHasLoaded, setLiveHasLoaded] = useState(!liveMode);
+  const [liveFetching, setLiveFetching] = useState(liveMode);
   const [liveReloadKey, setLiveReloadKey] = useState(0);
+  const [expandedTokens, setExpandedTokens] = useState<Set<string>>(() => new Set());
   const [cancelNotice, setCancelNotice] = useState<string | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
+
+  const toggleExpand = (orderToken: string) => {
+    setExpandedTokens((prev) => {
+      const next = new Set(prev);
+      if (next.has(orderToken)) next.delete(orderToken);
+      else next.add(orderToken);
+      return next;
+    });
+  };
 
   useEffect(() => {
     const trimmed = q.trim();
     const timer = window.setTimeout(() => {
       setDebouncedQ(trimmed);
-    }, 200);
+    }, 260);
     return () => window.clearTimeout(timer);
   }, [q]);
 
@@ -135,7 +137,7 @@ export function OrdersPage() {
   useEffect(() => {
     if (!liveMode) return;
     let active = true;
-    setLiveLoading(true);
+    setLiveFetching(true);
     customerLiveApi
       .listOrders({
         tab,
@@ -163,7 +165,10 @@ export function OrdersPage() {
         setLiveRows([]);
       })
       .finally(() => {
-        if (active) setLiveLoading(false);
+        if (active) {
+          setLiveHasLoaded(true);
+          setLiveFetching(false);
+        }
       });
     return () => {
       active = false;
@@ -172,7 +177,12 @@ export function OrdersPage() {
 
   const normalizedQuery = q.trim().toLowerCase();
   const mockFiltered = orders.filter((o) => {
-    if (tab !== "all" && o.bucket !== tab) return false;
+    // v1.4.0 W1 (#4): "On-going" strictly excludes delivered/completed/cancelled/returned/refunded
+    if (tab === "ongoing" && (o.bucket !== "ongoing" || TERMINAL_OR_DELIVERED_STATUSES.has(o.status))) {
+      return false;
+    }
+    if (tab === "succeed" && o.status !== "delivered" && o.bucket !== "succeed") return false;
+    if (tab === "cancelled" && o.bucket !== "cancelled") return false;
     if (paymentFilter && o.paymentChannel !== paymentFilter) return false;
     if (normalizedQuery) {
       const codeMatch = o.lookupCode.toLowerCase().includes(normalizedQuery);
@@ -184,10 +194,15 @@ export function OrdersPage() {
     return true;
   });
 
+  const liveFilteredRows =
+    tab === "ongoing"
+      ? liveRows.filter((o) => !TERMINAL_OR_DELIVERED_STATUSES.has(o.status))
+      : liveRows;
+
   const mockTotalPages = Math.max(1, Math.ceil(mockFiltered.length / ORDERS_PAGE_SIZE));
   const safeMockPage = Math.min(page, mockTotalPages);
   const pagedOrders = liveMode
-    ? liveRows.map((o) => ({
+    ? liveFilteredRows.map((o) => ({
         orderToken: o.orderToken,
         lookupCode: o.lookupCode,
         status: o.status,
@@ -197,7 +212,6 @@ export function OrdersPage() {
         awb: o.awbTrackingNumber,
         totalIdr: o.totalPaymentIdr,
         orderNotes: o.orderNotes ?? null,
-        restoredToCartAt: o.restoredToCartAt ?? null,
         items: o.items.map((it) => ({
           name: it.productName,
           colorway: it.colorway,
@@ -220,7 +234,6 @@ export function OrdersPage() {
           awb: o.awb,
           totalIdr: o.totalIdr,
           orderNotes: o.orderNotes ?? null,
-          restoredToCartAt: o.restoredToCartAt ?? null,
           items: o.items.map((it) => ({
             name: it.name,
             colorway: it.colorway,
@@ -239,12 +252,8 @@ export function OrdersPage() {
   const handleQuickCancel = async (orderToken: string) => {
     setCancelError(null);
     try {
-      const summary = await cancelUnpaidOrder(orderToken);
-      setCancelNotice(
-        summary
-          ? buildRestoreNoticeText(summary)
-          : "Order cancelled — eligible items returned to your Cart."
-      );
+      await cancelUnpaidOrder(orderToken);
+      setCancelNotice("Order cancelled. Reserved stock has been released.");
       if (liveMode) setLiveReloadKey((k) => k + 1);
     } catch (err) {
       setCancelError(err instanceof Error ? err.message : "Failed to cancel order.");
@@ -260,28 +269,28 @@ export function OrdersPage() {
               Order History &amp; Tracking
             </h1>
             <p className="text-[13px] text-[var(--text-secondary)]">
-              Track shipments, review itemized receipts, or cancel unpaid orders to return items to your Cart.
+              Expand any order to inspect tracking progress, line items, and available actions.
             </p>
           </div>
-          <span className="text-[12px] font-mono text-[var(--text-muted)]">
-            {totalOrders} order{totalOrders === 1 ? "" : "s"}
-          </span>
+          <div className="flex items-center gap-2 text-[12px] font-mono text-[var(--text-muted)]">
+            {liveMode && liveFetching && liveHasLoaded && (
+              <span data-testid="orders-updating-indicator" role="status" className="text-[var(--brand-link-aa)] font-sans font-semibold">
+                Updating…
+              </span>
+            )}
+            <span>
+              {totalOrders} order{totalOrders === 1 ? "" : "s"}
+            </span>
+          </div>
         </div>
 
         {cancelNotice && (
           <div
             role="status"
-            data-testid="cancel-restore-banner"
+            data-testid="order-cancelled-banner"
             className="rounded-[var(--radius-lg)] border border-[var(--status-success-ink)]/30 bg-[var(--status-success-bg)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px] text-[var(--status-success-ink)]"
           >
             <span className="font-medium">{cancelNotice}</span>
-            <Link
-              to="/cart"
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12px] font-semibold"
-            >
-              <ShoppingCart className="w-3.5 h-3.5" aria-hidden="true" />
-              View Cart
-            </Link>
           </div>
         )}
         {cancelError && <ValidationSummary errors={[cancelError]} />}
@@ -370,7 +379,7 @@ export function OrdersPage() {
           />
         ) : stateMode === "error" ? (
           <ApiErrorBanner onRetry={() => setStateMode("populated")} />
-        ) : stateMode === "loading" || (liveMode && liveLoading) ? (
+        ) : stateMode === "loading" || (liveMode && !liveHasLoaded) ? (
           <TableSkeleton rows={4} />
         ) : stateMode === "empty" || pagedOrders.length === 0 ? (
           <SneakerEmptyState
@@ -398,119 +407,155 @@ export function OrdersPage() {
             }
           />
         ) : (
-          <div className="space-y-4">
-            {pagedOrders.map((o) => (
-              <article
-                key={o.orderToken}
-                data-testid={`order-card-${o.lookupCode}`}
-                className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden"
-              >
-                <div className="px-5 py-3 bg-[var(--bg-peach-soft)] border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Link
-                      to={`/orders/${o.orderToken}`}
-                      className="font-mono-num font-bold text-[var(--text-primary)] hover:underline"
-                    >
-                      {o.lookupCode}
-                    </Link>
-                    <span className="text-[var(--text-muted)]">·</span>
-                    <span className="font-mono text-[var(--text-muted)]">
-                      {formatDateWib(o.createdAt)}
-                    </span>
-                    <StatusBadge tone={STATUS_TONE[o.status]}>
-                      {o.status.replace("_", " ")}
-                    </StatusBadge>
-                  </div>
-                  <span className="font-mono-num text-[14px] font-bold text-[var(--text-primary)]">
-                    {formatIdr(o.totalIdr)}
-                  </span>
-                </div>
-
-                <div className="p-5 space-y-4">
-                  <OrderStepper status={o.status} courierName={o.courierName} />
-
-                  <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 grid grid-cols-1 md:grid-cols-12 gap-4 text-[13px]">
-                    <div className="md:col-span-7 space-y-2">
-                      {o.items.map((it, idx) => (
-                        <div key={idx} className="flex items-center gap-3">
-                          <img
-                            src={it.image}
-                            alt=""
-                            className="w-12 h-12 rounded-[var(--radius-sm)] shoe-mat object-contain shoe-cutout-img p-1 shrink-0"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <p className="font-semibold text-[var(--text-primary)] truncate">
-                              {it.name}
-                            </p>
-                            <p className="text-[11.5px] text-[var(--text-muted)]">
-                              {it.colorway} · EU {it.sizeEu} · Qty {it.qty} · {formatIdr(it.unitPriceIdr)}
-                            </p>
-                            {it.itemNote && (
-                              <p className="mt-0.5 text-[11px] text-[var(--text-secondary)] italic">
-                                Note: {it.itemNote}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                    <div className="md:col-span-5 space-y-1.5 text-[12px]">
-                      <p>
-                        <span className="text-[var(--text-muted)]">Courier:</span>{" "}
-                        <strong className="text-[var(--text-primary)]">{o.courierName} {o.courierTier}</strong>
-                      </p>
-                      <p>
-                        <span className="text-[var(--text-muted)]">AWB:</span>{" "}
-                        <span className="font-mono-num text-[var(--text-primary)]">{o.awb ?? "Pending dispatch"}</span>
-                      </p>
-                      {o.orderNotes && (
-                        <p className="inline-flex items-start gap-1 text-[var(--text-secondary)]">
-                          <StickyNote className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[var(--brand-primary-aa)]" aria-hidden="true" />
-                          <span className="break-words">{o.orderNotes}</span>
-                        </p>
+          <div className={`space-y-3 transition-opacity duration-150 ${liveMode && liveFetching ? "opacity-75" : "opacity-100"}`}>
+            {pagedOrders.map((o) => {
+              const isExpanded = expandedTokens.has(o.orderToken);
+              const totalQty = o.items.reduce((s, it) => s + it.qty, 0);
+              const firstItem = o.items[0];
+              const detailsId = `order-details-${o.lookupCode}`;
+              return (
+                <article
+                  key={o.orderToken}
+                  data-testid={`order-card-${o.lookupCode}`}
+                  className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden"
+                >
+                  <div className="px-4 sm:px-5 py-3.5 bg-[var(--bg-peach-soft)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 text-[12.5px]">
+                    <div className="flex items-center gap-3 min-w-0 sm:flex-1">
+                      {firstItem && (
+                        <img
+                          src={firstItem.image}
+                          alt=""
+                          className="w-10 h-10 rounded-[var(--radius-sm)] shoe-mat object-contain shoe-cutout-img p-1 shrink-0 hidden sm:block"
+                        />
                       )}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap gap-2">
-                      <Link
-                        to={`/orders/${o.orderToken}`}
-                        className="h-9 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-peach)] text-[12.5px] font-semibold inline-flex items-center"
-                      >
-                        View Order Details
-                      </Link>
-                      {o.status === "pending_payment" && (
-                        <>
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                           <Link
-                            to={`/pay/${o.orderToken}`}
-                            className="h-9 px-4 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold inline-flex items-center"
+                            to={`/orders/${o.orderToken}`}
+                            className="font-mono-num font-bold text-[var(--text-primary)] hover:underline whitespace-nowrap"
                           >
-                            Complete Payment
+                            {o.lookupCode}
                           </Link>
-                          <button
-                            type="button"
-                            onClick={() => void handleQuickCancel(o.orderToken)}
-                            className="h-9 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px] font-semibold text-[var(--status-danger-ink)] hover:bg-[var(--bg-surface)] cursor-pointer"
-                          >
-                            Cancel Order
-                          </button>
-                        </>
-                      )}
-                      {o.status === "cancelled" && o.restoredToCartAt && (
-                        <Link
-                          to="/cart"
-                          className="h-9 px-3.5 rounded-full bg-[var(--status-success-bg)] text-[var(--status-success-ink)] text-[12px] font-semibold inline-flex items-center gap-1.5"
-                        >
-                          <ShoppingCart className="w-3.5 h-3.5" aria-hidden="true" />
-                          Returned to Cart
-                        </Link>
-                      )}
+                          <span className="hidden sm:inline text-[var(--text-muted)]" aria-hidden="true">·</span>
+                          <span className="font-mono text-[var(--text-muted)] whitespace-nowrap">
+                            {formatDateWib(o.createdAt)}
+                          </span>
+                          <StatusBadge tone={STATUS_TONE[o.status]}>
+                            {o.status.replace("_", " ")}
+                          </StatusBadge>
+                        </div>
+                        <p className="text-[12px] text-[var(--text-secondary)] truncate">
+                          {totalQty} item{totalQty === 1 ? "" : "s"}
+                          {firstItem ? ` · ${firstItem.name}` : ""}
+                          {o.items.length > 1 ? ` +${o.items.length - 1} more` : ""}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-2 sm:pt-0 border-t border-[var(--border-subtle)]/70 sm:border-t-0">
+                      <span className="font-mono-num text-[14px] font-bold text-[var(--text-primary)] tabular-nums">
+                        {formatIdr(o.totalIdr)}
+                      </span>
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        aria-controls={detailsId}
+                        data-testid={`order-toggle-${o.lookupCode}`}
+                        onClick={() => toggleExpand(o.orderToken)}
+                        className="h-8 px-3 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        {isExpanded ? "Hide Details" : "View Details"}
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform duration-150 ${isExpanded ? "rotate-180" : ""}`}
+                          aria-hidden="true"
+                        />
+                      </button>
                     </div>
                   </div>
-                </div>
-              </article>
-            ))}
+
+                  {isExpanded && (
+                    <div
+                      id={detailsId}
+                      data-testid={`order-details-${o.lookupCode}`}
+                      className="p-5 space-y-4 border-t border-[var(--border-subtle)]"
+                    >
+                      <OrderStepper status={o.status} courierName={o.courierName} />
+
+                      <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 grid grid-cols-1 md:grid-cols-12 gap-4 text-[13px]">
+                        <div className="md:col-span-7 space-y-2">
+                          {o.items.map((it, idx) => (
+                            <div key={idx} className="flex items-center gap-3">
+                              <img
+                                src={it.image}
+                                alt=""
+                                className="w-12 h-12 rounded-[var(--radius-sm)] shoe-mat object-contain shoe-cutout-img p-1 shrink-0"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <p className="font-semibold text-[var(--text-primary)] truncate">
+                                  {it.name}
+                                </p>
+                                <p className="text-[11.5px] text-[var(--text-muted)]">
+                                  {it.colorway} · EU {it.sizeEu} · Qty {it.qty} · {formatIdr(it.unitPriceIdr)}
+                                </p>
+                                {it.itemNote && (
+                                  <p className="mt-0.5 text-[11px] text-[var(--text-secondary)] italic">
+                                    Note: {it.itemNote}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="md:col-span-5 space-y-1.5 text-[12px]">
+                          <p>
+                            <span className="text-[var(--text-muted)]">Courier:</span>{" "}
+                            <strong className="text-[var(--text-primary)]">{o.courierName} {o.courierTier}</strong>
+                          </p>
+                          <p>
+                            <span className="text-[var(--text-muted)]">AWB:</span>{" "}
+                            <span className="font-mono-num text-[var(--text-primary)]">{o.awb ?? "Pending dispatch"}</span>
+                          </p>
+                          {o.orderNotes && (
+                            <p className="inline-flex items-start gap-1 text-[var(--text-secondary)]">
+                              <StickyNote className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[var(--brand-primary-aa)]" aria-hidden="true" />
+                              <span className="break-words">{o.orderNotes}</span>
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap gap-2">
+                          <Link
+                            to={`/orders/${o.orderToken}`}
+                            className="h-9 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-peach)] text-[12.5px] font-semibold inline-flex items-center"
+                          >
+                            View Full Receipt
+                          </Link>
+                          {o.status === "pending_payment" && (
+                            <>
+                              <Link
+                                to={`/pay/${o.orderToken}`}
+                                className="h-9 px-4 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold inline-flex items-center"
+                              >
+                                Complete Payment
+                              </Link>
+                              <button
+                                type="button"
+                                onClick={() => void handleQuickCancel(o.orderToken)}
+                                className="h-9 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px] font-semibold text-[var(--status-danger-ink)] hover:bg-[var(--bg-surface)] cursor-pointer"
+                              >
+                                Cancel Order
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
 
             {/* Pagination Controls (#43) */}
             {totalPages > 1 && (
@@ -569,7 +614,7 @@ export function OrdersPage() {
 export function OrderDetailPage() {
   const { orderToken } = useParams();
   const location = useLocation();
-  const navRestore = (location.state as { restoredToCart?: LiveCancelRestoreSummary | null } | null)?.restoredToCart ?? null;
+  const navJustCancelled = Boolean((location.state as { justCancelled?: boolean } | null)?.justCancelled);
   const {
     liveMode,
     orders,
@@ -583,7 +628,7 @@ export function OrderDetailPage() {
 
   const [liveDetail, setLiveDetail] = useState<LiveOrderDetail | null>(null);
   const [liveLoading, setLiveLoading] = useState(liveMode);
-  const [restoredBanner, setRestoredBanner] = useState<LiveCancelRestoreSummary | null>(navRestore);
+  const [cancelledNotice, setCancelledNotice] = useState(navJustCancelled);
   const [cancelError, setCancelError] = useState<string | null>(null);
 
   const mockOrder = orders.find((o) => o.orderToken === orderToken);
@@ -821,8 +866,8 @@ export function OrderDetailPage() {
                     onClick={async () => {
                       setCancelError(null);
                       try {
-                        const summary = await cancelUnpaidOrder(order.orderToken);
-                        if (summary) setRestoredBanner(summary);
+                        await cancelUnpaidOrder(order.orderToken);
+                        setCancelledNotice(true);
                         if (liveMode) loadLiveOrder();
                       } catch (err) {
                         setCancelError(err instanceof Error ? err.message : "Failed to cancel order.");
@@ -846,24 +891,13 @@ export function OrderDetailPage() {
           </div>
         </div>
 
-        {(restoredBanner || (order.status === "cancelled" && order.restoredToCartAt)) && (
+        {cancelledNotice && (
           <div
             role="status"
-            data-testid="cancel-restore-banner"
-            className="rounded-[var(--radius-lg)] border border-[var(--status-success-ink)]/30 bg-[var(--status-success-bg)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px] text-[var(--status-success-ink)]"
+            data-testid="order-cancelled-banner"
+            className="rounded-[var(--radius-lg)] border border-[var(--status-success-ink)]/30 bg-[var(--status-success-bg)] px-4 py-3 text-[13px] text-[var(--status-success-ink)] font-medium"
           >
-            <span className="font-medium">
-              {restoredBanner
-                ? buildRestoreNoticeText(restoredBanner)
-                : "Order cancelled — eligible items have been returned to your Cart."}
-            </span>
-            <Link
-              to="/cart"
-              className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12px] font-semibold"
-            >
-              <ShoppingCart className="w-3.5 h-3.5" aria-hidden="true" />
-              View Cart
-            </Link>
+            Order cancelled. Reserved stock has been released.
           </div>
         )}
         {cancelError && <ValidationSummary errors={[cancelError]} />}

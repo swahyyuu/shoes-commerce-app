@@ -1,5 +1,5 @@
 import { ChevronDown, Laptop, MapPin, Monitor, Send, Smartphone, Tablet, Trash2 } from "lucide-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import type { PaymentChannel } from "@aus/shared/contracts/common";
 import {
@@ -16,6 +16,7 @@ import {
 } from "../data/catalogHelpers";
 import { HELP_FAQS, SEED_PRODUCTS } from "../data/mockData";
 import { ProductCard } from "../components/ProductCard";
+import { AddToCartPopup, type AddToCartPopupItem } from "../components/AddToCartPopup";
 import { ProfileDashboardLayout, type ProfileTabKey } from "../components/ProfileDashboardLayout";
 import { STOREFRONT_FAQS, SupportFaqAccordion } from "../components/SupportFaqAccordion";
 import { useCustomer } from "../context/CustomerContext";
@@ -62,7 +63,8 @@ export function WishlistPage({
 }) {
   const { liveMode, products, stockAlerts, toggleStockAlert, addToCart } = useCustomer();
   const [stateMode] = useUiStateMode("populated");
-  const [addedToast, setAddedToast] = useState<string | null>(null);
+  const [cartPopup, setCartPopup] = useState<AddToCartPopupItem | null>(null);
+  const lastAddTriggerRef = useRef<HTMLButtonElement | null>(null);
   const sourceProducts = liveMode ? products : SEED_PRODUCTS;
   const saved = sourceProducts.filter((p) => wishlist.includes(p.id));
 
@@ -74,15 +76,6 @@ export function WishlistPage({
 
   return (
     <ProfileDashboardLayout activeTab="wishlist">
-      {addedToast && (
-        <div
-          role="status"
-          className="fixed bottom-20 right-5 z-50 rounded-full bg-[var(--text-primary)] text-[var(--bg-canvas)] px-4 py-2 text-[12px] font-semibold"
-          style={{ boxShadow: "var(--shadow-float)" }}
-        >
-          {addedToast}
-        </div>
-      )}
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="font-display text-[26px] sm:text-[30px] font-bold">My Wish List</h1>
@@ -116,10 +109,16 @@ export function WishlistPage({
                     {firstInStock && (
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={(e) => {
+                          lastAddTriggerRef.current = e.currentTarget;
                           addToCart(p.id, firstInStock.id);
-                          setAddedToast(`Added ${p.name} (EU ${firstInStock.sizeEu}) to cart.`);
-                          window.setTimeout(() => setAddedToast(null), 2400);
+                          setCartPopup({
+                            title: p.name,
+                            image: p.images[0] ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+                            sizeEu: firstInStock.sizeEu,
+                            priceIdr: firstInStock.salePriceIdr ?? firstInStock.priceIdr,
+                            qty: 1,
+                          });
                         }}
                         aria-label={`Add to cart: ${p.name} EU ${firstInStock.sizeEu}`}
                         className="w-full h-9 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-muted)] text-[12px] font-semibold cursor-pointer"
@@ -133,6 +132,12 @@ export function WishlistPage({
             </div>
           </section>
         )}
+
+        <AddToCartPopup
+          item={cartPopup}
+          onClose={() => setCartPopup(null)}
+          returnFocusTo={lastAddTriggerRef.current}
+        />
 
         {alertItems.length > 0 && (
           <section className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">

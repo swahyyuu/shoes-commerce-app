@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-23 (In Progress — Wave 1, Feature Branch Only)
+
+### Added & Changed
+- **Wave 1 — Catalog Scroll/Compact Filter, Footer Cleanup, Wishlist/Cart Popups, Order History UX & Cancel Behavior (`feat/v1.4.0-wave1-catalog-cart-orders`):**
+  - Enforced instant `scrollTo({ top: 0, left: 0, behavior: "instant" })` via `useLayoutEffect` when entering `/catalog` from landing `"Shop by Category"` cards or mega-menu category links (`#1`), keeping manual `"Apply Filters"` (`3B`) intact.
+  - Compacted the desktop `/catalog` filter sidebar into paired rows (`Origin`/`Fit`, `Brand`/`Rating`, compact EU size pills, price slider + inputs, side-by-side stock/sale flags, `"Apply Filters"`/`"Reset Filters"`) so all controls fit cleanly on `1440x900` with zero internal vertical scrollbar (`scrollHeight === clientHeight === 567px`, `#22`).
+  - Removed `"Order Tracking"`, `"Submit Inquiry"`, and `"Settings & Privacy"` links from the storefront footer while preserving brand, Shop links, Support FAQ accordions, and centered copyright (`#8`).
+  - Extracted shared `<AddToCartPopup />` (`role="dialog"`, `aria-modal="true"`, `Escape` & backdrop close, focus return) and wired it into `My Wish List` `"Add to cart"` alongside PDP (`#5`, `3A`).
+  - Wrapped Shopping Cart product thumbnails and titles in direct links to each shoe's two-layer PDP URL (added `productPath` to `GET /api/store/cart`, `#20`) without interfering with per-item notes, qty controls, wishlist heart, or remove.
+  - Added public read-only `GET /api/store/coupons` (no PII or internal usage counts) and a dedicated accessible **`Promo Codes & T&C`** modal on `/cart` showing full promo rules, integer `IDR` minimums, cart eligibility status, shortfall reasons, and one-click **`Apply`** (`#21`).
+  - Updated `Order History & Tracking` to open with **collapsed summary cards** (order code, date, status badge, item preview/count, total `IDR`, `View Details` `aria-expanded` toggle) hiding `<OrderStepper />` progress line and line-item breakdown until expanded (`#2`).
+  - Fixed `"On-going"` order status filtering in both backend (`orderBucket`) and frontend so `"delivered"` (even with active returns) and terminal states (`completed`, `cancelled`, `returned`, `refunded`) are strictly excluded (`#4`).
+  - Eliminated typing stutter in `Order History & Tracking` search with controlled input + `260ms` debounce keeping current rows mounted and showing an inline `"Updating…"` indicator without swapping to a full-panel skeleton (`#17`).
+  - Removed cancel-order-to-cart restoration from `POST /api/store/orders/:orderToken/cancel` and frontend cancel flows (keeps atomic `FOR UPDATE`, Anti-IDOR, unpaid guard, and stock/coupon release; leaves legacy `commerce.orders.restored_to_cart_at` column untouched per expand-and-contract) and removed `"Returned to Cart"` / `"View Cart"` confirmation copy (`#3`).
+  - Polished mobile (`390x844`) collapsed order header layout to prevent middot wrapping and truncation (`0px` horizontal overflow).
+  - Updated backend integration tests (`orders-reviews-returns.test.ts`: `GET /api/store/coupons`, `tab=ongoing` excludes delivered w/ active return, unpaid cancel leaves cart unchanged) and tracked Playwright E2E (`J-06`, `J-09`).
+
 ## [1.3.0] - 2026-12-23 (Ready for Final Approval / Verified — Waves 1–3, Feature Branch Only)
 
 ### Added & Changed

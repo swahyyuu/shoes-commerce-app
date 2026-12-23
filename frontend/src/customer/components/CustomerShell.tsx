@@ -609,6 +609,7 @@ export function CustomerShell({
                           <div key={fit.key} className="space-y-2.5 min-w-0">
                             <Link
                               to={`/catalog?fit=${fit.key}`}
+                              state={{ scrollTop: true }}
                               className="inline-flex items-center gap-1 font-display text-[14px] font-bold text-[var(--text-primary)] hover:text-[var(--brand-link-aa)] transition-colors"
                             >
                               {fit.label}
@@ -619,6 +620,7 @@ export function CustomerShell({
                                 <li key={`${fit.key}-${cat.value}`}>
                                   <Link
                                     to={`/catalog?fit=${fit.key}&category=${cat.value}`}
+                                    state={{ scrollTop: true }}
                                     className="block text-[12.5px] leading-snug text-[var(--text-secondary)] hover:text-[var(--brand-link-aa)] transition-colors"
                                   >
                                     {cat.label}
@@ -1002,11 +1004,6 @@ export function CustomerShell({
               </Link>
             </div>
             <SupportFaqAccordion items={FOOTER_FAQS} compact />
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-[12px] text-[var(--text-secondary)]">
-              <Link to="/orders" className="hover:text-[var(--text-primary)] hover:underline">Order Tracking</Link>
-              <Link to="/help" className="hover:text-[var(--text-primary)] hover:underline">Submit Inquiry</Link>
-              <Link to="/settings/privacy" className="hover:text-[var(--text-primary)] hover:underline">Settings &amp; Privacy</Link>
-            </div>
           </div>
         </div>
 

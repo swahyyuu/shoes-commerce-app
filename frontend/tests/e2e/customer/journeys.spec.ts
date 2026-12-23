@@ -533,13 +533,13 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await flow.selectOrderTab("cancelled");
     await expect(page.getByText("AUS-5M1K9Z")).toBeVisible();
 
-    // Cancel pending_payment order -> restores items to Cart with View Cart banner
+    // Cancel pending_payment order -> cancels WITHOUT restoring items to Cart (v1.4.0 W1 #3)
     await flow.selectOrderTab("On-Going");
     await flow.openOrder("AUS-7N2Q8X");
     await flow.cancelPendingOrder();
     await expect(page.getByText(/^cancelled$/i).first()).toBeVisible();
-    await expect(page.getByTestId("cancel-restore-banner")).toBeVisible();
-    await expect(page.getByTestId("cancel-restore-banner").getByRole("link", { name: /View Cart/i })).toBeVisible();
+    await expect(page.getByTestId("order-cancelled-banner")).toBeVisible();
+    await expect(page.getByTestId("order-cancelled-banner")).not.toContainText(/View Cart|returned to|restored/i);
 
     // Delivered order -> 5-star review & 7-day size exchange
     await page.getByRole("link", { name: /Back to Orders/i }).click();
@@ -697,5 +697,94 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page.getByText(/No orders found for/i)).toBeVisible();
     await page.getByTestId("orders-clear-search").click();
     await expect(page.getByTestId("orders-pagination")).toBeVisible();
+  });
+
+  test("J-09 @mock Wave 1 catalog top-scroll & compact filter, footer cleanup, wishlist popup, cart PDP links & promo modal, collapsed orders & smooth search", async ({
+    page,
+  }) => {
+    const auth = new CustomerAuthPage(page);
+    const storefront = new StorefrontPage(page);
+
+    // 1. Clicking "Shop by Category" card from lower Home opens /catalog at scrollY === 0 (#1)
+    await storefront.gotoHome();
+    const catCard = page.getByTestId("category-strip-women");
+    await catCard.scrollIntoViewIfNeeded();
+    await catCard.click();
+    await expect(page).toHaveURL(/\/catalog\?gender=women/);
+    await page.waitForFunction(() => window.scrollY === 0);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+    // 2. Desktop /catalog filter sidebar fits cleanly with NO internal scrollbar (#22)
+    const sidebar = page.getByTestId("catalog-filter-sidebar");
+    if (await sidebar.isVisible()) {
+      const dims = await sidebar.evaluate((el) => ({
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      }));
+      expect(dims.scrollHeight).toBeLessThanOrEqual(dims.clientHeight + 2);
+    }
+
+    // 3. Footer removes "Order Tracking", "Submit Inquiry", "Settings & Privacy" (#8)
+    const footer = page.locator("footer");
+    await expect(footer.getByRole("link", { name: /Order Tracking/i })).toHaveCount(0);
+    await expect(footer.getByRole("link", { name: /Submit Inquiry/i })).toHaveCount(0);
+    await expect(footer.getByRole("link", { name: /Settings & Privacy/i })).toHaveCount(0);
+    await expect(footer).toContainText("© 2026 Alpha Universal Sneakers");
+
+    // 4. Wishlist "Add to cart" opens confirmation popup (#5, 3A)
+    await auth.loginAsBudi();
+    await page.goto(`${CUSTOMER_BASE_URL}/wishlist`);
+    await page.getByRole("button", { name: /Add to cart:/i }).first().click();
+    const wishPopup = page.getByTestId("add-to-cart-popup");
+    await expect(wishPopup).toBeVisible();
+    await expect(wishPopup.getByRole("link", { name: "View Cart" })).toBeVisible();
+    await expect(wishPopup.getByRole("button", { name: "Continue Shopping" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(wishPopup).toHaveCount(0);
+
+    // 5. Cart "Promo Codes & T&C" modal shows rules & applies eligible code (#21)
+    await page.goto(`${CUSTOMER_BASE_URL}/cart`);
+    await page.getByTestId("open-promo-tc-modal").click();
+    const promoModal = page.getByTestId("promo-tc-modal");
+    await expect(promoModal).toBeVisible();
+    await expect(promoModal).toContainText("ALPHA10");
+    await expect(promoModal).toContainText("Min. order");
+    const applyBtn = promoModal.getByRole("button", { name: "Apply", exact: true }).first();
+    if (await applyBtn.isVisible()) {
+      await applyBtn.click();
+      await expect(promoModal).toHaveCount(0);
+    } else {
+      await page.keyboard.press("Escape");
+      await expect(promoModal).toHaveCount(0);
+    }
+
+    // 6. Cart product title links directly to PDP at scrollY === 0 (#20)
+    const firstCartTitleLink = page.locator('[data-testid^="cart-item-title-link-"]').first();
+    await expect(firstCartTitleLink).toBeVisible();
+    await firstCartTitleLink.click();
+    await expect(page).toHaveURL(/\/(local|imported)\/.+-\d+-\d+$/);
+    await page.waitForFunction(() => window.scrollY === 0);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+    // 7. Order History opens collapsed (no progress stepper until expanded) (#2)
+    await page.goto(`${CUSTOMER_BASE_URL}/orders`);
+    await expect(page.getByRole("region", { name: "Order tracking progress" })).toHaveCount(0);
+    const toggleBtn = page.getByTestId("order-toggle-AUS-8K4P2M");
+    await expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    await toggleBtn.click();
+    await expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByRole("region", { name: "Order tracking progress" })).toBeVisible();
+
+    // 8. "On-Going" tab excludes "delivered" orders (#4)
+    await page.getByRole("button", { name: /^On-Going$/i }).click();
+    await expect(page.getByTestId("order-card-AUS-3R9W5T")).toHaveCount(0);
+    await expect(page.getByTestId("order-card-AUS-8K4P2M")).toBeVisible();
+
+    // 9. Rapid typing in Order History search keeps focus steady (#17)
+    const orderSearch = page.getByTestId("orders-shoe-search");
+    await orderSearch.click();
+    await orderSearch.pressSequentially("OldSkool", { delay: 30 });
+    await expect(orderSearch).toBeFocused();
+    await expect(orderSearch).toHaveValue("OldSkool");
   });
 });
