@@ -14,14 +14,14 @@ import { STAFF_SESSION_COOKIE_BASE } from "../../../src/admin-dev/auth-realm.js"
 import {
   clearRateLimits,
   extractCookiePair,
+  fetchLatestMailpitOtp,
   loadTestEnv,
   loginCustomerTwoStep,
+  resetRedisAuthKeys,
 } from "../../helpers/integration.js";
 
 const BUDI = SEED_CUSTOMER_PERSONAS[0]!;
-const SARI = SEED_CUSTOMER_PERSONAS[1]!;
 const BUDI_PIN = "482917"; // gitleaks:allow
-const SARI_PIN = "593821"; // gitleaks:allow
 const CUST_PW = "CustLocal!Pass2026"; // gitleaks:allow
 const DUMMY_TOTP_BASE32 = "JBSWY3DPEHPK3PXP"; // gitleaks:allow
 const STAFF_PW = "AdmLocal!Pass2026"; // gitleaks:allow
@@ -86,7 +86,8 @@ describe("v1.4.0 Wave 3 Support Tickets, Private WebP Evidence, Anti-IDOR & Ops 
   let opsCtx: AdminDevAppInstance;
 
   let budiCookie = "";
-  let sariCookie = "";
+  let foreignUserId = "";
+  let foreignCookie = "";
   let staffCookie = "";
   let devCookie = "";
   let budiDeliveredOrderId = "";
@@ -104,28 +105,55 @@ describe("v1.4.0 Wave 3 Support Tickets, Private WebP Evidence, Anti-IDOR & Ops 
     migrator = new Client({ connectionString: env.DATABASE_URL_MIGRATOR });
     await migrator.connect();
     redis = new Redis(env.REDIS_URL, { maxRetriesPerRequest: 2 });
-    await clearRateLimits(redis);
+    await resetRedisAuthKeys(redis);
+    await migrator.query(
+      `UPDATE auth_staff.staff_accounts
+       SET last_totp_step = NULL
+       WHERE email IN ('staff1@aus.local', 'dev@aus.local')`
+    );
 
     custCtx = await buildCustomerApp({ env });
     await custCtx.app.ready();
     opsCtx = await buildAdminDevApp({ env });
     await opsCtx.app.ready();
 
-    // Login customers & staff
-    budiCookie = (
-      await loginCustomerTwoStep(custCtx.app, {
-        email: BUDI.email,
-        password: CUST_PW,
-        pin: BUDI_PIN,
-      })
-    ).cookie;
-    sariCookie = (
-      await loginCustomerTwoStep(custCtx.app, {
-        email: SARI.email,
-        password: CUST_PW,
-        pin: SARI_PIN,
-      })
-    ).cookie;
+    // Login Budi (seeded active customer) via 2-step Password -> PIN
+    const budiLogin = await loginCustomerTwoStep(custCtx.app, {
+      email: BUDI.email,
+      password: CUST_PW,
+      pin: BUDI_PIN,
+    });
+    expect(budiLogin.statusCode).toBe(200);
+    budiCookie = budiLogin.cookie;
+    expect(budiCookie).not.toBe("");
+
+    // Register a fresh isolated foreign customer so dormant Sari stays untouched for db-roles.test.ts
+    const foreignEmail = `tkt_foreign_${Date.now()}@aus.local`;
+    const foreignPhone = `0815${String(Math.floor(10_000_000 + Math.random() * 89_000_000))}`;
+    const reg = await custCtx.app.inject({
+      method: "POST",
+      url: "/api/store/auth/register",
+      payload: {
+        fullName: "Foreign Ticket Tester",
+        email: foreignEmail,
+        phone: foreignPhone,
+        otpChannel: "email",
+        acceptedTerms: true,
+      },
+    });
+    expect(reg.statusCode).toBe(201);
+    const { userId, challengeId } = reg.json<{ userId: string; challengeId: string }>();
+    foreignUserId = userId;
+    const otp = await fetchLatestMailpitOtp(foreignEmail);
+    const ver = await custCtx.app.inject({
+      method: "POST",
+      url: "/api/store/auth/otp/verify",
+      payload: { challengeId, code: otp },
+    });
+    expect(ver.statusCode).toBe(200);
+    foreignCookie = extractCookiePair(ver.headers["set-cookie"], "aus_cust.");
+    expect(foreignCookie).not.toBe("");
+
     staffCookie = await loginStaff(opsCtx, "staff1@aus.local", STAFF_PW, 0);
     devCookie = await loginStaff(opsCtx, "dev@aus.local", DEV_PW, 1);
 
@@ -151,6 +179,12 @@ describe("v1.4.0 Wave 3 Support Tickets, Private WebP Evidence, Anti-IDOR & Ops 
         await migrator.query("DELETE FROM commerce.notifications WHERE link_path LIKE $1", [`%${createdTicketCode}%`]);
         await migrator.query("DELETE FROM commerce.support_tickets WHERE id = $1", [createdTicketId]);
       }
+      if (foreignUserId) {
+        await migrator.query("DELETE FROM commerce.support_tickets WHERE user_id = $1", [foreignUserId]);
+        await migrator.query("DELETE FROM auth_customer.otp_challenges WHERE user_id = $1", [foreignUserId]);
+        await migrator.query("DELETE FROM auth_customer.sessions WHERE user_id = $1", [foreignUserId]);
+        await migrator.query("DELETE FROM auth_customer.users WHERE id = $1", [foreignUserId]);
+      }
       await clearRateLimits(redis);
     } finally {
       await custCtx?.close();
@@ -174,15 +208,15 @@ describe("v1.4.0 Wave 3 Support Tickets, Private WebP Evidence, Anti-IDOR & Ops 
       expect(["delivered", "completed"]).toContain(o.status);
     }
 
-    // Foreign customer Sari must NOT see Budi's delivered order
-    const sariRes = await custCtx.app.inject({
+    // Foreign customer must NOT see Budi's delivered order
+    const foreignRes = await custCtx.app.inject({
       method: "GET",
       url: "/api/store/tickets/eligible-orders",
-      headers: { Cookie: sariCookie },
+      headers: { Cookie: foreignCookie },
     });
-    expect(sariRes.statusCode).toBe(200);
-    const sariBody = sariRes.json<{ orders: Array<{ id: string }> }>();
-    expect(sariBody.orders.some((o) => o.id === budiDeliveredOrderId)).toBe(false);
+    expect(foreignRes.statusCode).toBe(200);
+    const foreignBody = foreignRes.json<{ orders: Array<{ id: string }> }>();
+    expect(foreignBody.orders.some((o) => o.id === budiDeliveredOrderId)).toBe(false);
   });
 
   it("rejects spoofed .jpg, SVG, GIF, PDF, and >3 files with 4xx and leaves no orphan files", async () => {
@@ -243,7 +277,7 @@ describe("v1.4.0 Wave 3 Support Tickets, Private WebP Evidence, Anti-IDOR & Ops 
     const res = await custCtx.app.inject({
       method: "POST",
       url: "/api/store/tickets",
-      headers: { Cookie: sariCookie },
+      headers: { Cookie: foreignCookie },
       payload: {
         category: "order_problem",
         orderId: budiDeliveredOrderId,
@@ -255,7 +289,7 @@ describe("v1.4.0 Wave 3 Support Tickets, Private WebP Evidence, Anti-IDOR & Ops 
   });
 
   it("converts JPG with EXIF to stripped WebP on private volume, enforces Anti-IDOR, and supports full Ops lifecycle", async () => {
-    // Generate JPEG with synthetic EXIF metadata (Artist / Software / Camera)
+    // Generate JPEG with synthetic EXIF metadata (Artist / Copyright)
     const jpgWithExif = await sharp({
       create: { width: 64, height: 48, channels: 3, background: { r: 245, g: 160, b: 120 } },
     })
@@ -334,26 +368,26 @@ describe("v1.4.0 Wave 3 Support Tickets, Private WebP Evidence, Anti-IDOR & Ops 
     expect(meta.format).toBe("webp");
     expect(meta.exif).toBeUndefined();
 
-    // Anti-IDOR: unauthenticated -> 401, foreign customer Sari -> 404
+    // Anti-IDOR: unauthenticated -> 401, foreign customer -> 404
     const unauthAtt = await custCtx.app.inject({
       method: "GET",
       url: `/api/store/tickets/${createdTicketCode}/attachments/${createdAttachmentId}`,
     });
     expect(unauthAtt.statusCode).toBe(401);
 
-    const sariTicket = await custCtx.app.inject({
+    const foreignTicket = await custCtx.app.inject({
       method: "GET",
       url: `/api/store/tickets/${createdTicketCode}`,
-      headers: { Cookie: sariCookie },
+      headers: { Cookie: foreignCookie },
     });
-    expect(sariTicket.statusCode).toBe(404);
+    expect(foreignTicket.statusCode).toBe(404);
 
-    const sariAtt = await custCtx.app.inject({
+    const foreignAtt = await custCtx.app.inject({
       method: "GET",
       url: `/api/store/tickets/${createdTicketCode}/attachments/${createdAttachmentId}`,
-      headers: { Cookie: sariCookie },
+      headers: { Cookie: foreignCookie },
     });
-    expect(sariAtt.statusCode).toBe(404);
+    expect(foreignAtt.statusCode).toBe(404);
 
     // Ops Console: Developer can read & stream WebP, CANNOT reply or change status (403)
     const devDetail = await opsCtx.app.inject({
