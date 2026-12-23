@@ -310,18 +310,21 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       await bellBtn.click();
     }
 
-    // Device revocation
-    await auth.gotoSettings("security");
+    // Device icons & revocation (#11) + Data Export / Account Deletion removed from UI (#10)
+    await auth.gotoSettings("privacy");
+    const deviceRows = page.getByTestId("tracked-device-row");
+    await expect(deviceRows).toHaveCount(2);
+    await expect(deviceRows.nth(0).locator("svg")).toBeVisible();
+    await expect(deviceRows.nth(1).locator("svg")).toBeVisible();
+    await expect(page.locator('[data-testid="tracked-device-row"][data-device-kind="desktop"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="tracked-device-row"][data-device-kind="mobile"]')).toHaveCount(1);
+    await expect(page.getByText(/Data Export/i)).toHaveCount(0);
+    await expect(page.getByText(/Account Deletion/i)).toHaveCount(0);
+    await expect(page.getByText(/DELETE-MY-ACCOUNT/i)).toHaveCount(0);
+
     await expect(page.getByText("Safari on iPhone")).toBeVisible();
     await auth.revokeOtherDevice();
     await expect(page.getByText("Safari on iPhone")).toHaveCount(0);
-
-    // Privacy export cooldown & HTTP 409 active-order deletion guard
-    await auth.gotoSettings("privacy");
-    await auth.triggerDataExport("json");
-    await expect(page.getByText(/Prepared JSON export/i)).toBeVisible();
-    await auth.attemptAccountDelete("DELETE-MY-ACCOUNT");
-    await expect(page.getByText(/Deletion blocked \(HTTP 409\)/i).first()).toBeVisible();
   });
 
   test("J-04 @mock wishlist, named-staff ChatDrawer draft persistence, and Help support ticket", async ({

@@ -113,7 +113,9 @@ export function RequireStaffRole({
     status: authStatus,
     role: staffUser?.role ?? null,
     onboardingComplete: Boolean(
-      staffUser?.emailVerified && staffUser?.totpEnabled && !staffUser?.suspended
+      staffUser?.emailVerified &&
+        staffUser?.status === "active" &&
+        !staffUser?.suspended
     ),
     emailVerified: staffUser?.emailVerified,
     allowedRoles,

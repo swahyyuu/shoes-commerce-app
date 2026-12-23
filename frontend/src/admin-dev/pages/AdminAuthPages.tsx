@@ -1,10 +1,12 @@
-import { ShieldCheck } from "lucide-react";
+import { ArrowLeft, Eye, EyeOff, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { BrandMark } from "@common/components/BrandMark";
 import { StatusBadge, ValidationSummary } from "@common/components/States";
 import { useOps } from "../context/OpsContext";
 import { sanitizeOpsNextPath } from "../components/RequireStaffRole";
+import { TotpQrSvg } from "../components/TotpQrSvg";
+import type { OpsStaffMember } from "../data/mockData";
 import {
   completeStaffTotpSetupMock,
   SANDBOX_BACKUP_CODES,
@@ -50,18 +52,24 @@ function SplitStaffAuth({
 }
 
 const DEMO_ACCOUNTS = [
-  { email: "dev@aus.local", label: "Developer (15m idle)" },
-  { email: "manager@aus.local", label: "Manager (30m idle)" },
-  { email: "staff1@aus.local", label: "Staff (30m idle)" },
-  { email: "staff2@aus.local", label: "Pending Onboarding" },
+  { email: "dev@aus.local", label: "Dev (2FA On)" },
+  { email: "dev2@aus.local", label: "Dev (No 2FA)" },
+  { email: "manager@aus.local", label: "Manager (2FA On)" },
+  { email: "manager2@aus.local", label: "Manager (No 2FA)" },
+  { email: "staff1@aus.local", label: "Admin (2FA On)" },
+  { email: "staff2@aus.local", label: "Admin (No 2FA)" },
 ];
 
 export function AdminLoginPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { liveMode, signIn, hydrateLiveStaff } = useOps();
-  const [email, setEmail] = useState(liveMode ? "" : "manager@aus.local");
+  const { liveMode, signInStep1, signInStep2Totp, hydrateLiveStaff } = useOps();
+  const [identifier, setIdentifier] = useState(liveMode ? "" : "manager@aus.local");
   const [password, setPassword] = useState(liveMode ? "" : SANDBOX_STAFF_PASSWORD);
+  const [showPassword, setShowPassword] = useState(false);
+  const [step, setStep] = useState<"credentials" | "totp">("credentials");
+  const [pendingStaffEmail, setPendingStaffEmail] = useState<string>("");
+  const [pendingMockStaff, setPendingMockStaff] = useState<OpsStaffMember | null>(null);
   const [totp, setTotp] = useState("");
   const [useBackup, setUseBackup] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,159 +77,279 @@ export function AdminLoginPage() {
 
   const safeNext = sanitizeOpsNextPath(searchParams.get("next"));
 
+  const handleStep1Submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedId = identifier.trim().toLowerCase();
+    if (!cleanedId || !password) {
+      setError("Enter your email or username and password.");
+      return;
+    }
+
+    if (liveMode) {
+      setSubmitting(true);
+      try {
+        const res = await opsLiveApi.loginStep1Password(cleanedId, password);
+        setError(null);
+        if (res.mfaRequired) {
+          setPendingStaffEmail(res.email);
+          setTotp("");
+          setUseBackup(false);
+          setStep("totp");
+          return;
+        }
+        hydrateLiveStaff(res.staff);
+        navigate(safeNext, { replace: true });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Staff sign-in failed.";
+        setError(msg);
+        if (err instanceof OpsApiError) {
+          if (err.code === "ONBOARDING_EMAIL_REQUIRED") {
+            navigate(`/admin/verify?email=${encodeURIComponent(cleanedId)}`);
+          } else if (err.code === "ONBOARDING_TOTP_REQUIRED") {
+            navigate(`/admin/totp-setup?email=${encodeURIComponent(cleanedId)}`);
+          }
+        }
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    const res = signInStep1({ identifier: cleanedId, password });
+    if (!res.ok) {
+      setError(res.error);
+      if (res.code === "ONBOARDING_EMAIL_REQUIRED") {
+        navigate(`/admin/verify?email=${encodeURIComponent(cleanedId)}`);
+      } else if (res.code === "ONBOARDING_TOTP_REQUIRED") {
+        navigate(`/admin/totp-setup?email=${encodeURIComponent(cleanedId)}`);
+      }
+      return;
+    }
+    setError(null);
+    if (res.mfaRequired) {
+      setPendingMockStaff(res.staff);
+      setPendingStaffEmail(res.staff.email);
+      setTotp("");
+      setUseBackup(false);
+      setStep("totp");
+      return;
+    }
+    navigate(safeNext, { replace: true });
+  };
+
+  const handleStep2Submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedCode = totp.trim();
+    if (!cleanedCode) {
+      setError(useBackup ? "Enter a single-use backup code." : "Enter your 6-digit authenticator code.");
+      return;
+    }
+
+    if (liveMode) {
+      setSubmitting(true);
+      try {
+        const res = await opsLiveApi.loginStep2Totp(cleanedCode);
+        setError(null);
+        hydrateLiveStaff(res.staff);
+        navigate(safeNext, { replace: true });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Verification failed.";
+        setError(msg);
+        if (
+          err instanceof OpsApiError &&
+          (err.code === "MFA_CHALLENGE_EXPIRED" || err.code === "MFA_CHALLENGE_LOCKED")
+        ) {
+          setStep("credentials");
+          setTotp("");
+        }
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (!pendingMockStaff) {
+      setStep("credentials");
+      return;
+    }
+    const res = signInStep2Totp({ staff: pendingMockStaff, totpOrBackup: cleanedCode });
+    if (!res.ok) {
+      setError(res.error);
+      return;
+    }
+    setError(null);
+    navigate(safeNext, { replace: true });
+  };
+
   return (
     <SplitStaffAuth
-      title="Staff Sign In"
-      subtitle="Enter your staff credentials and 6-digit Google Authenticator code (or single-use backup code)."
+      title={step === "credentials" ? "Staff Sign In" : "Two-Factor Verification"}
+      subtitle={
+        step === "credentials"
+          ? "Sign in with your staff email or username and password."
+          : `Enter the 6-digit Google Authenticator code for ${pendingStaffEmail || identifier}.`
+      }
     >
-      <form
-        onSubmit={async (e) => {
-          e.preventDefault();
-          if (liveMode) {
-            setSubmitting(true);
-            try {
-              const res = await opsLiveApi.login(email.trim().toLowerCase(), password, totp.trim());
-              setError(null);
-              hydrateLiveStaff(res.staff);
-              navigate(safeNext, { replace: true });
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : "Staff sign-in failed.";
-              setError(msg);
-              if (err instanceof OpsApiError) {
-                if (err.code === "ONBOARDING_EMAIL_REQUIRED") {
-                  navigate(`/admin/verify?email=${encodeURIComponent(email.trim().toLowerCase())}`);
-                } else if (err.code === "ONBOARDING_TOTP_REQUIRED") {
-                  navigate(`/admin/totp-setup?email=${encodeURIComponent(email.trim().toLowerCase())}`);
-                }
-              }
-            } finally {
-              setSubmitting(false);
-            }
-            return;
-          }
-          const res = signIn({ email, password, totpOrBackup: totp });
-          if (!res.ok) {
-            setError(res.error);
-            if (res.code === "ONBOARDING_EMAIL_REQUIRED") {
-              navigate(`/admin/verify?email=${encodeURIComponent(email.trim().toLowerCase())}`);
-            } else if (res.code === "ONBOARDING_TOTP_REQUIRED") {
-              navigate(`/admin/totp-setup?email=${encodeURIComponent(email.trim().toLowerCase())}`);
-            }
-            return;
-          }
-          setError(null);
-          navigate(safeNext, { replace: true });
-        }}
-        className="space-y-4"
-      >
-        {!liveMode && (
-          <div className="flex flex-wrap gap-1.5">
-            {DEMO_ACCOUNTS.map((acc) => (
+      {step === "credentials" ? (
+        <form onSubmit={(e) => void handleStep1Submit(e)} className="space-y-4">
+          {!liveMode && (
+            <div className="flex flex-wrap gap-1.5">
+              {DEMO_ACCOUNTS.map((acc) => (
+                <button
+                  key={acc.email}
+                  type="button"
+                  onClick={() => {
+                    setIdentifier(acc.email);
+                    setPassword(SANDBOX_STAFF_PASSWORD);
+                    setError(null);
+                  }}
+                  className={`px-2 py-1 rounded-full border text-[11px] font-medium cursor-pointer ${
+                    identifier === acc.email
+                      ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)] text-[var(--brand-link-aa)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  {acc.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {error && <ValidationSummary errors={[error]} />}
+
+          <div>
+            <label htmlFor="stf-email" className="block text-[13px] font-medium mb-1">
+              Email or Username
+            </label>
+            <input
+              id="stf-email"
+              data-testid="staff-login-email"
+              type="text"
+              autoComplete="username"
+              value={identifier}
+              onChange={(e) => setIdentifier(e.target.value)}
+              placeholder="manager or manager@aus.local"
+              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[14px]"
+            />
+          </div>
+          <div>
+            <label htmlFor="stf-pw" className="block text-[13px] font-medium mb-1">
+              Password
+            </label>
+            <div className="relative">
+              <input
+                id="stf-pw"
+                data-testid="staff-login-password"
+                type={showPassword ? "text" : "password"}
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Enter staff password"
+                className="w-full h-10 pl-3 pr-10 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[14px]"
+              />
               <button
-                key={acc.email}
+                type="button"
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                aria-pressed={showPassword}
+                onClick={() => setShowPassword((v) => !v)}
+                className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-[var(--radius-sm)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                {showPassword ? (
+                  <EyeOff className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Eye className="w-4 h-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+            {!liveMode && (
+              <p className="text-[11px] text-[var(--text-muted)] mt-1">
+                Mock password: <code className="font-mono">{SANDBOX_STAFF_PASSWORD}</code>. Accounts with 2FA enabled continue to a Google Authenticator step.
+              </p>
+            )}
+          </div>
+          <button
+            type="submit"
+            disabled={submitting}
+            data-testid="staff-login-submit"
+            className="w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer disabled:opacity-60"
+          >
+            {submitting ? "Checking..." : "Continue"}
+          </button>
+          <div className="flex items-center justify-between text-[12px]">
+            <Link to="/admin/verify" className="brand-link hover:underline">
+              First-time Email Verify
+            </Link>
+            <Link to="/admin/totp-setup" className="brand-link hover:underline">
+              Setup TOTP QR
+            </Link>
+          </div>
+        </form>
+      ) : (
+        <form onSubmit={(e) => void handleStep2Submit(e)} className="space-y-4">
+          {error && <ValidationSummary errors={[error]} />}
+
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label htmlFor="stf-totp" className="text-[13px] font-medium">
+                {useBackup ? "Single-Use Backup Code" : "Google Authenticator (TOTP)"}
+              </label>
+              <button
                 type="button"
                 onClick={() => {
-                  setEmail(acc.email);
-                  setPassword(SANDBOX_STAFF_PASSWORD);
+                  setUseBackup((v) => !v);
+                  setTotp("");
                   setError(null);
                 }}
-                className={`px-2 py-1 rounded-full border text-[11px] font-medium cursor-pointer ${
-                  email === acc.email
-                    ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)] text-[var(--brand-link-aa)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
-                }`}
+                className="text-[11px] font-semibold brand-link hover:underline cursor-pointer"
               >
-                {acc.label}
+                {useBackup ? "Use 6-digit TOTP" : "Use Backup Code"}
               </button>
-            ))}
+            </div>
+            <input
+              id="stf-totp"
+              data-testid="staff-login-totp"
+              type="text"
+              inputMode={useBackup ? "text" : "numeric"}
+              autoComplete="one-time-code"
+              autoFocus
+              maxLength={useBackup ? 9 : 6}
+              value={totp}
+              onChange={(e) =>
+                setTotp(
+                  useBackup
+                    ? e.target.value.toUpperCase()
+                    : e.target.value.replace(/\D/g, "")
+                )
+              }
+              placeholder={useBackup ? "AUS9-2K4M" : "000000"}
+              className="w-full h-11 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[20px] tracking-[0.25em] text-center"
+            />
           </div>
-        )}
 
-        {error && <ValidationSummary errors={[error]} />}
+          <button
+            type="submit"
+            disabled={submitting}
+            data-testid="staff-login-totp-submit"
+            className="w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer disabled:opacity-60"
+          >
+            {submitting ? "Verifying..." : "Verify & Sign In"}
+          </button>
 
-        <div>
-          <label htmlFor="stf-email" className="block text-[13px] font-medium mb-1">
-            Staff Email
-          </label>
-          <input
-            id="stf-email"
-            data-testid="staff-login-email"
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[14px]"
-          />
-        </div>
-        <div>
-          <label htmlFor="stf-pw" className="block text-[13px] font-medium mb-1">
-            Password
-          </label>
-          <input
-            id="stf-pw"
-            data-testid="staff-login-password"
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Min. 12 chars (upper, lower, digit, symbol)"
-            className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[14px]"
-          />
-        </div>
-        <div>
-          <div className="flex items-center justify-between mb-1">
-            <label htmlFor="stf-totp" className="text-[13px] font-medium">
-              {useBackup ? "Single-Use Backup Code" : "Google Authenticator (TOTP)"}
-            </label>
-            <button
-              type="button"
-              onClick={() => {
-                setUseBackup((v) => !v);
-                setTotp("");
-              }}
-              className="text-[11px] font-semibold brand-link hover:underline cursor-pointer"
-            >
-              {useBackup ? "Use 6-digit TOTP" : "Use Backup Code"}
-            </button>
-          </div>
-          <input
-            id="stf-totp"
-            data-testid="staff-login-totp"
-            type="text"
-            inputMode={useBackup ? "text" : "numeric"}
-            maxLength={useBackup ? 9 : 6}
-            value={totp}
-            onChange={(e) =>
-              setTotp(
-                useBackup
-                  ? e.target.value.toUpperCase()
-                  : e.target.value.replace(/\D/g, "")
-              )
-            }
-            placeholder={useBackup ? "AUS9-2K4M" : "000000"}
-            className="w-full h-11 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[20px] tracking-[0.25em] text-center"
-          />
-          {!liveMode && (
-            <p className="text-[11px] text-[var(--text-muted)] mt-1">
-              Sandbox mode: use password <code className="font-mono">{SANDBOX_STAFF_PASSWORD}</code> and any unused 6-digit code.
-            </p>
-          )}
-        </div>
-        <button
-          type="submit"
-          disabled={submitting}
-          data-testid="staff-login-submit"
-          className="w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer disabled:opacity-60"
-        >
-          {submitting ? "Signing In..." : "Sign In to Operations"}
-        </button>
-        <div className="flex items-center justify-between text-[12px]">
-          <Link to="/admin/verify" className="brand-link hover:underline">
-            First-time Email Verify
-          </Link>
-          <Link to="/admin/totp-setup" className="brand-link hover:underline">
-            Setup TOTP QR
-          </Link>
-        </div>
-      </form>
+          <button
+            type="button"
+            data-testid="staff-login-back"
+            onClick={() => {
+              setStep("credentials");
+              setTotp("");
+              setError(null);
+            }}
+            className="w-full h-9 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12.5px] font-semibold text-[var(--text-secondary)] inline-flex items-center justify-center gap-1.5 hover:bg-[var(--bg-muted)] cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+            Back to Email &amp; Password
+          </button>
+        </form>
+      )}
     </SplitStaffAuth>
   );
 }
@@ -389,14 +517,22 @@ export function AdminTotpSetupPage() {
             Generate TOTP Secret &amp; 8 Backup Codes
           </button>
         )}
-        <div className="h-[130px] rounded-[var(--radius-md)] bg-[var(--bg-surface)] flex flex-col items-center justify-center gap-1">
-          <span className="font-mono text-[12px] text-[var(--text-muted)]">
-            {liveMode ? "[Authenticator Setup Secret]" : "[QR Matrix · Sandbox Preview]"}
-          </span>
-          <span className="font-mono text-[12px] font-semibold">
+        <div className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] p-4 flex flex-col items-center justify-center gap-2">
+          {!liveMode ? (
+            <TotpQrSvg
+              value={`otpauth://totp/${encodeURIComponent(`Alpha Universal Sneakers:${email || "staff2@aus.local"}`)}?secret=JBSWY3DPEHPK3PXP&issuer=${encodeURIComponent("Alpha Universal Sneakers")}&algorithm=SHA1&digits=6&period=30`}
+              size={140}
+            />
+          ) : provisionedSecret ? (
+            <TotpQrSvg
+              value={`otpauth://totp/${encodeURIComponent(`Alpha Universal Sneakers:${email || "staff@aus.local"}`)}?secret=${provisionedSecret}&issuer=${encodeURIComponent("Alpha Universal Sneakers")}&algorithm=SHA1&digits=6&period=30`}
+              size={140}
+            />
+          ) : null}
+          <span className="font-mono text-[12px] font-semibold text-center break-all">
             {liveMode
               ? provisionedSecret ?? "Click Generate above"
-              : "Manual key: JBSW Y3DP EHPK 3PXP"}
+              : "Manual key: JBSWY3DPEHPK3PXP"}
           </span>
         </div>
         <div>

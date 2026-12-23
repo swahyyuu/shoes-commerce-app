@@ -56,11 +56,14 @@ async function opsJson<T>(
 export interface LiveStaffProfile {
   id: string;
   fullName: string;
+  username?: string;
   email: string;
   role: StaffRole;
   status: "pending_verification" | "active" | "suspended";
   emailVerified: boolean;
   totpEnabled: boolean;
+  totpEnrolled?: boolean;
+  totpReminderRequired?: boolean;
   themePreference: "light" | "dark" | "system";
   presenceStatus: "online" | "idle" | "offline";
   idleTimeoutMinutes: number;
@@ -247,12 +250,61 @@ export interface LiveAnalyticsOverview {
 }
 
 export const opsLiveApi = {
-  // Auth & Onboarding (FR-05)
+  // Auth & Onboarding (FR-05 + v1.3.0 optional Step 2 TOTP)
   getMe: () => opsJson<{ sessionId: string; staff: LiveStaffProfile }>("/auth/me"),
   login: (email: string, password: string, code: string) =>
     opsJson<{ sessionId: string; expiresAt: string; staff: LiveStaffProfile }>("/auth/login", {
       method: "POST",
       body: JSON.stringify({ email, password, code }),
+    }),
+  loginStep1Password: (identifier: string, password: string) =>
+    opsJson<
+      | {
+          mfaRequired: true;
+          totpEnrolled: true;
+          totpReminderRequired: false;
+          email: string;
+          expiresInSeconds: number;
+        }
+      | {
+          mfaRequired: false;
+          totpEnrolled: false;
+          totpReminderRequired: true;
+          sessionId: string;
+          expiresAt: string;
+          staff: LiveStaffProfile;
+        }
+    >("/auth/login/password", {
+      method: "POST",
+      body: JSON.stringify({ identifier, password }),
+    }),
+  loginStep2Totp: (code: string) =>
+    opsJson<{ sessionId: string; expiresAt: string; staff: LiveStaffProfile }>("/auth/login/totp", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+  startTotpSetup: () =>
+    opsJson<{
+      secret: string;
+      manualKey: string;
+      otpauthUri: string;
+      issuer: string;
+      account: string;
+      backupCodes: string[];
+      expiresInSeconds: number;
+    }>("/auth/totp/setup/start", {
+      method: "POST",
+    }),
+  verifyTotpSetup: (totpCode: string, acknowledgedBackupCodes = true) =>
+    opsJson<{
+      totpEnabled: boolean;
+      totpEnrolled: boolean;
+      totpReminderRequired: boolean;
+      status: string;
+      staff: LiveStaffProfile;
+    }>("/auth/totp/setup/verify", {
+      method: "POST",
+      body: JSON.stringify({ totpCode, acknowledgedBackupCodes }),
     }),
   verifyEmail: (token: string, password: string) =>
     opsJson<{

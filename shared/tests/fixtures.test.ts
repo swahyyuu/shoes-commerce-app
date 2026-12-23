@@ -18,13 +18,17 @@ import {
 } from "../fixtures/index.js";
 
 describe("shared/fixtures", () => {
-  it("seeds exact 5-role demo persona counts with non-sequential IDs", () => {
-    expect(SEED_STAFF_PERSONAS.filter((s) => s.role === "developer")).toHaveLength(1);
-    expect(SEED_STAFF_PERSONAS.filter((s) => s.role === "admin_manager")).toHaveLength(1);
-    const ordinaryAdmins = SEED_STAFF_PERSONAS.filter((s) => s.role === "ordinary_admin");
-    expect(ordinaryAdmins).toHaveLength(2);
-    expect(ordinaryAdmins.filter((s) => s.totpEnabled)).toHaveLength(1);
-    expect(ordinaryAdmins.filter((s) => !s.totpEnabled)).toHaveLength(1);
+  it("seeds exact 8 canonical accounts (2 per staff role: 1 TOTP-linked / 1 unlinked + 2 customers) with non-sequential IDs", () => {
+    expect(SEED_STAFF_PERSONAS).toHaveLength(6);
+    for (const role of ["developer", "admin_manager", "ordinary_admin"] as const) {
+      const group = SEED_STAFF_PERSONAS.filter((s) => s.role === role);
+      expect(group).toHaveLength(2);
+      expect(group.filter((s) => s.totpEnabled)).toHaveLength(1);
+      expect(group.filter((s) => !s.totpEnabled)).toHaveLength(1);
+      expect(group.every((s) => s.emailVerified && s.status === "active")).toBe(true);
+    }
+    const usernames = new Set(SEED_STAFF_PERSONAS.map((s) => s.username.toLowerCase()));
+    expect(usernames.size).toBe(6);
 
     expect(SEED_CUSTOMER_PERSONAS).toHaveLength(2);
     expect(SEED_CUSTOMER_PERSONAS.filter((c) => c.isDormant30Days)).toHaveLength(1);

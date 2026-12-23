@@ -252,8 +252,9 @@ test.describe("Live Full-Stack E2E (@live — Real Postgres, Redis, Mailpit & Ca
     await staffPage.goto(`${OPS_URL}/admin/login`);
     await staffPage.getByTestId("staff-login-email").fill("staff1@aus.local");
     await staffPage.getByTestId("staff-login-password").fill(STAFF_PW["staff1@aus.local"]!);
-    await staffPage.getByTestId("staff-login-totp").fill(totpForOffset(-1));
     await staffPage.getByTestId("staff-login-submit").click();
+    await staffPage.getByTestId("staff-login-totp").fill(totpForOffset(-1));
+    await staffPage.getByTestId("staff-login-totp-submit").click();
     await expect(staffPage).toHaveURL(`${OPS_URL}/admin/dashboard`);
     await assertNoSecretsInStorage(staffPage);
 
@@ -297,8 +298,9 @@ test.describe("Live Full-Stack E2E (@live — Real Postgres, Redis, Mailpit & Ca
     await mgrPage.goto(`${OPS_URL}/admin/login`);
     await mgrPage.getByTestId("staff-login-email").fill("manager@aus.local");
     await mgrPage.getByTestId("staff-login-password").fill(STAFF_PW["manager@aus.local"]!);
-    await mgrPage.getByTestId("staff-login-totp").fill(totpForOffset(0));
     await mgrPage.getByTestId("staff-login-submit").click();
+    await mgrPage.getByTestId("staff-login-totp").fill(totpForOffset(0));
+    await mgrPage.getByTestId("staff-login-totp-submit").click();
     await expect(mgrPage).toHaveURL(`${OPS_URL}/admin/dashboard`);
 
     // Real CSV & PDF binary downloads from /api/ops/reports/export
@@ -338,8 +340,9 @@ test.describe("Live Full-Stack E2E (@live — Real Postgres, Redis, Mailpit & Ca
     await devPage.goto(`${OPS_URL}/admin/login`);
     await devPage.getByTestId("staff-login-email").fill("dev@aus.local");
     await devPage.getByTestId("staff-login-password").fill(STAFF_PW["dev@aus.local"]!);
-    await devPage.getByTestId("staff-login-totp").fill(totpForOffset(1));
     await devPage.getByTestId("staff-login-submit").click();
+    await devPage.getByTestId("staff-login-totp").fill(totpForOffset(1));
+    await devPage.getByTestId("staff-login-totp-submit").click();
     await expect(devPage).toHaveURL(`${OPS_URL}/admin/dashboard`);
 
     expect((await browserFetch(devPage, `${OPS_URL}/api/ops/dev/customers`)).status).toBe(200);

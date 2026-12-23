@@ -5,6 +5,7 @@ import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   decryptPii,
+  hashSecret,
   sha256Hex,
   type AppEnv,
 } from "../../../src/common/index.js";
@@ -85,28 +86,30 @@ describe("admin-dev-api staff Better Auth realm, TOTP replay block, idle timeout
       await migrator.query("DELETE FROM auth_customer.sessions WHERE device_label = 'staff-auth-cross-realm-test'");
       await migrator.query("DELETE FROM auth_staff.totp_backup_codes WHERE staff_id = $1", [STAFF2_ID]);
       await migrator.query("DELETE FROM auth_staff.onboarding_tokens WHERE staff_id = $1", [STAFF2_ID]);
-      await migrator.query(
-        `INSERT INTO auth_staff.onboarding_tokens (id, staff_id, token_hash, expires_at)
-         VALUES ('onb_adm_W3zF6dRy_01', $1, $2, NOW() + INTERVAL '24 hours')`,
-        [STAFF2_ID, sha256Hex("dummy-onboarding-token-staff2-local")] // gitleaks:allow
-      );
+      const staff2PwHash = await hashSecret(STAFF1_PASS);
       await migrator.query(
         `UPDATE auth_staff.staff_accounts
-         SET status = 'pending_verification',
-             email_verified = FALSE,
+         SET status = 'active',
+             email_verified = TRUE,
              totp_enabled = FALSE,
-             password_hash = NULL,
+             totp_enrolled_at = NULL,
+             password_hash = $2,
              totp_secret_enc = NULL,
+             totp_pending_secret_enc = NULL,
              last_totp_step = NULL,
              presence_status = 'offline'
          WHERE id = $1`,
-        [STAFF2_ID]
+        [STAFF2_ID, staff2PwHash]
+      );
+      await migrator.query(
+        `UPDATE auth_staff.staff_accounts
+         SET totp_pending_secret_enc = NULL, last_totp_step = NULL
+         WHERE email IN ('dev2@aus.local','manager2@aus.local')`
       );
       await migrator.query(
         `UPDATE auth_staff.staff_accounts
          SET last_totp_step = NULL, presence_status = 'online', last_seen_at = NOW()
-         WHERE id <> $1`,
-        [STAFF2_ID]
+         WHERE email IN ('dev@aus.local','manager@aus.local','staff1@aus.local')`
       );
       await migrator.query("UPDATE auth_staff.totp_backup_codes SET used_at = NULL");
       await migrator.end();
@@ -476,5 +479,187 @@ describe("admin-dev-api staff Better Auth realm, TOTP replay block, idle timeout
       headers: { cookie: devCookie },
     });
     expect(devOnline.statusCode).toBe(200);
+  });
+
+  it("enforces v1.3.0 8 canonical accounts, 2-step MFA GETDEL for linked staff, password-only entry with reminder for unlinked staff, and manual TOTP setup/verify (#1, #2)", async () => {
+    await resetRedisAuthKeys(redis);
+    await migrator.query("UPDATE auth_staff.staff_accounts SET last_totp_step = NULL");
+
+    // 1. Canonical seed counts: 6 staff (3 linked + 3 unlinked across 3 roles), 2 customers
+    const staffCounts = await migrator.query<{
+      role: string;
+      linked: number;
+      unlinked: number;
+    }>(
+      `SELECT role,
+              COUNT(*) FILTER (WHERE totp_enabled = TRUE)::int AS linked,
+              COUNT(*) FILTER (WHERE totp_enabled = FALSE)::int AS unlinked
+       FROM auth_staff.staff_accounts
+       WHERE email IN ('dev@aus.local','dev2@aus.local','manager@aus.local','manager2@aus.local','staff1@aus.local','staff2@aus.local')
+       GROUP BY role`
+    );
+    expect(staffCounts.rows).toHaveLength(3);
+    for (const row of staffCounts.rows) {
+      expect(row.linked).toBe(1);
+      expect(row.unlinked).toBe(1);
+    }
+
+    const custCount = await migrator.query<{ count: number }>(
+      "SELECT COUNT(*)::int AS count FROM auth_customer.users WHERE email_masked IN ('b***@aus.local','s***@aus.local')"
+    );
+    expect(custCount.rows[0]!.count).toBe(2);
+
+    // 2. Linked staff (username 'manager') Step 1 returns MFA challenge cookie ONLY — NO ops session!
+    const linkedStep1 = await opsCtx.app.inject({
+      method: "POST",
+      url: "/api/ops/auth/login/password",
+      payload: { identifier: "manager", password: MANAGER_PASS },
+    });
+    expect(linkedStep1.statusCode).toBe(200);
+    expect(linkedStep1.json()).toMatchObject({
+      mfaRequired: true,
+      totpEnrolled: true,
+      email: MANAGER_EMAIL,
+    });
+    const mfaCookieRaw = extractSetCookieRaw(linkedStep1.headers["set-cookie"], "aus_staff_mfa=");
+    expect(mfaCookieRaw).toContain("HttpOnly");
+    expect(extractSetCookieRaw(linkedStep1.headers["set-cookie"], "aus_staff.session_token=")).toBe("");
+    const mfaCookie = extractCookiePair(linkedStep1.headers["set-cookie"], "aus_staff_mfa=");
+
+    // MFA challenge cookie MUST NOT grant access to /api/ops/auth/me or dashboard
+    const bypassMe = await opsCtx.app.inject({
+      method: "GET",
+      url: "/api/ops/auth/me",
+      headers: { cookie: mfaCookie },
+    });
+    expect(bypassMe.statusCode).toBe(401);
+
+    // Legacy /api/ops/auth/login WITHOUT code also cannot bypass TOTP for linked staff
+    const noCodeBypass = await opsCtx.app.inject({
+      method: "POST",
+      url: "/api/ops/auth/login",
+      payload: { email: MANAGER_EMAIL, password: MANAGER_PASS },
+    });
+    expect(noCodeBypass.statusCode).toBe(200);
+    expect(noCodeBypass.json()).toMatchObject({ mfaRequired: true });
+    expect(extractSetCookieRaw(noCodeBypass.headers["set-cookie"], "aus_staff.session_token=")).toBe("");
+
+    // Step 2 rejects wrong TOTP code, succeeds with valid code, and rejects replayed MFA cookie (GETDEL)
+    const wrongStep2 = await opsCtx.app.inject({
+      method: "POST",
+      url: "/api/ops/auth/login/totp",
+      headers: { cookie: mfaCookie },
+      payload: { code: "000000" },
+    });
+    expect(wrongStep2.statusCode).toBe(401);
+
+    const validStep2 = await opsCtx.app.inject({
+      method: "POST",
+      url: "/api/ops/auth/login/totp",
+      headers: { cookie: mfaCookie },
+      payload: { code: generateRfc6238Totp(SEEDED_TOTP_BASE32, 0) },
+    });
+    expect(validStep2.statusCode).toBe(200);
+    expect(extractCookiePair(validStep2.headers["set-cookie"])).toMatch(/^aus_staff\.session_token=/);
+
+    const replayMfa = await opsCtx.app.inject({
+      method: "POST",
+      url: "/api/ops/auth/login/totp",
+      headers: { cookie: mfaCookie },
+      payload: { code: generateRfc6238Totp(SEEDED_TOTP_BASE32, 1) },
+    });
+    expect(replayMfa.statusCode).toBe(401);
+
+    // 3. Unlinked active staff (manager2) logs in via username + password ONLY with totpReminderRequired: true
+    const unlinkedLogin = await opsCtx.app.inject({
+      method: "POST",
+      url: "/api/ops/auth/login/password",
+      payload: { identifier: "manager2", password: MANAGER_PASS },
+    });
+    expect(unlinkedLogin.statusCode).toBe(200);
+    expect(unlinkedLogin.json()).toMatchObject({
+      mfaRequired: false,
+      totpEnrolled: false,
+      totpReminderRequired: true,
+    });
+    const mgr2Cookie = extractCookiePair(unlinkedLogin.headers["set-cookie"]);
+    expect(mgr2Cookie).toMatch(/^aus_staff\.session_token=/);
+
+    const mgr2Dash = await opsCtx.app.inject({
+      method: "GET",
+      url: "/api/ops/dashboard/overview",
+      headers: { cookie: mgr2Cookie },
+    });
+    expect(mgr2Dash.statusCode).toBe(200);
+
+    // 4. Manual in-app TOTP enrollment: start -> reject invalid code -> verify valid code -> next login enforces Step 2
+    const startRes = await opsCtx.app.inject({
+      method: "POST",
+      url: "/api/ops/auth/totp/setup/start",
+      headers: { cookie: mgr2Cookie },
+    });
+    expect(startRes.statusCode).toBe(200);
+    const startBody = startRes.json() as {
+      secret: string;
+      manualKey: string;
+      otpauthUri: string;
+      backupCodes: string[];
+    };
+    expect(startBody.otpauthUri).toContain("otpauth://totp/");
+    expect(startBody.manualKey).toMatch(/^[A-Z2-7]{16,64}$/);
+    expect(startBody.backupCodes).toHaveLength(8);
+
+    const badVerify = await opsCtx.app.inject({
+      method: "POST",
+      url: "/api/ops/auth/totp/setup/verify",
+      headers: { cookie: mgr2Cookie },
+      payload: { totpCode: "000000" },
+    });
+    expect(badVerify.statusCode).toBe(401);
+
+    const stillUnlinked = await migrator.query<{ totp_enabled: boolean }>(
+      "SELECT totp_enabled FROM auth_staff.staff_accounts WHERE email = 'manager2@aus.local'"
+    );
+    expect(stillUnlinked.rows[0]!.totp_enabled).toBe(false);
+
+    const okVerify = await opsCtx.app.inject({
+      method: "POST",
+      url: "/api/ops/auth/totp/setup/verify",
+      headers: { cookie: mgr2Cookie },
+      payload: { totpCode: generateRfc6238Totp(startBody.secret, -1) },
+    });
+    expect(okVerify.statusCode).toBe(200);
+    expect(okVerify.json()).toMatchObject({
+      totpEnabled: true,
+      totpEnrolled: true,
+      totpReminderRequired: false,
+    });
+
+    // Next login for manager2 MUST now require Step 2 TOTP!
+    const nextLogin = await opsCtx.app.inject({
+      method: "POST",
+      url: "/api/ops/auth/login/password",
+      payload: { identifier: "manager2@aus.local", password: MANAGER_PASS },
+    });
+    expect(nextLogin.statusCode).toBe(200);
+    expect(nextLogin.json()).toMatchObject({ mfaRequired: true, totpEnrolled: true });
+
+    // Restore manager2 back to canonical unlinked seed state
+    const mgr2Row = await migrator.query<{ id: string }>(
+      "SELECT id FROM auth_staff.staff_accounts WHERE email = 'manager2@aus.local'"
+    );
+    await migrator.query("DELETE FROM auth_staff.totp_backup_codes WHERE staff_id = $1", [
+      mgr2Row.rows[0]!.id,
+    ]);
+    await migrator.query(
+      `UPDATE auth_staff.staff_accounts
+       SET totp_enabled = FALSE,
+           totp_secret_enc = NULL,
+           totp_pending_secret_enc = NULL,
+           totp_enrolled_at = NULL,
+           last_totp_step = NULL
+       WHERE id = $1`,
+      [mgr2Row.rows[0]!.id]
+    );
   });
 });

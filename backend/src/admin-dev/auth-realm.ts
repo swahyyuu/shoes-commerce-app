@@ -31,13 +31,16 @@ export const ROLE_IDLE_TIMEOUT_MINUTES: Record<StaffRole, 15 | 30> = {
 export interface StaffAccountRow {
   id: string;
   full_name: string;
+  username: string | null;
   email: string;
   password_hash: string | null;
   role: StaffRole;
   status: "pending_verification" | "active" | "suspended";
   email_verified: boolean;
   totp_secret_enc: string | null;
+  totp_pending_secret_enc: string | null;
   totp_enabled: boolean;
+  totp_enrolled_at: Date | null;
   last_totp_step: string | number | null;
   theme_preference: ThemePreference;
   presence_status: "online" | "idle" | "offline";
@@ -592,11 +595,19 @@ export function createStaffAuthRealm(
       if (!staff.email_verified) {
         throw new AppError(403, "ONBOARDING_EMAIL_REQUIRED", "Complete 24-hour email verification first");
       }
-      if (!staff.totp_enabled || !session.totp_verified || staff.status !== "active") {
+      if (staff.status !== "active") {
         throw new AppError(
           403,
           "ONBOARDING_TOTP_REQUIRED",
           "Complete Google Authenticator TOTP onboarding before accessing Operations"
+        );
+      }
+      // Enforce Step 2 TOTP strictly whenever staff account has TOTP linked (AUTH-130-01)
+      if (staff.totp_enabled && !session.totp_verified) {
+        throw new AppError(
+          403,
+          "ONBOARDING_TOTP_REQUIRED",
+          "Complete Google Authenticator TOTP verification before accessing Operations"
         );
       }
     }

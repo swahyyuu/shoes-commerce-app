@@ -1,6 +1,6 @@
-import { ChevronDown, Download, MapPin, Send, ShieldAlert, Trash2 } from "lucide-react";
+import { ChevronDown, Laptop, MapPin, Monitor, Send, Smartphone, Tablet, Trash2 } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
-import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import type { PaymentChannel } from "@aus/shared/contracts/common";
 import {
   StatusBadge,
@@ -19,12 +19,33 @@ import { ProductCard } from "../components/ProductCard";
 import { ProfileDashboardLayout, type ProfileTabKey } from "../components/ProfileDashboardLayout";
 import { STOREFRONT_FAQS, SupportFaqAccordion } from "../components/SupportFaqAccordion";
 import { useCustomer } from "../context/CustomerContext";
-import {
-  DATA_EXPORT_COOLDOWN_MS,
-  checkDeletionEligibility,
-  createSupportTicketMock,
-} from "../services/customerApi";
+import { createSupportTicketMock } from "../services/customerApi";
 import { customerLiveApi } from "../services/liveClient";
+
+function resolveDeviceMeta(deviceLabel: string): {
+  kind: "mobile" | "tablet" | "desktop" | "generic";
+  label: string;
+} {
+  const lower = deviceLabel.toLowerCase();
+  if (/ipad|tablet|tab\b|kindle|playbook/.test(lower)) {
+    return { kind: "tablet", label: "Tablet" };
+  }
+  if (/iphone|android|mobile|pixel|samsung|phone|ios\b/.test(lower)) {
+    return { kind: "mobile", label: "Mobile" };
+  }
+  if (/windows|macintosh|macos|mac os|linux|chromeos|cros|desktop|laptop|safari on mac|chrome on|firefox on|edge on/.test(lower)) {
+    return { kind: "desktop", label: "Desktop" };
+  }
+  return { kind: "generic", label: "Device" };
+}
+
+function DeviceKindIcon({ kind }: { kind: "mobile" | "tablet" | "desktop" | "generic" }) {
+  const cls = "w-4 h-4 shrink-0 text-[var(--brand-link-aa)]";
+  if (kind === "mobile") return <Smartphone className={cls} aria-hidden="true" />;
+  if (kind === "tablet") return <Tablet className={cls} aria-hidden="true" />;
+  if (kind === "desktop") return <Laptop className={cls} aria-hidden="true" />;
+  return <Monitor className={cls} aria-hidden="true" />;
+}
 
 const LeafletAddressMap = lazy(() =>
   import("../components/LeafletAddressMap").then((m) => ({
@@ -504,7 +525,6 @@ export function ChatPage() {
 
 export function SettingsPage() {
   const location = useLocation();
-  const navigate = useNavigate();
   const path = location.pathname;
   const activeTab: ProfileTabKey = path.includes("addresses")
     ? "addresses"
@@ -514,7 +534,6 @@ export function SettingsPage() {
         ? "privacy"
         : "profile";
   const {
-    liveMode,
     user,
     updateProfileName,
     addresses,
@@ -527,11 +546,6 @@ export function SettingsPage() {
     devices,
     revokeDevice,
     revokeOtherDevices,
-    orders,
-    returnRequests,
-    lastExportAtMs,
-    recordDataExport,
-    anonymizeAndDeleteAccount,
   } = useCustomer();
 
   const [nameInput, setNameInput] = useState(user?.fullName ?? "");
@@ -551,15 +565,7 @@ export function SettingsPage() {
   const [addrLng, setAddrLng] = useState(106.8091);
   const [addrErrors, setAddrErrors] = useState<string[]>([]);
 
-  const [deleteConfirmText, setDeleteConfirmText] = useState("");
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [exportNotice, setExportNotice] = useState<string | null>(null);
-
   if (!user) return null;
-
-  const deletionCheck = checkDeletionEligibility(orders, returnRequests);
-  const exportCooldownActive =
-    lastExportAtMs !== null && Date.now() - lastExportAtMs < DATA_EXPORT_COOLDOWN_MS;
 
   const handleSaveAddress = (e: React.FormEvent) => {
     e.preventDefault();
@@ -584,71 +590,6 @@ export function SettingsPage() {
     setAddrErrors([]);
     setAddrLabel("");
     setAddrStreet("");
-  };
-
-  const handleExport = async (fmt: "json" | "csv") => {
-    if (liveMode) {
-      try {
-        const data = await customerLiveApi.exportData();
-        const content =
-          fmt === "json"
-            ? JSON.stringify(data, null, 2)
-            : Object.entries(data)
-                .map(([k, v]) => `"${k}","${String(JSON.stringify(v)).replace(/"/g, '""')}"`)
-                .join("\n");
-        const blob = new Blob([content], {
-          type: fmt === "json" ? "application/json" : "text/csv",
-        });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `aus-personal-data.${fmt}`;
-        a.click();
-        URL.revokeObjectURL(url);
-        recordDataExport();
-        setExportNotice(`Downloaded ${fmt.toUpperCase()} export for ${user.emailMasked}.`);
-      } catch (err) {
-        setExportNotice(err instanceof Error ? err.message : "Export failed.");
-      }
-      return;
-    }
-    if (exportCooldownActive) {
-      setExportNotice("Rate limit active: 1 personal data export per 24 hours.");
-      return;
-    }
-    recordDataExport();
-    setExportNotice(
-      `Prepared ${fmt.toUpperCase()} export for ${user.emailMasked} (${orders.length} orders, ${addresses.length} addresses).`
-    );
-  };
-
-  const handleDelete = async () => {
-    if (liveMode) {
-      if (deleteConfirmText !== "DELETE-MY-ACCOUNT") {
-        setDeleteError("Type DELETE-MY-ACCOUNT exactly to confirm anonymizing deletion.");
-        return;
-      }
-      try {
-        await customerLiveApi.deleteAccount();
-        anonymizeAndDeleteAccount();
-        navigate("/");
-      } catch (err) {
-        setDeleteError(err instanceof Error ? err.message : "Account deletion blocked.");
-      }
-      return;
-    }
-    if (!deletionCheck.eligible) {
-      setDeleteError(
-        `Deletion blocked (HTTP 409): active order/return ${deletionCheck.blockingCodes.join(", ")} must finish first.`
-      );
-      return;
-    }
-    if (deleteConfirmText !== "DELETE-MY-ACCOUNT") {
-      setDeleteError("Type DELETE-MY-ACCOUNT exactly to confirm anonymizing deletion.");
-      return;
-    }
-    anonymizeAndDeleteAccount();
-    navigate("/");
   };
 
   const headingLabel =
@@ -784,27 +725,49 @@ export function SettingsPage() {
                 </p>
               </div>
               <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)] text-[13px]">
-                {devices.map((d) => (
-                  <div key={d.id} className="p-3.5 flex items-center justify-between gap-2">
-                    <div>
-                      <p className="font-semibold">{d.deviceLabel} · {d.city}</p>
-                      <p className="font-mono text-[12px] text-[var(--text-muted)]">
-                        Last active {formatDateWib(d.lastActiveAt, true)}
-                      </p>
+                {devices.map((d) => {
+                  const deviceMeta = resolveDeviceMeta(d.deviceLabel);
+                  return (
+                    <div
+                      key={d.id}
+                      data-testid="tracked-device-row"
+                      data-device-kind={deviceMeta.kind}
+                      className="p-3.5 flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          className="w-9 h-9 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-center shrink-0"
+                          aria-hidden="true"
+                        >
+                          <DeviceKindIcon kind={deviceMeta.kind} />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="font-semibold text-[var(--text-primary)] truncate">
+                            {d.deviceLabel} · {d.city}
+                          </p>
+                          <p className="text-[12px] text-[var(--text-secondary)]">
+                            <span className="font-medium">{deviceMeta.label}</span>
+                            {" · "}
+                            <span className="font-mono text-[var(--text-muted)]">
+                              Last active {formatDateWib(d.lastActiveAt, true)}
+                            </span>
+                          </p>
+                        </div>
+                      </div>
+                      {d.isCurrent ? (
+                        <StatusBadge tone="success">Current</StatusBadge>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void revokeDevice(d.id)}
+                          className="text-[12px] font-semibold text-[var(--status-danger-ink)] hover:underline cursor-pointer shrink-0"
+                        >
+                          Revoke Device
+                        </button>
+                      )}
                     </div>
-                    {d.isCurrent ? (
-                      <StatusBadge tone="success">Current</StatusBadge>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => void revokeDevice(d.id)}
-                        className="text-[12px] font-semibold text-[var(--status-danger-ink)] hover:underline cursor-pointer"
-                      >
-                        Revoke Device
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
               {devices.length > 1 && (
                 <button
@@ -815,64 +778,6 @@ export function SettingsPage() {
                   Sign Out All Other Devices
                 </button>
               )}
-            </div>
-
-            {/* Data Export */}
-            <div className="border-t border-[var(--border-subtle)] pt-5 space-y-3">
-              <h2 className="text-[16px] font-bold">Data Export &amp; Account Deletion</h2>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleExport("json")}
-                  className="h-10 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer"
-                >
-                  <Download className="w-4 h-4" />
-                  Export JSON (1 per 24h)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleExport("csv")}
-                  className="h-10 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer"
-                >
-                  <Download className="w-4 h-4" />
-                  Export CSV
-                </button>
-              </div>
-              {exportNotice && <StatusBadge tone="info">{exportNotice}</StatusBadge>}
-            </div>
-
-            <div className="border-t border-[var(--border-subtle)] pt-4 space-y-3">
-              <h3 className="text-[15px] font-bold text-[var(--status-danger-ink)]">
-                Anonymizing Account Deletion
-              </h3>
-              {!deletionCheck.eligible && (
-                <ValidationSummary
-                  errors={[
-                    `Deletion blocked (HTTP 409): active order/return ${deletionCheck.blockingCodes.join(", ")} must complete first.`,
-                  ]}
-                />
-              )}
-              {deleteError && <ValidationSummary errors={[deleteError]} />}
-              <div className="flex flex-wrap gap-2">
-                <input
-                  value={deleteConfirmText}
-                  onChange={(e) => setDeleteConfirmText(e.target.value)}
-                  placeholder="Type DELETE-MY-ACCOUNT"
-                  aria-label="Confirm account deletion phrase"
-                  className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[13px] flex-1 min-w-[220px]"
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleDelete()}
-                  className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--status-danger-solid)] text-[#FFFDF9] text-[13px] font-semibold cursor-pointer"
-                >
-                  Delete Account
-                </button>
-              </div>
-              <div className="flex items-center gap-2 text-[12px] text-[var(--text-muted)]">
-                <ShieldAlert className="w-4 h-4 text-[var(--status-warning-ink)]" />
-                Completed financial rows are anonymized, never hard-deleted.
-              </div>
             </div>
           </div>
         ) : (

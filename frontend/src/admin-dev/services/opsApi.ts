@@ -110,6 +110,137 @@ export function verifyTypedConfirmation(
   return { ok: true };
 }
 
+export function authenticateStaffStep1Mock(input: {
+  identifier: string;
+  password: string;
+  staffList: OpsStaffMember[];
+}):
+  | {
+      ok: true;
+      status: 200;
+      mfaRequired: true;
+      staff: OpsStaffMember;
+    }
+  | {
+      ok: true;
+      status: 200;
+      mfaRequired: false;
+      totpReminderRequired: true;
+      staff: OpsStaffMember;
+    }
+  | {
+      ok: false;
+      status: 401 | 403;
+      code:
+        | "INVALID_CREDENTIALS"
+        | "ACCOUNT_SUSPENDED"
+        | "ONBOARDING_EMAIL_REQUIRED"
+        | "ONBOARDING_TOTP_REQUIRED";
+      error: string;
+    } {
+  const normalized = input.identifier.trim().toLowerCase();
+  const pwCheck = StaffPasswordSchema.safeParse(input.password);
+  if (!pwCheck.success || input.password !== SANDBOX_STAFF_PASSWORD) {
+    return {
+      ok: false,
+      status: 401,
+      code: "INVALID_CREDENTIALS",
+      error: `Invalid email/username or password. Sandbox password: ${SANDBOX_STAFF_PASSWORD}`,
+    };
+  }
+
+  const staff = input.staffList.find(
+    (s) =>
+      s.email.toLowerCase() === normalized ||
+      s.username.toLowerCase() === normalized
+  );
+  if (!staff) {
+    return {
+      ok: false,
+      status: 401,
+      code: "INVALID_CREDENTIALS",
+      error: "Staff account not found.",
+    };
+  }
+  if (staff.suspended) {
+    return {
+      ok: false,
+      status: 403,
+      code: "ACCOUNT_SUSPENDED",
+      error: "This staff account is suspended. Contact an Admin Manager or Developer.",
+    };
+  }
+  if (!staff.emailVerified) {
+    return {
+      ok: false,
+      status: 403,
+      code: "ONBOARDING_EMAIL_REQUIRED",
+      error: "Complete your 24-hour email verification before signing in.",
+    };
+  }
+  if (staff.status !== "active") {
+    return {
+      ok: false,
+      status: 403,
+      code: "ONBOARDING_TOTP_REQUIRED",
+      error: "Complete staff onboarding before accessing Operations.",
+    };
+  }
+  if (staff.totpEnabled) {
+    return { ok: true, status: 200, mfaRequired: true, staff };
+  }
+  return {
+    ok: true,
+    status: 200,
+    mfaRequired: false,
+    totpReminderRequired: true,
+    staff,
+  };
+}
+
+export function verifyStaffSecondFactorMock(input: {
+  totpOrBackup: string;
+  usedTotpCodes?: string[];
+  usedBackupCodes?: string[];
+}):
+  | { ok: true; consumedTotp?: string; consumedBackup?: string }
+  | { ok: false; status: 422; code: "INVALID_TOTP" | "REPLAYED_TOTP" | "INVALID_BACKUP_CODE"; error: string } {
+  const code = input.totpOrBackup.trim().toUpperCase();
+  if (/^\d{6}$/.test(code)) {
+    if (input.usedTotpCodes?.includes(code)) {
+      return {
+        ok: false,
+        status: 422,
+        code: "REPLAYED_TOTP",
+        error: "That TOTP code was already used within the 30-second window.",
+      };
+    }
+    return { ok: true, consumedTotp: code };
+  }
+
+  if (/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code)) {
+    const isValidBackup =
+      (SANDBOX_BACKUP_CODES as readonly string[]).includes(code) &&
+      !input.usedBackupCodes?.includes(code);
+    if (!isValidBackup) {
+      return {
+        ok: false,
+        status: 422,
+        code: "INVALID_BACKUP_CODE",
+        error: "Backup code is invalid or has already been used.",
+      };
+    }
+    return { ok: true, consumedBackup: code };
+  }
+
+  return {
+    ok: false,
+    status: 422,
+    code: "INVALID_TOTP",
+    error: "Enter a 6-digit Google Authenticator TOTP code or unused backup code.",
+  };
+}
+
 export function authenticateStaffMock(input: {
   email: string;
   password: string;
@@ -138,45 +269,13 @@ export function authenticateStaffMock(input: {
         | "INVALID_BACKUP_CODE";
       error: string;
     } {
-  const normalizedEmail = input.email.trim().toLowerCase();
-  const pwCheck = StaffPasswordSchema.safeParse(input.password);
-  if (!pwCheck.success || input.password !== SANDBOX_STAFF_PASSWORD) {
-    return {
-      ok: false,
-      status: 401,
-      code: "INVALID_CREDENTIALS",
-      error: `Invalid email or password. Sandbox password: ${SANDBOX_STAFF_PASSWORD}`,
-    };
-  }
-
-  const staff = input.staffList.find(
-    (s) => s.email.toLowerCase() === normalizedEmail
-  );
-  if (!staff) {
-    return {
-      ok: false,
-      status: 401,
-      code: "INVALID_CREDENTIALS",
-      error: "Staff account not found.",
-    };
-  }
-  if (staff.suspended) {
-    return {
-      ok: false,
-      status: 403,
-      code: "ACCOUNT_SUSPENDED",
-      error: "This staff account is suspended. Contact an Admin Manager or Developer.",
-    };
-  }
-  if (!staff.emailVerified) {
-    return {
-      ok: false,
-      status: 403,
-      code: "ONBOARDING_EMAIL_REQUIRED",
-      error: "Complete your 24-hour email verification before signing in.",
-    };
-  }
-  if (!staff.totpEnabled) {
+  const step1 = authenticateStaffStep1Mock({
+    identifier: input.email,
+    password: input.password,
+    staffList: input.staffList,
+  });
+  if (!step1.ok) return step1;
+  if (!step1.mfaRequired) {
     return {
       ok: false,
       status: 403,
@@ -184,40 +283,18 @@ export function authenticateStaffMock(input: {
       error: "Complete Google Authenticator TOTP setup before accessing Operations.",
     };
   }
-
-  const code = input.totpOrBackup.trim().toUpperCase();
-  if (/^\d{6}$/.test(code)) {
-    if (input.usedTotpCodes?.includes(code)) {
-      return {
-        ok: false,
-        status: 422,
-        code: "REPLAYED_TOTP",
-        error: "That TOTP code was already used within the 30-second window.",
-      };
-    }
-    return { ok: true, status: 200, staff, consumedTotp: code };
-  }
-
-  if (/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code)) {
-    const isValidBackup =
-      (SANDBOX_BACKUP_CODES as readonly string[]).includes(code) &&
-      !input.usedBackupCodes?.includes(code);
-    if (!isValidBackup) {
-      return {
-        ok: false,
-        status: 422,
-        code: "INVALID_BACKUP_CODE",
-        error: "Backup code is invalid or has already been used.",
-      };
-    }
-    return { ok: true, status: 200, staff, consumedBackup: code };
-  }
-
+  const step2 = verifyStaffSecondFactorMock({
+    totpOrBackup: input.totpOrBackup,
+    usedTotpCodes: input.usedTotpCodes,
+    usedBackupCodes: input.usedBackupCodes,
+  });
+  if (!step2.ok) return step2;
   return {
-    ok: false,
-    status: 422,
-    code: "INVALID_TOTP",
-    error: "Enter a 6-digit Google Authenticator TOTP code or unused backup code.",
+    ok: true,
+    status: 200,
+    staff: step1.staff,
+    consumedTotp: step2.consumedTotp,
+    consumedBackup: step2.consumedBackup,
   };
 }
 
@@ -864,6 +941,7 @@ export function mutateStaffAccountMock(input: {
       ? {
           id: `stf_${input.targetRole === "admin_manager" ? "mgr" : "adm"}_${generateNonSequentialId(16)}`,
           fullName: input.fullName?.trim() || "New Staff Member",
+          username: email.split("@")[0] ?? "staff",
           email,
           role: input.targetRole,
           status: "pending_verification",

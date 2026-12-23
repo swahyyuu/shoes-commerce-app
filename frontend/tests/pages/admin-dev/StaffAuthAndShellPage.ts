@@ -33,13 +33,17 @@ export class StaffAuthAndShellPage {
 
   async loginAs(
     email: string,
-    totp: string,
+    totp?: string,
     password = "AusStaff!2026"
   ): Promise<void> {
     await this.emailInput.fill(email);
     await this.passwordInput.fill(password);
-    await this.totpInput.fill(totp);
     await this.submitButton.click();
+    if (totp) {
+      await this.totpInput.waitFor({ state: "visible" });
+      await this.totpInput.fill(totp);
+      await this.page.getByTestId("staff-login-totp-submit").click();
+    }
   }
 
   async switchRole(

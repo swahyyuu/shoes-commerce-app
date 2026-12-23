@@ -34,6 +34,7 @@ import { ThemeToggle } from "@common/components/ThemeToggle";
 import { formatDateWib } from "@common/format";
 import { useOps } from "../context/OpsContext";
 import { StaffIdleWarningModal } from "./StaffIdleWarningModal";
+import { TotpEnrollmentReminder } from "./TotpEnrollmentReminder";
 
 interface NavItem {
   label: string;
@@ -213,6 +214,9 @@ export function AdminShell({ children }: { children: ReactNode }) {
           aria-hidden="true"
         />
       )}
+
+      {/* Optional Google Authenticator enrollment reminder modal + banner for unlinked staff (#2) */}
+      <TotpEnrollmentReminder />
 
       {/* Manager & Developer Active PII Unlock Countdown Banner (FR-24) */}
       {piiGrant?.active && (role === "admin_manager" || role === "developer") && (

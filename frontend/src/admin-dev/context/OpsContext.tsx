@@ -46,11 +46,13 @@ import {
 } from "../data/opsDraftStorage";
 import {
   authenticateStaffMock,
+  authenticateStaffStep1Mock,
   createAuditEntry,
   getIdleTimeoutConfig,
   grantPiiBreakGlassMock,
   isOpsMockMode,
   validatePiiBreakGlassRequest,
+  verifyStaffSecondFactorMock,
 } from "../services/opsApi";
 import { openOpsEventStream, opsLiveApi, type LivePiiGrant, type LiveStaffProfile } from "../services/liveClient";
 
@@ -58,6 +60,7 @@ function mapLiveStaff(staff: LiveStaffProfile): OpsStaffMember {
   return {
     id: staff.id,
     fullName: staff.fullName,
+    username: staff.username ?? staff.email.split("@")[0] ?? "",
     email: staff.email,
     role: staff.role,
     status: staff.status === "pending_verification" ? "pending_verification" : "active",
@@ -149,6 +152,19 @@ interface OpsContextValue {
     password: string;
     totpOrBackup: string;
   }) => ReturnType<typeof authenticateStaffMock>;
+  signInStep1: (input: {
+    identifier: string;
+    password: string;
+  }) => ReturnType<typeof authenticateStaffStep1Mock>;
+  signInStep2Totp: (input: {
+    staff: OpsStaffMember;
+    totpOrBackup: string;
+  }) => ReturnType<typeof verifyStaffSecondFactorMock>;
+  totpReminderDismissed: boolean;
+  dismissTotpReminder: () => void;
+  totpSetupModalOpen: boolean;
+  openTotpSetupModal: () => void;
+  closeTotpSetupModal: () => void;
   hydrateLiveStaff: (staff: LiveStaffProfile) => void;
   refreshOrders: () => Promise<void>;
   refreshProducts: () => Promise<void>;
@@ -316,6 +332,9 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   // Idle timeout warning simulation state (FR-05)
   const [idleWarningOpen, setIdleWarningOpen] = useState(false);
   const [idleSecondsLeft, setIdleSecondsLeft] = useState(120);
+  // Per-visit TOTP reminder dismissal (resets on every login / reload while totpEnabled === false)
+  const [totpReminderDismissed, setTotpReminderDismissed] = useState(false);
+  const [totpSetupModalOpen, setTotpSetupModalOpen] = useState(false);
 
   useEffect(() => {
     writeOpsDraft("productForm", productDraft);
@@ -366,7 +385,12 @@ export function OpsProvider({ children }: { children: ReactNode }) {
         ? prev.map((s) => (s.id === staff.id ? { ...s, ...mapped } : s))
         : [mapped, ...prev]
     );
-    setStaffUserId(staff.id);
+    setStaffUserId((prevId) => {
+      if (prevId !== staff.id) {
+        setTotpReminderDismissed(false);
+      }
+      return staff.id;
+    });
     setLiveAuthResolved(true);
   }, []);
 
@@ -645,6 +669,8 @@ export function OpsProvider({ children }: { children: ReactNode }) {
       }
       setIdleWarningOpen(false);
       setIdleSecondsLeft(120);
+      setTotpReminderDismissed(false);
+      setTotpSetupModalOpen(false);
       setStaffUserId(null);
       if (!liveMode) {
         writeMockStaffPersonaId(null);
@@ -735,6 +761,98 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   const expireSessionNow = useCallback(() => {
     signOut("idle_timeout");
   }, [signOut]);
+
+  const signInStep1 = useCallback(
+    (input: { identifier: string; password: string }) => {
+      const res = authenticateStaffStep1Mock({
+        identifier: input.identifier,
+        password: input.password,
+        staffList,
+      });
+      if (!res.ok) return res;
+      if (!res.mfaRequired) {
+        setStaffUserId(res.staff.id);
+        writeMockStaffPersonaId(res.staff.id);
+        setIdleWarningOpen(false);
+        setIdleSecondsLeft(120);
+        setTotpReminderDismissed(false);
+        setTotpSetupModalOpen(false);
+        setStaffList((prev) =>
+          prev.map((s) =>
+            s.id === res.staff.id
+              ? { ...s, presenceStatus: "online", lastSeenAt: new Date().toISOString() }
+              : s
+          )
+        );
+        appendAudit(
+          createAuditEntry(
+            "accounts",
+            "STAFF_LOGIN",
+            res.staff,
+            res.staff.email,
+            "presence: offline",
+            "presence: online (TOTP not yet enrolled)"
+          )
+        );
+      }
+      return res;
+    },
+    [staffList, appendAudit]
+  );
+
+  const signInStep2Totp = useCallback(
+    (input: { staff: OpsStaffMember; totpOrBackup: string }) => {
+      const res = verifyStaffSecondFactorMock({
+        totpOrBackup: input.totpOrBackup,
+        usedTotpCodes,
+        usedBackupCodes,
+      });
+      if (!res.ok) return res;
+      if (res.consumedTotp) {
+        setUsedTotpCodes((prev) => [...prev, res.consumedTotp!]);
+      }
+      if (res.consumedBackup) {
+        setUsedBackupCodes((prev) => [...prev, res.consumedBackup!]);
+      }
+      setStaffUserId(input.staff.id);
+      writeMockStaffPersonaId(input.staff.id);
+      setIdleWarningOpen(false);
+      setIdleSecondsLeft(120);
+      setTotpReminderDismissed(false);
+      setTotpSetupModalOpen(false);
+      setStaffList((prev) =>
+        prev.map((s) =>
+          s.id === input.staff.id
+            ? { ...s, presenceStatus: "online", lastSeenAt: new Date().toISOString() }
+            : s
+        )
+      );
+      appendAudit(
+        createAuditEntry(
+          "accounts",
+          "STAFF_LOGIN",
+          input.staff,
+          input.staff.email,
+          "presence: offline",
+          "presence: online (TOTP verified)"
+        )
+      );
+      return res;
+    },
+    [usedTotpCodes, usedBackupCodes, appendAudit]
+  );
+
+  const dismissTotpReminder = useCallback(() => {
+    setTotpReminderDismissed(true);
+  }, []);
+
+  const openTotpSetupModal = useCallback(() => {
+    setTotpSetupModalOpen(true);
+  }, []);
+
+  const closeTotpSetupModal = useCallback(() => {
+    setTotpSetupModalOpen(false);
+  }, []);
 
   const signIn = useCallback(
     (input: { email: string; password: string; totpOrBackup: string }) => {
@@ -1192,6 +1310,13 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     usedTotpCodes,
     usedBackupCodes,
     signIn,
+    signInStep1,
+    signInStep2Totp,
+    totpReminderDismissed,
+    dismissTotpReminder,
+    totpSetupModalOpen,
+    openTotpSetupModal,
+    closeTotpSetupModal,
     hydrateLiveStaff,
     refreshOrders,
     refreshProducts,

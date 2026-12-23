@@ -315,7 +315,7 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
     status: "delivered",
     bucket: "succeed",
     createdAt: "2026-12-12T06:20:00.000Z",
-    deliveredAt: "2026-12-16T08:45:00.000Z",
+    deliveredAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
     courierName: "SiCepat",
     courierTier: "BEST",
     awb: "SCP9910283746",

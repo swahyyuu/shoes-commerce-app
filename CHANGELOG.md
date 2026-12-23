@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-23 (In Progress — Wave 1 Only, Feature Branch)
+
+### Added & Changed
+- **Wave 1 — 8 Canonical Accounts, Optional Ops TOTP Reminder/Setup, Settings Privacy Cleanup & Device Icons (`feat/v1.3.0-wave1-accounts-totp-privacy`):**
+  - Added backward-compatible additive migration `007_v130_staff_totp_enrollment.sql` adding nullable `username` (with unique case-insensitive partial index), `totp_pending_secret_enc`, and `totp_enrolled_at` on `auth_staff.staff_accounts` (zero destructive drops).
+  - Expanded `shared/fixtures/personas.ts` and idempotent `backend/seeds/seed.ts` to **8 canonical accounts** (`2` customers `budi@aus.local` & `sari@aus.local` with Argon2id password + 6-digit PIN, `pin_setup_required = false`; `2` Developers, `2` Admin Managers, and `2` Ordinary Admins — `1` TOTP-linked and `1` unlinked per staff role).
+  - Updated Ops login (`POST /api/ops/auth/login/password` + `/login/totp` + optional-code `/login`): Step 1 shows **Email or Username + Password ONLY** (show/hide toggle, zero TOTP input upfront). Linked staff (`totp_enabled = true`) receive a single-use `HttpOnly` `aus_staff_mfa` challenge (Redis `GETDEL`, 5-attempt cap, zero session issued until Step 2 verifies). Unlinked active staff (`totp_enabled = false`) enter the console with `totpEnrolled: false, totpReminderRequired: true`.
+  - Added recurring `"Protect your account with Google Authenticator"` reminder dialog (`Set Up Now` / `Remind Me Later`, persistent non-blocking top bar with `Set up 2FA`, re-prompting on every future login) and real manual TOTP setup (`POST /api/ops/auth/totp/setup/start` & `/verify`) with a zero-dependency, CSP-safe inline SVG QR code (`qrCodeSvg.ts` + `TotpQrSvg.tsx`) and Base32 key. `totp_enabled` flips to `true` only after a valid 6-digit code verifies.
+  - Removed `"Data Export & Account Deletion"` and `"Anonymizing Account Deletion"` UI from Customer `Settings & Privacy` (and renamed footer link from `Privacy & Data Export` to `Settings & Privacy`), keeping backend schema/routes intact per expand-and-contract and keeping the relocated Light/Dark `ThemeToggle`.
+  - Added crisp, accessible inline SVG device icons (`Laptop`, `Smartphone`, `Tablet`, `Monitor`, `aria-hidden="true"`) and device type labels beside every tracked login session/device row in Customer `Settings & Privacy`.
+
 ## [1.2.0] - 2026-12-22 (Released — Waves 1–4)
 
 ### Changed

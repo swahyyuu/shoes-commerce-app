@@ -570,7 +570,7 @@ export function CustomerShell({
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-[12px] text-[var(--text-secondary)]">
               <Link to="/orders" className="hover:text-[var(--text-primary)] hover:underline">Order Tracking</Link>
               <Link to="/help" className="hover:text-[var(--text-primary)] hover:underline">Submit Inquiry</Link>
-              <Link to="/settings/privacy" className="hover:text-[var(--text-primary)] hover:underline">Privacy &amp; Data Export</Link>
+              <Link to="/settings/privacy" className="hover:text-[var(--text-primary)] hover:underline">Settings &amp; Privacy</Link>
             </div>
           </div>
         </div>

@@ -202,4 +202,48 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await shell.switchRole("admin_manager");
     await expect(page.getByTestId("staff-permission-guard-403")).toBeVisible();
   });
+
+  test("J-11 @mock v1.3.0 Wave 1 Step 1 has no TOTP input, unlinked staff sees reminder & QR setup modal, enrolling hides reminder", async ({
+    page,
+  }) => {
+    const shell = new StaffAuthAndShellPage(page);
+
+    await shell.gotoLogin();
+    // Step 1 shows Email/Username + Password ONLY (zero TOTP box visible upfront)
+    await expect(shell.emailInput).toBeVisible();
+    await expect(shell.passwordInput).toBeVisible();
+    await expect(shell.totpInput).toHaveCount(0);
+
+    // Unlinked staff account enters console directly via username without Step 2 TOTP
+    await shell.emailInput.fill("manager2");
+    await shell.passwordInput.fill("AusStaff!2026");
+    await shell.submitButton.click();
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    // Reminder dialog appears with "Set Up Now" & "Remind Me Later"
+    const reminder = page.getByTestId("totp-reminder-modal");
+    await expect(reminder).toBeVisible();
+    await expect(reminder).toContainText("Protect your account with Google Authenticator");
+    await page.getByTestId("totp-remind-later").click();
+    await expect(reminder).toBeHidden();
+
+    // Non-blocking top reminder bar stays visible with "Set up 2FA" button
+    const banner = page.getByTestId("totp-reminder-banner");
+    await expect(banner).toBeVisible();
+    await page.getByTestId("totp-banner-setup-link").click();
+
+    // Manual QR + Base32 setup modal renders inline SVG QR code with zero external image tags
+    const setupModal = page.getByTestId("totp-setup-modal");
+    await expect(setupModal).toBeVisible();
+    await expect(setupModal.locator('[data-testid="totp-qr-container"] svg')).toBeVisible();
+    await expect(setupModal.locator("img")).toHaveCount(0);
+    await expect(page.getByTestId("totp-manual-key")).toContainText(/^[A-Z2-7]{16,}$/);
+
+    // Completing setup removes reminder & banner
+    await page.getByTestId("totp-setup-code-input").fill("482917");
+    await page.getByTestId("totp-setup-verify-submit").click();
+    await expect(setupModal).toBeHidden();
+    await expect(banner).toBeHidden();
+    await expect(page.getByTestId("totp-enrolled-toast")).toBeVisible();
+  });
 });

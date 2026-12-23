@@ -24,8 +24,11 @@ const logger = createLogger({ service: "db-seed" });
 // Throwaway local-only fixture credentials matching Stage 1 @mock personas (NOT production secrets)
 const DUMMY_STAFF_PASSWORDS: Record<string, string> = {
   "dev@aus.local": "DevLocal!Pass2026", // gitleaks:allow
+  "dev2@aus.local": "DevLocal!Pass2026", // gitleaks:allow
   "manager@aus.local": "MgrLocal!Pass2026", // gitleaks:allow
+  "manager2@aus.local": "MgrLocal!Pass2026", // gitleaks:allow
   "staff1@aus.local": "AdmLocal!Pass2026", // gitleaks:allow
+  "staff2@aus.local": "AdmLocal!Pass2026", // gitleaks:allow
 };
 const DUMMY_CUSTOMER_PINS: Record<string, string> = {
   "budi@aus.local": "482917",
@@ -49,7 +52,7 @@ async function runSeed() {
   try {
     await client.query("BEGIN");
 
-    // 1. Staff accounts (1 Dev, 1 Admin Manager, 2 Ordinary Admins)
+    // 1. Staff accounts (2 Developers, 2 Admin Managers, 2 Ordinary Admins — 1 TOTP-linked & 1 unlinked per role)
     for (const staff of SEED_STAFF_PERSONAS) {
       const dummyPw = DUMMY_STAFF_PASSWORDS[staff.email];
       const passwordHash = dummyPw ? await hashSecret(dummyPw) : null;
@@ -59,16 +62,28 @@ async function runSeed() {
 
       await client.query(
         `INSERT INTO auth_staff.staff_accounts (
-           id, full_name, email, password_hash, role, status, email_verified,
-           totp_secret_enc, totp_enabled, theme_preference, presence_status, last_seen_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+           id, full_name, username, email, password_hash, role, status, email_verified,
+           totp_secret_enc, totp_pending_secret_enc, totp_enabled, totp_enrolled_at,
+           theme_preference, presence_status, last_seen_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,$10,CASE WHEN $10 THEN NOW() ELSE NULL END,$11,$12,$13)
          ON CONFLICT (id) DO UPDATE SET
            full_name = EXCLUDED.full_name,
+           username = EXCLUDED.username,
            email = EXCLUDED.email,
+           password_hash = EXCLUDED.password_hash,
            role = EXCLUDED.role,
            status = EXCLUDED.status,
            email_verified = EXCLUDED.email_verified,
+           totp_secret_enc = CASE
+             WHEN EXCLUDED.totp_enabled THEN COALESCE(auth_staff.staff_accounts.totp_secret_enc, EXCLUDED.totp_secret_enc)
+             ELSE NULL
+           END,
+           totp_pending_secret_enc = NULL,
            totp_enabled = EXCLUDED.totp_enabled,
+           totp_enrolled_at = CASE
+             WHEN EXCLUDED.totp_enabled THEN COALESCE(auth_staff.staff_accounts.totp_enrolled_at, NOW())
+             ELSE NULL
+           END,
            theme_preference = EXCLUDED.theme_preference,
            presence_status = EXCLUDED.presence_status,
            last_seen_at = EXCLUDED.last_seen_at,
@@ -76,6 +91,7 @@ async function runSeed() {
         [
           staff.id,
           staff.fullName,
+          staff.username,
           staff.email,
           passwordHash,
           staff.role,
@@ -100,17 +116,6 @@ async function runSeed() {
             [codeId, staff.id, codeHash]
           );
         }
-      } else {
-        await client.query(
-          `INSERT INTO auth_staff.onboarding_tokens (id, staff_id, token_hash, expires_at)
-           VALUES ($1,$2,$3, NOW() + INTERVAL '24 hours')
-           ON CONFLICT (id) DO NOTHING`,
-          [
-            `onb_${staff.id.slice(4, 16)}_01`,
-            staff.id,
-            sha256Hex("dummy-onboarding-token-staff2-local"), // gitleaks:allow
-          ]
-        );
       }
     }
 
@@ -167,7 +172,7 @@ async function runSeed() {
 
     const budi = SEED_CUSTOMER_PERSONAS[0]!;
     const sari = SEED_CUSTOMER_PERSONAS[1]!;
-    const staffAdmin = SEED_STAFF_PERSONAS[2]!;
+    const staffAdmin = SEED_STAFF_PERSONAS.find((s) => s.email === "staff1@aus.local")!;
 
     // Addresses (encrypted PII + coordinates)
     const addresses = [
