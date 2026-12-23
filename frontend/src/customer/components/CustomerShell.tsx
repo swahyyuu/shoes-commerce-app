@@ -5,14 +5,11 @@ import {
   Clock,
   LogOut,
   Menu,
-  RefreshCw,
   Search,
   ShoppingBag,
   TrendingUp,
-  Truck,
   User,
   X,
-  Zap,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -935,37 +932,8 @@ export function CustomerShell({
       {/* Main Content */}
       <main className="flex-1">{children}</main>
 
-      {/* Crimson Trust Strip (#17 — 7-Day Easy Exchange) */}
-      <section
-        data-testid="footer-trust-strip"
-        className="no-print mt-12 px-4 sm:px-6"
-      >
-        <div
-          className="mx-auto max-w-[1320px] rounded-[var(--radius-lg)] px-5 sm:px-7 py-4 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-[11px] sm:text-[12px] font-bold tracking-[0.06em] uppercase"
-          style={{
-            backgroundColor: "var(--trust-strip-bg)",
-            color: "var(--trust-strip-ink)",
-          }}
-        >
-          <span className="inline-flex items-center gap-2">
-            <Truck className="w-4 h-4 shrink-0" aria-hidden="true" />
-            Free Shipping Across Indonesia
-          </span>
-          <span className="hidden sm:inline opacity-60" aria-hidden="true">|</span>
-          <span className="inline-flex items-center gap-2">
-            <Zap className="w-4 h-4 shrink-0" aria-hidden="true" />
-            Same-Day Delivery Jakarta
-          </span>
-          <span className="hidden sm:inline opacity-60" aria-hidden="true">|</span>
-          <span className="inline-flex items-center gap-2">
-            <RefreshCw className="w-4 h-4 shrink-0" aria-hidden="true" />
-            7-Day Easy Exchange
-          </span>
-        </div>
-      </section>
-
       {/* 3-Column Storefront Footer */}
-      <footer className="no-print mt-6 bg-[var(--bg-surface)] border-t border-[var(--border-subtle)]">
+      <footer className="no-print mt-12 bg-[var(--bg-surface)] border-t border-[var(--border-subtle)]">
         <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-12 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-8">
           <div className="lg:col-span-4 space-y-3">
             <Link to="/" aria-label="Alpha Universal Sneakers home" className="inline-flex">

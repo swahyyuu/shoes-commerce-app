@@ -1,4 +1,4 @@
-import { ChevronDown, Laptop, MapPin, Monitor, Pencil, Plus, Search, Send, Smartphone, Tablet, Trash2 } from "lucide-react";
+import { ArrowLeft, ChevronDown, Laptop, MapPin, MessageSquare, Monitor, Pencil, Plus, Search, Send, Smartphone, Tablet, Trash2 } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import {
@@ -19,6 +19,7 @@ import { ProductCard } from "../components/ProductCard";
 import { AddToCartPopup, type AddToCartPopupItem } from "../components/AddToCartPopup";
 import { ProfileDashboardLayout, type ProfileTabKey } from "../components/ProfileDashboardLayout";
 import { STOREFRONT_FAQS, SupportFaqAccordion } from "../components/SupportFaqAccordion";
+import { HelpSupportTabs } from "../components/HelpSupportTabs";
 import { SupportTicketsSection } from "../components/SupportTicketsSection";
 import { useCustomer } from "../context/CustomerContext";
 import { customerLiveApi } from "../services/liveClient";
@@ -219,67 +220,71 @@ export function HelpPage() {
         </p>
       </div>
 
-      <SupportTicketsSection nextPath="/help" />
-
-      <section className="space-y-4">
-        <h2 className="text-[20px] font-bold">Frequently Asked Questions</h2>
-        <div className="flex flex-wrap gap-2">
-          <input
-            type="search"
-            aria-label="Search FAQ"
-            value={q}
-            onChange={(e) => updateParam("q", e.target.value)}
-            placeholder="Search FAQ..."
-            className="flex-1 min-w-[200px] h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
-          />
-          <select
-            value={category}
-            onChange={(e) => updateParam("category", e.target.value)}
-            aria-label="Filter FAQ category"
-            className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
-          >
-            <option value="all">All Categories</option>
-            <option value="sizing">Sizing</option>
-            <option value="orders_shipping">Orders &amp; Shipping</option>
-            <option value="payments_coupons">Payments &amp; Coupons</option>
-            <option value="returns_exchanges">Returns &amp; Exchanges</option>
-            <option value="account_security">Account Security</option>
-          </select>
-        </div>
-
-        <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] divide-y divide-[var(--border-subtle)]">
-          {visibleFaqs.length === 0 ? (
-            <div className="p-6 text-center text-[14px] text-[var(--text-muted)]">
-              No FAQ articles match your search.
+      <HelpSupportTabs
+        idPrefix="help-page"
+        ticketPanel={<SupportTicketsSection nextPath="/help" />}
+        faqPanel={
+          <section className="space-y-4">
+            <h2 className="text-[20px] font-bold">Frequently Asked Questions</h2>
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="search"
+                aria-label="Search FAQ"
+                value={q}
+                onChange={(e) => updateParam("q", e.target.value)}
+                placeholder="Search FAQ..."
+                className="flex-1 min-w-[200px] h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
+              />
+              <select
+                value={category}
+                onChange={(e) => updateParam("category", e.target.value)}
+                aria-label="Filter FAQ category"
+                className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
+              >
+                <option value="all">All Categories</option>
+                <option value="sizing">Sizing</option>
+                <option value="orders_shipping">Orders &amp; Shipping</option>
+                <option value="payments_coupons">Payments &amp; Coupons</option>
+                <option value="returns_exchanges">Returns &amp; Exchanges</option>
+                <option value="account_security">Account Security</option>
+              </select>
             </div>
-          ) : (
-            visibleFaqs.map((faq) => {
-              const expanded = openFaq === faq.id;
-              return (
-                <div key={faq.id}>
-                  <button
-                    type="button"
-                    onClick={() => setOpenFaq(expanded ? null : faq.id)}
-                    aria-expanded={expanded}
-                    className="w-full px-5 py-4 flex items-center justify-between gap-4 text-left font-semibold text-[14px] hover:bg-[var(--bg-surface)] cursor-pointer"
-                  >
-                    <span>{faq.question}</span>
-                    <ChevronDown
-                      className={`w-4 h-4 shrink-0 transition-transform ${expanded ? "rotate-180" : ""}`}
-                      aria-hidden="true"
-                    />
-                  </button>
-                  {expanded && (
-                    <p className="px-5 pb-4 text-[13px] text-[var(--text-secondary)] leading-relaxed">
-                      {faq.answer}
-                    </p>
-                  )}
+
+            <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] divide-y divide-[var(--border-subtle)]">
+              {visibleFaqs.length === 0 ? (
+                <div className="p-6 text-center text-[14px] text-[var(--text-muted)]">
+                  No FAQ articles match your search.
                 </div>
-              );
-            })
-          )}
-        </div>
-      </section>
+              ) : (
+                visibleFaqs.map((faq) => {
+                  const expanded = openFaq === faq.id;
+                  return (
+                    <div key={faq.id}>
+                      <button
+                        type="button"
+                        onClick={() => setOpenFaq(expanded ? null : faq.id)}
+                        aria-expanded={expanded}
+                        className="w-full px-5 py-4 flex items-center justify-between gap-4 text-left font-semibold text-[14px] hover:bg-[var(--bg-surface)] cursor-pointer"
+                      >
+                        <span>{faq.question}</span>
+                        <ChevronDown
+                          className={`w-4 h-4 shrink-0 transition-transform ${expanded ? "rotate-180" : ""}`}
+                          aria-hidden="true"
+                        />
+                      </button>
+                      {expanded && (
+                        <p className="px-5 pb-4 text-[13px] text-[var(--text-secondary)] leading-relaxed">
+                          {faq.answer}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </section>
+        }
+      />
     </div>
   );
 }
@@ -288,7 +293,6 @@ export function ChatPage() {
   const {
     activeAdminCount,
     chatThreads,
-    activeChatThreadId,
     selectChatThread,
     chatMessages,
     chatDraft,
@@ -296,28 +300,65 @@ export function ChatPage() {
     sendChatMessage,
   } = useCustomer();
   const [productQuery, setProductQuery] = useState("");
+  // v1.5.0 #13 (2A): Open on the open-questions list first — never auto-open a thread on load.
+  const [openedThreadId, setOpenedThreadId] = useState<string | null>(null);
 
   const needle = productQuery.trim().toLowerCase();
   const filteredThreads = needle
     ? chatThreads.filter((t) => (t.productName ?? "").toLowerCase().includes(needle))
     : chatThreads;
 
-  const activeThread =
-    filteredThreads.find((t) => t.id === activeChatThreadId) ??
-    filteredThreads[0] ??
-    null;
+  const openThreads = filteredThreads.filter((t) => !t.isClosed && t.status !== "closed");
+  const closedThreads = filteredThreads.filter((t) => Boolean(t.isClosed || t.status === "closed"));
 
-  useEffect(() => {
-    if (activeThread && activeThread.id !== activeChatThreadId) {
-      selectChatThread(activeThread.id);
-    }
-  }, [activeThread, activeChatThreadId, selectChatThread]);
+  const activeThread = openedThreadId
+    ? (chatThreads.find((t) => t.id === openedThreadId) ?? null)
+    : null;
+
+  const handleOpenThread = (threadId: string) => {
+    setOpenedThreadId(threadId);
+    selectChatThread(threadId);
+  };
 
   const isClosed = Boolean(activeThread?.isClosed || activeThread?.status === "closed");
   const presenceLabel =
     activeAdminCount > 0
       ? `${activeAdminCount} ${activeAdminCount === 1 ? "admin" : "admins"} active`
       : "No admins online";
+
+  const renderThreadCard = (t: (typeof chatThreads)[number]) => {
+    const threadClosed = Boolean(t.isClosed || t.status === "closed");
+    return (
+      <button
+        key={t.id}
+        type="button"
+        onClick={() => handleOpenThread(t.id)}
+        data-testid={`chat-thread-${t.id}`}
+        className="w-full text-left p-3.5 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)] flex items-center gap-3.5 cursor-pointer transition-colors"
+      >
+        {t.productImage && (
+          <img
+            src={t.productImage}
+            alt=""
+            className="w-12 h-12 rounded-[var(--radius-md)] shoe-mat object-contain p-1 shrink-0 border border-[var(--border-subtle)]"
+          />
+        )}
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[13.5px] font-bold text-[var(--text-primary)] truncate">
+              {t.productName ?? "Product Inquiry"}
+            </p>
+            <StatusBadge tone={threadClosed ? "warning" : "info"}>
+              {threadClosed ? "Closed" : "Open Question"}
+            </StatusBadge>
+          </div>
+          <p className="text-[11.5px] font-mono text-[var(--text-muted)]">
+            Last activity {t.lastMessageAtWib}
+          </p>
+        </div>
+      </button>
+    );
+  };
 
   return (
     <ProfileDashboardLayout activeTab="chat">
@@ -326,7 +367,7 @@ export function ChatPage() {
           <div>
             <h1 className="font-display text-[26px] sm:text-[30px] font-bold">Product Live Chat</h1>
             <p className="text-[13px] text-[var(--text-secondary)]">
-              Ask about any sneaker directly from its product page. Threads close permanently after 30 days of inactivity.
+              Choose an open question to read or reply. Threads close permanently after 30 days of inactivity.
             </p>
           </div>
           <span
@@ -342,21 +383,23 @@ export function ChatPage() {
         </div>
 
         {/* Product-name search/filter (#7) */}
-        <div className="relative">
-          <Search
-            className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            value={productQuery}
-            onChange={(e) => setProductQuery(e.target.value)}
-            placeholder="Filter conversations by product name..."
-            aria-label="Filter product chats by product name"
-            data-testid="chat-product-filter"
-            className="w-full h-10 pl-10 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-          />
-        </div>
+        {!activeThread && (
+          <div className="relative">
+            <Search
+              className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={productQuery}
+              onChange={(e) => setProductQuery(e.target.value)}
+              placeholder="Filter conversations by product name..."
+              aria-label="Filter product chats by product name"
+              data-testid="chat-product-filter"
+              className="w-full h-10 pl-10 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+            />
+          </div>
+        )}
 
         {chatThreads.length === 0 ? (
           <SneakerEmptyState
@@ -371,172 +414,161 @@ export function ChatPage() {
               </Link>
             }
           />
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
-            {/* Thread list */}
-            <div className="md:col-span-4 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2 space-y-1.5" role="list" aria-label="Product chat threads">
-              {filteredThreads.length === 0 ? (
-                <p className="p-4 text-[13px] text-[var(--text-muted)] text-center">
-                  No chats match &ldquo;{productQuery}&rdquo;.
+        ) : !activeThread ? (
+          <div className="space-y-6" data-testid="chat-questions-list">
+            <section className="space-y-2.5" aria-labelledby="chat-open-questions-heading">
+              <h2
+                id="chat-open-questions-heading"
+                className="text-[13px] font-bold uppercase tracking-[0.06em] text-[var(--text-muted)] flex items-center gap-1.5"
+              >
+                <MessageSquare className="w-3.5 h-3.5 text-[var(--brand-primary-aa)]" aria-hidden="true" />
+                Open Questions ({openThreads.length})
+              </h2>
+              {openThreads.length === 0 ? (
+                <p className="rounded-[var(--radius-lg)] border border-dashed border-[var(--border-subtle)] p-4 text-[13px] text-[var(--text-muted)]">
+                  {needle
+                    ? `No open questions match "${productQuery}".`
+                    : "No open questions right now. Open any sneaker page and click Chat Admin to ask a new question."}
                 </p>
               ) : (
-                filteredThreads.map((t) => {
-                  const selected = activeThread?.id === t.id;
-                  const threadClosed = Boolean(t.isClosed || t.status === "closed");
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => selectChatThread(t.id)}
-                      data-testid={`chat-thread-${t.id}`}
-                      aria-pressed={selected}
-                      className={`w-full text-left p-2.5 rounded-[var(--radius-lg)] border flex items-center gap-2.5 cursor-pointer transition-colors ${
-                        selected
-                          ? "border-[var(--brand-primary-aa)] bg-[var(--bg-peach)]/60"
-                          : "border-transparent hover:bg-[var(--bg-surface)]"
-                      }`}
-                    >
-                      {t.productImage && (
-                        <img
-                          src={t.productImage}
-                          alt=""
-                          className="w-10 h-10 rounded-[var(--radius-sm)] shoe-mat object-contain p-0.5 shrink-0"
-                        />
-                      )}
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <p className="text-[12.5px] font-semibold text-[var(--text-primary)] truncate">
-                          {t.productName ?? "Product Inquiry"}
-                        </p>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <StatusBadge tone={threadClosed ? "warning" : "info"}>
-                            {threadClosed ? "Closed" : "Open Question"}
-                          </StatusBadge>
-                          <span className="text-[10.5px] font-mono text-[var(--text-muted)] truncate">
-                            {t.lastMessageAtWib}
-                          </span>
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })
+                <div className="space-y-2.5" role="list" aria-label="Open product chat questions">
+                  {openThreads.map(renderThreadCard)}
+                </div>
               )}
-            </div>
+            </section>
 
-            {/* Active thread detail */}
-            <div className="md:col-span-8 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
-              {activeThread ? (
-                <>
-                  <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-3">
-                    {activeThread.productPath ? (
-                      <Link
-                        to={activeThread.productPath}
-                        data-testid="chat-active-product-link"
-                        className="flex items-center gap-3 min-w-0 group"
-                      >
-                        {activeThread.productImage && (
-                          <img
-                            src={activeThread.productImage}
-                            alt={activeThread.productName ?? "Product image"}
-                            className="w-11 h-11 rounded-[var(--radius-md)] shoe-mat object-contain p-0.5 shrink-0"
-                          />
-                        )}
-                        <div className="min-w-0">
-                          <p className="text-[14px] font-bold text-[var(--text-primary)] group-hover:underline truncate">
-                            {activeThread.productName ?? "Product Inquiry"}
-                          </p>
-                          <p className="text-[11.5px] brand-link">View Product Page →</p>
-                        </div>
-                      </Link>
-                    ) : (
-                      <div className="min-w-0">
-                        <p className="text-[14px] font-bold text-[var(--text-primary)] truncate">
-                          {activeThread.productName ?? "Product Inquiry"}
-                        </p>
-                      </div>
-                    )}
-                    <StatusBadge tone={isClosed ? "warning" : "info"}>
-                      {isClosed ? "Closed" : "Open Question"}
-                    </StatusBadge>
-                  </div>
+            {closedThreads.length > 0 && (
+              <section className="space-y-2.5" aria-labelledby="chat-closed-questions-heading">
+                <h2
+                  id="chat-closed-questions-heading"
+                  className="text-[13px] font-bold uppercase tracking-[0.06em] text-[var(--text-muted)]"
+                >
+                  Closed Threads — 30-Day Archive ({closedThreads.length})
+                </h2>
+                <div className="space-y-2.5" role="list" aria-label="Closed product chat threads">
+                  {closedThreads.map(renderThreadCard)}
+                </div>
+              </section>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={() => setOpenedThreadId(null)}
+              data-testid="chat-back-to-list"
+              className="inline-flex items-center gap-1.5 text-[13px] font-semibold brand-link hover:underline cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+              Back to questions
+            </button>
 
-                  {isClosed && (
-                    <div
-                      role="status"
-                      data-testid="chat-closed-banner"
-                      className="px-5 py-3 border-b border-[var(--border-subtle)] bg-[var(--status-warning-bg)] text-[var(--status-warning-ink)] text-[12.5px] flex flex-wrap items-center justify-between gap-2"
-                    >
-                      <span>
-                        <strong>Permanently closed after 30 days of inactivity.</strong> Past replies remain readable below.
-                      </span>
-                      {activeThread.productPath && (
-                        <Link
-                          to={activeThread.productPath}
-                          className="font-semibold underline shrink-0"
-                        >
-                          Ask again on product page
-                        </Link>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="p-5 space-y-3">
-                    {chatMessages.map((m) => {
-                      const isMe = m.senderRole === "customer";
-                      return (
-                        <div key={m.id} className={`flex flex-col ${isMe ? "items-end" : "items-start"}`}>
-                          <span className="text-[11px] text-[var(--text-muted)] mb-1">
-                            {isMe
-                              ? `You · ${formatDateWib(m.at, true)}`
-                              : `${m.senderName} · ${m.roleLabel ?? "Staff"} · ${formatDateWib(m.at, true)}`}
-                          </span>
-                          <div
-                            className={`max-w-[85%] rounded-[var(--radius-lg)] px-4 py-2.5 text-[13px] ${
-                              isMe
-                                ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
-                                : "bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
-                            }`}
-                          >
-                            {m.text}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {!isClosed ? (
-                    <div className="p-4 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center gap-2">
-                      <input
-                        type="text"
-                        value={chatDraft}
-                        onChange={(e) => setChatDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") sendChatMessage(chatDraft);
-                        }}
-                        placeholder="Write a reply..."
-                        aria-label="Conversation message draft"
-                        data-testid="chat-reply-input"
-                        className="flex-1 h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
+            <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-3">
+                {activeThread.productPath ? (
+                  <Link
+                    to={activeThread.productPath}
+                    data-testid="chat-active-product-link"
+                    className="flex items-center gap-3 min-w-0 group"
+                  >
+                    {activeThread.productImage && (
+                      <img
+                        src={activeThread.productImage}
+                        alt={activeThread.productName ?? "Product image"}
+                        className="w-11 h-11 rounded-[var(--radius-md)] shoe-mat object-contain p-0.5 shrink-0"
                       />
-                      <button
-                        type="button"
-                        onClick={() => sendChatMessage(chatDraft)}
-                        aria-label="Send message"
-                        data-testid="chat-reply-send"
-                        className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] inline-flex items-center gap-1.5 text-[13px] font-semibold cursor-pointer"
-                      >
-                        <Send className="w-4 h-4" aria-hidden="true" />
-                        Send
-                      </button>
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-[14px] font-bold text-[var(--text-primary)] group-hover:underline truncate">
+                        {activeThread.productName ?? "Product Inquiry"}
+                      </p>
+                      <p className="text-[11.5px] brand-link">View Product Page →</p>
                     </div>
-                  ) : (
-                    <div className="px-5 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-muted)] text-center">
-                      Replies are disabled for closed threads.
-                    </div>
+                  </Link>
+                ) : (
+                  <div className="min-w-0">
+                    <p className="text-[14px] font-bold text-[var(--text-primary)] truncate">
+                      {activeThread.productName ?? "Product Inquiry"}
+                    </p>
+                  </div>
+                )}
+                <StatusBadge tone={isClosed ? "warning" : "info"}>
+                  {isClosed ? "Closed" : "Open Question"}
+                </StatusBadge>
+              </div>
+
+              {isClosed && (
+                <div
+                  role="status"
+                  data-testid="chat-closed-banner"
+                  className="px-5 py-3 border-b border-[var(--border-subtle)] bg-[var(--status-warning-bg)] text-[var(--status-warning-ink)] text-[12.5px] flex flex-wrap items-center justify-between gap-2"
+                >
+                  <span>
+                    <strong>Permanently closed after 30 days of inactivity.</strong> Past replies remain readable below.
+                  </span>
+                  {activeThread.productPath && (
+                    <Link
+                      to={activeThread.productPath}
+                      className="font-semibold underline shrink-0"
+                    >
+                      Ask again on product page
+                    </Link>
                   )}
-                </>
+                </div>
+              )}
+
+              <div className="p-5 space-y-3">
+                {chatMessages.map((m) => {
+                  const isMe = m.senderRole === "customer";
+                  return (
+                    <div key={m.id} className={`flex flex-col ${isMe ? "items-end" : "items-start"}`}>
+                      <span className="text-[11px] text-[var(--text-muted)] mb-1">
+                        {isMe
+                          ? `You · ${formatDateWib(m.at, true)}`
+                          : `${m.senderName} · ${m.roleLabel ?? "Staff"} · ${formatDateWib(m.at, true)}`}
+                      </span>
+                      <div
+                        className={`max-w-[85%] rounded-[var(--radius-lg)] px-4 py-2.5 text-[13px] ${
+                          isMe
+                            ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
+                            : "bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {m.text}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {!isClosed ? (
+                <div className="p-4 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={chatDraft}
+                    onChange={(e) => setChatDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") sendChatMessage(chatDraft);
+                    }}
+                    placeholder="Write a reply..."
+                    aria-label="Conversation message draft"
+                    data-testid="chat-reply-input"
+                    className="flex-1 h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => sendChatMessage(chatDraft)}
+                    aria-label="Send message"
+                    data-testid="chat-reply-send"
+                    className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] inline-flex items-center gap-1.5 text-[13px] font-semibold cursor-pointer"
+                  >
+                    <Send className="w-4 h-4" aria-hidden="true" />
+                    Send
+                  </button>
+                </div>
               ) : (
-                <div className="p-8 text-center text-[13px] text-[var(--text-muted)]">
-                  Select a product thread to view its conversation.
+                <div className="px-5 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-muted)] text-center">
+                  Replies are disabled for closed threads.
                 </div>
               )}
             </div>
@@ -802,13 +834,16 @@ export function SettingsPage() {
 
       <section className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 space-y-6">
         {activeTab === "support" ? (
-          <div className="space-y-6">
-            <SupportTicketsSection nextPath="/settings/support" />
-            <div className="space-y-3 border-t border-[var(--border-subtle)] pt-6">
-              <h2 className="text-[18px] font-bold">Frequently Asked Questions</h2>
-              <SupportFaqAccordion items={STOREFRONT_FAQS} defaultOpenFirst={false} />
-            </div>
-          </div>
+          <HelpSupportTabs
+            idPrefix="settings-support"
+            ticketPanel={<SupportTicketsSection nextPath="/settings/support" />}
+            faqPanel={
+              <div className="space-y-3">
+                <h2 className="text-[18px] font-bold">Frequently Asked Questions</h2>
+                <SupportFaqAccordion items={STOREFRONT_FAQS} defaultOpenFirst={false} />
+              </div>
+            }
+          />
         ) : activeTab === "addresses" ? (
           <div className="space-y-6">
             {!wizardOpen ? (

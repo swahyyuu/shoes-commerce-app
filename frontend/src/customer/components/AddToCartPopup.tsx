@@ -61,7 +61,7 @@ export function AddToCartPopup({
             key="cart-pop-modal"
             role="dialog"
             aria-modal="true"
-            aria-label="Added to Cart"
+            aria-label="Thank you — Added to your cart"
             data-testid="add-to-cart-popup"
             initial={{ opacity: 0, scale: 0.96, y: 10 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -71,13 +71,18 @@ export function AddToCartPopup({
             style={{ boxShadow: "var(--shadow-modal)" }}
           >
             <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <span className="w-7 h-7 rounded-full bg-[var(--status-success-bg)] text-[var(--status-success-ink)] flex items-center justify-center shrink-0">
+              <div className="flex items-start gap-2.5">
+                <span className="mt-0.5 w-7 h-7 rounded-full bg-[var(--status-success-bg)] text-[var(--status-success-ink)] flex items-center justify-center shrink-0">
                   <Check className="w-4 h-4" aria-hidden="true" />
                 </span>
-                <h3 className="font-display text-[17px] font-bold text-[var(--text-primary)]">
-                  Added to Cart
-                </h3>
+                <div>
+                  <h3 className="font-display text-[17px] font-bold leading-snug text-[var(--text-primary)]">
+                    Thank you — Added to your cart
+                  </h3>
+                  <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
+                    Your pair is saved in your shopping cart.
+                  </p>
+                </div>
               </div>
               <button
                 type="button"

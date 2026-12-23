@@ -73,11 +73,13 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await carousel.getByTestId("carousel-prev").click();
     await expect(carousel.locator('[data-active="true"]').first()).toContainText(/Fresh Silhouettes Weekly/i);
 
-    // Verify overlapping category cards with full-bleed background photos (#17)
+    // Verify overlapping category cards with SINGLE crisp background photo (v1.5.0 #11, 3A)
     const womenStrip = page.getByTestId("category-strip-women");
     await womenStrip.hover();
     await expect(womenStrip).toHaveAttribute("data-active", "true");
     await expect(womenStrip.locator('img[src="/media/landing/women-1.webp"]')).toBeVisible();
+    await expect(womenStrip.locator("img")).toHaveCount(1);
+    await expect(page.locator(".cat-bg-back")).toHaveCount(0);
 
     // Verify white product-card image well polarity & tinted caption footer
     const firstWell = page.getByTestId("product-card-image-well").first();
@@ -95,8 +97,10 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       await expect(desktopFanCard).toHaveAttribute("data-active", "true");
     }
 
-    // Verify crimson trust strip & centered copyright (no Bank Transfer / JNE pill row)
-    await expect(page.getByTestId("footer-trust-strip")).toContainText(/7-DAY EASY EXCHANGE/i);
+    // Verify footer red trust strip is removed (v1.5.0 #10) & centered copyright preserved
+    await expect(page.getByTestId("footer-trust-strip")).toHaveCount(0);
+    await expect(page.getByText(/Free Shipping Across Indonesia/i)).toHaveCount(0);
+    await expect(page.getByText(/Same-Day Delivery Jakarta/i)).toHaveCount(0);
     await expect(page.locator("footer")).toContainText("© 2026 Alpha Universal Sneakers");
     await expect(page.locator("footer span", { hasText: /^JNE$/ })).toHaveCount(0);
     await expect(page.locator("footer span", { hasText: /^Bank Transfer$/ })).toHaveCount(0);
@@ -229,7 +233,7 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       /Sign in as a customer to add items to your cart/i
     );
 
-    // Verify Add-to-Cart confirmation popup (signed in)
+    // Verify Thank-You Add-to-Cart confirmation popup (signed in, v1.5.0 #12)
     await page.goto(`${CUSTOMER_BASE_URL}${validPdpUrl.pathname}`);
     await page.evaluate(() => window.localStorage.setItem("aus:customer:mock-session-id", "cst_act_M8pK4tYqL2xN7wRz"));
     await page.reload();
@@ -237,6 +241,7 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await page.getByRole("button", { name: /^(3[5-9]|4[0-8])$/ }).first().click();
     await page.getByRole("button", { name: "Add to Cart" }).click();
     await expect(page.getByTestId("add-to-cart-popup")).toBeVisible();
+    await expect(page.getByTestId("add-to-cart-popup")).toContainText(/Thank you/i);
     await expect(page.getByTestId("add-to-cart-popup").getByRole("link", { name: "View Cart" })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("add-to-cart-popup")).toBeHidden();
@@ -250,11 +255,12 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page.getByTestId("product-not-found")).toBeVisible();
     await expect(page.getByText(/HTTP 404/i)).toBeVisible();
 
-    // Help & Support FAQ search & category filter
+    // Help & Support FAQ tab, search & category filter
     await storefront.gotoHelp();
     await storefront.filterHelp("exchange", "returns_exchanges");
     await expect(page).toHaveURL(/category=returns_exchanges/);
-    await expect(page.getByText(/7-day/i).first()).toBeVisible();
+    await page.getByRole("button", { name: /exchange/i }).first().click();
+    await expect(page.getByText(/7[- ]days?/i).first()).toBeVisible();
   });
 
   test("J-02 @mock v1.2.0 Wave 3 split-screen auth, 3-step email OTP register, 2-step Password-PIN login, 423 lockout & dormant OTP", async ({
@@ -855,27 +861,31 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await page.goto(`${CUSTOMER_BASE_URL}/checkout`);
     await expect(page.locator("#chk-panel-1").getByRole("button", { pressed: true })).toContainText("Office");
 
-    // 3. Product Live Chat rename, Open Question, 30d closed read-only, product filter, PDP link & admin count only (#6, #7, #14, #15)
+    // 3. Product Live Chat opens on open-questions list first (#13, 2A), filter, 30d closed read-only, PDP link & admin count only
     await page.goto(`${CUSTOMER_BASE_URL}/chat`);
     await expect(page.getByRole("heading", { level: 1, name: "Product Live Chat" })).toBeVisible();
     const presence = page.getByTestId("chat-page-admin-count");
     await expect(presence).toContainText(/2 admins active/i);
     await expect(presence).not.toContainText(/Manager|Developer|Ordinary Admin|Rina|Budi/i);
 
+    // Must NOT auto-open a thread on initial load
+    await expect(page.getByTestId("chat-questions-list")).toBeVisible();
+    await expect(page.getByTestId("chat-active-product-link")).toHaveCount(0);
     await expect(page.getByTestId("chat-thread-cht_mock_vns_osk")).toContainText("Open Question");
     await expect(page.getByTestId("chat-thread-cht_mock_af1_closed")).toContainText("Closed");
-    // Replying admin display name preserved in transcript
-    await expect(page.getByTestId("profile-panel-chat")).toContainText("Budi Santoso");
 
-    // Product filter switches smoothly to closed 30-day thread
+    // Product filter narrows to closed 30-day thread -> click to open it
     const filterInput = page.getByTestId("chat-product-filter");
     await filterInput.fill("Air Force");
     await expect(page.getByTestId("chat-thread-cht_mock_af1_closed")).toBeVisible();
     await expect(page.getByTestId("chat-thread-cht_mock_vns_osk")).toHaveCount(0);
+    await page.getByTestId("chat-thread-cht_mock_af1_closed").click();
     await expect(page.getByTestId("chat-closed-banner")).toContainText(/Permanently closed after 30 days of inactivity/i);
     await expect(page.getByTestId("chat-reply-input")).toHaveCount(0);
+    // Replying admin display name preserved in transcript
+    await expect(page.getByTestId("profile-panel-chat")).toContainText("Budi Santoso");
 
-    // Clickable product link redirects to PDP at scrollY === 0
+    // Clickable product header redirects to PDP at scrollY === 0
     await page.getByTestId("chat-active-product-link").click();
     await expect(page).toHaveURL(/\/imported\/nike-air-force-1-low-\d+-\d+$/);
     await page.waitForFunction(() => window.scrollY === 0);
@@ -892,8 +902,17 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Product Live Chat" })).toBeVisible();
     await expect(page.getByTestId("chat-staff-pill")).toHaveCount(0);
 
-    // Navigate to Help & Support inside Profile dashboard
+    // Navigate to Help & Support inside Profile dashboard & verify WAI-ARIA tabs (v1.5.0 #8)
     await page.goto(`${CUSTOMER_BASE_URL}/settings/support`);
+    await expect(page.getByTestId("help-support-tabs")).toBeVisible();
+    const ticketTab = page.getByTestId("support-tab-ticket");
+    const faqTab = page.getByTestId("support-tab-faq");
+    await expect(ticketTab).toHaveAttribute("aria-selected", "true");
+    await ticketTab.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(faqTab).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("ArrowLeft");
+    await expect(ticketTab).toHaveAttribute("aria-selected", "true");
     await expect(page.getByTestId("support-tickets-section")).toBeVisible();
 
     // Existing tickets list + status filter pills
@@ -904,9 +923,20 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page.getByTestId("customer-ticket-card-TKT-7P2M9K")).toHaveCount(0);
     await page.getByTestId("ticket-filter-all").click();
 
-    // Select delivered order suggestion (#10)
-    await expect(page.getByTestId("eligible-orders-section")).toBeVisible();
-    await page.getByTestId("eligible-order-AUS-3R9W5T").click();
+    // "Suggested Delivered Orders" removed -> replaced with Order Code autocomplete combobox (v1.5.0 #8)
+    await expect(page.getByTestId("eligible-orders-section")).toHaveCount(0);
+    await expect(page.getByText(/Suggested Delivered Orders/i)).toHaveCount(0);
+    const orderCombo = page.getByTestId("ticket-order-code-combobox");
+    await orderCombo.click();
+    const listbox = page.getByTestId("eligible-order-listbox");
+    await expect(listbox).toBeVisible();
+    const opt = page.getByTestId("eligible-order-option-AUS-3R9W5T");
+    await expect(opt).toBeVisible();
+    await expect(opt).toContainText("AUS-3R9W5T");
+    await expect(opt).toContainText(/Rp\s/);
+    await expect(opt).toContainText(DD_MON_YYYY_PATTERN);
+    await opt.dispatchEvent("mousedown");
+    await expect(page.getByTestId("ticket-order-code-selected")).toContainText("AUS-3R9W5T");
 
     // Evidence upload rejects unsupported file (.svg) with inline error
     const evidenceInput = page.getByTestId("ticket-evidence-input");
@@ -952,20 +982,42 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     const storefront = new StorefrontPage(page);
     await storefront.gotoHome();
 
-    // 1. TOP BRANDS AVAILABLE strip (8 real transparent WebP marks, loaded & clickable)
+    // 1. Light Editorial 3-Photo Bento Hero (v1.5.0 #14) + non-clickable 8-brand marquee (v1.5.0 #9, 3A)
+    const bentoHero = page.getByTestId("editorial-bento-hero");
+    await expect(bentoHero).toBeVisible();
+    await expect(bentoHero).toContainText(/NEW SEASON DROP/i);
+    await expect(bentoHero.getByTestId("hero-bento-everyday")).toContainText("EVERYDAY ICONS");
+    await expect(bentoHero.getByTestId("hero-bento-trail")).toContainText("TRAIL & RUNNING");
+    await expect(bentoHero.getByTestId("hero-bento-court")).toContainText("COURT CLASSICS");
+    const heroImgs = bentoHero.locator("img");
+    await expect(heroImgs).toHaveCount(3);
+    for (let i = 0; i < 3; i++) {
+      await expect
+        .poll(async () => heroImgs.nth(i).evaluate((el: HTMLImageElement) => el.naturalWidth))
+        .toBeGreaterThan(0);
+    }
+
     const brandsStrip = page.getByTestId("top-brands-strip");
     await expect(brandsStrip).toBeVisible();
     await expect(brandsStrip).toContainText(/Top Brands Available/i);
-    const brandImgs = brandsStrip.locator("img");
-    await expect(brandImgs).toHaveCount(8);
-    await brandImgs.first().scrollIntoViewIfNeeded();
+    // All 8 brand logos are NON-CLICKABLE (0 anchor links inside strip)
+    await expect(brandsStrip.locator("a")).toHaveCount(0);
+    const primaryBrandImgs = brandsStrip.locator("ul:not([aria-hidden='true']) img");
+    await expect(primaryBrandImgs).toHaveCount(8);
+    await expect(brandsStrip.locator("ul[aria-hidden='true'] img")).toHaveCount(8);
     for (let i = 0; i < 8; i++) {
-      const img = brandImgs.nth(i);
+      const img = primaryBrandImgs.nth(i);
       const src = await img.getAttribute("src");
       expect(src).toMatch(/^\/media\/brands\/[a-z-]+\.webp$/);
-      await expect(img).toBeVisible();
-      await expect.poll(async () => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0);
+      await expect
+        .poll(async () => img.evaluate((el: HTMLImageElement) => el.naturalWidth))
+        .toBeGreaterThan(0);
     }
+    const marqueeTrack = brandsStrip.getByTestId("brand-marquee-track");
+    const animName = await marqueeTrack.evaluate(
+      (el) => window.getComputedStyle(el).animationName
+    );
+    expect(animName).toBe("aus-brand-marquee");
 
     // 2. ALPHA10 split card + copy feedback
     const promo = page.getByTestId("promo-carousel");
@@ -1007,10 +1059,19 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       expect(badgeText.trim()).toBe(`-${expectedPct}%`);
     }
 
-    // 5. Clicking brand logo navigates cleanly to /catalog?brand=Nike at scrollY === 0
-    await brandsStrip.getByTestId("brand-logo-nike").click();
-    await expect(page).toHaveURL(/\/catalog\?brand=Nike/);
+    // 5. Quick-filter pill in Bento Hero navigates to /catalog?category=court_tennis at scrollY === 0
+    await bentoHero.getByTestId("hero-quick-filters").getByRole("link", { name: "Court" }).click();
+    await expect(page).toHaveURL(/\/catalog\?category=court_tennis/);
     await page.waitForFunction(() => window.scrollY === 0);
+
+    // 5b. Marquee pauses cleanly under prefers-reduced-motion
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await storefront.gotoHome();
+    const reducedAnim = await page
+      .getByTestId("brand-marquee-track")
+      .evaluate((el) => window.getComputedStyle(el).animationName);
+    expect(reducedAnim).toBe("none");
+    await page.emulateMedia({ reducedMotion: "no-preference" });
 
     // 6. Zero horizontal overflow on Home
     await storefront.gotoHome();
@@ -1198,5 +1259,32 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       () => document.documentElement.scrollWidth - window.innerWidth
     );
     expect(overflow).toBeLessThanOrEqual(0);
+  });
+
+  test("J-14 @mock v1.5.0 Wave 2 Thank-you Add-to-Cart confirmation from Home quick-add and Wishlist", async ({
+    page,
+  }) => {
+    const auth = new CustomerAuthPage(page);
+    await auth.loginAsBudi();
+
+    // Home quick-add opens Thank-you popup (#12)
+    await page.goto(`${CUSTOMER_BASE_URL}/`);
+    const quickAddBtn = page.locator('button[aria-label^="Quick add "]').first();
+    await quickAddBtn.scrollIntoViewIfNeeded();
+    await quickAddBtn.click();
+    const popup = page.getByTestId("add-to-cart-popup");
+    await expect(popup).toBeVisible();
+    await expect(popup).toContainText(/Thank you/i);
+    await expect(popup.getByRole("link", { name: "View Cart" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(popup).toHaveCount(0);
+
+    // Wishlist Add to cart also opens Thank-you popup (#12)
+    await page.goto(`${CUSTOMER_BASE_URL}/wishlist`);
+    await page.getByRole("button", { name: /Add to cart:/i }).first().click();
+    await expect(popup).toBeVisible();
+    await expect(popup).toContainText(/Thank you/i);
+    await page.keyboard.press("Escape");
+    await expect(popup).toHaveCount(0);
   });
 });

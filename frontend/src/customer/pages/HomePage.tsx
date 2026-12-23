@@ -28,6 +28,7 @@ import { computeFlashCountdown } from "../data/storefrontHelpers";
 import { useCustomer } from "../context/CustomerContext";
 import { buildLoginRedirectPath } from "../components/RequireCustomerAuth";
 import { ProductCard, type EditorialBadgeKind } from "../components/ProductCard";
+import { AddToCartPopup, type AddToCartPopupItem } from "../components/AddToCartPopup";
 import {
   customerLiveApi,
   type LiveFlashSale,
@@ -134,15 +135,54 @@ function buildPromoSlides(alpha10: LivePublicCoupon | null) {
   ];
 }
 
+const HERO_QUICK_FILTERS = [
+  { label: "All", to: "/catalog" },
+  { label: "Court", to: "/catalog?category=court_tennis" },
+  { label: "Running", to: "/catalog?category=running" },
+  { label: "Skate", to: "/catalog?category=skate_street" },
+  { label: "Trail & Outdoor", to: "/catalog?category=hiking_trail" },
+] as const;
+
+const HERO_BENTO_CARDS = [
+  {
+    key: "everyday",
+    label: "EVERYDAY ICONS",
+    to: "/catalog?category=casual_lifestyle",
+    src: "/media/landing/kids-2.webp",
+    alt: "Silver retro running sneakers stepping down architectural stone stairs",
+    objectPos: "object-[65%_72%]",
+    priority: true,
+    className: "sm:row-span-2 aspect-[4/3] sm:aspect-auto min-h-[220px] sm:min-h-0",
+  },
+  {
+    key: "trail",
+    label: "TRAIL & RUNNING",
+    to: "/catalog?category=hiking_trail",
+    src: "/media/landing/men-1.webp",
+    alt: "Earth-tone trail running sneakers standing on mountain rock",
+    objectPos: "object-[center_65%]",
+    priority: false,
+    className: "aspect-[4/3] sm:aspect-auto min-h-[150px] sm:min-h-0",
+  },
+  {
+    key: "court",
+    label: "COURT CLASSICS",
+    to: "/catalog?category=court_tennis",
+    src: "/media/landing/hero-4.webp",
+    alt: "Low-profile blue and white classic court sneakers walking on warm pavement",
+    objectPos: "object-[center_80%]",
+    priority: false,
+    className: "aspect-[4/3] sm:aspect-auto min-h-[150px] sm:min-h-0",
+  },
+] as const;
+
 const CATEGORY_STRIPS = [
   {
     key: "men",
     title: "Men's Sneakers",
     desc: "Trail runners, court classics, and leather boots built for everyday rotation.",
     frontImg: "/media/landing/men-1.webp",
-    backImg: "/media/landing/men-2.webp",
     frontAlt: "Men's trail running sneakers worn outdoors",
-    backAlt: "Men's lifestyle sneakers close-up",
     to: "/catalog?gender=men",
   },
   {
@@ -150,9 +190,7 @@ const CATEGORY_STRIPS = [
     title: "Women's Sneakers",
     desc: "Low-profile suede, plush road runners, and clean minimalist court leather.",
     frontImg: "/media/landing/women-1.webp",
-    backImg: "/media/landing/women-2.webp",
     frontAlt: "Women's red suede sneakers walking on cobblestone",
-    backAlt: "Women's everyday sneakers styled casually",
     to: "/catalog?gender=women",
   },
   {
@@ -160,9 +198,7 @@ const CATEGORY_STRIPS = [
     title: "Kids & Unisex",
     desc: "Durable skate silhouettes, junior classics, and easy-wear pairs for all ages.",
     frontImg: "/media/landing/kids-1.webp",
-    backImg: "/media/landing/kids-2.webp",
     frontAlt: "Kids black strap sneakers on playground court",
-    backAlt: "Kids and unisex casual sneakers",
     to: "/catalog?gender=kids",
   },
 ];
@@ -223,39 +259,52 @@ function useCountdown(endsAtIso: string | null) {
 }
 
 function TopBrandsStrip() {
+  const renderBrandGroup = (isClone: boolean) => (
+    <ul
+      aria-hidden={isClone || undefined}
+      className="brand-marquee-group"
+    >
+      {TOP_BRANDS.map((brand) => (
+        <li
+          key={`${isClone ? "clone-" : ""}${brand.name}`}
+          className="flex items-center justify-center shrink-0 select-none cursor-default"
+        >
+          <span
+            data-testid={isClone ? undefined : `brand-logo-${brand.slug.toLowerCase().replace(/\s+/g, "-")}`}
+            className="inline-flex items-center justify-center px-1 py-1 opacity-85"
+          >
+            <img
+              src={brand.src}
+              alt={isClone ? "" : brand.name}
+              width={brand.width}
+              height={brand.height}
+              loading="eager"
+              decoding="async"
+              draggable={false}
+              className={`brand-logo-img w-auto max-w-none object-contain ${brand.cls}`}
+            />
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+
   return (
     <section
       aria-label="Top brands available"
       data-testid="top-brands-strip"
-      className="w-full bg-white dark:bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] py-6 sm:py-7"
+      className="w-full bg-[#FFFDF9] dark:bg-[var(--bg-surface)] border-y border-[var(--border-subtle)] py-6 sm:py-7 overflow-hidden"
     >
       <div className="mx-auto max-w-[1320px] px-4 sm:px-6 space-y-4">
         <p className="text-center text-[11px] font-bold uppercase tracking-[0.14em] text-[#665b53] dark:text-[var(--text-muted)]">
           Top Brands Available
         </p>
-        <ul className="grid grid-cols-4 lg:grid-cols-8 gap-x-5 gap-y-5 items-center justify-items-center">
-          {TOP_BRANDS.map((brand) => (
-            <li key={brand.name} className="w-full flex items-center justify-center">
-              <Link
-                to={`/catalog?brand=${encodeURIComponent(brand.slug)}`}
-                state={{ scrollTop: true }}
-                aria-label={`Browse ${brand.name} sneakers`}
-                data-testid={`brand-logo-${brand.slug.toLowerCase().replace(/\s+/g, "-")}`}
-                className="inline-flex items-center justify-center px-2 py-1.5 rounded-[var(--radius-md)] opacity-85 hover:opacity-100 focus-visible:opacity-100 transition-opacity"
-              >
-                <img
-                  src={brand.src}
-                  alt={brand.name}
-                  width={brand.width}
-                  height={brand.height}
-                  loading="lazy"
-                  decoding="async"
-                  className={`brand-logo-img w-auto max-w-full object-contain ${brand.cls}`}
-                />
-              </Link>
-            </li>
-          ))}
-        </ul>
+        <div className="brand-marquee-viewport" data-testid="brand-marquee-viewport">
+          <div className="brand-marquee-track" data-testid="brand-marquee-track">
+            {renderBrandGroup(false)}
+            {renderBrandGroup(true)}
+          </div>
+        </div>
       </div>
     </section>
   );
@@ -502,7 +551,7 @@ function CategoryAccordionStrips() {
             Shop by Category
           </h2>
           <p className="text-[13.5px] text-[var(--text-secondary)]">
-            Hover, focus, or tap a collection to fan out the lookbook.
+            Hover, focus, or tap a collection to explore.
           </p>
         </div>
       </div>
@@ -526,7 +575,7 @@ function CategoryAccordionStrips() {
                   : "border-[var(--border-strong)]"
               }`}
             >
-              {/* Full-bleed background photos (primary + fanned secondary layer on hover/focus) */}
+              {/* Single crisp background photo behind WCAG 2.1 AA contrast scrim (v1.5.0 #11, 3A) */}
               <img
                 src={cat.frontImg}
                 alt={cat.frontAlt}
@@ -534,15 +583,6 @@ function CategoryAccordionStrips() {
                 height={619}
                 loading="lazy"
                 className="cat-bg-layer cat-bg-front absolute inset-0 w-full h-full object-cover object-[center_72%]"
-              />
-              <img
-                src={cat.backImg}
-                alt=""
-                aria-hidden="true"
-                width={1100}
-                height={619}
-                loading="lazy"
-                className="cat-bg-layer cat-bg-back absolute inset-0 w-full h-full object-cover object-[center_72%] pointer-events-none"
               />
               {/* WCAG 2.1 AA contrast scrim */}
               <div
@@ -825,7 +865,7 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const [exploreFilter, setExploreFilter] = useState<string>("all");
-  const [quickToast, setQuickToast] = useState<string | null>(null);
+  const [cartPopup, setCartPopup] = useState<AddToCartPopupItem | null>(null);
   const [liveFlashSale, setLiveFlashSale] = useState<LiveFlashSale | null>(null);
   const [liveFlashChecked, setLiveFlashChecked] = useState(!liveMode);
   const [liveReviews, setLiveReviews] = useState<VerifiedReview[]>([]);
@@ -955,72 +995,111 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
       return;
     }
     addToCart(product.id, inStockVariant.id);
-    setQuickToast(`Added ${product.name} (EU ${inStockVariant.sizeEu}) to cart.`);
-    window.setTimeout(() => setQuickToast(null), 2400);
+    setCartPopup({
+      title: product.name,
+      image: product.images[0] ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+      sizeEu: inStockVariant.sizeEu,
+      priceIdr: inStockVariant.salePriceIdr ?? inStockVariant.priceIdr,
+      qty: 1,
+    });
   };
 
   return (
     <div className="pb-6">
-      {quickToast && (
-        <div
-          role="status"
-          className="fixed bottom-20 right-5 z-50 rounded-full bg-[var(--text-primary)] text-[var(--bg-canvas)] px-4 py-2 text-[12px] font-semibold"
-          style={{ boxShadow: "var(--shadow-float)" }}
-        >
-          {quickToast}
-        </div>
-      )}
+      <AddToCartPopup item={cartPopup} onClose={() => setCartPopup(null)} />
 
-      {/* 1. Editorial Photographic Hero (#4 — LCP optimized, zero overlapping watermark) */}
-      <section className="relative overflow-hidden bg-[#191310] min-h-[420px] sm:min-h-[500px] lg:min-h-[540px] flex items-center">
-        <img
-          src="/media/landing/hero-1.webp"
-          alt="White leather everyday sneakers worn against concrete architecture"
-          width={1600}
-          height={900}
-          fetchPriority="high"
-          loading="eager"
-          decoding="sync"
-          className="absolute inset-0 w-full h-full object-cover object-[72%_85%]"
-        />
-        <div
-          aria-hidden="true"
-          className="absolute inset-0"
-          style={{
-            background:
-              "linear-gradient(95deg, rgba(21,17,15,0.88) 0%, rgba(21,17,15,0.68) 42%, rgba(21,17,15,0.16) 76%, rgba(21,17,15,0.08) 100%)",
-          }}
-        />
-        <div className="relative z-10 mx-auto max-w-[1320px] w-full px-4 sm:px-6 py-14 sm:py-20">
-          <div className="max-w-lg space-y-5">
-            <span className="inline-flex items-center rounded-full bg-[#FFF2D8] px-3 py-1 text-[11px] font-bold uppercase tracking-[0.06em] text-[#1F1612]">
-              20-Pair Drop · Studio Collection
+      {/* 1. Light Editorial 3-Photo Bento Hero (v1.5.0 #14, supersedes dark carousel) */}
+      <section
+        data-testid="editorial-bento-hero"
+        className="w-full bg-[var(--bg-canvas)] py-8 sm:py-11 lg:py-14"
+      >
+        <div className="mx-auto max-w-[1320px] px-4 sm:px-6 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+          {/* Left Editorial Column */}
+          <div className="lg:col-span-5 space-y-5 sm:space-y-6">
+            <span className="inline-flex items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-1.5 text-[10.5px] sm:text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-secondary)]">
+              <span
+                className="w-2 h-2 rounded-full bg-[#C41630] shrink-0"
+                aria-hidden="true"
+              />
+              New Season Drop · Curated Archive
             </span>
-            <h1 className="font-display text-[42px] sm:text-[54px] lg:text-[62px] font-bold leading-[1.02] tracking-[-0.03em] text-white uppercase">
+
+            <h1 className="font-display text-[44px] sm:text-[56px] xl:text-[64px] font-bold leading-[0.98] tracking-[-0.03em] text-[var(--text-primary)] uppercase">
               Step Up
               <br />
               Your
               <br />
               Everyday
             </h1>
-            <p className="text-[14.5px] sm:text-[15.5px] text-[#F5EDE4] max-w-md leading-relaxed">
-              Curated court, running, skate, boot, and slip-on silhouettes shipped across Indonesia in integer Rupiah.
+
+            <p className="text-[14.5px] sm:text-[15.5px] text-[var(--text-secondary)] max-w-md leading-relaxed">
+              Curated court, running, skate, and trail silhouettes. Nationwide shipping across Indonesia with transparent Rupiah pricing.
             </p>
-            <div className="flex flex-wrap items-center gap-3 pt-1">
+
+            <div className="flex flex-wrap items-center gap-3 pt-0.5">
               <Link
                 to="/catalog?onSaleOnly=true"
-                className="inline-flex items-center gap-2 h-11 px-6 rounded-full bg-[#C41630] hover:bg-[#A81228] text-white text-[13px] font-semibold transition-colors"
+                state={{ scrollTop: true }}
+                className="inline-flex items-center gap-2 h-11 px-6 rounded-full bg-[#C41630] hover:bg-[#A81228] text-white text-[13.5px] font-semibold transition-colors"
               >
                 Explore New Drops
                 <ArrowRight className="w-4 h-4" aria-hidden="true" />
               </Link>
               <Link
                 to="/catalog"
-                className="inline-flex items-center gap-2 h-11 px-5 rounded-full border border-white/40 bg-[#15110F]/45 hover:bg-[#15110F]/70 text-white text-[13px] font-semibold backdrop-blur-sm transition-colors"
+                state={{ scrollTop: true }}
+                className="inline-flex items-center gap-2 h-11 px-5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-muted)] text-[var(--text-primary)] text-[13.5px] font-semibold transition-colors"
               >
                 View Catalog
               </Link>
             </div>
+
+            <nav
+              aria-label="Quick category filters"
+              data-testid="hero-quick-filters"
+              className="flex flex-wrap items-center gap-2 pt-1"
+            >
+              {HERO_QUICK_FILTERS.map((filter) => (
+                <Link
+                  key={filter.label}
+                  to={filter.to}
+                  state={{ scrollTop: true }}
+                  className="inline-flex items-center h-8 px-3.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-peach)] text-[12px] font-medium text-[var(--text-primary)] transition-colors"
+                >
+                  {filter.label}
+                </Link>
+              ))}
+            </nav>
+          </div>
+
+          {/* Right Asymmetric 3-Photo Bento Grid */}
+          <div
+            data-testid="hero-bento-grid"
+            className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 sm:grid-rows-2 gap-3.5 sm:gap-4 sm:h-[420px] lg:h-[456px]"
+          >
+            {HERO_BENTO_CARDS.map((card) => (
+              <Link
+                key={card.key}
+                to={card.to}
+                state={{ scrollTop: true }}
+                data-testid={`hero-bento-${card.key}`}
+                className={`group relative rounded-[20px] overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-muted)] block ${card.className}`}
+              >
+                <img
+                  src={card.src}
+                  alt={card.alt}
+                  width={1600}
+                  height={900}
+                  loading="eager"
+                  fetchPriority={card.priority ? "high" : "auto"}
+                  decoding={card.priority ? "sync" : "async"}
+                  className={`absolute inset-0 w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03] ${card.objectPos}`}
+                />
+                <span className="absolute top-3.5 left-3.5 inline-flex items-center rounded-full bg-[#FFFDF9]/92 dark:bg-[#1E1815]/90 backdrop-blur-sm border border-[#1F1612]/10 dark:border-white/15 px-3 py-1 text-[10.5px] font-bold uppercase tracking-[0.07em] text-[#1F1612] dark:text-[#FAF2E8]">
+                  {card.label}
+                </span>
+              </Link>
+            ))}
           </div>
         </div>
       </section>

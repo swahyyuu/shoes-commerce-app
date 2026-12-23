@@ -101,6 +101,9 @@ export class StorefrontPage {
   }
 
   async filterHelp(query: string, category?: string): Promise<void> {
+    const faqTab = this.page.getByTestId("support-tab-faq");
+    await faqTab.waitFor({ state: "visible" });
+    await faqTab.click();
     await this.page.getByLabel("Search FAQ").fill(query);
     if (category) {
       await this.page.getByLabel("Filter FAQ category").selectOption(category);
@@ -113,7 +116,7 @@ export class StorefrontPage {
     orderCode?: string;
   }): Promise<void> {
     if (input.orderCode) {
-      await this.page.getByLabel("Order lookup code").fill(input.orderCode);
+      await this.page.getByTestId("ticket-order-code-combobox").fill(input.orderCode);
     }
     await this.page.getByLabel("Support ticket subject").fill(input.subject);
     await this.page.getByLabel("Support ticket description").fill(input.message);

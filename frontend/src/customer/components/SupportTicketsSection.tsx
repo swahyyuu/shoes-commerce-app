@@ -169,6 +169,8 @@ export function SupportTicketsSection({ nextPath = "/settings/support" }: { next
   const [category, setCategory] = useState<string>("order_problem");
   const [selectedOrder, setSelectedOrder] = useState<LiveEligibleOrder | null>(null);
   const [manualOrderCode, setManualOrderCode] = useState("");
+  const [orderComboOpen, setOrderComboOpen] = useState(false);
+  const [orderComboIdx, setOrderComboIdx] = useState(-1);
   const [subject, setSubject] = useState("");
   const [message, setMessage] = useState("");
   const [evidenceFiles, setEvidenceFiles] = useState<SelectedEvidenceFile[]>([]);
@@ -181,6 +183,7 @@ export function SupportTicketsSection({ nextPath = "/settings/support" }: { next
   const submitTriggerRef = useRef<HTMLButtonElement>(null);
   const confirmBtnRef = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const orderComboRef = useRef<HTMLDivElement>(null);
   const prevPreviewUrlsRef = useRef<string[]>([]);
 
   // Cleanup object URLs on unmount to avoid memory leaks
@@ -285,6 +288,17 @@ export function SupportTicketsSection({ nextPath = "/settings/support" }: { next
     return () => window.removeEventListener("keydown", onKey);
   }, [reconfirmOpen, lightboxUrl, submitting]);
 
+  useEffect(() => {
+    const onOutside = (e: MouseEvent) => {
+      if (!orderComboRef.current?.contains(e.target as Node)) {
+        setOrderComboOpen(false);
+        setOrderComboIdx(-1);
+      }
+    };
+    document.addEventListener("mousedown", onOutside);
+    return () => document.removeEventListener("mousedown", onOutside);
+  }, []);
+
   const visibleTickets = useMemo(() => {
     if (liveMode) return tickets;
     if (statusFilter === "all") return tickets;
@@ -294,6 +308,23 @@ export function SupportTicketsSection({ nextPath = "/settings/support" }: { next
   const isOrderRelated = ORDER_RELATED_VALUES.has(category);
   const categoryLabel =
     TICKET_CATEGORY_OPTIONS.find((c) => c.value === category)?.label ?? category;
+
+  const filteredEligibleOrders = useMemo(() => {
+    const query = (selectedOrder ? "" : manualOrderCode).trim().toLowerCase();
+    if (!query) return eligibleOrders;
+    return eligibleOrders.filter(
+      (ord) =>
+        ord.lookupCode.toLowerCase().includes(query) ||
+        ord.primaryProductName.toLowerCase().includes(query)
+    );
+  }, [eligibleOrders, manualOrderCode, selectedOrder]);
+
+  const handleSelectEligibleOrder = (ord: LiveEligibleOrder) => {
+    setSelectedOrder(ord);
+    setManualOrderCode("");
+    setOrderComboOpen(false);
+    setOrderComboIdx(-1);
+  };
 
   const handleFilesSelected = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -581,96 +612,156 @@ export function SupportTicketsSection({ nextPath = "/settings/support" }: { next
             </label>
 
             {isOrderRelated && (
-              <label className="space-y-1">
-                <span className="font-medium block">Order Code (optional)</span>
-                <input
-                  aria-label="Order lookup code"
-                  value={selectedOrder ? selectedOrder.lookupCode : manualOrderCode}
-                  onChange={(e) => {
-                    setSelectedOrder(null);
-                    setManualOrderCode(e.target.value.toUpperCase());
-                  }}
-                  placeholder="Select below or type AUS-XXXXXX"
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[13px]"
-                />
-              </label>
-            )}
-          </div>
+              <div ref={orderComboRef} className="space-y-1 relative">
+                <label htmlFor="ticket-order-code-input" className="font-medium block">
+                  Order Code (optional)
+                </label>
+                <div className="relative flex items-center">
+                  <input
+                    id="ticket-order-code-input"
+                    type="text"
+                    role="combobox"
+                    aria-label="Order Code"
+                    aria-expanded={orderComboOpen}
+                    aria-controls="eligible-order-listbox"
+                    aria-autocomplete="list"
+                    aria-activedescendant={
+                      orderComboOpen && orderComboIdx >= 0 && filteredEligibleOrders[orderComboIdx]
+                        ? `eligible-order-opt-${filteredEligibleOrders[orderComboIdx]!.lookupCode}`
+                        : undefined
+                    }
+                    autoComplete="off"
+                    data-testid="ticket-order-code-combobox"
+                    value={selectedOrder ? selectedOrder.lookupCode : manualOrderCode}
+                    onFocus={() => {
+                      setOrderComboOpen(true);
+                      setOrderComboIdx(-1);
+                    }}
+                    onClick={() => setOrderComboOpen(true)}
+                    onChange={(e) => {
+                      setSelectedOrder(null);
+                      setManualOrderCode(e.target.value.toUpperCase());
+                      setOrderComboOpen(true);
+                      setOrderComboIdx(-1);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setOrderComboOpen(true);
+                        setOrderComboIdx((prev) =>
+                          Math.min(prev + 1, Math.max(0, filteredEligibleOrders.length - 1))
+                        );
+                      } else if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setOrderComboIdx((prev) => Math.max(prev - 1, -1));
+                      } else if (e.key === "Enter" && orderComboOpen && orderComboIdx >= 0) {
+                        const chosen = filteredEligibleOrders[orderComboIdx];
+                        if (chosen) {
+                          e.preventDefault();
+                          handleSelectEligibleOrder(chosen);
+                        }
+                      } else if (e.key === "Escape" && orderComboOpen) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setOrderComboOpen(false);
+                        setOrderComboIdx(-1);
+                      }
+                    }}
+                    placeholder="Search delivered order code (e.g. AUS-3R9W5T)"
+                    className="w-full h-10 pl-3 pr-9 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[13px]"
+                  />
+                  {(selectedOrder || manualOrderCode) && (
+                    <button
+                      type="button"
+                      aria-label="Clear selected order code"
+                      data-testid="ticket-order-code-clear"
+                      onClick={() => {
+                        setSelectedOrder(null);
+                        setManualOrderCode("");
+                        setOrderComboIdx(-1);
+                      }}
+                      className="absolute right-2 w-6 h-6 rounded-full hover:bg-[var(--bg-muted)] text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
 
-          {/* #10 Suggested Delivered / Completed Orders */}
-          {isOrderRelated && (
-            <div className="space-y-2" data-testid="eligible-orders-section">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-[12px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)]">
-                  Suggested Delivered Orders
-                </p>
                 {selectedOrder && (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedOrder(null)}
-                    className="text-[12px] font-semibold brand-link hover:underline cursor-pointer"
+                  <p
+                    data-testid="ticket-order-code-selected"
+                    className="text-[11.5px] font-mono-num text-[var(--text-secondary)] tabular-nums"
                   >
-                    Clear selection
-                  </button>
+                    Linked: <strong className="text-[var(--text-primary)]">{selectedOrder.lookupCode}</strong>
+                    {" · "}
+                    {formatIdr(selectedOrder.totalPaymentIdr)}
+                    {" · "}
+                    Completed {formatDateWib(selectedOrder.deliveredAt ?? selectedOrder.createdAt)}
+                  </p>
+                )}
+
+                {orderComboOpen && (
+                  <ul
+                    id="eligible-order-listbox"
+                    role="listbox"
+                    aria-label="Delivered orders"
+                    data-testid="eligible-order-listbox"
+                    className="absolute left-0 right-0 top-full mt-1.5 z-30 max-h-[260px] overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 space-y-1"
+                    style={{ boxShadow: "var(--shadow-modal)" }}
+                  >
+                    {filteredEligibleOrders.length === 0 ? (
+                      <li className="px-3 py-2.5 text-[12px] text-[var(--text-muted)]">
+                        {eligibleOrders.length === 0
+                          ? "No delivered orders found yet. You can still submit without an order code."
+                          : "No delivered orders match your search."}
+                      </li>
+                    ) : (
+                      filteredEligibleOrders.map((ord, idx) => {
+                        const isActive = idx === orderComboIdx;
+                        const isSelected = selectedOrder?.id === ord.id;
+                        const completedLabel = formatDateWib(ord.deliveredAt ?? ord.createdAt);
+                        return (
+                          <li
+                            key={ord.id}
+                            id={`eligible-order-opt-${ord.lookupCode}`}
+                            role="option"
+                            aria-selected={isSelected || isActive}
+                            data-testid={`eligible-order-option-${ord.lookupCode}`}
+                            onMouseDown={(e) => {
+                              // Keep focus stable so click selects before blur
+                              e.preventDefault();
+                              handleSelectEligibleOrder(ord);
+                            }}
+                            onMouseEnter={() => setOrderComboIdx(idx)}
+                            className={`px-3 py-2.5 rounded-[var(--radius-sm)] cursor-pointer transition-colors ${
+                              isActive || isSelected
+                                ? "bg-[var(--bg-peach)] text-[var(--text-primary)]"
+                                : "hover:bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono-num text-[12.5px] font-bold">
+                                {ord.lookupCode}
+                              </span>
+                              <span className="sr-only"> · </span>
+                              <span className="font-mono-num text-[12px] font-semibold tabular-nums">
+                                {formatIdr(ord.totalPaymentIdr)}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[var(--text-secondary)] mt-0.5 flex items-center justify-between gap-2">
+                              <span className="truncate">{ord.primaryProductName}</span>
+                              <span className="sr-only"> · </span>
+                              <span className="font-mono-num shrink-0">{completedLabel}</span>
+                            </p>
+                          </li>
+                        );
+                      })
+                    )}
+                  </ul>
                 )}
               </div>
-              {eligibleOrders.length === 0 ? (
-                <p className="text-[12.5px] text-[var(--text-muted)] rounded-[var(--radius-md)] border border-dashed border-[var(--border-subtle)] px-3.5 py-2.5">
-                  No delivered orders found yet. You can still submit your ticket or enter an order code manually.
-                </p>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {eligibleOrders.map((ord) => {
-                    const active = selectedOrder?.id === ord.id;
-                    return (
-                      <button
-                        key={ord.id}
-                        type="button"
-                        aria-pressed={active}
-                        data-testid={`eligible-order-${ord.lookupCode}`}
-                        onClick={() => {
-                          setSelectedOrder(active ? null : ord);
-                          setManualOrderCode("");
-                        }}
-                        className={`text-left p-3 rounded-[var(--radius-md)] border flex items-center gap-3 transition-colors cursor-pointer ${
-                          active
-                            ? "border-[var(--brand-primary-aa)] bg-[var(--bg-peach)]"
-                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]"
-                        }`}
-                      >
-                        {ord.primaryProductImage ? (
-                          <img
-                            src={ord.primaryProductImage}
-                            alt=""
-                            className="w-11 h-11 rounded-[var(--radius-sm)] shoe-mat object-contain p-0.5 shrink-0"
-                          />
-                        ) : (
-                          <span className="w-11 h-11 rounded-[var(--radius-sm)] bg-[var(--bg-surface)] flex items-center justify-center shrink-0">
-                            <Package className="w-4 h-4 text-[var(--text-muted)]" aria-hidden="true" />
-                          </span>
-                        )}
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono-num text-[12px] font-bold text-[var(--text-primary)]">
-                              {ord.lookupCode}
-                            </span>
-                            <StatusBadge tone="success">Delivered</StatusBadge>
-                          </div>
-                          <p className="text-[12px] text-[var(--text-secondary)] truncate">
-                            {ord.primaryProductName}
-                          </p>
-                          <p className="text-[11px] font-mono-num text-[var(--text-muted)] tabular-nums">
-                            {formatIdr(ord.totalPaymentIdr)}
-                            {ord.deliveredAt ? ` · ${formatDateWib(ord.deliveredAt)}` : ""}
-                          </p>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
+            )}
+          </div>
 
           <label className="space-y-1 block text-[13px]">
             <span className="flex items-center justify-between">

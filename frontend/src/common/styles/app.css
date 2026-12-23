@@ -129,6 +129,44 @@
   filter: invert(0.92) brightness(1.06);
 }
 
+/* Seamless Right-to-Left Non-Clickable Brand Marquee (v1.5.0 #9, 3A) */
+@keyframes aus-brand-marquee {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.brand-marquee-viewport {
+  overflow: hidden;
+  mask-image: linear-gradient(90deg, transparent 0%, #000 6%, #000 94%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 6%, #000 94%, transparent 100%);
+}
+
+.brand-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: aus-brand-marquee 30s linear infinite;
+  will-change: transform;
+}
+
+.brand-marquee-group {
+  display: flex;
+  align-items: center;
+  gap: 3rem;
+  padding-right: 3rem;
+  flex-shrink: 0;
+}
+
+@media (min-width: 640px) {
+  .brand-marquee-group {
+    gap: 4.5rem;
+    padding-right: 4.5rem;
+  }
+}
+
 /* Crimson Flash Sale decorative outlined watermark */
 .flash-sale-watermark {
   color: transparent;
@@ -161,7 +199,6 @@
     transition: flex-grow 320ms cubic-bezier(0.22, 1, 0.36, 1),
       transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
       border-color 180ms ease;
-    box-shadow: 0 14px 30px -12px rgba(21, 17, 15, 0.36);
   }
 
   .cat-accordion-item + .cat-accordion-item {
@@ -196,29 +233,17 @@
 }
 
 .cat-bg-layer {
-  transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1), opacity 280ms ease;
-}
-
-.cat-accordion-item .cat-bg-back {
-  opacity: 0;
-  transform: scale(1.06) rotate(-1.5deg);
+  transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .cat-accordion-item .cat-bg-front {
   transform: scale(1.01);
 }
 
-.cat-accordion-item:hover .cat-bg-back,
-.cat-accordion-item:focus-visible .cat-bg-back,
-.cat-accordion-item[data-active="true"] .cat-bg-back {
-  opacity: 0.24;
-  transform: scale(1.03) translate3d(16px, -6px, 0) rotate(1.5deg);
-}
-
 .cat-accordion-item:hover .cat-bg-front,
 .cat-accordion-item:focus-visible .cat-bg-front,
 .cat-accordion-item[data-active="true"] .cat-bg-front {
-  transform: scale(1.06) translate3d(-4px, 0, 0);
+  transform: scale(1.04);
 }
 
 /* Pure-CSS Interactive Fanned Review Cards (transform & z-index ONLY for CLS = 0.0000) */
@@ -253,6 +278,32 @@
   .cat-accordion-item,
   .cat-bg-layer {
     transition-duration: 80ms;
+  }
+  .brand-marquee-viewport {
+    mask-image: none;
+    -webkit-mask-image: none;
+  }
+  .brand-marquee-track {
+    animation: none !important;
+    width: 100%;
+    justify-content: center;
+  }
+  .brand-marquee-group {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1.5rem;
+    padding-right: 0;
+    width: 100%;
+    justify-items: center;
+  }
+  .brand-marquee-group[aria-hidden="true"] {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) and (min-width: 1024px) {
+  .brand-marquee-group {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
   }
 }
 
