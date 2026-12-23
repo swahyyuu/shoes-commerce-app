@@ -546,7 +546,7 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
     }
   });
 
-  it("FR-04 enforces PIN validation, Argon2id storage, Better Auth session & passkeys, cookie isolation, and 5-fail 423 lockout", async () => {
+  it("FR-04 enforces PIN validation, Argon2id storage, Better Auth session, disabled passkeys (410), cookie isolation, and 5-fail 423 lockout", async () => {
     const created = await registerAndVerifyEmailCustomer("pin", "739204");
 
     // Trivial PIN rejected (422)
@@ -565,7 +565,7 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
     );
     expect(pinRow.rows[0]?.pin_hash).toMatch(/^\$argon2id\$v=19\$m=65536,t=3,p=1\$/);
 
-    // Valid 2-step login for seeded active customer Budi (200 + Better Auth session + Passkey options)
+    // Valid 2-step login for seeded active customer Budi (200 + Better Auth session)
     const loginOk = await loginCustomerTwoStep(ctx.app, {
       email: BUDI.email,
       password: CUST_PW,
@@ -590,15 +590,34 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
       method: "GET",
       url: "/api/store/auth/passkey/generate-register-options",
     });
-    expect(pkUnauth.statusCode).toBe(401);
+    expect(pkUnauth.statusCode).toBe(410);
+    expect(pkUnauth.json()).toEqual({
+      error: "PASSKEY_DISABLED",
+      message: "Use Email, Password, and 6-digit PIN sign-in.",
+    });
 
     const pkOpts = await ctx.app.inject({
       method: "GET",
       url: "/api/store/auth/passkey/generate-register-options",
       headers: { cookie: budiCookie },
     });
-    expect(pkOpts.statusCode).toBe(200);
-    expect((pkOpts.json() as { challenge?: string }).challenge).toBeTruthy();
+    expect(pkOpts.statusCode).toBe(410);
+    expect(pkOpts.json()).toEqual({
+      error: "PASSKEY_DISABLED",
+      message: "Use Email, Password, and 6-digit PIN sign-in.",
+    });
+
+    const pkVerifyBypass = await ctx.app.inject({
+      method: "POST",
+      url: "/api/store/auth/passkey/verify-authentication",
+      payload: { email: BUDI.email },
+    });
+    expect(pkVerifyBypass.statusCode).toBe(410);
+    expect(pkVerifyBypass.headers["set-cookie"]).toBeUndefined();
+    expect(pkVerifyBypass.json()).toEqual({
+      error: "PASSKEY_DISABLED",
+      message: "Use Email, Password, and 6-digit PIN sign-in.",
+    });
 
     // Staff realm cookie rejected on customer-api
     const staffCookieRejected = await ctx.app.inject({

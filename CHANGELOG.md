@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.2.0] - 2026-12-22 (Verified — Waves 1–4; pending `master` merge)
+## [1.2.0] - 2026-12-22 (Released — Waves 1–4)
 
 ### Changed
 - **Wave 4 — Cart Wishlist/Notes, Swipe-to-Confirm Checkout, Cancel-to-Cart & Unified Right-Pane Profile Dashboard (`feat/v1.2.0-wave4-cart-checkout-profile`):**
@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Removed the `"Confirm Order"` button completely from Checkout (`#39`, `6A`), replacing it with an accessible `role="slider"` Swipe-to-Confirm track supporting touch swipe, desktop mouse drag, keyboard `ArrowRight`/`End`/`Enter`/`Space`, visual progress fill, `>= 85%` lock, double-submit guard, reset on failure, and `prefers-reduced-motion: reduce`.
   - Upgraded `POST /api/store/orders/:orderToken/cancel` (`#40`, `CONC-120-05`) into a single DB transaction (`FOR UPDATE` + Anti-IDOR + `restored_to_cart_at IS NULL`) that restores stock/coupon, atomically upserts line items back into the customer's cart clamped to live stock/max 10 (returning adjustment notices), restores `cart_notes` if empty, and prevents double-restore under concurrent/repeat cancels.
   - Built reusable `ProfileDashboardLayout` (`#42–#45`, `8A`) with persistent 7-tab left sidebar (collapsible on `390x844` mobile, `0px` horizontal overflow): `Profile Information`, `Order History & Tracking` (Order-Detail-styled cards + `page`/`pageSize` pagination), `My Wish List`, `Delivery Address`, `Live Staff Chat` (product-linked threads only), `Help & Support` (shared `SupportFaqAccordion`), and `Settings & Privacy` (houses the relocated Light/Dark/System theme switch persisting across reloads).
+  - **Security Hardening (`#34`, `#33`, `AUTH-120-06`):** Disabled customer `/api/store/auth/passkey/*` endpoints returning HTTP `410` (`PASSKEY_DISABLED`) and unmounted `@better-auth/passkey` from the customer auth realm so no request can bypass 2-step Password → 6-digit PIN login; retained `auth_customer.passkeys` table per expand-and-contract and left `admin-dev` staff TOTP untouched.
   - Updated `orders-reviews-returns.test.ts` (cart notes flow, pagination, concurrent cancel single-restore, clamping, Anti-IDOR) and `@mock` Playwright E2E (`J-05`, `J-06`, `J-07`, light/dark `axe-core` across new routes, `ThemeToggle` & `OrderStepper` accessibility fixes).
 - **Wave 3 — Split-Screen Auth v2, Google OAuth, 3-Step Email OTP Register & 2-Step Password → PIN Login (`feat/v1.2.0-wave3-auth-v2`):**
   - Added backward-compatible migration `005_v120_auth_google_and_email_otp.sql` adding nullable unique `google_sub`, nullable `password_hash`, `pin_setup_required boolean not null default false` (seeded accounts stay `false`), and nullable `phone_*` columns for email-only/Google accounts.

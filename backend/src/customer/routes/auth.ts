@@ -520,7 +520,13 @@ export async function registerCustomerAuthRoutes(
   app.get("/api/store/auth/ok", (req, reply) => forwardToBetterAuth(req, reply, deps.realm));
   app.get("/api/store/auth/get-session", (req, reply) => forwardToBetterAuth(req, reply, deps.realm));
   app.post("/api/store/auth/sign-out", (req, reply) => forwardToBetterAuth(req, reply, deps.realm));
-  app.all("/api/store/auth/passkey/*", async (req, reply) => forwardToBetterAuth(req, reply, deps.realm));
+  // v1.2.0 (#34, #33): Disable customer passkey endpoints (table retained per expand-and-contract)
+  app.all("/api/store/auth/passkey/*", async (_req, reply) => {
+    return reply.status(410).send({
+      error: "PASSKEY_DISABLED",
+      message: "Use Email, Password, and 6-digit PIN sign-in.",
+    });
+  });
 
   // =========================================================
   // v1.2.0 Wave 3 (#30, #31): 3-Step Email-Only Registration

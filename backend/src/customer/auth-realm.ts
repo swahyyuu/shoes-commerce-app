@@ -4,7 +4,6 @@ import type { Redis } from "ioredis";
 import { betterAuth } from "better-auth";
 import { createAdapterFactory, type CleanedWhere } from "better-auth/adapters";
 import { makeSignature } from "better-auth/crypto";
-import { passkey } from "@better-auth/passkey";
 import {
   AppError,
   computeBlindIndex,
@@ -126,7 +125,6 @@ export function createCustomerAuthRealm(
 ) {
   const allowedOrigins = getAllowedShopOrigins(env);
   const baseOrigin = allowedOrigins[0]!;
-  const rpID = new URL(baseOrigin).hostname;
   const cookiePrefix = CUSTOMER_COOKIE_PREFIX;
   const sessionCookieName = env.NODE_ENV === "production"
     ? `__Secure-${CUSTOMER_SESSION_COOKIE_BASE}`
@@ -554,16 +552,7 @@ export function createCustomerAuthRealm(
       expiresIn: CUSTOMER_SESSION_TTL_SECONDS,
       updateAge: 60 * 60 * 24,
     },
-    plugins: [
-      passkey({
-        rpID,
-        rpName: "Alpha Universal Sneakers",
-        origin: allowedOrigins,
-        advanced: {
-          webAuthnChallengeCookie: `${cookiePrefix}.passkey_challenge`,
-        },
-      }),
-    ],
+    // Customer passkey plugin unmounted in v1.2.0 (#34/#33); auth_customer.passkeys kept per expand-and-contract.
     advanced: {
       cookiePrefix,
       useSecureCookies: env.NODE_ENV === "production",
