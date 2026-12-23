@@ -724,7 +724,7 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
     });
     expect(me.statusCode).toBe(200);
     const profile = me.json() as Record<string, unknown>;
-    expect(profile.email).toBe(userA.email);
+    expect(profile.email).toBe(userA.email.toLowerCase());
     expect(String(profile.email)).not.toContain("*");
     expect(String(profile.phone ?? "")).toMatch(/^(\+628|08)\d{8,13}$/);
     expect(String(profile.phone ?? "")).not.toContain("*");

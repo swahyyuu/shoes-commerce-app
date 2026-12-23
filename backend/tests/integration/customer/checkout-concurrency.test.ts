@@ -884,6 +884,10 @@ describe("customer-api cart, coupons, integer pricing, checkout concurrency & pa
 
   it("v1.5.0 W1 (#1, AUTH-150-01): enforces 422 PHONE_REQUIRED on checkout when customer has no saved phone, then succeeds after saving phone", async () => {
     await snapshotVariant(localVariant.id);
+    await migrator.query(
+      "UPDATE commerce.product_variants SET stock_available = GREATEST(stock_available, 2) WHERE id = $1",
+      [localVariant.id]
+    );
     const email = `t23_nophone_${Date.now()}@aus.local`;
     createdEmails.push(email);
 
