@@ -214,6 +214,60 @@ export function ProductDetailPage({
     });
   }, [allMockProductReviews, reviewRatingFilter, reviewWithPhoto, reviewTopicFilter]);
 
+  // All hooks must remain strictly above early returns so live loading -> populated never triggers React #310.
+  const helpfulCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const [id, voted] of Object.entries(helpfulVotes)) {
+      if (voted) map[id] = 1;
+    }
+    return map;
+  }, [helpfulVotes]);
+
+  const sortedMockFilteredReviews = useMemo(() => {
+    const normalized = mockFilteredReviews.map((r) => ({
+      ...r,
+      topics: r.topics ?? [],
+    }));
+    return sortReviews(normalized, reviewSort, helpfulCounts);
+  }, [mockFilteredReviews, reviewSort, helpfulCounts]);
+
+  const customerPhotoGallery = useMemo(() => {
+    const list: Array<{ src: string; author: string; dateIso: string }> = [];
+    const seen = new Set<string>();
+    const source = liveMode
+      ? (liveProduct?.reviews ?? []).map((r) => ({
+          author: r.authorName,
+          dateIso: r.createdAt,
+          media: r.mediaUrls ?? r.photos ?? [],
+        }))
+      : allMockProductReviews.map((r) => ({
+          author: r.author,
+          dateIso: r.dateIso,
+          media: r.mediaUrls ?? r.photos ?? [],
+        }));
+    for (const entry of source) {
+      for (const src of entry.media) {
+        if (!src || seen.has(src)) continue;
+        seen.add(src);
+        list.push({ src, author: entry.author, dateIso: entry.dateIso });
+      }
+    }
+    return list;
+  }, [liveMode, liveProduct?.reviews, allMockProductReviews]);
+
+  const summaryMetrics = useMemo(() => {
+    const bd = liveMode && liveProduct?.reviewsBreakdown ? liveProduct.reviewsBreakdown : mockBreakdown;
+    const comments = liveMode
+      ? (liveProduct?.reviews ?? []).map((r) => r.comment)
+      : allMockProductReviews.map((r) => r.comment);
+    return computeReviewSummaryMetrics({
+      counts: bd.counts,
+      total: bd.total,
+      comments,
+      fallbackAvg: product?.ratingAvg ?? 0,
+    });
+  }, [liveMode, liveProduct?.reviewsBreakdown, liveProduct?.reviews, mockBreakdown, allMockProductReviews, product?.ratingAvg]);
+
   if (liveMode && liveLoading) {
     return (
       <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-8">
@@ -287,59 +341,6 @@ export function ProductDetailPage({
       : Math.max(1, Math.ceil(mockFilteredReviews.length / REVIEWS_PER_PAGE));
 
   const safeReviewPage = Math.min(reviewPage, totalReviewPages);
-
-  const helpfulCounts = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const [id, voted] of Object.entries(helpfulVotes)) {
-      if (voted) map[id] = 1;
-    }
-    return map;
-  }, [helpfulVotes]);
-
-  const sortedMockFilteredReviews = useMemo(() => {
-    const normalized = mockFilteredReviews.map((r) => ({
-      ...r,
-      topics: r.topics ?? [],
-    }));
-    return sortReviews(normalized, reviewSort, helpfulCounts);
-  }, [mockFilteredReviews, reviewSort, helpfulCounts]);
-
-  const customerPhotoGallery = useMemo(() => {
-    const list: Array<{ src: string; author: string; dateIso: string }> = [];
-    const seen = new Set<string>();
-    const source = liveMode
-      ? (liveProduct?.reviews ?? []).map((r) => ({
-          author: r.authorName,
-          dateIso: r.createdAt,
-          media: r.mediaUrls ?? r.photos ?? [],
-        }))
-      : allMockProductReviews.map((r) => ({
-          author: r.author,
-          dateIso: r.dateIso,
-          media: r.mediaUrls ?? r.photos ?? [],
-        }));
-    for (const entry of source) {
-      for (const src of entry.media) {
-        if (!src || seen.has(src)) continue;
-        seen.add(src);
-        list.push({ src, author: entry.author, dateIso: entry.dateIso });
-      }
-    }
-    return list;
-  }, [liveMode, liveProduct?.reviews, allMockProductReviews]);
-
-  const summaryMetrics = useMemo(() => {
-    const bd = liveMode && liveProduct?.reviewsBreakdown ? liveProduct.reviewsBreakdown : mockBreakdown;
-    const comments = liveMode
-      ? (liveProduct?.reviews ?? []).map((r) => r.comment)
-      : allMockProductReviews.map((r) => r.comment);
-    return computeReviewSummaryMetrics({
-      counts: bd.counts,
-      total: bd.total,
-      comments,
-      fallbackAvg: product?.ratingAvg ?? 0,
-    });
-  }, [liveMode, liveProduct?.reviewsBreakdown, liveProduct?.reviews, mockBreakdown, allMockProductReviews, product?.ratingAvg]);
 
   const visibleReviews =
     liveMode && liveProduct?.reviews
