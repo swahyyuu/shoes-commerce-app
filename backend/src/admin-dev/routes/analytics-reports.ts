@@ -11,6 +11,7 @@ import {
 import { formatDateWib, formatIdr } from "@aus/shared/utils/format";
 import { AppError, generateNonSequentialId, parseOrThrow, summarizeIp } from "../../common/index.js";
 import { appendAuditLog } from "../audit.js";
+import { sanitizeCsvCell as csvCell } from "../csv.js";
 import type { StaffAuthRealm } from "../auth-realm.js";
 
 export interface AnalyticsReportsDeps {
@@ -167,17 +168,6 @@ function buildOrderWhere(
   }
 
   return { clause: conditions.join(" AND "), params };
-}
-
-function csvCell(val: string | number | null | undefined): string {
-  const raw = val === null || val === undefined ? "" : String(val);
-  // Neutralize spreadsheet formula injection on string cells starting with control chars.
-  const safe =
-    typeof val === "string" && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
-  if (/[",\r\n]/.test(safe)) {
-    return `"${safe.replace(/"/g, '""')}"`;
-  }
-  return safe;
 }
 
 async function renderReportPdf(payload: {

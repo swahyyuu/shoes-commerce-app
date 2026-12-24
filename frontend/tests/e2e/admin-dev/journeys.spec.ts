@@ -10,14 +10,27 @@ import {
 async function navigateViaSidebar(page: import("@playwright/test").Page, label: string) {
   const openNavBtn = page.getByRole("button", { name: "Open navigation" });
   const nav = page.getByRole("navigation", { name: "Operations navigation" });
-  if (await openNavBtn.isVisible()) {
+  const isMobile = await openNavBtn.isVisible();
+  if (isMobile) {
     await expect(nav).toHaveCount(0);
     await openNavBtn.click();
-    await nav.getByRole("link", { name: label, exact: true }).click();
-    await expect(nav).toHaveCount(0);
-    return;
   }
-  await nav.getByRole("link", { name: label, exact: true }).click();
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const targetLink = nav.getByRole("link", {
+    name: new RegExp(`^${escaped}(?:\\s+\\d+)?$`),
+  });
+  if ((await targetLink.count()) === 0) {
+    const collapsedBtns = nav.locator('button[aria-expanded="false"]');
+    const n = await collapsedBtns.count();
+    for (let i = 0; i < n; i++) {
+      await nav.locator('button[aria-expanded="false"]').first().click();
+      if ((await targetLink.count()) > 0) break;
+    }
+  }
+  await targetLink.click();
+  if (isMobile) {
+    await expect(nav).toHaveCount(0);
+  }
 }
 
 test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
@@ -186,20 +199,24 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(gov.piiActiveBanner).toBeVisible();
     await expect(gov.piiActiveBanner).toContainText("Single Customer");
 
-    // Developer still sees all 2 rows
+    // Verify R1 read-only role badge exists and zero role switcher dropdown
+    await expect(page.getByTestId("role-preview-select")).toHaveCount(0);
+    await expect(shell.roleBadge).toContainText("Developer");
+
+    // Developer sees all 2 rows
     await expect(page.locator("tbody tr")).toHaveCount(2);
 
-    // Switch role to Admin Manager in-SPA -> MUST see ONLY Budi Hartono (1 row)
-    await shell.switchRole("admin_manager");
+    // Sign in as Admin Manager in-SPA -> MUST see ONLY Budi Hartono (1 row)
+    await shell.switchRole("admin_manager", "/dev/customers");
     await expect(page.locator("tbody tr")).toHaveCount(1);
     await expect(page.locator("tbody")).toContainText("Budi Hartono");
     await expect(page.locator("tbody")).not.toContainText("Sari Kusuma");
 
-    // Switch back to Developer & revoke -> Manager immediately gets HTTP 403
-    await shell.switchRole("developer");
+    // Sign in as Developer & revoke -> Manager immediately gets HTTP 403
+    await shell.switchRole("developer", "/dev/customers");
     await gov.revokePiiFromBanner();
     await expect(gov.piiActiveBanner).toBeHidden();
-    await shell.switchRole("admin_manager");
+    await shell.switchRole("admin_manager", "/dev/customers");
     await expect(page.getByTestId("staff-permission-guard-403")).toBeVisible();
   });
 
@@ -287,10 +304,78 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await page.getByTestId("ops-ticket-set-status-resolved").click();
     await expect(page.getByTestId("ops-ticket-row-TKT-7P2M9K")).toContainText("Resolved");
 
-    // Switch to Developer -> read-only RBAC hides reply composer & status transition buttons
-    await shell.switchRole("developer");
+    // Sign in as Developer -> read-only RBAC hides reply composer & status transition buttons
+    await shell.switchRole("developer", "/admin/tickets");
     await expect(page.getByText(/Developer Read-Only View/i)).toBeVisible();
     await expect(page.getByTestId("ops-ticket-reply-input")).toHaveCount(0);
     await expect(page.getByTestId("ops-ticket-set-status-closed")).toHaveCount(0);
+  });
+
+  test("J-13 @mock v1.6.0 Wave 1 accordion sidebar, R1 read-only role pill, C1 Orders drawer masked contact, Products drafts/badges & Returns policy/create", async ({
+    page,
+  }) => {
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("dev@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    // R1: strictly read-only role badge, NO switcher dropdown
+    await expect(page.getByTestId("role-preview-select")).toHaveCount(0);
+    await expect(shell.roleBadge).toContainText("Developer");
+    // Dynamic initials computed from Dimas Pratama (never hardcoded FH)
+    await expect(page.getByTestId("ops-user-initials")).toHaveText("DP");
+    // Dashboard live pill & correctly spelled "pairs"
+    await expect(page.getByTestId("ops-live-connection-pill")).toBeVisible();
+    await expect(page.locator("body")).not.toContainText("paits");
+    await expect(page.getByRole("link", { name: "Pack Now" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Review SKUs" })).toBeVisible();
+
+    // Accordion sidebar toggle (expand/collapse aria-expanded)
+    const openNavBtn = page.getByRole("button", { name: "Open navigation" });
+    const isMob = await openNavBtn.isVisible();
+    if (isMob) await openNavBtn.click();
+    const nav = page.getByRole("navigation", { name: "Operations navigation" });
+    const opsToggle = nav.getByRole("button", { name: "OPERATIONS" });
+    await expect(opsToggle).toHaveAttribute("aria-expanded", "true");
+    await opsToggle.click();
+    await expect(opsToggle).toHaveAttribute("aria-expanded", "false");
+    await opsToggle.click();
+    await expect(opsToggle).toHaveAttribute("aria-expanded", "true");
+    if (isMob) await page.getByRole("button", { name: "Close sidebar" }).click();
+
+    // Orders Triage: C1 omits + Create Order, shows Column View & masked 480px drawer
+    await navigateViaSidebar(page, "Orders");
+    await expect(page.getByRole("button", { name: /Create Order/i })).toHaveCount(0);
+    await expect(page.getByTestId("orders-column-view-toggle")).toBeVisible();
+    await page.getByTestId("order-row-AUS-9L2M7Q").click();
+    const drawer = page.getByTestId("orders-preview-drawer");
+    await expect(drawer).toBeVisible();
+    await expect(drawer).toContainText("TIMELINE");
+    await expect(drawer).not.toContainText("TIMLLINE");
+    await expect(page.getByTestId("drawer-masked-contact")).toContainText("Protected");
+    await page.getByTestId("drawer-reveal-contact-btn").click();
+    await expect(drawer).toContainText("Sari Kusuma");
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+
+    // Products & Inventory: 4 tabs incl. Drafts & Export Catalog
+    await navigateViaSidebar(page, "Products");
+    await expect(page.getByTestId("products-export-csv-btn")).toBeVisible();
+    await expect(page.getByTestId("products-tab-all")).toBeVisible();
+    await expect(page.getByTestId("products-tab-low")).toBeVisible();
+    await expect(page.getByTestId("products-tab-out")).toBeVisible();
+    await expect(page.getByTestId("products-tab-drafts")).toBeVisible();
+
+    // Returns & Size Exchanges: 6 tabs + Return Policy Settings + Export Reports
+    await navigateViaSidebar(page, "Returns");
+    await expect(page.getByTestId("returns-policy-btn")).toBeVisible();
+    await expect(page.getByTestId("returns-export-btn")).toBeVisible();
+    await expect(page.getByTestId("returns-tab-in_transit")).toBeVisible();
+    await expect(page.getByTestId("returns-tab-rejected")).toBeVisible();
+    // Developer is read-only -> + Process New Return hidden
+    await expect(page.getByTestId("returns-new-btn")).toHaveCount(0);
+    // Switch to Ordinary Admin to verify + Process New Return appears
+    await shell.switchRole("ordinary_admin", "/admin/returns");
+    await expect(page.getByTestId("returns-new-btn")).toBeVisible();
   });
 });

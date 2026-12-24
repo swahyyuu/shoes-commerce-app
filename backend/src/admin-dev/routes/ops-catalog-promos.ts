@@ -15,6 +15,7 @@ import {
   type IShippingCourierAdapter,
 } from "../../common/index.js";
 import { appendAuditLog } from "../audit.js";
+import { buildCsv } from "../csv.js";
 import type { StaffAuthRealm } from "../auth-realm.js";
 import {
   assertTypedConfirmation,
@@ -118,6 +119,30 @@ const UpdateCouponSchema = z.object({
   expiresAt: z.string().datetime().optional(),
   isActive: z.boolean().optional(),
 });
+
+const ReturnPolicySchema = z.object({
+  windowDays: z.number().int().min(1).max(90),
+  eligibleConditions: z.array(z.string().trim().min(2).max(80)).min(1).max(12),
+  allowSizeExchange: z.boolean(),
+  allowRefund: z.boolean(),
+  restockingFeeIdr: z.number().int().min(0).max(500_000),
+});
+
+const StaffCreateReturnSchema = z.object({
+  orderLookupCode: z.string().trim().toUpperCase().min(4).max(32),
+  orderItemId: z.string().trim().min(4).max(60).optional(),
+  requestType: z.enum(["refund", "size_exchange"]),
+  requestedVariantId: z.string().min(8).max(40).optional(),
+  reason: z.string().trim().min(5).max(500),
+});
+
+const DEFAULT_RETURN_POLICY = {
+  windowDays: 7,
+  eligibleConditions: ["unworn", "original_box", "tags_attached"],
+  allowSizeExchange: true,
+  allowRefund: true,
+  restockingFeeIdr: 0,
+};
 
 const ReturnDecisionSchema = z.object({
   status: z.enum([
@@ -736,16 +761,266 @@ export async function registerOpsCatalogPromosRoutes(
   );
 
   // =========================================================
-  // 3. RETURNS & SHOE-SIZE EXCHANGES (FR-13)
+  // 3. RETURNS & SHOE-SIZE EXCHANGES (FR-13 & v1.6.0 FR-add-04)
   // =========================================================
+  app.get("/api/ops/returns/policy", async (req, reply) => {
+    await deps.realm.requireStaffSession(req, reply);
+    const res = await deps.pool.query<{ value_json: unknown; updated_at: Date }>(
+      "SELECT value_json, updated_at FROM ops.platform_settings WHERE key = 'return_policy' LIMIT 1"
+    );
+    const row = res.rows[0];
+    return {
+      policy: row?.value_json ?? DEFAULT_RETURN_POLICY,
+      updatedAt: row?.updated_at ? new Date(row.updated_at).toISOString() : null,
+    };
+  });
+
+  app.patch("/api/ops/returns/policy", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["ordinary_admin", "admin_manager"],
+    });
+    assertTypedConfirmation(extractTypedConfirmationToken(req), "RETURN-POLICY");
+    const body = parseOrThrow(ReturnPolicySchema, req.body);
+
+    const prevRes = await deps.pool.query<{ value_json: unknown }>(
+      "SELECT value_json FROM ops.platform_settings WHERE key = 'return_policy' LIMIT 1"
+    );
+    const previous = prevRes.rows[0]?.value_json ?? DEFAULT_RETURN_POLICY;
+
+    const client = await deps.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const upd = await client.query<{ value_json: unknown; updated_at: Date }>(
+        `INSERT INTO ops.platform_settings (key, value_json, updated_by, updated_at)
+         VALUES ('return_policy', $1::jsonb, $2, NOW())
+         ON CONFLICT (key) DO UPDATE SET
+           value_json = EXCLUDED.value_json,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = NOW()
+         RETURNING value_json, updated_at`,
+        [JSON.stringify(body), staff.id]
+      );
+      await appendAuditLog(client, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "RETURN_POLICY_UPDATED",
+        targetType: "platform_setting",
+        targetId: "return_policy",
+        beforeJson: previous,
+        afterJson: body,
+        ipSummary: summarizeIp(req.ip),
+      });
+      await client.query("COMMIT");
+      return {
+        policy: upd.rows[0]!.value_json,
+        updatedAt: new Date(upd.rows[0]!.updated_at).toISOString(),
+      };
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  });
+
+  app.get("/api/ops/returns/export", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply);
+    const res = await deps.pool.query<
+      ReturnRequestRow & {
+        lookup_code: string;
+        shipping_province: string;
+        product_name_snapshot: string;
+        size_eu_snapshot: string | number;
+      }
+    >(
+      `SELECT r.*, o.lookup_code, o.shipping_province, oi.product_name_snapshot, oi.size_eu_snapshot
+       FROM commerce.return_exchange_requests r
+       JOIN commerce.orders o ON o.id = r.order_id
+       JOIN commerce.order_items oi ON oi.id = r.order_item_id
+       ORDER BY r.created_at DESC
+       LIMIT 1000`
+    );
+
+    const csv = buildCsv(
+      ["requestCode", "orderCode", "type", "item", "sizeEu", "province", "reason", "status", "createdAtWib"],
+      res.rows.map((r) => [
+        r.request_code,
+        r.lookup_code,
+        r.request_type,
+        r.product_name_snapshot,
+        Number(r.size_eu_snapshot),
+        r.shipping_province,
+        r.reason,
+        r.status,
+        formatDateWib(r.created_at, true),
+      ])
+    );
+
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "RETURNS_EXPORTED",
+      targetType: "return_exchange_csv",
+      targetId: `EXPORT:${res.rows.length}`,
+      beforeJson: null,
+      afterJson: { rowCount: res.rows.length },
+      ipSummary: summarizeIp(req.ip),
+    });
+
+    reply
+      .header("Content-Type", "text/csv; charset=utf-8")
+      .header("Content-Disposition", 'attachment; filename="aus-returns-report.csv"')
+      .header("X-Content-Type-Options", "nosniff");
+    return reply.send(csv);
+  });
+
+  app.post("/api/ops/returns", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["ordinary_admin", "admin_manager"],
+    });
+    const rawLookup =
+      req.body && typeof req.body === "object" && "orderLookupCode" in req.body
+        ? String((req.body as Record<string, unknown>).orderLookupCode ?? "").trim().toUpperCase()
+        : "";
+    if (rawLookup.length >= 4) {
+      assertTypedConfirmation(extractTypedConfirmationToken(req), rawLookup);
+    }
+    const body = parseOrThrow(StaffCreateReturnSchema, req.body);
+    assertTypedConfirmation(extractTypedConfirmationToken(req), body.orderLookupCode);
+
+    const orderRes = await deps.pool.query<{
+      id: string;
+      user_id: string;
+      lookup_code: string;
+      status: string;
+      shipping_province: string;
+    }>(
+      "SELECT id, user_id, lookup_code, status, shipping_province FROM commerce.orders WHERE UPPER(lookup_code) = $1 LIMIT 1",
+      [body.orderLookupCode]
+    );
+    const order = orderRes.rows[0];
+    if (!order) {
+      throw new AppError(404, "ORDER_NOT_FOUND", `Order "${body.orderLookupCode}" not found`);
+    }
+    if (order.status !== "delivered") {
+      throw new AppError(
+        422,
+        "ORDER_NOT_DELIVERED",
+        `Returns can only be initiated for delivered orders (current status: ${order.status})`
+      );
+    }
+
+    const itemRes = await deps.pool.query<{
+      id: string;
+      product_name_snapshot: string;
+      size_eu_snapshot: string | number;
+    }>(
+      body.orderItemId
+        ? "SELECT id, product_name_snapshot, size_eu_snapshot FROM commerce.order_items WHERE order_id = $1 AND id = $2 LIMIT 1"
+        : "SELECT id, product_name_snapshot, size_eu_snapshot FROM commerce.order_items WHERE order_id = $1 ORDER BY id ASC LIMIT 1",
+      body.orderItemId ? [order.id, body.orderItemId] : [order.id]
+    );
+    const orderItem = itemRes.rows[0];
+    if (!orderItem) {
+      throw new AppError(404, "ORDER_ITEM_NOT_FOUND", "Specified order item not found on order");
+    }
+
+    const dupRes = await deps.pool.query<{ id: string }>(
+      `SELECT id FROM commerce.return_exchange_requests
+       WHERE order_item_id = $1 AND status NOT IN ('rejected', 'completed', 'refunded')
+       LIMIT 1`,
+      [orderItem.id]
+    );
+    if (dupRes.rows[0]) {
+      throw new AppError(
+        409,
+        "DUPLICATE_RETURN_REQUEST",
+        "An active return/exchange request already exists for this order item"
+      );
+    }
+
+    const returnId = `ret_${generateNonSequentialId(18)}`;
+    const requestCode = `RET-${generateNonSequentialId(6).toUpperCase().replace(/[^A-Z0-9]/g, "X")}`;
+    const ipSummary = summarizeIp(req.ip);
+    const client = await deps.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const ins = await client.query<ReturnRequestRow>(
+        `INSERT INTO commerce.return_exchange_requests (
+           id, request_code, order_id, order_item_id, user_id, request_type,
+           requested_variant_id, reason, proof_photos_json, status
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'[]'::jsonb,'requested')
+         RETURNING *`,
+        [
+          returnId,
+          requestCode,
+          order.id,
+          orderItem.id,
+          order.user_id,
+          body.requestType,
+          body.requestedVariantId ?? null,
+          body.reason,
+        ]
+      );
+      const created = ins.rows[0]!;
+      await appendAuditLog(client, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "RETURN_CREATED_BY_STAFF",
+        targetType: "return_exchange",
+        targetId: created.request_code,
+        beforeJson: null,
+        afterJson: {
+          orderLookupCode: order.lookup_code,
+          orderItemId: orderItem.id,
+          requestType: created.request_type,
+          status: created.status,
+        },
+        ipSummary,
+      });
+      await client.query("COMMIT");
+      return reply.status(201).send({
+        returnRequest: {
+          id: created.id,
+          requestCode: created.request_code,
+          orderId: created.order_id,
+          orderLookupCode: order.lookup_code,
+          orderItemId: created.order_item_id,
+          productName: orderItem.product_name_snapshot,
+          sizeEu: Number(orderItem.size_eu_snapshot),
+          shippingProvince: order.shipping_province,
+          requestType: created.request_type,
+          reason: created.reason,
+          status: created.status,
+          createdAt: new Date(created.created_at).toISOString(),
+          createdAtWib: formatDateWib(created.created_at, true),
+        },
+      });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  });
+
   app.get("/api/ops/returns", async (req, reply) => {
     await deps.realm.requireStaffSession(req, reply);
     const res = await deps.pool.query<
-      ReturnRequestRow & { lookup_code: string; order_token: string }
+      ReturnRequestRow & {
+        lookup_code: string;
+        order_token: string;
+        shipping_province: string;
+        product_name_snapshot: string | null;
+        colorway_snapshot: string | null;
+        size_eu_snapshot: string | number | null;
+      }
     >(
-      `SELECT r.*, o.lookup_code, o.order_token
+      `SELECT r.*, o.lookup_code, o.order_token, o.shipping_province,
+              oi.product_name_snapshot, oi.colorway_snapshot, oi.size_eu_snapshot
        FROM commerce.return_exchange_requests r
        JOIN commerce.orders o ON o.id = r.order_id
+       LEFT JOIN commerce.order_items oi ON oi.id = r.order_item_id
        ORDER BY r.created_at DESC
        LIMIT 100`
     );
@@ -758,6 +1033,10 @@ export async function registerOpsCatalogPromosRoutes(
         orderToken: r.order_token,
         orderLookupCode: r.lookup_code,
         orderItemId: r.order_item_id,
+        productName: r.product_name_snapshot ?? "Order Item",
+        colorway: r.colorway_snapshot ?? "",
+        sizeEu: r.size_eu_snapshot !== null ? Number(r.size_eu_snapshot) : null,
+        shippingProvince: r.shipping_province,
         requestType: r.request_type,
         requestedVariantId: r.requested_variant_id,
         reason: r.reason,
@@ -767,7 +1046,7 @@ export async function registerOpsCatalogPromosRoutes(
         replacementAwb: r.replacement_awb,
         restockedOriginal: r.restocked_original,
         createdAt: new Date(r.created_at).toISOString(),
-        createdAtWib: formatDateWib(r.created_at, false),
+        createdAtWib: formatDateWib(r.created_at, true),
       })),
     };
   });

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-24 (In Progress — Wave 1 Verified, Feature Branch Only)
+
+### Added & Changed
+- **Wave 1 — Unified Ops Accordion Shell, Dashboard, Orders Drawer, Products CSV/Drafts & Returns Triage (`feat/v1.6.0-ops-wave1-shell-core`):**
+  - Added backward-compatible additive migration `011_v160_products_returns_settings.sql`: `is_draft BOOLEAN NOT NULL DEFAULT FALSE` and `deleted_at TIMESTAMPTZ NULL` on `commerce.products`, plus `ops.platform_settings` (seeded with default `return_policy`, `SELECT/INSERT/UPDATE` for `aus_ops_db_role`, `SELECT`-only for `aus_customer_db_role`). Updated storefront `catalog.ts` & Ops `dashboard-notifications.ts` queries to exclude drafts and soft-deleted products.
+  - Added shared formula-injection-neutralizing CSV utilities (`backend/src/admin-dev/csv.ts` reused in `analytics-reports.ts`, `products.ts`, `ops-catalog-promos.ts`; `frontend/src/admin-dev/utils/csv.ts`). Prefixing `=`, `+`, `-`, `@`, `\t`, `\r` strings with `'`; keeping numeric values unprefixed.
+  - Extended backend Ops APIs: Products `isDraft`/`deletedAt`/`GET /api/ops/products/export` (`CATALOG_EXPORTED`), Returns `GET/PATCH /api/ops/returns/policy` (`RETURN-POLICY` token, Developer `403`, `RETURN_POLICY_UPDATED`), `GET /api/ops/returns/export` (`RETURNS_EXPORTED`), and staff-initiated `POST /api/ops/returns` (delivered-order guard, duplicate check, Developer `403`, `RETURN_CREATED_BY_STAFF`), plus Orders `?revealContact=false` masking & `ORDER_PII_VIEWED` audit logging.
+  - Rebuilt `AdminShell.tsx` (`FR-add-00`, `4A` + `R1`) with warm cream/soft beige/deep crimson `.ops-shell` tokens (Light & Dark WCAG 2.1 AA), 5-group collapsible accordion sidebar (`OVERVIEW`, `OPERATIONS`, `CATALOG`, `INSIGHTS`, `MANAGEMENT & AUDIT`, `<button aria-expanded aria-controls>`), live count badges (`bg-[#15110F]/45` contrast-safe), `⌘K` global search with quick-jump popover, **read-only authenticated role pill (`R1` — role dropdown removed)**, dynamic initials (`getStaffInitials`, e.g., `DP`/`FN`), and dismissible amber 2FA alert banner (`×`).
+  - Redesigned `Operations Overview` (`FR-add-01`), `Orders Triage` (`FR-add-02`, locked `C1` — omits `+ Create Order`, adds `Column View` & masked `480px` preview drawer with `Reveal Contact` + `TIMELINE`), `Products & Inventory` (`FR-add-03` — `Export Catalog`, `Import CSV`, `Drafts` tab, honest variant-level low-stock badges e.g. `51 pairs · 1 size low`, `...` action menu & pagination), and `Returns & Size Exchanges` (`FR-add-04` — `Return Policy Settings`, `Export Reports`, `+ Process New Return`, 6 status tabs, 4 KPI cards & contextual row actions).
+  - Added backend/frontend unit tests (`wave1-csv-and-rules.test.ts`, `wave1-ops-helpers.test.ts`), backend integration suite (`v160-wave1.test.ts`), Playwright `J-13 @mock`, updated `StaffAuthAndShellPage.switchRole` to use real sign-out + sign-in with unique TOTP codes, and added `/admin/returns` to `axe-core` Light & Dark sweeps.
+
 ## [1.5.1] - 2026-12-24 (Verified — Pending Approval, Feature Branch Only)
 
 ### Added & Fixed

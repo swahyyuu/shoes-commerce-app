@@ -64,7 +64,7 @@ export class OpsWorkflowsPage {
   }
 
   async openBulkCsv(): Promise<void> {
-    await this.page.getByRole("button", { name: "Bulk CSV Import" }).click();
+    await this.page.getByRole("button", { name: "Import CSV" }).click();
   }
 
   async loadValidCsvSample(): Promise<void> {

@@ -1,3 +1,4 @@
+import type { Product } from "@aus/shared/contracts/catalog";
 import {
   SEED_ACTIVE_FLASH_SALE,
   SEED_ANALYTICS_30_DAYS,
@@ -301,15 +302,40 @@ export const INITIAL_OPS_STAFF: OpsStaffMember[] = SEED_STAFF_PERSONAS.map(
   })
 );
 
+export interface OpsProduct extends Product {
+  isDraft?: boolean;
+  deletedAt?: string | null;
+}
+
+export interface ReturnPolicy {
+  windowDays: number;
+  eligibleConditions: string[];
+  allowSizeExchange: boolean;
+  allowRefund: boolean;
+  restockingFeeIdr: number;
+}
+
+export const DEFAULT_RETURN_POLICY: ReturnPolicy = {
+  windowDays: 7,
+  eligibleConditions: ["unworn", "original_box", "tags_attached"],
+  allowSizeExchange: true,
+  allowRefund: true,
+  restockingFeeIdr: 0,
+};
+
 export interface OpsReturn {
   id: string;
   code: string;
   orderCode: string;
   customerName: string;
+  province?: string;
   type: "size_exchange" | "refund";
   item: string;
+  image?: string;
   reason: string;
-  status: "pending_review" | "approved" | "rejected" | "completed";
+  status: "pending_review" | "approved" | "in_transit" | "rejected" | "completed";
+  customerReturnAwb?: string | null;
+  replacementAwb?: string | null;
   createdAt: string;
 }
 
@@ -318,23 +344,67 @@ export const OPS_RETURNS: OpsReturn[] = [
     id: "ret_K9mP2xLqR7vN4wTz",
     code: "RET-5N9Q1X",
     orderCode: "AUS-3R9W5T",
-    customerName: "Budi Hartono",
+    customerName: "Protected",
+    province: "DKI Jakarta",
     type: "size_exchange",
     item: "Nike Air Force 1 '07 Triple White (EU 42 → EU 43)",
+    image: "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
     reason: "Snug toebox with thick socks, unworn in original box.",
     status: "pending_review",
-    createdAt: "2026-12-19T11:20:00.000Z",
+    createdAt: "2026-12-21T07:15:00.000Z",
   },
   {
     id: "ret_B4nQ8yWrM3kP6vCx",
     code: "RET-8K2M4P",
     orderCode: "AUS-9L2M7Q",
-    customerName: "Sari Kusuma",
+    customerName: "Protected",
+    province: "Jawa Barat",
     type: "refund",
     item: "Adidas Samba OG Cloud White (EU 38)",
+    image: "/shoes-catalog/adidas-superstar/01-hero.webp",
     reason: "Ordered duplicate colorway by mistake.",
     status: "approved",
-    createdAt: "2026-12-18T06:00:00.000Z",
+    createdAt: "2026-12-19T03:30:00.000Z",
+  },
+  {
+    id: "ret_M3nX8kR2vP9qL5tW",
+    code: "RET-3N8X9K",
+    orderCode: "AUS-8K4P2M",
+    customerName: "Protected",
+    province: "DKI Jakarta",
+    type: "size_exchange",
+    item: "Vans Old Skool Black/White (EU 42 → EU 43)",
+    image: "/shoes-catalog/vans-old-skool/01-hero.webp",
+    reason: "Too tight around the instep.",
+    status: "in_transit",
+    replacementAwb: "SCP8844120091",
+    createdAt: "2026-12-18T09:45:00.000Z",
+  },
+  {
+    id: "ret_P2kX1yZ8wM4nB6vC",
+    code: "RET-2K1X3Y",
+    orderCode: "AUS-4V8K1N",
+    customerName: "Protected",
+    province: "Jawa Timur",
+    type: "refund",
+    item: "ASICS GEL-Kayano Silver Blue (EU 43)",
+    image: "/shoes-catalog/asics-gel-kayano/01-hero.webp",
+    reason: "Changed mind, unworn with original tags.",
+    status: "completed",
+    createdAt: "2026-12-17T04:20:00.000Z",
+  },
+  {
+    id: "ret_J9wV5tK3qL7mN2pX",
+    code: "RET-1J9W5V",
+    orderCode: "AUS-5M1K9Z",
+    customerName: "Protected",
+    province: "Banten",
+    type: "size_exchange",
+    item: "Reebok Club C 85 Chalk White (EU 40 → EU 41)",
+    image: "/shoes-catalog/reebok-club-c-85/01-hero.webp",
+    reason: "Exchanging for EU 41.",
+    status: "rejected",
+    createdAt: "2026-12-15T02:15:00.000Z",
   },
 ];
 
@@ -717,6 +787,7 @@ export interface ProductFormDraft {
   priceIdr: string;
   stockAvailable: string;
   lowStockThreshold: string;
+  isDraft?: boolean;
 }
 
 export const EMPTY_PRODUCT_DRAFT: ProductFormDraft = {
@@ -734,6 +805,7 @@ export const EMPTY_PRODUCT_DRAFT: ProductFormDraft = {
   priceIdr: "",
   stockAvailable: "",
   lowStockThreshold: "5",
+  isDraft: false,
 };
 
 export const ANALYTICS_PROV_ORIGINS = [
@@ -757,11 +829,11 @@ export const ANALYTICS_PAYMENT_METHODS = [
 ];
 
 export const ANALYTICS_TOP_PRODUCTS = [
-  { name: "Compass Gazelle Low", units: 142, revenue: 55948000 },
-  { name: "Ventela Public Low", units: 118, revenue: 34102000 },
-  { name: "Nike Air Force 1 '07", units: 89, revenue: 137861000 },
-  { name: "Adidas Samba OG", units: 64, revenue: 140800000 },
-  { name: "New Balance 550", units: 49, revenue: 102851000 },
+  { name: "Compass Gazelle Low", units: 142, revenue: 55948000, image: "/shoes-catalog/vans-old-skool/01-hero.webp" },
+  { name: "Ventela Public Low", units: 118, revenue: 34102000, image: "/shoes-catalog/converse-chuck-taylor-all-star-high-top/01-hero.webp" },
+  { name: "Nike Air Force 1 '07", units: 89, revenue: 137861000, image: "/shoes-catalog/nike-air-force-1-low/01-hero.webp" },
+  { name: "Adidas Samba OG", units: 64, revenue: 140800000, image: "/shoes-catalog/adidas-superstar/01-hero.webp" },
+  { name: "New Balance 550", units: 49, revenue: 102851000, image: "/shoes-catalog/reebok-club-c-85/01-hero.webp" },
 ];
 
 export const ANALYTICS_GENDER_FUNNEL = [

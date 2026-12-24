@@ -7,12 +7,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { Product } from "@aus/shared/contracts/catalog";
 import type { Coupon, Courier, FeeConfig } from "@aus/shared/contracts/checkout";
 import type { PiiAccessScope, StaffRole } from "@aus/shared/contracts/common";
 import { generateNonSequentialId } from "@aus/shared/utils/ids";
 import {
   AUDIT_LOGS,
+  DEFAULT_RETURN_POLICY,
   EMPTY_PRODUCT_DRAFT,
   INITIAL_OPS_CHAT_THREADS,
   INITIAL_OPS_FLASH_SALES,
@@ -30,10 +30,12 @@ import {
   type OpsFlashSale,
   type OpsNotification,
   type OpsOrder,
+  type OpsProduct,
   type OpsReturn,
   type OpsStaffMember,
   type PiiAccessRequest,
   type ProductFormDraft,
+  type ReturnPolicy,
   INITIAL_PII_REQUESTS,
 } from "../data/mockData";
 import {
@@ -193,15 +195,18 @@ interface OpsContextValue {
   replaceOrder: (order: OpsOrder, audit: AuditLogEntry) => void;
   logOrderPiiViewed: (orderLookupCode: string) => void;
 
-  products: Product[];
-  upsertProduct: (product: Product, audit: AuditLogEntry) => void;
-  importProductsBatch: (products: Product[], audit: AuditLogEntry) => void;
+  products: OpsProduct[];
+  upsertProduct: (product: OpsProduct, audit: AuditLogEntry) => void;
+  importProductsBatch: (products: OpsProduct[], audit: AuditLogEntry) => void;
   productDraft: ProductFormDraft;
   updateProductDraft: (patch: Partial<ProductFormDraft>) => void;
   resetProductDraft: () => void;
 
   returns: OpsReturn[];
   updateReturn: (req: OpsReturn, audit: AuditLogEntry) => void;
+  createReturn: (req: OpsReturn, audit: AuditLogEntry) => void;
+  returnPolicy: ReturnPolicy;
+  saveReturnPolicy: (policy: ReturnPolicy, audit: AuditLogEntry) => void;
 
   coupons: Coupon[];
   saveCoupon: (coupon: Coupon, audit: AuditLogEntry) => void;
@@ -298,8 +303,9 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   const idleCfg = getIdleTimeoutConfig(role);
 
   const [orders, setOrders] = useState<OpsOrder[]>(liveMode ? [] : OPS_ORDERS);
-  const [products, setProducts] = useState<Product[]>(liveMode ? [] : SEED_PRODUCTS);
+  const [products, setProducts] = useState<OpsProduct[]>(liveMode ? [] : SEED_PRODUCTS);
   const [returns, setReturns] = useState<OpsReturn[]>(liveMode ? [] : OPS_RETURNS);
+  const [returnPolicy, setReturnPolicy] = useState<ReturnPolicy>(DEFAULT_RETURN_POLICY);
   const [coupons, setCoupons] = useState<Coupon[]>(liveMode ? [] : SEED_COUPONS);
   const [couriers, setCouriers] = useState<Courier[]>(liveMode ? [] : SEED_COURIERS);
   const [flashSales, setFlashSales] = useState<OpsFlashSale[]>(
@@ -403,24 +409,39 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   const refreshProducts = useCallback(async () => {
     if (!liveMode) return;
     const res = await opsLiveApi.listProducts();
-    setProducts(res.products as unknown as Product[]);
+    setProducts(res.products as unknown as OpsProduct[]);
   }, [liveMode]);
 
   const refreshReturns = useCallback(async () => {
     if (!liveMode) return;
-    const res = await opsLiveApi.listReturns();
+    const [res, polRes] = await Promise.all([
+      opsLiveApi.listReturns(),
+      opsLiveApi.getReturnPolicy().catch(() => null),
+    ]);
+    if (polRes?.policy) setReturnPolicy(polRes.policy);
     setReturns(
       res.returns.map((r) => ({
         id: String(r.id ?? ""),
         code: String(r.requestCode ?? ""),
         orderCode: String(r.orderLookupCode ?? ""),
-        customerName: String(r.customerName ?? "Customer"),
+        customerName: "Protected",
+        province: String(r.shippingProvince ?? "DKI Jakarta"),
         type: r.requestType === "refund" ? "refund" : "size_exchange",
-        item: String(r.itemName ?? r.orderItemId ?? "Order Item"),
+        item: r.sizeEu
+          ? `${String(r.productName ?? "Order Item")} (EU ${String(r.sizeEu)})`
+          : String(r.productName ?? r.orderItemId ?? "Order Item"),
+        image: "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
         reason: String(r.reason ?? ""),
-        status: (r.status === "approved" || r.status === "rejected" || r.status === "completed"
+        status: (r.status === "approved" ||
+          r.status === "rejected" ||
+          r.status === "completed" ||
+          r.status === "in_transit"
           ? r.status
-          : "pending_review") as OpsReturn["status"],
+          : r.status === "return_shipped" || r.status === "replacement_shipped"
+            ? "in_transit"
+            : "pending_review") as OpsReturn["status"],
+        customerReturnAwb: typeof r.customerReturnAwb === "string" ? r.customerReturnAwb : null,
+        replacementAwb: typeof r.replacementAwb === "string" ? r.replacementAwb : null,
         createdAt: String(r.createdAt ?? new Date().toISOString()),
       }))
     );
@@ -982,7 +1003,7 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   );
 
   const upsertProduct = useCallback(
-    (product: Product, audit: AuditLogEntry) => {
+    (product: OpsProduct, audit: AuditLogEntry) => {
       setProducts((prev) => {
         const idx = prev.findIndex((p) => p.id === product.id);
         if (idx === -1) return [product, ...prev];
@@ -994,7 +1015,7 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   );
 
   const importProductsBatch = useCallback(
-    (newProducts: Product[], audit: AuditLogEntry) => {
+    (newProducts: OpsProduct[], audit: AuditLogEntry) => {
       setProducts((prev) => [...newProducts, ...prev]);
       appendAudit(audit);
     },
@@ -1013,6 +1034,22 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   const updateReturn = useCallback(
     (req: OpsReturn, audit: AuditLogEntry) => {
       setReturns((prev) => prev.map((r) => (r.id === req.id ? req : r)));
+      appendAudit(audit);
+    },
+    [appendAudit]
+  );
+
+  const createReturn = useCallback(
+    (req: OpsReturn, audit: AuditLogEntry) => {
+      setReturns((prev) => [req, ...prev]);
+      appendAudit(audit);
+    },
+    [appendAudit]
+  );
+
+  const saveReturnPolicy = useCallback(
+    (policy: ReturnPolicy, audit: AuditLogEntry) => {
+      setReturnPolicy(policy);
       appendAudit(audit);
     },
     [appendAudit]
@@ -1348,6 +1385,9 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     resetProductDraft,
     returns,
     updateReturn,
+    createReturn,
+    returnPolicy,
+    saveReturnPolicy,
     coupons,
     saveCoupon,
     couriers,

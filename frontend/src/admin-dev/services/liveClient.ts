@@ -357,8 +357,10 @@ export const opsLiveApi = {
   // Orders (FR-10)
   listOrders: (params?: { bucket?: string; status?: string; q?: string }) =>
     opsJson<{ orders: Array<Record<string, unknown>> }>(`/orders${toQueryString(params ?? {})}`),
-  getOrderDetail: (orderToken: string) =>
-    opsJson<{ order: Record<string, unknown> }>(`/orders/${encodeURIComponent(orderToken)}`),
+  getOrderDetail: (orderToken: string, revealContact = true) =>
+    opsJson<{ order: Record<string, unknown> }>(
+      `/orders/${encodeURIComponent(orderToken)}${toQueryString({ revealContact: revealContact ? "true" : "false" })}`
+    ),
   transitionOrderStatus: (
     orderToken: string,
     payload: {
@@ -377,8 +379,16 @@ export const opsLiveApi = {
     opsJson<Record<string, unknown>>(`/orders/${encodeURIComponent(orderToken)}/label`),
 
   // Products & Bulk CSV (FR-19, FR-23)
-  listProducts: (params?: { q?: string; origin?: string; gender?: string }) =>
+  listProducts: (params?: { q?: string; origin?: string; gender?: string; stockStatus?: string }) =>
     opsJson<{ products: Array<Record<string, unknown>> }>(`/products${toQueryString(params ?? {})}`),
+  exportCatalogCsv: async () => {
+    const res = await fetch(`${getOpsApiBase()}/products/export`, {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!res.ok) throw new OpsApiError(`Catalog export failed (${res.status})`, res.status);
+    return res.text();
+  },
   createProduct: (payload: Record<string, unknown>, typedConfirmationToken: string) =>
     opsJson<{ product: Record<string, unknown> }>("/products", {
       method: "POST",
@@ -425,6 +435,55 @@ export const opsLiveApi = {
       body: JSON.stringify({ ...payload, typedConfirmationToken }),
     }),
   listReturns: () => opsJson<{ returns: Array<Record<string, unknown>> }>("/returns"),
+  getReturnPolicy: () =>
+    opsJson<{
+      policy: {
+        windowDays: number;
+        eligibleConditions: string[];
+        allowSizeExchange: boolean;
+        allowRefund: boolean;
+        restockingFeeIdr: number;
+      };
+      updatedAt: string | null;
+    }>("/returns/policy"),
+  updateReturnPolicy: (
+    policy: {
+      windowDays: number;
+      eligibleConditions: string[];
+      allowSizeExchange: boolean;
+      allowRefund: boolean;
+      restockingFeeIdr: number;
+    },
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{ policy: Record<string, unknown>; updatedAt: string }>("/returns/policy", {
+      method: "PATCH",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...policy, typedConfirmationToken }),
+    }),
+  exportReturnsCsv: async () => {
+    const res = await fetch(`${getOpsApiBase()}/returns/export`, {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!res.ok) throw new OpsApiError(`Returns export failed (${res.status})`, res.status);
+    return res.text();
+  },
+  createReturn: (
+    payload: {
+      orderLookupCode: string;
+      orderItemId?: string;
+      requestType: "refund" | "size_exchange";
+      requestedVariantId?: string;
+      reason: string;
+    },
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{ returnRequest: Record<string, unknown> }>("/returns", {
+      method: "POST",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...payload, typedConfirmationToken }),
+    }),
   decideReturn: (returnId: string, status: string, typedConfirmationToken: string, note?: string) =>
     opsJson<{ returnRequest: Record<string, unknown> }>(`/returns/${encodeURIComponent(returnId)}`, {
       method: "PATCH",

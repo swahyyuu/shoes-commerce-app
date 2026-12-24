@@ -90,7 +90,8 @@ export async function registerDashboardAndNotificationRoutes(
            pv.low_stock_threshold
          FROM commerce.product_variants pv
          JOIN commerce.products p ON p.id = pv.product_id
-         WHERE p.archived_at IS NULL AND pv.stock_available <= pv.low_stock_threshold
+         WHERE p.archived_at IS NULL AND p.deleted_at IS NULL AND p.is_draft = FALSE
+           AND pv.stock_available <= pv.low_stock_threshold
          ORDER BY pv.stock_available ASC, p.name ASC
          LIMIT 50`
       ),

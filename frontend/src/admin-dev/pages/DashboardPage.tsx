@@ -10,7 +10,8 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { useState } from "react";
+import { ArrowUpRight } from "lucide-react";
+import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import type { PiiAccessScope } from "@aus/shared/contracts/common";
 import { InfoTooltip } from "@common/components/InfoTooltip";
@@ -35,18 +36,20 @@ import {
 } from "../data/mockData";
 import { useOps } from "../context/OpsContext";
 import { opsLiveApi } from "../services/liveClient";
+import { getStaffInitials } from "../utils/opsHelpers";
 
 const CHART_COLORS = [
-  "var(--chart-1)",
-  "var(--chart-2)",
-  "var(--chart-3)",
-  "var(--chart-4)",
-  "var(--chart-5)",
-  "var(--chart-6)",
+  "#C41E30",
+  "#D95D39",
+  "#2563EB",
+  "#7C3AED",
+  "#0D9488",
+  "#CA8A04",
 ];
 
 const BUCKET_OPTIONS = [
   { id: "active_all", label: "Active Orders" },
+  { id: "all", label: "All Orders" },
   { id: "not_processed", label: "Not Processed Orders" },
   { id: "pending_payment", label: "Pending Payment" },
   { id: "packing", label: "Packing" },
@@ -56,13 +59,29 @@ const BUCKET_OPTIONS = [
   { id: "cancelled", label: "Cancelled" },
 ] as const;
 
+const TRACKER_TABS = [
+  { id: "active_all", label: "Active Orders" },
+  { id: "all", label: "All Orders" },
+  { id: "delivered", label: "Completed" },
+  { id: "pending_payment", label: "Pending" },
+] as const;
+
 export function DashboardPage() {
-  const { liveMode, role, orders, products, chatThreads, staffList, submitPiiRequest, refreshPiiGrants } = useOps();
+  const {
+    liveMode,
+    role,
+    orders,
+    products,
+    chatThreads,
+    staffList,
+    submitPiiRequest,
+    refreshPiiGrants,
+  } = useOps();
   const [stateMode, setStateMode] = useUiStateMode("populated");
   const [searchParams, setSearchParams] = useSearchParams();
   const bucket = searchParams.get("bucket") || "active_all";
 
-  // Manager PII break-glass request inline panel state (FR-24)
+  // Manager PII break-glass request inline panel state
   const [piiReqOpen, setPiiReqOpen] = useState(false);
   const [piiScope, setPiiScope] = useState<PiiAccessScope>("single_customer");
   const [piiTarget, setPiiTarget] = useState(SEED_CUSTOMER_PERSONAS[0]!.id);
@@ -71,80 +90,92 @@ export function DashboardPage() {
   const [piiFeedback, setPiiFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
 
   const isManagerOrDev = role === "admin_manager" || role === "developer";
-  const barData = SEED_ANALYTICS_30_DAYS.slice(-8).map((d) => ({
-    label: formatDateWib(d.dateIso).slice(0, 6),
-    revenueM: Math.round(d.netRevenueIdr / 1_000_000),
-  }));
+
+  const barData = useMemo(
+    () =>
+      SEED_ANALYTICS_30_DAYS.slice(-8).map((d) => ({
+        label: formatDateWib(d.dateIso).slice(0, 6),
+        revenueM: Number((d.netRevenueIdr / 1_000_000).toFixed(1)),
+      })),
+    []
+  );
+
+  const total8DayM = useMemo(
+    () => barData.reduce((sum, d) => sum + d.revenueM, 0),
+    [barData]
+  );
+
+  const totalPaymentOrders = useMemo(
+    () => ANALYTICS_PAYMENT_METHODS.reduce((sum, m) => sum + m.orders, 0),
+    []
+  );
 
   const countForBucket = (id: string) =>
     orders.filter((o) =>
-      id === "active_all"
-        ? o.bucket !== "delivered" && o.bucket !== "cancelled"
-        : o.bucket === id
+      id === "all"
+        ? true
+        : id === "active_all"
+          ? o.bucket !== "delivered" && o.bucket !== "cancelled"
+          : o.bucket === id
     ).length;
 
   const queueOrders = orders.filter((o) =>
-    bucket === "active_all"
-      ? o.bucket !== "delivered" && o.bucket !== "cancelled"
-      : o.bucket === bucket
+    bucket === "all"
+      ? true
+      : bucket === "active_all"
+        ? o.bucket !== "delivered" && o.bucket !== "cancelled"
+        : o.bucket === bucket
   );
 
   const lowStockCount = products.reduce(
     (s, p) =>
-      s + p.variants.filter((v) => v.stockAvailable <= v.lowStockThreshold).length,
+      s +
+      p.variants.filter((v) => v.stockAvailable <= v.lowStockThreshold).length,
     0
   );
-  const unprocessedCount = orders.filter((o) => o.status === "paid").length;
+  const unprocessedOrders = orders.filter((o) => o.status === "paid");
+  const unprocessedCount = unprocessedOrders.length;
   const unreadChatCount = chatThreads.reduce((s, t) => s + t.unreadCount, 0);
+  const activeStaffCount = staffList.filter(
+    (s) => s.presenceStatus === "online"
+  ).length;
+  const todayRevenueIdr = SEED_ANALYTICS_30_DAYS.at(-1)!.netRevenueIdr;
+  const topUnitsMax = ANALYTICS_TOP_PRODUCTS[0]?.units ?? 142;
 
-  const kpis = [
-    {
-      title: "Today's Net Revenue",
-      value: formatIdr(SEED_ANALYTICS_30_DAYS.at(-1)!.netRevenueIdr),
-      delta: "+14.2%",
-      positive: true,
-      desc: "Total paid merchandise & fees minus coupon discounts for 20 Dec 2026.",
-      formula: "SUM(net_merchandise + service_charge + tax)",
-    },
-    {
-      title: "Unprocessed Paid Orders",
-      value: String(unprocessedCount),
-      delta: unprocessedCount > 0 ? "Needs packing" : "All clear",
-      positive: unprocessedCount === 0,
-      desc: "Paid orders awaiting packing station assignment.",
-      formula: "COUNT(orders WHERE status = 'paid')",
-    },
-    {
-      title: "Low-Stock SKUs (≤ 5)",
-      value: String(lowStockCount),
-      delta: lowStockCount > 0 ? "Alert active" : "Healthy",
-      positive: lowStockCount === 0,
-      desc: "Active variants at or below the default low-stock threshold of 5 pairs.",
-      formula: "COUNT(variants WHERE stock_available <= low_stock_threshold)",
-    },
-    {
-      title: "Unread Customer Chats",
-      value: String(unreadChatCount),
-      delta: `${staffList.filter((s) => s.presenceStatus === "online").length} active staff`,
-      positive: true,
-      desc: "Open shopper threads awaiting a named-admin reply.",
-      formula: "COUNT(threads WHERE unread_staff_count > 0)",
-    },
-  ];
+  const setBucket = (nextBucket: string) => {
+    const next = new URLSearchParams(searchParams);
+    next.set("bucket", nextBucket);
+    setSearchParams(next, { replace: true });
+  };
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">
+          <h1 className="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
             Operations Overview
           </h1>
-          <p className="text-[13px] text-[var(--text-secondary)]">
-            {formatDateWib("2026-12-20T12:00:00.000Z", true)} ·{" "}
-            {isManagerOrDev
-              ? "Manager & Developer view includes Online Staff"
-              : "Ordinary Admin view (Online Staff hidden & 403 server-blocked)"}
-          </p>
+          <div className="flex flex-wrap items-center gap-2 mt-1 text-[13px] text-[var(--text-secondary)]">
+            <span className="font-mono-num">
+              {formatDateWib("2026-12-20T12:00:00.000Z", true)}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              {isManagerOrDev
+                ? "Manager & Developer view includes Online Staff"
+                : "Ordinary Admin view (Online Staff hidden & 403 server-blocked)"}
+            </span>
+            <span
+              data-testid="ops-live-connection-pill"
+              className="inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full bg-[var(--status-success-bg)] text-[var(--status-success-ink)] text-[11px] font-semibold"
+            >
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-[var(--status-success-ink)]"
+                aria-hidden="true"
+              />
+              Live Connection
+            </span>
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {role === "admin_manager" && (
@@ -155,7 +186,7 @@ export function DashboardPage() {
                 setPiiReqOpen((v) => !v);
                 setPiiFeedback(null);
               }}
-              className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px] font-semibold cursor-pointer"
+              className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px] font-semibold cursor-pointer hover:bg-[var(--bg-surface)]"
             >
               Request PII Access
             </button>
@@ -238,9 +269,15 @@ export function DashboardPage() {
                     });
                     await refreshPiiGrants();
                     setPiiReason("");
-                    setPiiFeedback({ ok: true, msg: "Request submitted to Developer & PII_ACCESS_REQUESTED logged." });
+                    setPiiFeedback({
+                      ok: true,
+                      msg: "Request submitted to Developer & PII_ACCESS_REQUESTED logged.",
+                    });
                   } catch (err) {
-                    setPiiFeedback({ ok: false, msg: err instanceof Error ? err.message : "PII request failed." });
+                    setPiiFeedback({
+                      ok: false,
+                      msg: err instanceof Error ? err.message : "PII request failed.",
+                    });
                   }
                   return;
                 }
@@ -255,7 +292,10 @@ export function DashboardPage() {
                   return;
                 }
                 setPiiReason("");
-                setPiiFeedback({ ok: true, msg: "Request submitted to Developer & PII_ACCESS_REQUESTED logged." });
+                setPiiFeedback({
+                  ok: true,
+                  msg: "Request submitted to Developer & PII_ACCESS_REQUESTED logged.",
+                });
               }}
               className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold cursor-pointer"
             >
@@ -276,43 +316,141 @@ export function DashboardPage() {
         <ApiErrorBanner onRetry={() => setStateMode("populated")} />
       ) : (
         <>
+          {/* 4 KPI Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-            {stateMode === "loading"
-              ? [0, 1, 2, 3].map((i) => <KpiCardSkeleton key={i} />)
-              : kpis.map((k) => (
-                  <div
-                    key={k.title}
-                    className="h-[112px] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4 flex flex-col justify-between"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
-                        {k.title}
-                      </span>
-                      <InfoTooltip
-                        title={k.title}
-                        description={k.desc}
-                        formula={k.formula}
-                      />
-                    </div>
-                    <div className="flex items-baseline justify-between gap-1.5 min-w-0">
-                      <span className="font-mono-num text-[21px] xl:text-[20px] font-extrabold text-[var(--text-primary)] whitespace-nowrap">
-                        {k.value}
-                      </span>
-                      <StatusBadge tone={k.positive ? "success" : "warning"}>
-                        {k.delta}
-                      </StatusBadge>
-                    </div>
+            {stateMode === "loading" ? (
+              [0, 1, 2, 3].map((i) => <KpiCardSkeleton key={i} />)
+            ) : (
+              <>
+                <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4 flex flex-col justify-between min-h-[120px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12.5px] font-semibold text-[var(--text-secondary)]">
+                      Today&apos;s Net Revenue
+                    </span>
+                    <InfoTooltip
+                      title="Today's Net Revenue"
+                      description="Total paid merchandise & fees minus coupon discounts for 20 Dec 2026."
+                      formula="SUM(net_merchandise + service_charge + tax)"
+                    />
                   </div>
-                ))}
+                  <p className="font-mono-num text-[22px] font-extrabold text-[var(--text-primary)] mt-1">
+                    {formatIdr(todayRevenueIdr)}
+                  </p>
+                  <div className="flex items-center justify-between gap-2 mt-2">
+                    <span className="text-[12px] font-semibold text-[var(--status-success-ink)]">
+                      +14.2% vs yesterday
+                    </span>
+                    <svg
+                      viewBox="0 0 72 20"
+                      className="w-[72px] h-5 text-[var(--status-success-ink)] shrink-0"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M2 16 L16 11 L28 14 L42 7 L56 9 L70 3"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </div>
+                </div>
+
+                <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4 flex flex-col justify-between min-h-[120px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12.5px] font-semibold text-[var(--text-secondary)]">
+                      Unprocessed Paid Orders
+                    </span>
+                    <InfoTooltip
+                      title="Unprocessed Paid Orders"
+                      description="Paid orders awaiting packing station assignment."
+                      formula="COUNT(orders WHERE status = 'paid')"
+                    />
+                  </div>
+                  <p className="font-mono-num text-[24px] font-extrabold text-[var(--text-primary)] mt-1">
+                    {unprocessedCount}
+                  </p>
+                  <div className="flex items-center justify-between gap-2 mt-2">
+                    <StatusBadge tone={unprocessedCount > 0 ? "warning" : "success"}>
+                      {unprocessedCount > 0
+                        ? `Needs packing · ${unprocessedOrders[0]?.lookupCode ?? "Queue"}`
+                        : "All clear"}
+                    </StatusBadge>
+                    <Link
+                      to="/admin/orders?status=paid"
+                      className="text-[12px] font-semibold text-[var(--brand-link-aa)] hover:underline whitespace-nowrap"
+                    >
+                      Pack Now
+                    </Link>
+                  </div>
+                </div>
+
+                <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4 flex flex-col justify-between min-h-[120px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12.5px] font-semibold text-[var(--text-secondary)]">
+                      Low-Stock SKUs (≤ 5)
+                    </span>
+                    <InfoTooltip
+                      title="Low-Stock SKUs (≤ 5)"
+                      description="Active variants at or below the default low-stock threshold of 5 pairs."
+                      formula="COUNT(variants WHERE stock_available <= low_stock_threshold)"
+                    />
+                  </div>
+                  <p className="font-mono-num text-[24px] font-extrabold text-[var(--text-primary)] mt-1">
+                    {lowStockCount}
+                  </p>
+                  <div className="flex items-center justify-between gap-2 mt-2">
+                    <StatusBadge tone={lowStockCount > 0 ? "warning" : "success"}>
+                      {lowStockCount > 0 ? "Alert active · ≤ 5 units" : "Healthy"}
+                    </StatusBadge>
+                    <Link
+                      to="/admin/products?stockStatus=low"
+                      className="text-[12px] font-semibold text-[var(--brand-link-aa)] hover:underline whitespace-nowrap"
+                    >
+                      Review SKUs
+                    </Link>
+                  </div>
+                </div>
+
+                <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4 flex flex-col justify-between min-h-[120px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12.5px] font-semibold text-[var(--text-secondary)]">
+                      Unread Customer Chats
+                    </span>
+                    <InfoTooltip
+                      title="Unread Customer Chats"
+                      description="Open shopper threads awaiting a named-admin reply."
+                      formula="COUNT(threads WHERE unread_staff_count > 0)"
+                    />
+                  </div>
+                  <p className="font-mono-num text-[24px] font-extrabold text-[var(--text-primary)] mt-1">
+                    {unreadChatCount}
+                  </p>
+                  <div className="flex items-center justify-between gap-2 mt-2">
+                    <StatusBadge tone="success">
+                      {activeStaffCount} active staff
+                    </StatusBadge>
+                    <Link
+                      to="/admin/chats"
+                      className="text-[12px] font-semibold text-[var(--brand-link-aa)] hover:underline whitespace-nowrap"
+                    >
+                      Open Inbox
+                    </Link>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
 
+          {/* Analytics Row: 8-Day Bar Chart + Top Footwear Models + Payment Mix */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
             <div className="xl:col-span-5">
               {stateMode === "loading" ? (
                 <ChartCardSkeleton title="8-Day Revenue" />
               ) : (
-                <section className="h-[320px] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 flex flex-col">
-                  <div className="flex items-center justify-between mb-3">
+                <section className="h-[328px] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 flex flex-col">
+                  <div className="flex items-center justify-between gap-2 mb-3">
                     <h2 className="text-[15px] font-semibold flex items-center gap-1.5">
                       8-Day Net Revenue (Rp Juta)
                       <InfoTooltip
@@ -321,14 +459,32 @@ export function DashboardPage() {
                         formula="netRevenueIdr / 1,000,000 (WIB day boundary)"
                       />
                     </h2>
+                    <span className="h-6 px-2.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] font-mono-num font-semibold text-[var(--text-secondary)] inline-flex items-center whitespace-nowrap">
+                      Total: Rp {total8DayM.toFixed(1)}M
+                    </span>
                   </div>
                   <div className="flex-1 min-h-0" aria-hidden="true">
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart data={barData} accessibilityLayer={false}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
-                        <XAxis dataKey="label" tick={{ fill: "var(--text-muted)", fontSize: 11 }} axisLine={false} tickLine={false} />
-                        <YAxis tick={{ fill: "var(--text-muted)", fontSize: 11 }} axisLine={false} tickLine={false} width={34} />
+                        <CartesianGrid
+                          strokeDasharray="3 3"
+                          stroke="var(--border-subtle)"
+                          vertical={false}
+                        />
+                        <XAxis
+                          dataKey="label"
+                          tick={{ fill: "var(--text-muted)", fontSize: 11 }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          tick={{ fill: "var(--text-muted)", fontSize: 11 }}
+                          axisLine={false}
+                          tickLine={false}
+                          width={34}
+                        />
                         <Tooltip
+                          formatter={(val: unknown) => [`Rp ${String(val)}M`, "Net Revenue"]}
                           contentStyle={{
                             background: "var(--bg-elevated)",
                             border: "1px solid var(--border-strong)",
@@ -340,8 +496,8 @@ export function DashboardPage() {
                           {barData.map((_, i) => (
                             <Cell
                               key={i}
-                              fill={i === barData.length - 1 ? "var(--chart-1)" : "var(--chart-2)"}
-                              fillOpacity={i === barData.length - 1 ? 1 : 0.65}
+                              fill={i === barData.length - 1 ? "#C41E30" : "#DC6C54"}
+                              fillOpacity={i === barData.length - 1 ? 1 : 0.85}
                             />
                           ))}
                         </Bar>
@@ -352,7 +508,7 @@ export function DashboardPage() {
               )}
             </div>
 
-            <div className="xl:col-span-4 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 h-[320px] flex flex-col">
+            <div className="xl:col-span-4 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 h-[328px] flex flex-col">
               <h2 className="text-[15px] font-semibold mb-3 flex items-center gap-1.5">
                 Top Footwear Models
                 <InfoTooltip
@@ -361,23 +517,34 @@ export function DashboardPage() {
                   formula="ORDER BY paid_units DESC LIMIT 5"
                 />
               </h2>
-              <div className="space-y-3 flex-1 overflow-y-auto">
+              <div className="space-y-3.5 flex-1 overflow-y-auto">
                 {ANALYTICS_TOP_PRODUCTS.map((p, i) => (
-                  <div key={p.name} className="space-y-1">
-                    <div className="flex items-center justify-between text-[13px]">
-                      <span className="font-medium truncate">{i + 1}. {p.name}</span>
-                      <span className="font-mono-num text-[var(--text-secondary)] shrink-0 ml-2">
-                        {p.units} pairs
-                      </span>
-                    </div>
-                    <div className="h-2 rounded-full bg-[var(--bg-surface)] overflow-hidden">
-                      <div
-                        className="h-full rounded-full"
-                        style={{
-                          width: `${Math.round((p.units / 142) * 100)}%`,
-                          backgroundColor: i === 0 ? "var(--chart-1)" : "var(--chart-2)",
-                        }}
-                      />
+                  <div key={p.name} className="flex items-center gap-3">
+                    <img
+                      src={p.image}
+                      alt=""
+                      width={36}
+                      height={36}
+                      className="w-9 h-9 rounded-[var(--radius-sm)] shoe-mat object-contain p-0.5 border border-[var(--border-subtle)] shrink-0"
+                    />
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <div className="flex items-center justify-between text-[13px] gap-2">
+                        <span className="font-medium truncate">
+                          {i + 1}. {p.name}
+                        </span>
+                        <span className="font-mono-num text-[12px] text-[var(--text-secondary)] shrink-0">
+                          {p.units} pairs
+                        </span>
+                      </div>
+                      <div className="h-2 rounded-full bg-[var(--bg-surface)] overflow-hidden">
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${Math.round((p.units / topUnitsMax) * 100)}%`,
+                            backgroundColor: i === 0 ? "#C41E30" : "#DC6C54",
+                          }}
+                        />
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -388,24 +555,24 @@ export function DashboardPage() {
               {stateMode === "loading" ? (
                 <ChartCardSkeleton title="Payment Mix" />
               ) : (
-                <section className="h-[320px] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 flex flex-col">
+                <section className="h-[328px] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 flex flex-col">
                   <h2 className="text-[15px] font-semibold mb-2 flex items-center gap-1.5">
                     Payment Mix
                     <InfoTooltip
                       title="Payment Mix"
-                      description="Share of paid orders across Indonesian sandbox payment rails."
+                      description="Share of paid orders across Indonesian payment channels."
                       formula="GROUP BY payment_channel (max 6 slices)"
                     />
                   </h2>
-                  <div className="flex-1 min-h-0" aria-hidden="true">
+                  <div className="relative flex-1 min-h-0" aria-hidden="true">
                     <ResponsiveContainer width="100%" height="100%">
                       <PieChart accessibilityLayer={false}>
                         <Pie
                           data={ANALYTICS_PAYMENT_METHODS}
                           dataKey="orders"
                           nameKey="name"
-                          innerRadius={48}
-                          outerRadius={74}
+                          innerRadius={52}
+                          outerRadius={76}
                           paddingAngle={2}
                           rootTabIndex={-1}
                           isAnimationActive={false}
@@ -424,85 +591,157 @@ export function DashboardPage() {
                         />
                       </PieChart>
                     </ResponsiveContainer>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1 text-[11px] text-[var(--text-secondary)]">
-                    {ANALYTICS_PAYMENT_METHODS.slice(0, 4).map((m, i) => (
-                      <span key={m.name} className="inline-flex items-center gap-1.5 truncate">
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: CHART_COLORS[i] }}
-                        />
-                        {m.name} ({m.orders})
+                    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
+                      <span className="font-mono-num text-[15px] font-extrabold text-[var(--text-primary)]">
+                        {totalPaymentOrders}
                       </span>
-                    ))}
+                      <span className="text-[10.5px] text-[var(--text-muted)]">
+                        Total Payments
+                      </span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-1 text-[11px] text-[var(--text-secondary)]">
+                    {ANALYTICS_PAYMENT_METHODS.slice(0, 4).map((m, i) => {
+                      const pct = Math.round((m.orders / totalPaymentOrders) * 100);
+                      return (
+                        <span
+                          key={m.name}
+                          className="flex items-center justify-between gap-2 font-mono-num"
+                        >
+                          <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: CHART_COLORS[i] }}
+                            />
+                            {m.name}
+                          </span>
+                          <span className="shrink-0 text-[var(--text-muted)]">
+                            {pct}% · {m.orders}
+                          </span>
+                        </span>
+                      );
+                    })}
                   </div>
                 </section>
               )}
             </div>
           </div>
 
+          {/* Order Status Quick-Tracker + Online Staff Panel */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
             <section
-              className={`${isManagerOrDev ? "xl:col-span-8" : "xl:col-span-12"} rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden`}
+              className={`${
+                isManagerOrDev ? "xl:col-span-8" : "xl:col-span-12"
+              } rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden`}
             >
-              <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-[16px] font-bold">Order Status Quick-Tracker</h2>
-                <select
-                  value={bucket}
-                  onChange={(e) => {
-                    const next = new URLSearchParams(searchParams);
-                    next.set("bucket", e.target.value);
-                    setSearchParams(next, { replace: true });
-                  }}
-                  aria-label="Filter dashboard order status bucket"
-                  data-testid="dashboard-status-dropdown"
-                  className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] font-medium"
-                >
-                  {BUCKET_OPTIONS.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.label} ({countForBucket(b.id)})
-                    </option>
-                  ))}
-                </select>
+              <div className="px-5 pt-4 pb-3 border-b border-[var(--border-subtle)] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-[16px] font-bold">Order Status Quick-Tracker</h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={bucket}
+                      onChange={(e) => setBucket(e.target.value)}
+                      aria-label="Filter dashboard order status bucket"
+                      data-testid="dashboard-status-dropdown"
+                      className="h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px] font-medium"
+                    >
+                      {BUCKET_OPTIONS.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.label} ({countForBucket(b.id)})
+                        </option>
+                      ))}
+                    </select>
+                    <Link
+                      to="/admin/orders"
+                      className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold inline-flex items-center gap-1"
+                    >
+                      View All Orders
+                      <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    </Link>
+                  </div>
+                </div>
+
+                <div role="tablist" aria-label="Order quick-tracker tabs" className="flex flex-wrap gap-4 border-t border-[var(--border-subtle)] pt-2">
+                  {TRACKER_TABS.map((t) => {
+                    const active = bucket === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setBucket(t.id)}
+                        className={`pb-1.5 text-[12.5px] font-semibold border-b-2 transition-colors cursor-pointer ${
+                          active
+                            ? "border-[var(--brand-primary-aa)] text-[var(--brand-link-aa)]"
+                            : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {t.label} ({countForBucket(t.id)})
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {stateMode === "loading" ? (
-                <div className="p-4"><TableSkeleton rows={4} /></div>
+                <div className="p-4">
+                  <TableSkeleton rows={4} />
+                </div>
               ) : stateMode === "empty" || queueOrders.length === 0 ? (
                 <div className="p-6">
                   <SneakerEmptyState
                     title="No orders in selected bucket"
-                    description="Switch the Order Status Quick-Tracker dropdown to view another operational queue."
+                    description="Switch the Order Status Quick-Tracker tab or dropdown to view another operational queue."
                   />
                 </div>
               ) : (
-                <div tabIndex={0} role="region" aria-label="Order status quick-tracker table" className="overflow-x-auto">
-                  <table className="w-full text-[13px]">
+                <div
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Order status quick-tracker table"
+                  className="overflow-x-auto"
+                >
+                  <table className="w-full text-[12.5px]">
                     <thead className="bg-[var(--bg-peach-soft)] text-[var(--text-secondary)] text-left border-b border-[var(--border-subtle)]">
                       <tr>
-                        <th className="py-3 px-4 font-semibold whitespace-nowrap">Order Code</th>
-                        <th className="py-3 px-4 font-semibold">Footwear</th>
-                        <th className="py-3 px-4 font-semibold">Placed (WIB)</th>
-                        <th className="py-3 px-4 font-semibold text-right">Total</th>
-                        <th className="py-3 px-4 font-semibold">Status</th>
+                        <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Order Code</th>
+                        <th className="py-2.5 px-3 font-semibold">Footwear</th>
+                        <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Placed (WIB)</th>
+                        <th className="py-2.5 px-3 font-semibold text-right whitespace-nowrap">Total</th>
+                        <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Status</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-subtle)]">
                       {queueOrders.map((o) => (
-                        <tr key={o.orderToken} className="h-[48px] hover:bg-[var(--bg-surface)]">
-                          <td className="px-4 font-mono-num font-semibold whitespace-nowrap">
-                            <Link to={`/admin/orders/${o.orderToken}`} className="brand-link hover:underline">
+                        <tr key={o.orderToken} className="h-[52px] hover:bg-[var(--bg-surface)]">
+                          <td className="px-3 font-mono-num font-semibold whitespace-nowrap">
+                            <Link
+                              to={`/admin/orders/${o.orderToken}`}
+                              className="brand-link hover:underline"
+                            >
                               {o.lookupCode}
                             </Link>
                           </td>
-                          <td className="px-4 truncate max-w-[220px]">{o.productName}</td>
-                          <td className="px-4 font-mono text-[12px] text-[var(--text-muted)] whitespace-nowrap">
+                          <td className="px-3">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <img
+                                src={o.image}
+                                alt=""
+                                width={30}
+                                height={30}
+                                className="w-7.5 h-7.5 rounded-[var(--radius-sm)] shoe-mat object-contain p-0.5 border border-[var(--border-subtle)] shrink-0"
+                              />
+                              <span className="truncate max-w-[140px]">{o.productName}</span>
+                            </div>
+                          </td>
+                          <td className="px-3 font-mono text-[11px] text-[var(--text-muted)] whitespace-nowrap">
                             {formatDateWib(o.createdAt, true)}
                           </td>
-                          <td className="px-4 font-mono-num text-right whitespace-nowrap">
+                          <td className="px-3 font-mono-num text-right whitespace-nowrap">
                             {formatIdr(o.totalIdr)}
                           </td>
-                          <td className="px-4">
+                          <td className="px-3 whitespace-nowrap">
                             <StatusBadge
                               tone={
                                 o.status === "delivered" || o.status === "paid"
@@ -530,18 +769,38 @@ export function DashboardPage() {
                 data-testid="online-staff-panel"
                 className="xl:col-span-4 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3"
               >
-                <div className="flex items-center justify-between">
-                  <h2 className="text-[15px] font-bold">Online Staff &amp; Admins</h2>
-                  <StatusBadge tone="success">Manager Only</StatusBadge>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-[15px] font-bold">Online Staff &amp; Admins</h2>
+                    <p className="text-[11.5px] text-[var(--text-muted)] font-mono-num">
+                      Online ({activeStaffCount})
+                    </p>
+                  </div>
+                  <StatusBadge tone="neutral">Manager Only</StatusBadge>
                 </div>
                 <div className="divide-y divide-[var(--border-subtle)]">
                   {staffList.map((stf) => (
-                    <div key={stf.id} className="py-3 flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="text-[13px] font-semibold truncate">{stf.fullName}</p>
-                        <p className="text-[11px] text-[var(--text-muted)]">
-                          {stf.role.replace("_", " ")} · {formatDateWib(stf.lastSeenAt, true)}
-                        </p>
+                    <div key={stf.id} className="py-3 flex items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="relative w-8 h-8 rounded-full bg-[var(--bg-peach)] text-[var(--brand-link-aa)] text-[11px] font-bold flex items-center justify-center shrink-0">
+                          {getStaffInitials(stf.fullName)}
+                          <span
+                            aria-hidden="true"
+                            className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--bg-elevated)] ${
+                              stf.presenceStatus === "online"
+                                ? "bg-emerald-500"
+                                : stf.presenceStatus === "idle"
+                                  ? "bg-amber-500"
+                                  : "bg-stone-400"
+                            }`}
+                          />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-[13px] font-semibold truncate">{stf.fullName}</p>
+                          <p className="text-[11px] text-[var(--text-muted)] capitalize">
+                            {stf.role.replace("_", " ")}
+                          </p>
+                        </div>
                       </div>
                       <StatusBadge
                         tone={
@@ -552,7 +811,7 @@ export function DashboardPage() {
                               : "neutral"
                         }
                       >
-                        {stf.presenceStatus}
+                        {stf.presenceStatus === "online" ? "Active now" : stf.presenceStatus}
                       </StatusBadge>
                     </div>
                   ))}

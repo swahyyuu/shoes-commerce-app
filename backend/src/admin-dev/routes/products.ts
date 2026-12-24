@@ -17,6 +17,7 @@ import {
   summarizeIp,
 } from "../../common/index.js";
 import { appendAuditLog } from "../audit.js";
+import { buildCsv } from "../csv.js";
 import type { StaffAuthRealm } from "../auth-realm.js";
 import {
   assertTypedConfirmation,
@@ -45,6 +46,8 @@ interface ProductRow {
   rating_avg: string | number;
   rating_count: number;
   archived_at: Date | null;
+  is_draft?: boolean;
+  deleted_at?: Date | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -70,8 +73,9 @@ const ProductsListQuerySchema = z.object({
   gender: GenderSchema.optional(),
   activityCategory: ActivityCategorySchema.optional(),
   brand: z.string().trim().max(60).optional(),
-  stockStatus: z.enum(["all", "low", "out"]).default("all"),
+  stockStatus: z.enum(["all", "low", "out", "drafts"]).default("all"),
   includeArchived: z.coerce.boolean().default(false),
+  includeDeleted: z.coerce.boolean().default(false),
 });
 
 const VariantInputSchema = z.object({
@@ -103,6 +107,7 @@ const CreateProductSchema = z.object({
   description: z.string().trim().min(10).max(2000),
   weightGrams: z.number().int().min(100).max(5000).default(950),
   images: z.array(z.string().min(1)).max(6).default(["/shoes-catalog/nike-air-force-1-low/01-hero.webp"]),
+  isDraft: z.boolean().default(false),
   variants: z.array(VariantInputSchema).min(1),
 });
 
@@ -115,6 +120,7 @@ const UpdateProductSchema = z.object({
   description: z.string().trim().min(10).max(2000).optional(),
   weightGrams: z.number().int().min(100).max(5000).optional(),
   images: z.array(z.string().min(1)).max(6).optional(),
+  isDraft: z.boolean().optional(),
   restore: z.boolean().optional(),
   variants: z.array(VariantInputSchema).min(1).optional(),
 });
@@ -186,7 +192,9 @@ function formatProductWithVariants(p: ProductRow, variants: VariantRow[]) {
     images: Array.isArray(p.images_json) ? p.images_json : [],
     ratingAvg: Number(p.rating_avg),
     ratingCount: p.rating_count,
+    isDraft: Boolean(p.is_draft),
     archivedAt: p.archived_at ? new Date(p.archived_at).toISOString() : null,
+    deletedAt: p.deleted_at ? new Date(p.deleted_at).toISOString() : null,
     hasLowStock: formattedVariants.some((v) => v.isLowStock),
     variants: formattedVariants,
   };
@@ -363,6 +371,78 @@ export async function registerProductsRoutes(
   app: FastifyInstance,
   deps: ProductsRoutesDeps
 ): Promise<void> {
+  app.get("/api/ops/products/export", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply);
+    const prodRes = await deps.pool.query<ProductRow>(
+      `SELECT p.* FROM commerce.products p
+       WHERE p.deleted_at IS NULL
+       ORDER BY p.created_at DESC
+       LIMIT 2000`
+    );
+    const productIds = prodRes.rows.map((p) => p.id);
+    const varsByProd = new Map<string, VariantRow[]>();
+    if (productIds.length > 0) {
+      const varRes = await deps.pool.query<VariantRow>(
+        `SELECT * FROM commerce.product_variants WHERE product_id = ANY($1::text[]) ORDER BY size_eu ASC`,
+        [productIds]
+      );
+      for (const v of varRes.rows) {
+        const list = varsByProd.get(v.product_id) ?? [];
+        list.push(v);
+        varsByProd.set(v.product_id, list);
+      }
+    }
+
+    const csv = buildCsv(
+      [
+        "skuBaseCode",
+        "name",
+        "brand",
+        "brandOrigin",
+        "gender",
+        "activityCategory",
+        "status",
+        "basePriceIdr",
+        "totalStock",
+        "lowStockThreshold",
+      ],
+      prodRes.rows.map((p) => {
+        const vars = varsByProd.get(p.id) ?? [];
+        const totalStock = vars.reduce((sum, v) => sum + v.stock_available, 0);
+        const status = p.archived_at ? "archived" : p.is_draft ? "draft" : "active";
+        return [
+          p.sku_base_code,
+          p.name,
+          p.brand,
+          p.brand_origin,
+          p.gender,
+          p.activity_category ?? "casual_lifestyle",
+          status,
+          vars[0] ? Number(vars[0].price_idr) : 0,
+          totalStock,
+          vars[0]?.low_stock_threshold ?? 5,
+        ];
+      })
+    );
+
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "CATALOG_EXPORTED",
+      targetType: "product_csv",
+      targetId: `EXPORT:${prodRes.rows.length}`,
+      beforeJson: null,
+      afterJson: { rowCount: prodRes.rows.length },
+      ipSummary: summarizeIp(req.ip),
+    });
+
+    reply
+      .header("Content-Type", "text/csv; charset=utf-8")
+      .header("Content-Disposition", 'attachment; filename="aus-catalog.csv"')
+      .header("X-Content-Type-Options", "nosniff");
+    return reply.send(csv);
+  });
+
   app.get("/api/ops/products", async (req, reply) => {
     await deps.realm.requireStaffSession(req, reply);
     const query = parseOrThrow(ProductsListQuerySchema, req.query ?? {}, "Invalid product payload", true);
@@ -370,6 +450,9 @@ export async function registerProductsRoutes(
     const params: unknown[] = [];
     const where: string[] = [];
 
+    if (!query.includeDeleted) {
+      where.push("p.deleted_at IS NULL");
+    }
     if (!query.includeArchived) {
       where.push("p.archived_at IS NULL");
     }
@@ -428,11 +511,17 @@ export async function registerProductsRoutes(
     );
 
     if (query.stockStatus === "low") {
-      formatted = formatted.filter((p) =>
-        p.variants.some((v) => v.stockAvailable <= v.lowStockThreshold)
+      formatted = formatted.filter(
+        (p) =>
+          !p.isDraft &&
+          p.variants.some((v) => v.stockAvailable > 0 && v.stockAvailable <= v.lowStockThreshold)
       );
     } else if (query.stockStatus === "out") {
-      formatted = formatted.filter((p) => p.variants.some((v) => v.stockAvailable === 0));
+      formatted = formatted.filter(
+        (p) => !p.isDraft && p.variants.reduce((sum, v) => sum + v.stockAvailable, 0) === 0
+      );
+    } else if (query.stockStatus === "drafts") {
+      formatted = formatted.filter((p) => p.isDraft);
     }
 
     return { products: formatted };
@@ -476,8 +565,8 @@ export async function registerProductsRoutes(
       const prodIns = await client.query<ProductRow>(
         `INSERT INTO commerce.products (
            id, public_id_a, public_id_b, seo_slug, sku_base_code, name, brand,
-           brand_origin, gender, activity_category, description, weight_grams, images_json
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)
+           brand_origin, gender, activity_category, description, weight_grams, images_json, is_draft
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14)
          RETURNING *`,
         [
           productId,
@@ -493,6 +582,7 @@ export async function registerProductsRoutes(
           body.description,
           body.weightGrams,
           JSON.stringify(body.images),
+          Boolean(body.isDraft),
         ]
       );
 
@@ -600,7 +690,9 @@ export async function registerProductsRoutes(
                description = $8,
                weight_grams = $9,
                images_json = $10::jsonb,
+               is_draft = $12,
                archived_at = CASE WHEN $11::boolean THEN NULL ELSE archived_at END,
+               deleted_at = CASE WHEN $11::boolean THEN NULL ELSE deleted_at END,
                updated_at = NOW()
            WHERE id = $1
            RETURNING *`,
@@ -616,6 +708,7 @@ export async function registerProductsRoutes(
             body.weightGrams ?? existing.weight_grams,
             JSON.stringify(body.images ?? existing.images_json),
             Boolean(body.restore),
+            body.isDraft !== undefined ? body.isDraft : Boolean(existing.is_draft),
           ]
         );
 
@@ -735,7 +828,9 @@ export async function registerProductsRoutes(
         await client.query("BEGIN");
         const upd = await client.query<ProductRow>(
           `UPDATE commerce.products
-           SET archived_at = COALESCE(archived_at, NOW()), updated_at = NOW()
+           SET archived_at = COALESCE(archived_at, NOW()),
+               deleted_at = COALESCE(deleted_at, NOW()),
+               updated_at = NOW()
            WHERE id = $1
            RETURNING *`,
           [existing.id]
@@ -746,8 +841,8 @@ export async function registerProductsRoutes(
           eventType: "PRODUCT_ARCHIVED",
           targetType: "product",
           targetId: existing.sku_base_code,
-          beforeJson: { archivedAt: existing.archived_at },
-          afterJson: { archivedAt: upd.rows[0]!.archived_at },
+          beforeJson: { archivedAt: existing.archived_at, deletedAt: existing.deleted_at ?? null },
+          afterJson: { archivedAt: upd.rows[0]!.archived_at, deletedAt: upd.rows[0]!.deleted_at ?? null },
           ipSummary,
         });
         await client.query("COMMIT");
@@ -756,6 +851,7 @@ export async function registerProductsRoutes(
           productId: existing.id,
           skuBaseCode: existing.sku_base_code,
           archivedAt: new Date(upd.rows[0]!.archived_at!).toISOString(),
+          deletedAt: upd.rows[0]!.deleted_at ? new Date(upd.rows[0]!.deleted_at).toISOString() : null,
         };
       } catch (err) {
         await client.query("ROLLBACK");

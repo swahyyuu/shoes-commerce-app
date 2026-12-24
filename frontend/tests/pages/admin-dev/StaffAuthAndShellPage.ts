@@ -1,4 +1,4 @@
-import type { Locator, Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { ADMIN_BASE_URL } from "../urls";
 
 export class StaffAuthAndShellPage {
@@ -7,7 +7,7 @@ export class StaffAuthAndShellPage {
   readonly passwordInput: Locator;
   readonly totpInput: Locator;
   readonly submitButton: Locator;
-  readonly roleSelect: Locator;
+  readonly roleBadge: Locator;
   readonly idleTrigger: Locator;
   readonly staySignedInButton: Locator;
   readonly expireSessionButton: Locator;
@@ -19,7 +19,7 @@ export class StaffAuthAndShellPage {
     this.passwordInput = this.page.getByTestId("staff-login-password");
     this.totpInput = this.page.getByTestId("staff-login-totp");
     this.submitButton = this.page.getByTestId("staff-login-submit");
-    this.roleSelect = this.page.getByTestId("role-preview-select");
+    this.roleBadge = this.page.getByTestId("role-badge-readonly");
     this.idleTrigger = this.page.getByTestId("simulate-idle-warning");
     this.staySignedInButton = this.page.getByTestId("idle-stay-signed-in");
     this.expireSessionButton = this.page.getByTestId("idle-expire-now");
@@ -46,10 +46,33 @@ export class StaffAuthAndShellPage {
     }
   }
 
+  private totpSeq = 0;
+
+  /**
+   * R1: Client-side role dropdown removed — switching roles requires real sign-out + sign-in.
+   * Uses a fresh 6-digit TOTP code each call so in-SPA TOTP replay protection remains enforced.
+   */
   async switchRole(
-    role: "ordinary_admin" | "admin_manager" | "developer"
+    role: "ordinary_admin" | "admin_manager" | "developer",
+    returnPath?: string
   ): Promise<void> {
-    await this.roleSelect.selectOption(role);
+    const emailByRole = {
+      ordinary_admin: "staff1@aus.local",
+      admin_manager: "manager@aus.local",
+      developer: "dev@aus.local",
+    } as const;
+    this.totpSeq += 1;
+    const freshTotp = String(510000 + this.totpSeq);
+    await this.signOut();
+    await expect(this.emailInput).toBeVisible();
+    await this.loginAs(emailByRole[role], freshTotp);
+    await expect(this.roleBadge).toBeVisible();
+    if (returnPath) {
+      await this.page.evaluate((path) => {
+        window.history.pushState({}, "", path);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, returnPath);
+    }
   }
 
   async triggerIdleWarning(): Promise<void> {
@@ -69,10 +92,11 @@ export class StaffAuthAndShellPage {
   }
 
   async signOut(): Promise<void> {
-    const signOutBtn = this.page.getByTestId("staff-signout-btn");
-    if (!(await signOutBtn.first().isVisible())) {
-      await this.page.getByRole("button", { name: "Open navigation" }).click();
+    const openNavBtn = this.page.getByRole("button", { name: "Open navigation" });
+    if (await openNavBtn.isVisible()) {
+      await openNavBtn.click();
     }
+    const signOutBtn = this.page.getByTestId("staff-signout-btn");
     await signOutBtn.last().click();
   }
 }

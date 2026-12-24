@@ -59,6 +59,8 @@ interface ProductRow {
   rating_avg: string | number;
   rating_count: number;
   archived_at: Date | null;
+  is_draft?: boolean;
+  deleted_at?: Date | null;
   created_at: Date;
 }
 
@@ -180,7 +182,11 @@ export async function registerCatalogRoutes(
     }
 
     const params: unknown[] = [];
-    const conditions: string[] = ["p.archived_at IS NULL"];
+    const conditions: string[] = [
+      "p.archived_at IS NULL",
+      "p.deleted_at IS NULL",
+      "p.is_draft = FALSE",
+    ];
     const variantConds: string[] = ["v.product_id = p.id"];
 
     if (q.origin) {
@@ -329,7 +335,7 @@ export async function registerCatalogRoutes(
         [originParsed.data, slugParsed.seoSlug, slugParsed.idA, slugParsed.idB]
       );
       const product = prodRes.rows[0];
-      if (!product) {
+      if (!product || product.deleted_at || product.is_draft) {
         throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found");
       }
 
@@ -485,6 +491,8 @@ export async function registerCatalogRoutes(
               ), 0)::bigint AS min_price_idr
        FROM commerce.products p
        WHERE p.archived_at IS NULL
+         AND p.deleted_at IS NULL
+         AND p.is_draft = FALSE
          AND (
            to_tsvector('simple', p.name || ' ' || p.brand || ' ' || p.sku_base_code) @@ plainto_tsquery('simple', $1)
            OR p.name ILIKE '%' || $2 || '%' ESCAPE '\\'
@@ -587,6 +595,8 @@ export async function registerCatalogRoutes(
        JOIN commerce.products p ON p.id = r.product_id
        LEFT JOIN auth_customer.users u ON u.id = r.user_id
        WHERE p.archived_at IS NULL
+         AND p.deleted_at IS NULL
+         AND p.is_draft = FALSE
        ORDER BY r.rating DESC, r.created_at DESC
        LIMIT 5`
     );

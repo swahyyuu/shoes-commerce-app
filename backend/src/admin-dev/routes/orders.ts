@@ -188,27 +188,42 @@ export async function registerOrdersRoutes(
         [order.id]
       );
 
-      const shippingContact = decryptShippingContact(
-        order.shipping_snapshot_enc,
-        deps.env.PII_ENCRYPTION_KEY_HEX,
-        order.shipping_province
-      );
+      const query = (req.query ?? {}) as { revealContact?: string };
+      const shouldMask = query.revealContact === "false";
 
-      // Quiet fulfillment contact audit log (FR-10 Policy)
-      await appendAuditLog(deps.pool, {
-        actorId: staff.id,
-        actorRole: staff.role,
-        eventType: "ORDER_PII_VIEWED",
-        targetType: "order",
-        targetId: order.lookup_code,
-        beforeJson: null,
-        afterJson: {
-          orderId: order.id,
-          orderToken: order.order_token,
-          surface: "order_detail",
-        },
-        ipSummary: summarizeIp(req.ip),
-      });
+      const shippingContact = shouldMask
+        ? {
+            name: "Protected",
+            email: "Protected",
+            phone: "Protected",
+            address: `Protected · ${order.shipping_province}`,
+            city: "Protected",
+            province: order.shipping_province,
+            postalCode: "00000",
+          }
+        : decryptShippingContact(
+            order.shipping_snapshot_enc,
+            deps.env.PII_ENCRYPTION_KEY_HEX,
+            order.shipping_province
+          );
+
+      // Quiet fulfillment contact audit log (FR-10 Policy) — only when PII is revealed/read
+      if (!shouldMask) {
+        await appendAuditLog(deps.pool, {
+          actorId: staff.id,
+          actorRole: staff.role,
+          eventType: "ORDER_PII_VIEWED",
+          targetType: "order",
+          targetId: order.lookup_code,
+          beforeJson: null,
+          afterJson: {
+            orderId: order.id,
+            orderToken: order.order_token,
+            surface: query.revealContact === "true" ? "order_drawer_reveal" : "order_detail",
+          },
+          ipSummary: summarizeIp(req.ip),
+        });
+      }
 
       return {
         order: {

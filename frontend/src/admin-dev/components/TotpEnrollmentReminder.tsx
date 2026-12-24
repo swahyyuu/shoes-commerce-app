@@ -39,6 +39,8 @@ export function TotpEnrollmentReminder() {
   const [verifying, setVerifying] = useState(false);
   const [enrolledNotice, setEnrolledNotice] = useState(false);
 
+  const [bannerClosed, setBannerClosed] = useState(false);
+
   const needsTotp = Boolean(
     staffUser &&
       staffUser.emailVerified &&
@@ -48,7 +50,7 @@ export function TotpEnrollmentReminder() {
   );
 
   const showReminderModal = needsTotp && !totpReminderDismissed && !totpSetupModalOpen;
-  const showReminderBanner = needsTotp && totpReminderDismissed && !totpSetupModalOpen;
+  const showReminderBanner = needsTotp && totpReminderDismissed && !totpSetupModalOpen && !bannerClosed;
   const showSetupModal = needsTotp && totpSetupModalOpen;
 
   useDialogFocusTrap(showReminderModal, dismissTotpReminder, reminderDialogRef);
@@ -162,20 +164,31 @@ export function TotpEnrollmentReminder() {
           role="region"
           aria-label="Two-factor authentication reminder"
           data-testid="totp-reminder-banner"
-          className="no-print bg-[var(--status-warning-bg)] border-b border-[var(--status-warning-ink)]/30 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-[var(--status-warning-ink)] z-40"
+          className="no-print bg-[var(--status-warning-bg)] border-b border-[var(--status-warning-ink)]/25 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-[var(--status-warning-ink)] z-40"
         >
           <span className="inline-flex items-center gap-2 font-medium">
             <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
-            Google Authenticator is not linked to your account yet. Enable 2FA to protect staff access.
+            Security Notice: Google Authenticator is not linked to your account yet. Enable 2FA to protect staff access.
           </span>
-          <button
-            type="button"
-            data-testid="totp-banner-setup-link"
-            onClick={openTotpSetupModal}
-            className="text-[12.5px] font-bold underline hover:opacity-80 cursor-pointer"
-          >
-            Set up 2FA
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="totp-banner-setup-link"
+              onClick={openTotpSetupModal}
+              className="h-7 px-3 rounded-[var(--radius-sm)] bg-[#92400E] hover:bg-[#78350F] text-[#FFFDF9] text-[12px] font-semibold cursor-pointer"
+            >
+              Set up 2FA
+            </button>
+            <button
+              type="button"
+              data-testid="totp-banner-dismiss"
+              onClick={() => setBannerClosed(true)}
+              aria-label="Dismiss 2FA reminder banner"
+              className="w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--status-warning-ink)]/10 flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       )}
 
