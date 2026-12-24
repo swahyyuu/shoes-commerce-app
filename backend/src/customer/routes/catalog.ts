@@ -546,6 +546,7 @@ export async function registerCatalogRoutes(
               starts_at, ends_at, status, target_product_ids_json
        FROM commerce.flash_sales
        WHERE status = 'active'
+         AND paused_at IS NULL
          AND starts_at <= NOW()
          AND ends_at > NOW()
        ORDER BY ends_at ASC

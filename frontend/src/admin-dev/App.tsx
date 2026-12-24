@@ -40,12 +40,12 @@ const AdminReturnsPage = lazy(() =>
   }))
 );
 const AdminCouponsPage = lazy(() =>
-  import("./pages/ProductsAndOpsPages").then((m) => ({
+  import("./pages/PromosAndCouriersPages").then((m) => ({
     default: m.AdminCouponsPage,
   }))
 );
 const AdminCouriersPage = lazy(() =>
-  import("./pages/ProductsAndOpsPages").then((m) => ({
+  import("./pages/PromosAndCouriersPages").then((m) => ({
     default: m.AdminCouriersPage,
   }))
 );
@@ -60,7 +60,7 @@ const AdminTicketsPage = lazy(() =>
   }))
 );
 const AdminFlashSalesPage = lazy(() =>
-  import("./pages/ProductsAndOpsPages").then((m) => ({
+  import("./pages/PromosAndCouriersPages").then((m) => ({
     default: m.AdminFlashSalesPage,
   }))
 );

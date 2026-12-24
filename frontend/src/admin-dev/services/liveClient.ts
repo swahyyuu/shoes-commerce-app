@@ -421,18 +421,101 @@ export const opsLiveApi = {
 
   // Couriers, Coupons, Returns, Flash Sales (FR-08, FR-11, FR-13, FR-22)
   listCouriers: () => opsJson<{ couriers: Array<Record<string, unknown>> }>("/couriers"),
+  createCourier: (payload: Record<string, unknown>, typedConfirmationToken: string) =>
+    opsJson<{ courier: Record<string, unknown> }>("/couriers", {
+      method: "POST",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...payload, typedConfirmationToken }),
+    }),
   updateCourier: (courierId: string, payload: Record<string, unknown>, typedConfirmationToken: string) =>
     opsJson<{ courier: Record<string, unknown> }>(`/couriers/${encodeURIComponent(courierId)}`, {
       method: "PATCH",
       typedConfirmationToken,
       body: JSON.stringify({ ...payload, typedConfirmationToken }),
     }),
+  bulkUpdateCourierRates: (
+    updates: Array<{ tierId: string; baseRateIdr: number }>,
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{ updatedCount: number; updatedTierIds: string[] }>("/couriers/bulk-rates", {
+      method: "PATCH",
+      typedConfirmationToken,
+      body: JSON.stringify({ updates, typedConfirmationToken }),
+    }),
+  getShippingRules: () =>
+    opsJson<{
+      settings: {
+        defaultRegion: "nationwide" | "java_bali" | "jabodetabek";
+        autoAwbEnabled: boolean;
+        freeShippingThresholdIdr: number;
+        insuranceRequiredAboveIdr: number;
+      };
+      updatedAt: string | null;
+    }>("/couriers/settings"),
+  updateShippingRules: (
+    settings: {
+      defaultRegion: "nationwide" | "java_bali" | "jabodetabek";
+      autoAwbEnabled: boolean;
+      freeShippingThresholdIdr: number;
+      insuranceRequiredAboveIdr: number;
+    },
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{ settings: Record<string, unknown>; updatedAt: string }>("/couriers/settings", {
+      method: "PATCH",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...settings, typedConfirmationToken }),
+    }),
   listCoupons: () => opsJson<{ coupons: Array<Record<string, unknown>> }>("/coupons"),
+  exportCouponsCsv: async () => {
+    const res = await fetch(`${getOpsApiBase()}/coupons/export`, {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!res.ok) throw new OpsApiError(`Coupons export failed (${res.status})`, res.status);
+    return res.text();
+  },
+  createCoupon: (payload: Record<string, unknown>, typedConfirmationToken: string) =>
+    opsJson<{ coupon: Record<string, unknown> }>("/coupons", {
+      method: "POST",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...payload, typedConfirmationToken }),
+    }),
   updateCoupon: (couponId: string, payload: Record<string, unknown>, typedConfirmationToken: string) =>
     opsJson<{ coupon: Record<string, unknown> }>(`/coupons/${encodeURIComponent(couponId)}`, {
       method: "PATCH",
       typedConfirmationToken,
       body: JSON.stringify({ ...payload, typedConfirmationToken }),
+    }),
+  deactivateCoupon: (couponId: string, typedConfirmationToken: string) =>
+    opsJson<{ coupon: Record<string, unknown> }>(`/coupons/${encodeURIComponent(couponId)}`, {
+      method: "DELETE",
+      typedConfirmationToken,
+      body: JSON.stringify({ typedConfirmationToken }),
+    }),
+  getCouponSettings: () =>
+    opsJson<{
+      settings: {
+        allowStacking: false;
+        defaultPerUserLimit: number;
+        expiringSoonDays: number;
+        defaultMinOrderIdr: number;
+      };
+      updatedAt: string | null;
+    }>("/coupons/settings"),
+  updateCouponSettings: (
+    settings: {
+      allowStacking: false;
+      defaultPerUserLimit: number;
+      expiringSoonDays: number;
+      defaultMinOrderIdr: number;
+    },
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{ settings: Record<string, unknown>; updatedAt: string }>("/coupons/settings", {
+      method: "PATCH",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...settings, typedConfirmationToken }),
     }),
   listReturns: () => opsJson<{ returns: Array<Record<string, unknown>> }>("/returns"),
   getReturnPolicy: () =>
@@ -500,6 +583,36 @@ export const opsLiveApi = {
         body: JSON.stringify({ ...payload, typedConfirmationToken }),
       }
     ),
+  cancelFlashSale: (id: string, typedConfirmationToken: string) =>
+    opsJson<{ flashSale: Record<string, unknown> }>(`/flash-sales/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      typedConfirmationToken,
+      body: JSON.stringify({ typedConfirmationToken }),
+    }),
+  getPromoRules: () =>
+    opsJson<{
+      settings: {
+        maxDiscountPercent: number;
+        maxConcurrentActive: number;
+        requireBannerPreview: boolean;
+        allowCouponOverlap: boolean;
+      };
+      updatedAt: string | null;
+    }>("/flash-sales/settings"),
+  updatePromoRules: (
+    settings: {
+      maxDiscountPercent: number;
+      maxConcurrentActive: number;
+      requireBannerPreview: boolean;
+      allowCouponOverlap: boolean;
+    },
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{ settings: Record<string, unknown>; updatedAt: string }>("/flash-sales/settings", {
+      method: "PATCH",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...settings, typedConfirmationToken }),
+    }),
 
   // Analytics & Reports (FR-17, FR-18 — Manager/Dev only)
   getAnalyticsOverview: (

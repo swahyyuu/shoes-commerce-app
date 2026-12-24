@@ -7,12 +7,15 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { Coupon, Courier, FeeConfig } from "@aus/shared/contracts/checkout";
+import type { FeeConfig } from "@aus/shared/contracts/checkout";
 import type { PiiAccessScope, StaffRole } from "@aus/shared/contracts/common";
 import { generateNonSequentialId } from "@aus/shared/utils/ids";
 import {
   AUDIT_LOGS,
+  DEFAULT_COUPON_SETTINGS,
+  DEFAULT_PROMO_RULES,
   DEFAULT_RETURN_POLICY,
+  DEFAULT_SHIPPING_RULES,
   EMPTY_PRODUCT_DRAFT,
   INITIAL_OPS_CHAT_THREADS,
   INITIAL_OPS_FLASH_SALES,
@@ -26,7 +29,10 @@ import {
   SEED_PRODUCTS,
   type ActivePiiGrant,
   type AuditLogEntry,
+  type CouponSettings,
   type OpsChatThread,
+  type OpsCoupon,
+  type OpsCourier,
   type OpsFlashSale,
   type OpsNotification,
   type OpsOrder,
@@ -35,7 +41,9 @@ import {
   type OpsStaffMember,
   type PiiAccessRequest,
   type ProductFormDraft,
+  type PromoRules,
   type ReturnPolicy,
+  type ShippingRules,
   INITIAL_PII_REQUESTS,
 } from "../data/mockData";
 import {
@@ -208,14 +216,20 @@ interface OpsContextValue {
   returnPolicy: ReturnPolicy;
   saveReturnPolicy: (policy: ReturnPolicy, audit: AuditLogEntry) => void;
 
-  coupons: Coupon[];
-  saveCoupon: (coupon: Coupon, audit: AuditLogEntry) => void;
+  coupons: OpsCoupon[];
+  saveCoupon: (coupon: OpsCoupon, audit: AuditLogEntry) => void;
+  couponSettings: CouponSettings;
+  saveCouponSettings: (settings: CouponSettings, audit: AuditLogEntry) => void;
 
-  couriers: Courier[];
-  saveCourier: (courier: Courier, audit: AuditLogEntry) => void;
+  couriers: OpsCourier[];
+  saveCourier: (courier: OpsCourier, audit: AuditLogEntry) => void;
+  shippingRules: ShippingRules;
+  saveShippingRules: (settings: ShippingRules, audit: AuditLogEntry) => void;
 
   flashSales: OpsFlashSale[];
   saveFlashSale: (promo: OpsFlashSale, audit: AuditLogEntry) => void;
+  promoRules: PromoRules;
+  savePromoRules: (settings: PromoRules, audit: AuditLogEntry) => void;
 
   chatThreads: OpsChatThread[];
   chatReplyDraft: string;
@@ -306,11 +320,14 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   const [products, setProducts] = useState<OpsProduct[]>(liveMode ? [] : SEED_PRODUCTS);
   const [returns, setReturns] = useState<OpsReturn[]>(liveMode ? [] : OPS_RETURNS);
   const [returnPolicy, setReturnPolicy] = useState<ReturnPolicy>(DEFAULT_RETURN_POLICY);
-  const [coupons, setCoupons] = useState<Coupon[]>(liveMode ? [] : SEED_COUPONS);
-  const [couriers, setCouriers] = useState<Courier[]>(liveMode ? [] : SEED_COURIERS);
+  const [coupons, setCoupons] = useState<OpsCoupon[]>(liveMode ? [] : SEED_COUPONS);
+  const [couponSettings, setCouponSettings] = useState<CouponSettings>(DEFAULT_COUPON_SETTINGS);
+  const [couriers, setCouriers] = useState<OpsCourier[]>(liveMode ? [] : SEED_COURIERS);
+  const [shippingRules, setShippingRules] = useState<ShippingRules>(DEFAULT_SHIPPING_RULES);
   const [flashSales, setFlashSales] = useState<OpsFlashSale[]>(
     liveMode ? [] : INITIAL_OPS_FLASH_SALES
   );
+  const [promoRules, setPromoRules] = useState<PromoRules>(DEFAULT_PROMO_RULES);
   const [chatThreads, setChatThreads] = useState<OpsChatThread[]>(
     liveMode ? [] : INITIAL_OPS_CHAT_THREADS
   );
@@ -449,31 +466,63 @@ export function OpsProvider({ children }: { children: ReactNode }) {
 
   const refreshCoupons = useCallback(async () => {
     if (!liveMode) return;
-    const res = await opsLiveApi.listCoupons();
-    setCoupons(res.coupons as unknown as Coupon[]);
+    const [res, settingsRes] = await Promise.all([
+      opsLiveApi.listCoupons(),
+      opsLiveApi.getCouponSettings().catch(() => null),
+    ]);
+    if (settingsRes?.settings) setCouponSettings(settingsRes.settings);
+    setCoupons(res.coupons as unknown as OpsCoupon[]);
   }, [liveMode]);
 
   const refreshCouriers = useCallback(async () => {
     if (!liveMode) return;
-    const res = await opsLiveApi.listCouriers();
-    setCouriers(res.couriers as unknown as Courier[]);
+    const [res, rulesRes] = await Promise.all([
+      opsLiveApi.listCouriers(),
+      opsLiveApi.getShippingRules().catch(() => null),
+    ]);
+    if (rulesRes?.settings) setShippingRules(rulesRes.settings);
+    setCouriers(res.couriers as unknown as OpsCourier[]);
   }, [liveMode]);
 
   const refreshFlashSales = useCallback(async () => {
     if (!liveMode) return;
-    const res = await opsLiveApi.listFlashSales();
+    const [res, rulesRes] = await Promise.all([
+      opsLiveApi.listFlashSales(),
+      opsLiveApi.getPromoRules().catch(() => null),
+    ]);
+    if (rulesRes?.settings) setPromoRules(rulesRes.settings);
     setFlashSales(
       res.flashSales.map((f) => ({
         id: String(f.id ?? ""),
         promoSlug: String(f.promoSlug ?? ""),
         title: String(f.title ?? ""),
         bannerSubtitle: String(f.bannerSubtitle ?? ""),
+        bannerUrl: typeof f.bannerUrl === "string" ? f.bannerUrl : (typeof f.bannerImagePath === "string" ? f.bannerImagePath : null),
+        campaignType:
+          f.campaignType === "promo_banner" || f.campaignType === "seasonal_drop"
+            ? f.campaignType
+            : "flash_sale",
         discountType: "percentage",
         discountValue: Number(f.discountPercent ?? 0),
         startsAt: String(f.startsAt ?? new Date().toISOString()),
         endsAt: String(f.endsAt ?? new Date().toISOString()),
-        isActive: f.status === "active" || Boolean(f.isActive),
-        targetProductIds: Array.isArray(f.targetProductIds) ? (f.targetProductIds as string[]) : [],
+        status: (f.status === "active" || f.status === "ended" || f.status === "cancelled"
+          ? f.status
+          : "scheduled") as OpsFlashSale["status"],
+        effectiveStatus: (f.effectiveStatus === "active" ||
+        f.effectiveStatus === "paused" ||
+        f.effectiveStatus === "ended" ||
+        f.effectiveStatus === "cancelled"
+          ? f.effectiveStatus
+          : "scheduled") as OpsFlashSale["effectiveStatus"],
+        isActive: f.status === "active" && !f.isPaused,
+        isPaused: Boolean(f.isPaused),
+        attributedRevenueIdr: Number(f.attributedRevenueIdr ?? 0),
+        targetProductIds: Array.isArray(f.productIds)
+          ? (f.productIds as string[])
+          : Array.isArray(f.targetProductIds)
+            ? (f.targetProductIds as string[])
+            : [],
       }))
     );
   }, [liveMode]);
@@ -1056,7 +1105,7 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   );
 
   const saveCoupon = useCallback(
-    (coupon: Coupon, audit: AuditLogEntry) => {
+    (coupon: OpsCoupon, audit: AuditLogEntry) => {
       setCoupons((prev) => {
         const idx = prev.findIndex((c) => c.id === coupon.id);
         if (idx === -1) return [coupon, ...prev];
@@ -1067,11 +1116,29 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     [appendAudit]
   );
 
+  const saveCouponSettings = useCallback(
+    (settings: CouponSettings, audit: AuditLogEntry) => {
+      setCouponSettings(settings);
+      appendAudit(audit);
+    },
+    [appendAudit]
+  );
+
   const saveCourier = useCallback(
-    (courier: Courier, audit: AuditLogEntry) => {
-      setCouriers((prev) =>
-        prev.map((c) => (c.id === courier.id ? courier : c))
-      );
+    (courier: OpsCourier, audit: AuditLogEntry) => {
+      setCouriers((prev) => {
+        const idx = prev.findIndex((c) => c.id === courier.id);
+        if (idx === -1) return [...prev, courier];
+        return prev.map((c) => (c.id === courier.id ? courier : c));
+      });
+      appendAudit(audit);
+    },
+    [appendAudit]
+  );
+
+  const saveShippingRules = useCallback(
+    (settings: ShippingRules, audit: AuditLogEntry) => {
+      setShippingRules(settings);
       appendAudit(audit);
     },
     [appendAudit]
@@ -1084,6 +1151,14 @@ export function OpsProvider({ children }: { children: ReactNode }) {
         if (idx === -1) return [promo, ...prev];
         return prev.map((f) => (f.id === promo.id ? promo : f));
       });
+      appendAudit(audit);
+    },
+    [appendAudit]
+  );
+
+  const savePromoRules = useCallback(
+    (settings: PromoRules, audit: AuditLogEntry) => {
+      setPromoRules(settings);
       appendAudit(audit);
     },
     [appendAudit]
@@ -1390,10 +1465,16 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     saveReturnPolicy,
     coupons,
     saveCoupon,
+    couponSettings,
+    saveCouponSettings,
     couriers,
     saveCourier,
+    shippingRules,
+    saveShippingRules,
     flashSales,
     saveFlashSale,
+    promoRules,
+    savePromoRules,
     chatThreads,
     chatReplyDraft,
     setChatReplyDraft,

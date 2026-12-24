@@ -104,6 +104,7 @@ interface CouponRow {
   starts_at: Date;
   expires_at: Date;
   is_active: boolean;
+  is_draft?: boolean;
 }
 
 interface FeeConfigRow {
@@ -249,7 +250,7 @@ async function loadActiveFlashSales(db: Pool | PoolClient): Promise<FlashSaleRow
   const res = await db.query<FlashSaleRow>(
     `SELECT id, discount_percent, target_product_ids_json
      FROM commerce.flash_sales
-     WHERE status = 'active' AND starts_at <= NOW() AND ends_at >= NOW()`
+     WHERE status = 'active' AND paused_at IS NULL AND starts_at <= NOW() AND ends_at >= NOW()`
   );
   return res.rows;
 }
@@ -334,6 +335,9 @@ async function validateSingleCoupon(
   const coupon = res.rows[0];
   if (!coupon) {
     throw new AppError(422, "COUPON_NOT_FOUND", `Coupon "${couponCode}" was not found`);
+  }
+  if (coupon.is_draft) {
+    throw new AppError(422, "COUPON_DRAFT", `Coupon "${coupon.code}" is a draft and cannot be redeemed`);
   }
   if (!coupon.is_active) {
     throw new AppError(422, "COUPON_INACTIVE", `Coupon "${coupon.code}" is currently inactive`);
@@ -1076,6 +1080,7 @@ export async function registerCartCheckoutRoutes(
               starts_at, expires_at, is_active
        FROM commerce.coupons
        WHERE is_active = TRUE
+         AND is_draft = FALSE
          AND starts_at <= NOW()
          AND expires_at >= NOW()
          AND global_used_count < global_usage_limit

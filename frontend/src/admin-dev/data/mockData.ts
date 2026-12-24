@@ -1,4 +1,5 @@
 import type { Product } from "@aus/shared/contracts/catalog";
+import type { Coupon, Courier } from "@aus/shared/contracts/checkout";
 import {
   SEED_ACTIVE_FLASH_SALE,
   SEED_ANALYTICS_30_DAYS,
@@ -484,16 +485,76 @@ export const AUDIT_LOGS: AuditLogEntry[] = [
   },
 ];
 
+export interface OpsCoupon extends Coupon {
+  isDraft?: boolean;
+  discountGivenIdr?: number;
+}
+
+export interface CouponSettings {
+  allowStacking: false;
+  defaultPerUserLimit: number;
+  expiringSoonDays: number;
+  defaultMinOrderIdr: number;
+}
+
+export const DEFAULT_COUPON_SETTINGS: CouponSettings = {
+  allowStacking: false,
+  defaultPerUserLimit: 1,
+  expiringSoonDays: 30,
+  defaultMinOrderIdr: 0,
+};
+
+export interface OpsCourier extends Courier {
+  coverageRegion?: "nationwide" | "java_bali" | "jabodetabek";
+  trackingMode?: "auto_awb" | "manual_awb";
+  priority?: number;
+  notes?: string | null;
+}
+
+export interface ShippingRules {
+  defaultRegion: "nationwide" | "java_bali" | "jabodetabek";
+  autoAwbEnabled: boolean;
+  freeShippingThresholdIdr: number;
+  insuranceRequiredAboveIdr: number;
+}
+
+export const DEFAULT_SHIPPING_RULES: ShippingRules = {
+  defaultRegion: "nationwide",
+  autoAwbEnabled: true,
+  freeShippingThresholdIdr: 1_500_000,
+  insuranceRequiredAboveIdr: 2_000_000,
+};
+
+export interface PromoRules {
+  maxDiscountPercent: number;
+  maxConcurrentActive: number;
+  requireBannerPreview: boolean;
+  allowCouponOverlap: boolean;
+}
+
+export const DEFAULT_PROMO_RULES: PromoRules = {
+  maxDiscountPercent: 50,
+  maxConcurrentActive: 3,
+  requireBannerPreview: false,
+  allowCouponOverlap: true,
+};
+
 export interface OpsFlashSale {
   id: string;
   promoSlug: string;
   title: string;
   bannerSubtitle: string;
+  bannerUrl?: string | null;
+  campaignType?: "flash_sale" | "promo_banner" | "seasonal_drop";
   discountType: "percentage" | "fixed_idr";
   discountValue: number;
   startsAt: string;
   endsAt: string;
+  status?: "scheduled" | "active" | "ended" | "cancelled";
+  effectiveStatus?: "scheduled" | "active" | "paused" | "ended" | "cancelled";
   isActive: boolean;
+  isPaused?: boolean;
+  attributedRevenueIdr?: number;
   targetProductIds: string[];
 }
 
@@ -503,11 +564,17 @@ export const INITIAL_OPS_FLASH_SALES: OpsFlashSale[] = [
     promoSlug: SEED_ACTIVE_FLASH_SALE.promoSlug,
     title: SEED_ACTIVE_FLASH_SALE.title,
     bannerSubtitle: SEED_ACTIVE_FLASH_SALE.bannerSubtitle,
+    bannerUrl: "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+    campaignType: "flash_sale",
     discountType: "percentage",
     discountValue: SEED_ACTIVE_FLASH_SALE.discountPercent,
     startsAt: SEED_ACTIVE_FLASH_SALE.startsAt,
     endsAt: SEED_ACTIVE_FLASH_SALE.endsAt,
+    status: "active",
+    effectiveStatus: "active",
     isActive: true,
+    isPaused: false,
+    attributedRevenueIdr: 0,
     targetProductIds: SEED_ACTIVE_FLASH_SALE.targetProductIds,
   },
   {
@@ -515,6 +582,8 @@ export const INITIAL_OPS_FLASH_SALES: OpsFlashSale[] = [
     promoSlug: "new-year-court-drop",
     title: "New Year Court Classic Drop — Rp 75.000 Off",
     bannerSubtitle: "Scheduled promo on selected unisex court silhouettes",
+    bannerUrl: "/shoes-catalog/adidas-superstar/01-hero.webp",
+    campaignType: "seasonal_drop",
     discountType: "fixed_idr",
     discountValue: 75000,
     startsAt: "2026-12-31T17:00:00.000Z",

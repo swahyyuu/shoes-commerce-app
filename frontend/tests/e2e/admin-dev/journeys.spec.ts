@@ -378,4 +378,63 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await shell.switchRole("ordinary_admin", "/admin/returns");
     await expect(page.getByTestId("returns-new-btn")).toBeVisible();
   });
+
+  test("J-14 @mock v1.6.0 Wave 2 Coupons, Flash Sales scheduler & Couriers tabs/switches/double-confirmations", async ({
+    page,
+  }) => {
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    // 1. Discount Coupons (FR-add-05)
+    await navigateViaSidebar(page, "Coupons");
+    await expect(page.getByRole("heading", { name: "Discount Coupons" })).toBeVisible();
+    await expect(page.getByTestId("coupons-export-csv-btn")).toBeVisible();
+    await expect(page.getByTestId("coupons-settings-btn")).toBeVisible();
+    await expect(page.getByTestId("coupons-create-btn")).toBeVisible();
+    await expect(page.getByTestId("coupons-tab-all")).toBeVisible();
+    await expect(page.getByTestId("coupons-tab-drafts")).toBeVisible();
+    await page.getByTestId("copy-coupon-ALPHA10").click();
+    await expect(page.getByTestId("copy-coupon-ALPHA10")).toContainText("COPIED");
+
+    // 2. Scheduled Flash Sales & Promo Banners (FR-add-06)
+    await navigateViaSidebar(page, "Flash Sales");
+    await expect(page.getByRole("heading", { name: /Scheduled Flash Sales/i })).toBeVisible();
+    await expect(page.getByTestId("flash-analytics-link")).toBeVisible();
+    await expect(page.getByTestId("flash-rules-btn")).toBeVisible();
+    await expect(page.getByTestId("flash-tab-ended_paused")).toBeVisible();
+    await expect(page.getByText("View telemetry not tracked")).toBeVisible();
+
+    // Pause an active flash sale via double-confirm modal
+    const pauseBtn = page.getByRole("button", { name: "Pause Sale" }).first();
+    if (await pauseBtn.isVisible()) {
+      await pauseBtn.click();
+      const modal = page.getByTestId("typed-confirm-modal");
+      await expect(modal).toBeVisible();
+      await page.getByRole("button", { name: "Close confirmation modal" }).click();
+      await expect(modal).toBeHidden();
+    }
+
+    // 3. Indonesian Shipping Couriers (FR-add-07)
+    await navigateViaSidebar(page, "Couriers");
+    await expect(page.getByRole("heading", { name: "Indonesian Shipping Couriers" })).toBeVisible();
+    await expect(page.getByTestId("couriers-rules-btn")).toBeVisible();
+    await expect(page.getByTestId("couriers-bulk-rates-btn")).toBeVisible();
+    await expect(page.getByTestId("couriers-connect-btn")).toBeVisible();
+    await page.getByTestId("couriers-tab-rates").click();
+    await expect(page.getByRole("region", { name: "Courier service rates comparison" })).toBeVisible();
+    await page.getByTestId("couriers-tab-all").click();
+    const firstSwitch = page.locator('[role="switch"]').first();
+    await expect(firstSwitch).toBeVisible();
+    await firstSwitch.click();
+    await expect(page.getByTestId("typed-confirm-modal")).toBeVisible();
+    await page.getByRole("button", { name: "Close confirmation modal" }).click();
+
+    // Verify zero horizontal overflow on current viewport
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+  });
 });

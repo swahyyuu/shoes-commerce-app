@@ -68,3 +68,88 @@ export function getProductStockSummary(
     tone: "success",
   };
 }
+
+export type CouponDerivedStatus = "active" | "scheduled" | "expired" | "draft";
+
+export function getCouponStatus(
+  coupon: {
+    isDraft?: boolean;
+    isActive: boolean;
+    startsAt: string;
+    expiresAt: string;
+  },
+  nowMs = Date.now()
+): CouponDerivedStatus {
+  if (coupon.isDraft || !coupon.isActive) return "draft";
+  const startMs = Date.parse(coupon.startsAt);
+  const endMs = Date.parse(coupon.expiresAt);
+  if (Number.isFinite(endMs) && endMs < nowMs) return "expired";
+  if (Number.isFinite(startMs) && startMs > nowMs) return "scheduled";
+  return "active";
+}
+
+export function getWibDaysLeft(isoDate: string, nowMs = Date.now()): number {
+  const endMs = Date.parse(isoDate);
+  if (!Number.isFinite(endMs) || endMs <= nowMs) return 0;
+  return Math.ceil((endMs - nowMs) / 86_400_000);
+}
+
+export type FlashSaleDerivedStatus = "active" | "scheduled" | "paused" | "ended";
+
+export function getFlashSaleStatus(
+  sale: {
+    status?: string;
+    effectiveStatus?: string;
+    isActive: boolean;
+    isPaused?: boolean;
+    startsAt: string;
+    endsAt: string;
+  },
+  nowMs = Date.now()
+): FlashSaleDerivedStatus {
+  if (sale.status === "cancelled" || sale.status === "ended" || sale.effectiveStatus === "cancelled" || sale.effectiveStatus === "ended") {
+    return "ended";
+  }
+  if (sale.isPaused || sale.effectiveStatus === "paused") {
+    return "paused";
+  }
+  const endMs = Date.parse(sale.endsAt);
+  const startMs = Date.parse(sale.startsAt);
+  if (Number.isFinite(endMs) && endMs < nowMs) return "ended";
+  if (Number.isFinite(startMs) && startMs > nowMs) return "scheduled";
+  if (!sale.isActive) return "paused";
+  return "active";
+}
+
+export function getFlashSaleProgressPercent(
+  startsAt: string,
+  endsAt: string,
+  nowMs = Date.now()
+): number {
+  const startMs = Date.parse(startsAt);
+  const endMs = Date.parse(endsAt);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return 0;
+  if (nowMs <= startMs) return 0;
+  if (nowMs >= endMs) return 100;
+  return Math.round(((nowMs - startMs) / (endMs - startMs)) * 100);
+}
+
+export function validateBulkRateUpdates(
+  updates: Array<{ tierId: string; baseRateIdr: number }>
+): { ok: true } | { ok: false; error: string } {
+  if (updates.length === 0) {
+    return { ok: false, error: "Provide at least one tier rate update." };
+  }
+  for (const u of updates) {
+    if (!u.tierId.trim()) {
+      return { ok: false, error: "Missing courier tier ID." };
+    }
+    if (!Number.isInteger(u.baseRateIdr) || u.baseRateIdr < 0) {
+      return {
+        ok: false,
+        error: "All shipping rates must be non-negative integer IDR values.",
+      };
+    }
+  }
+  return { ok: true };
+}

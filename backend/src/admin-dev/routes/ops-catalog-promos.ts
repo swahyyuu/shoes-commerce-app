@@ -57,6 +57,19 @@ const SafeHttpUrlSchema = z
     { message: "Tracking URL template must use http:// or https://" }
   );
 
+const CourierRegionSchema = z.enum(["nationwide", "java_bali", "jabodetabek"]);
+const CourierTrackingModeSchema = z.enum(["auto_awb", "manual_awb"]);
+const CampaignTypeSchema = z.enum(["flash_sale", "promo_banner", "seasonal_drop"]);
+
+const SafeBannerPathSchema = z
+  .string()
+  .trim()
+  .max(260)
+  .refine(
+    (v) => v.startsWith("/") || v.startsWith("https://") || v.startsWith("http://"),
+    { message: "Banner URL must be a relative path or http(s) URL" }
+  );
+
 const CreateCourierSchema = z.object({
   courierCode: z
     .string()
@@ -68,6 +81,10 @@ const CreateCourierSchema = z.object({
   courierName: z.string().trim().min(2).max(60),
   isActive: z.boolean().default(true),
   trackingUrlTemplate: SafeHttpUrlSchema.nullable().optional(),
+  coverageRegion: CourierRegionSchema.default("nationwide"),
+  trackingMode: CourierTrackingModeSchema.default("auto_awb"),
+  priority: z.number().int().min(1).max(99).default(10),
+  notes: z.string().trim().max(120).nullable().optional(),
   serviceTiers: z.array(ServiceTierInputSchema).min(1),
 });
 
@@ -75,8 +92,66 @@ const UpdateCourierSchema = z.object({
   courierName: z.string().trim().min(2).max(60).optional(),
   isActive: z.boolean().optional(),
   trackingUrlTemplate: SafeHttpUrlSchema.nullable().optional(),
+  coverageRegion: CourierRegionSchema.optional(),
+  trackingMode: CourierTrackingModeSchema.optional(),
+  priority: z.number().int().min(1).max(99).optional(),
+  notes: z.string().trim().max(120).nullable().optional(),
   serviceTiers: z.array(ServiceTierInputSchema).min(1).optional(),
 });
+
+const BulkCourierRatesSchema = z.object({
+  updates: z
+    .array(
+      z.object({
+        tierId: z.string().min(4).max(60),
+        baseRateIdr: z.number().int().nonnegative(),
+      })
+    )
+    .min(1)
+    .max(100),
+});
+
+const CouponSettingsSchema = z.object({
+  allowStacking: z.literal(false).default(false),
+  defaultPerUserLimit: z.number().int().min(1).max(20),
+  expiringSoonDays: z.number().int().min(1).max(180),
+  defaultMinOrderIdr: z.number().int().min(0).max(50_000_000),
+});
+
+const PromoRulesSchema = z.object({
+  maxDiscountPercent: z.number().int().min(1).max(80),
+  maxConcurrentActive: z.number().int().min(1).max(20),
+  requireBannerPreview: z.boolean(),
+  allowCouponOverlap: z.boolean(),
+});
+
+const ShippingRulesSchema = z.object({
+  defaultRegion: CourierRegionSchema,
+  autoAwbEnabled: z.boolean(),
+  freeShippingThresholdIdr: z.number().int().min(0).max(100_000_000),
+  insuranceRequiredAboveIdr: z.number().int().min(0).max(100_000_000),
+});
+
+const DEFAULT_COUPON_SETTINGS = {
+  allowStacking: false as const,
+  defaultPerUserLimit: 1,
+  expiringSoonDays: 30,
+  defaultMinOrderIdr: 0,
+};
+
+const DEFAULT_PROMO_RULES = {
+  maxDiscountPercent: 50,
+  maxConcurrentActive: 3,
+  requireBannerPreview: false,
+  allowCouponOverlap: true,
+};
+
+const DEFAULT_SHIPPING_RULES = {
+  defaultRegion: "nationwide" as const,
+  autoAwbEnabled: true,
+  freeShippingThresholdIdr: 1_500_000,
+  insuranceRequiredAboveIdr: 2_000_000,
+};
 
 const CreateCouponSchema = z
   .object({
@@ -100,6 +175,7 @@ const CreateCouponSchema = z
     startsAt: z.string().datetime(),
     expiresAt: z.string().datetime(),
     isActive: z.boolean().default(true),
+    isDraft: z.boolean().default(false),
   })
   .refine((c) => Date.parse(c.expiresAt) > Date.parse(c.startsAt), {
     message: "Coupon expiresAt must be after startsAt",
@@ -118,6 +194,7 @@ const UpdateCouponSchema = z.object({
   startsAt: z.string().datetime().optional(),
   expiresAt: z.string().datetime().optional(),
   isActive: z.boolean().optional(),
+  isDraft: z.boolean().optional(),
 });
 
 const ReturnPolicySchema = z.object({
@@ -172,6 +249,8 @@ const CreateFlashSaleSchema = z
     title: z.string().trim().min(3).max(120),
     bannerSubtitle: z.string().trim().min(3).max(200).default("Limited-time scheduled flash sale"),
     bannerImagePath: z.string().trim().max(260).nullable().optional(),
+    bannerUrl: SafeBannerPathSchema.nullable().optional(),
+    campaignType: CampaignTypeSchema.default("flash_sale"),
     discountPercent: z.number().int().min(1).max(80),
     startsAt: z.string().datetime(),
     endsAt: z.string().datetime(),
@@ -186,10 +265,13 @@ const UpdateFlashSaleSchema = z.object({
   title: z.string().trim().min(3).max(120).optional(),
   bannerSubtitle: z.string().trim().min(3).max(200).optional(),
   bannerImagePath: z.string().trim().max(260).nullable().optional(),
+  bannerUrl: SafeBannerPathSchema.nullable().optional(),
+  campaignType: CampaignTypeSchema.optional(),
   discountPercent: z.number().int().min(1).max(80).optional(),
   startsAt: z.string().datetime().optional(),
   endsAt: z.string().datetime().optional(),
   status: z.enum(["scheduled", "active", "ended", "cancelled"]).optional(),
+  paused: z.boolean().optional(),
   productIds: z.array(z.string().min(6).max(40)).optional(),
 });
 
@@ -210,6 +292,8 @@ interface CouponRow {
   starts_at: Date;
   expires_at: Date;
   is_active: boolean;
+  is_draft?: boolean;
+  discount_given_idr?: string | number | null;
 }
 
 interface ReturnRequestRow {
@@ -236,11 +320,15 @@ interface FlashSaleRow {
   title: string;
   banner_subtitle: string;
   banner_image_path: string | null;
+  banner_url?: string | null;
+  campaign_type?: "flash_sale" | "promo_banner" | "seasonal_drop";
+  paused_at?: Date | null;
   discount_percent: number;
   starts_at: Date;
   ends_at: Date;
   status: "scheduled" | "active" | "ended" | "cancelled";
   target_product_ids_json: string[];
+  attributed_revenue_idr?: string | number | null;
   created_at: Date;
 }
 
@@ -259,27 +347,42 @@ function formatCoupon(c: CouponRow) {
     perUserLimit: c.per_user_limit,
     globalUsageLimit: c.global_usage_limit,
     globalUsedCount: c.global_used_count,
+    discountGivenIdr: Number(c.discount_given_idr ?? 0),
     startsAt: new Date(c.starts_at).toISOString(),
     expiresAt: new Date(c.expires_at).toISOString(),
     startsAtWib: formatDateWib(c.starts_at, false),
     expiresAtWib: formatDateWib(c.expires_at, false),
     isActive: c.is_active,
+    isDraft: Boolean(c.is_draft),
   };
 }
 
 function formatFlashSale(f: FlashSaleRow) {
+  const isPaused = Boolean(f.paused_at);
+  const effectiveStatus =
+    f.status === "cancelled" || f.status === "ended"
+      ? f.status
+      : isPaused
+        ? "paused"
+        : f.status;
   return {
     id: f.id,
     promoSlug: f.promo_slug,
     title: f.title,
     bannerSubtitle: f.banner_subtitle,
     bannerImagePath: f.banner_image_path,
+    bannerUrl: f.banner_url ?? f.banner_image_path,
+    campaignType: f.campaign_type ?? "flash_sale",
     discountPercent: f.discount_percent,
     startsAt: new Date(f.starts_at).toISOString(),
     endsAt: new Date(f.ends_at).toISOString(),
     startsAtWib: formatDateWib(f.starts_at, true),
     endsAtWib: formatDateWib(f.ends_at, true),
     status: f.status,
+    effectiveStatus,
+    isPaused,
+    pausedAt: f.paused_at ? new Date(f.paused_at).toISOString() : null,
+    attributedRevenueIdr: Number(f.attributed_revenue_idr ?? 0),
     productIds: Array.isArray(f.target_product_ids_json) ? f.target_product_ids_json : [],
   };
 }
@@ -293,8 +396,135 @@ export async function registerOpsCatalogPromosRoutes(
   // =========================================================
   app.get("/api/ops/couriers", async (req, reply) => {
     await deps.realm.requireStaffSession(req, reply);
-    const couriers = await deps.shippingAdapter.listCouriers({ activeOnly: false });
-    return { couriers };
+    const [couriers, metaRes] = await Promise.all([
+      deps.shippingAdapter.listCouriers({ activeOnly: false }),
+      deps.pool.query<{
+        id: string;
+        coverage_region: string | null;
+        tracking_mode: string | null;
+        priority: number | null;
+        notes: string | null;
+      }>("SELECT id, coverage_region, tracking_mode, priority, notes FROM commerce.couriers"),
+    ]);
+    const metaById = new Map(metaRes.rows.map((r) => [r.id, r]));
+    const enriched = couriers
+      .map((c) => {
+        const meta = metaById.get(c.id);
+        return {
+          ...c,
+          coverageRegion: meta?.coverage_region ?? "nationwide",
+          trackingMode: meta?.tracking_mode ?? "auto_awb",
+          priority: meta?.priority ?? 10,
+          notes: meta?.notes ?? null,
+        };
+      })
+      .sort((a, b) => a.priority - b.priority || a.courierName.localeCompare(b.courierName));
+    return { couriers: enriched };
+  });
+
+  app.get("/api/ops/couriers/settings", async (req, reply) => {
+    await deps.realm.requireStaffSession(req, reply);
+    const res = await deps.pool.query<{ value_json: unknown; updated_at: Date }>(
+      "SELECT value_json, updated_at FROM ops.platform_settings WHERE key = 'shipping_rules' LIMIT 1"
+    );
+    const row = res.rows[0];
+    return {
+      settings: row?.value_json ?? DEFAULT_SHIPPING_RULES,
+      updatedAt: row?.updated_at ? new Date(row.updated_at).toISOString() : null,
+    };
+  });
+
+  app.patch("/api/ops/couriers/settings", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["ordinary_admin", "admin_manager"],
+    });
+    assertTypedConfirmation(extractTypedConfirmationToken(req), "SHIPPING-RULES");
+    const body = parseOrThrow(ShippingRulesSchema, req.body);
+
+    const prevRes = await deps.pool.query<{ value_json: unknown }>(
+      "SELECT value_json FROM ops.platform_settings WHERE key = 'shipping_rules' LIMIT 1"
+    );
+    const previous = prevRes.rows[0]?.value_json ?? DEFAULT_SHIPPING_RULES;
+
+    const client = await deps.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const upd = await client.query<{ value_json: unknown; updated_at: Date }>(
+        `INSERT INTO ops.platform_settings (key, value_json, updated_by, updated_at)
+         VALUES ('shipping_rules', $1::jsonb, $2, NOW())
+         ON CONFLICT (key) DO UPDATE SET
+           value_json = EXCLUDED.value_json,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = NOW()
+         RETURNING value_json, updated_at`,
+        [JSON.stringify(body), staff.id]
+      );
+      await appendAuditLog(client, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "SHIPPING_RULES_UPDATED",
+        targetType: "platform_setting",
+        targetId: "shipping_rules",
+        beforeJson: previous,
+        afterJson: body,
+        ipSummary: summarizeIp(req.ip),
+      });
+      await client.query("COMMIT");
+      return {
+        settings: upd.rows[0]!.value_json,
+        updatedAt: new Date(upd.rows[0]!.updated_at).toISOString(),
+      };
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  });
+
+  app.patch("/api/ops/couriers/bulk-rates", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["ordinary_admin", "admin_manager"],
+    });
+    assertTypedConfirmation(extractTypedConfirmationToken(req), "BULK-RATES");
+    const body = parseOrThrow(BulkCourierRatesSchema, req.body);
+
+    const ipSummary = summarizeIp(req.ip);
+    const client = await deps.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const updatedTierIds: string[] = [];
+      for (const item of body.updates) {
+        const res = await client.query<{ id: string }>(
+          `UPDATE commerce.courier_service_tiers
+           SET base_rate_idr = $2
+           WHERE id = $1
+           RETURNING id`,
+          [item.tierId, item.baseRateIdr]
+        );
+        if (res.rows[0]) updatedTierIds.push(res.rows[0].id);
+      }
+      if (updatedTierIds.length === 0) {
+        throw new AppError(404, "TIER_NOT_FOUND", "No matching courier service tiers found");
+      }
+      await appendAuditLog(client, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "COURIER_RATES_BULK_UPDATED",
+        targetType: "courier_service_tiers",
+        targetId: `BULK:${updatedTierIds.length}`,
+        beforeJson: null,
+        afterJson: { updates: body.updates, updatedTierIds },
+        ipSummary,
+      });
+      await client.query("COMMIT");
+      return { updatedCount: updatedTierIds.length, updatedTierIds };
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
   });
 
   app.post("/api/ops/couriers", async (req, reply) => {
@@ -329,14 +559,20 @@ export async function registerOpsCatalogPromosRoutes(
     try {
       await client.query("BEGIN");
       await client.query(
-        `INSERT INTO commerce.couriers (id, courier_code, courier_name, is_active, tracking_url_template)
-         VALUES ($1,$2,$3,$4,$5)`,
+        `INSERT INTO commerce.couriers (
+           id, courier_code, courier_name, is_active, tracking_url_template,
+           coverage_region, tracking_mode, priority, notes
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
         [
           courierId,
           body.courierCode,
           body.courierName,
           body.isActive,
           body.trackingUrlTemplate ?? null,
+          body.coverageRegion,
+          body.trackingMode,
+          body.priority,
+          body.notes ?? null,
         ]
       );
 
@@ -366,6 +602,10 @@ export async function registerOpsCatalogPromosRoutes(
         courierCode: body.courierCode,
         courierName: body.courierName,
         isActive: body.isActive,
+        coverageRegion: body.coverageRegion,
+        trackingMode: body.trackingMode,
+        priority: body.priority,
+        notes: body.notes ?? null,
         ...(body.trackingUrlTemplate ? { trackingUrlTemplate: body.trackingUrlTemplate } : {}),
         serviceTiers: tiers,
       };
@@ -404,6 +644,10 @@ export async function registerOpsCatalogPromosRoutes(
         courier_name: string;
         is_active: boolean;
         tracking_url_template: string | null;
+        coverage_region: string | null;
+        tracking_mode: string | null;
+        priority: number | null;
+        notes: string | null;
       }>("SELECT * FROM commerce.couriers WHERE id = $1 LIMIT 1", [req.params.courierId]);
       const existing = existingRes.rows[0];
       if (!existing) {
@@ -422,6 +666,10 @@ export async function registerOpsCatalogPromosRoutes(
            SET courier_name = $2,
                is_active = $3,
                tracking_url_template = $4,
+               coverage_region = $5,
+               tracking_mode = $6,
+               priority = $7,
+               notes = $8,
                updated_at = NOW()
            WHERE id = $1`,
           [
@@ -431,6 +679,10 @@ export async function registerOpsCatalogPromosRoutes(
             body.trackingUrlTemplate !== undefined
               ? body.trackingUrlTemplate
               : existing.tracking_url_template,
+            body.coverageRegion ?? existing.coverage_region ?? "nationwide",
+            body.trackingMode ?? existing.tracking_mode ?? "auto_awb",
+            body.priority ?? existing.priority ?? 10,
+            body.notes !== undefined ? body.notes : existing.notes,
           ]
         );
 
@@ -552,9 +804,133 @@ export async function registerOpsCatalogPromosRoutes(
   app.get("/api/ops/coupons", async (req, reply) => {
     await deps.realm.requireStaffSession(req, reply);
     const res = await deps.pool.query<CouponRow>(
-      "SELECT * FROM commerce.coupons ORDER BY created_at DESC"
+      `SELECT c.*,
+              COALESCE((
+                SELECT SUM(o.discount_amount_idr)
+                FROM commerce.orders o
+                WHERE o.coupon_id = c.id AND o.status NOT IN ('cancelled','refunded')
+              ), 0)::bigint AS discount_given_idr
+       FROM commerce.coupons c
+       ORDER BY c.created_at DESC`
     );
     return { coupons: res.rows.map(formatCoupon) };
+  });
+
+  app.get("/api/ops/coupons/export", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply);
+    const res = await deps.pool.query<CouponRow>(
+      `SELECT c.*,
+              COALESCE((
+                SELECT SUM(o.discount_amount_idr)
+                FROM commerce.orders o
+                WHERE o.coupon_id = c.id AND o.status NOT IN ('cancelled','refunded')
+              ), 0)::bigint AS discount_given_idr
+       FROM commerce.coupons c
+       ORDER BY c.created_at DESC`
+    );
+    const csv = buildCsv(
+      [
+        "code",
+        "termsSummary",
+        "discountType",
+        "discountValue",
+        "minOrderIdr",
+        "globalUsedCount",
+        "globalUsageLimit",
+        "discountGivenIdr",
+        "status",
+        "expiresAtWib",
+      ],
+      res.rows.map((c) => [
+        c.code,
+        c.terms_summary,
+        c.discount_type,
+        c.discount_value,
+        Number(c.min_order_idr),
+        c.global_used_count,
+        c.global_usage_limit,
+        Number(c.discount_given_idr ?? 0),
+        c.is_draft ? "draft" : c.is_active ? "active" : "paused",
+        formatDateWib(c.expires_at, false),
+      ])
+    );
+
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "COUPONS_EXPORTED",
+      targetType: "coupon_csv",
+      targetId: `EXPORT:${res.rows.length}`,
+      beforeJson: null,
+      afterJson: { rowCount: res.rows.length },
+      ipSummary: summarizeIp(req.ip),
+    });
+
+    reply
+      .header("Content-Type", "text/csv; charset=utf-8")
+      .header("Content-Disposition", 'attachment; filename="aus-coupons.csv"')
+      .header("X-Content-Type-Options", "nosniff");
+    return reply.send(csv);
+  });
+
+  app.get("/api/ops/coupons/settings", async (req, reply) => {
+    await deps.realm.requireStaffSession(req, reply);
+    const res = await deps.pool.query<{ value_json: unknown; updated_at: Date }>(
+      "SELECT value_json, updated_at FROM ops.platform_settings WHERE key = 'coupon_settings' LIMIT 1"
+    );
+    const row = res.rows[0];
+    return {
+      settings: row?.value_json ?? DEFAULT_COUPON_SETTINGS,
+      updatedAt: row?.updated_at ? new Date(row.updated_at).toISOString() : null,
+    };
+  });
+
+  app.patch("/api/ops/coupons/settings", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["ordinary_admin", "admin_manager"],
+    });
+    assertTypedConfirmation(extractTypedConfirmationToken(req), "COUPON-SETTINGS");
+    const body = parseOrThrow(CouponSettingsSchema, req.body);
+
+    const prevRes = await deps.pool.query<{ value_json: unknown }>(
+      "SELECT value_json FROM ops.platform_settings WHERE key = 'coupon_settings' LIMIT 1"
+    );
+    const previous = prevRes.rows[0]?.value_json ?? DEFAULT_COUPON_SETTINGS;
+
+    const client = await deps.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const upd = await client.query<{ value_json: unknown; updated_at: Date }>(
+        `INSERT INTO ops.platform_settings (key, value_json, updated_by, updated_at)
+         VALUES ('coupon_settings', $1::jsonb, $2, NOW())
+         ON CONFLICT (key) DO UPDATE SET
+           value_json = EXCLUDED.value_json,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = NOW()
+         RETURNING value_json, updated_at`,
+        [JSON.stringify(body), staff.id]
+      );
+      await appendAuditLog(client, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "COUPON_SETTINGS_UPDATED",
+        targetType: "platform_setting",
+        targetId: "coupon_settings",
+        beforeJson: previous,
+        afterJson: body,
+        ipSummary: summarizeIp(req.ip),
+      });
+      await client.query("COMMIT");
+      return {
+        settings: upd.rows[0]!.value_json,
+        updatedAt: new Date(upd.rows[0]!.updated_at).toISOString(),
+      };
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
   });
 
   app.post("/api/ops/coupons", async (req, reply) => {
@@ -584,6 +960,7 @@ export async function registerOpsCatalogPromosRoutes(
 
     const couponId = `cpn_${generateNonSequentialId(18)}`;
     const ipSummary = summarizeIp(req.ip);
+    const effectiveActive = body.isDraft ? false : body.isActive;
     const client = await deps.pool.connect();
     try {
       await client.query("BEGIN");
@@ -592,8 +969,8 @@ export async function registerOpsCatalogPromosRoutes(
            id, code, terms_summary, discount_type, discount_value, max_discount_idr,
            min_order_idr, scope_origin, scope_gender, scope_brand,
            per_user_limit, global_usage_limit, global_used_count,
-           starts_at, expires_at, is_active
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,0,$13,$14,$15)
+           starts_at, expires_at, is_active, is_draft
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,0,$13,$14,$15,$16)
          RETURNING *`,
         [
           couponId,
@@ -610,7 +987,8 @@ export async function registerOpsCatalogPromosRoutes(
           body.globalUsageLimit,
           body.startsAt,
           body.expiresAt,
-          body.isActive,
+          effectiveActive,
+          body.isDraft,
         ]
       );
       const formatted = formatCoupon(ins.rows[0]!);
@@ -656,6 +1034,8 @@ export async function registerOpsCatalogPromosRoutes(
       const body = parseOrThrow(UpdateCouponSchema, req.body);
       const ipSummary = summarizeIp(req.ip);
 
+      const nextDraft = body.isDraft ?? Boolean(existing.is_draft);
+      const nextActive = nextDraft ? false : (body.isActive ?? existing.is_active);
       const client = await deps.pool.connect();
       try {
         await client.query("BEGIN");
@@ -670,6 +1050,7 @@ export async function registerOpsCatalogPromosRoutes(
                starts_at = $8,
                expires_at = $9,
                is_active = $10,
+               is_draft = $11,
                updated_at = NOW()
            WHERE id = $1
            RETURNING *`,
@@ -683,7 +1064,8 @@ export async function registerOpsCatalogPromosRoutes(
             body.globalUsageLimit ?? existing.global_usage_limit,
             body.startsAt ?? existing.starts_at.toISOString(),
             body.expiresAt ?? existing.expires_at.toISOString(),
-            body.isActive ?? existing.is_active,
+            nextActive,
+            nextDraft,
           ]
         );
         const formatted = formatCoupon(upd.rows[0]!);
@@ -1219,9 +1601,82 @@ export async function registerOpsCatalogPromosRoutes(
       allowedRoles: ["admin_manager", "developer"],
     });
     const res = await deps.pool.query<FlashSaleRow>(
-      "SELECT * FROM commerce.flash_sales ORDER BY starts_at DESC"
+      `SELECT f.*,
+              COALESCE((
+                SELECT SUM(oi.unit_price_idr * oi.quantity)
+                FROM commerce.order_items oi
+                JOIN commerce.orders o ON o.id = oi.order_id
+                WHERE o.status IN ('paid','packing','shipped','delivered')
+                  AND o.created_at BETWEEN f.starts_at AND f.ends_at
+                  AND jsonb_array_length(COALESCE(f.target_product_ids_json, '[]'::jsonb)) > 0
+                  AND f.target_product_ids_json ? oi.product_id
+              ), 0)::bigint AS attributed_revenue_idr
+       FROM commerce.flash_sales f
+       ORDER BY f.starts_at DESC`
     );
     return { flashSales: res.rows.map(formatFlashSale) };
+  });
+
+  app.get("/api/ops/flash-sales/settings", async (req, reply) => {
+    await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["admin_manager", "developer"],
+    });
+    const res = await deps.pool.query<{ value_json: unknown; updated_at: Date }>(
+      "SELECT value_json, updated_at FROM ops.platform_settings WHERE key = 'promo_rules' LIMIT 1"
+    );
+    const row = res.rows[0];
+    return {
+      settings: row?.value_json ?? DEFAULT_PROMO_RULES,
+      updatedAt: row?.updated_at ? new Date(row.updated_at).toISOString() : null,
+    };
+  });
+
+  app.patch("/api/ops/flash-sales/settings", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["admin_manager", "developer"],
+    });
+    assertTypedConfirmation(extractTypedConfirmationToken(req), "PROMO-RULES");
+    const body = parseOrThrow(PromoRulesSchema, req.body);
+
+    const prevRes = await deps.pool.query<{ value_json: unknown }>(
+      "SELECT value_json FROM ops.platform_settings WHERE key = 'promo_rules' LIMIT 1"
+    );
+    const previous = prevRes.rows[0]?.value_json ?? DEFAULT_PROMO_RULES;
+
+    const client = await deps.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const upd = await client.query<{ value_json: unknown; updated_at: Date }>(
+        `INSERT INTO ops.platform_settings (key, value_json, updated_by, updated_at)
+         VALUES ('promo_rules', $1::jsonb, $2, NOW())
+         ON CONFLICT (key) DO UPDATE SET
+           value_json = EXCLUDED.value_json,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = NOW()
+         RETURNING value_json, updated_at`,
+        [JSON.stringify(body), staff.id]
+      );
+      await appendAuditLog(client, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "PROMO_RULES_UPDATED",
+        targetType: "platform_setting",
+        targetId: "promo_rules",
+        beforeJson: previous,
+        afterJson: body,
+        ipSummary: summarizeIp(req.ip),
+      });
+      await client.query("COMMIT");
+      return {
+        settings: upd.rows[0]!.value_json,
+        updatedAt: new Date(upd.rows[0]!.updated_at).toISOString(),
+      };
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
   });
 
   app.post("/api/ops/flash-sales", async (req, reply) => {
@@ -1257,16 +1712,18 @@ export async function registerOpsCatalogPromosRoutes(
       await client.query("BEGIN");
       const ins = await client.query<FlashSaleRow>(
         `INSERT INTO commerce.flash_sales (
-           id, promo_slug, title, banner_subtitle, banner_image_path,
-           discount_percent, starts_at, ends_at, status, target_product_ids_json
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)
+           id, promo_slug, title, banner_subtitle, banner_image_path, banner_url,
+           campaign_type, discount_percent, starts_at, ends_at, status, target_product_ids_json
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb)
          RETURNING *`,
         [
           promoId,
           body.promoSlug,
           body.title,
           body.bannerSubtitle,
-          body.bannerImagePath ?? null,
+          body.bannerImagePath ?? body.bannerUrl ?? null,
+          body.bannerUrl ?? body.bannerImagePath ?? null,
+          body.campaignType,
           body.discountPercent,
           body.startsAt,
           body.endsAt,
@@ -1322,6 +1779,15 @@ export async function registerOpsCatalogPromosRoutes(
         throw new AppError(422, "VALIDATION_ERROR", "Flash sale endsAt must be after startsAt");
       }
 
+      const nextPausedAt =
+        body.paused === true
+          ? (existing.paused_at ?? new Date()).toISOString()
+          : body.paused === false
+            ? null
+            : existing.paused_at
+              ? existing.paused_at.toISOString()
+              : null;
+
       const ipSummary = summarizeIp(req.ip);
       const client = await deps.pool.connect();
       try {
@@ -1331,11 +1797,14 @@ export async function registerOpsCatalogPromosRoutes(
            SET title = $2,
                banner_subtitle = $3,
                banner_image_path = $4,
-               discount_percent = $5,
-               starts_at = $6,
-               ends_at = $7,
-               status = $8,
-               target_product_ids_json = $9::jsonb
+               banner_url = $5,
+               campaign_type = $6,
+               discount_percent = $7,
+               starts_at = $8,
+               ends_at = $9,
+               status = $10,
+               paused_at = $11,
+               target_product_ids_json = $12::jsonb
            WHERE id = $1
            RETURNING *`,
           [
@@ -1343,10 +1812,13 @@ export async function registerOpsCatalogPromosRoutes(
             body.title ?? existing.title,
             body.bannerSubtitle ?? existing.banner_subtitle,
             body.bannerImagePath !== undefined ? body.bannerImagePath : existing.banner_image_path,
+            body.bannerUrl !== undefined ? body.bannerUrl : (existing.banner_url ?? existing.banner_image_path),
+            body.campaignType ?? existing.campaign_type ?? "flash_sale",
             body.discountPercent ?? existing.discount_percent,
             nextStartsAt,
             nextEndsAt,
             body.status ?? existing.status,
+            nextPausedAt,
             JSON.stringify(body.productIds ?? existing.target_product_ids_json),
           ]
         );

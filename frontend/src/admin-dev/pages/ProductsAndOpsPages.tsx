@@ -13,7 +13,6 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import type { Coupon, Courier } from "@aus/shared/contracts/checkout";
 import {
   ACTIVITY_CATEGORIES,
   ACTIVITY_CATEGORY_LABELS,
@@ -26,12 +25,11 @@ import {
   StatusBadge,
   UiStatePreviewBar,
   ValidationSummary,
-  PermissionGuardCard,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { formatDateWib, formatIdr } from "@common/format";
 import { useUiStateMode } from "@common/useUiStateMode";
-import type { OpsFlashSale, OpsProduct, OpsReturn, ReturnPolicy } from "../data/mockData";
+import type { OpsProduct, OpsReturn, ReturnPolicy } from "../data/mockData";
 import { useOps } from "../context/OpsContext";
 import {
   archiveProductMock,
@@ -40,9 +38,6 @@ import {
   CSV_TEMPLATE_HEADER,
   decideReturnRequestMock,
   parseBulkProductCsv,
-  saveCouponMock,
-  saveCourierMock,
-  saveFlashSaleMock,
   upsertProductMock,
 } from "../services/opsApi";
 import { opsLiveApi } from "../services/liveClient";
@@ -1981,195 +1976,6 @@ export function AdminReturnsPage() {
   );
 }
 
-export function AdminCouponsPage() {
-  const { liveMode, role, staffUser, coupons, saveCoupon, refreshCoupons } = useOps();
-  const [editing, setEditing] = useState<Coupon | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
-
-  return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-[26px] font-bold">Discount Coupons (Single Non-Stackable)</h1>
-      </div>
-      {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
-      <div tabIndex={0} role="region" aria-label="Discount coupons table" className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-x-auto">
-        <table className="w-full text-[13px]">
-          <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left">
-            <tr>
-              <th className="py-3 px-4 font-medium">Code</th>
-              <th className="py-3 px-4 font-medium">Terms</th>
-              <th className="py-3 px-4 font-medium">Quota Used</th>
-              <th className="py-3 px-4 font-medium">Expires (WIB)</th>
-              <th className="py-3 px-4 font-medium">Status</th>
-              {role !== "developer" && <th className="py-3 px-4 font-medium text-right">Action</th>}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[var(--border-subtle)]">
-            {coupons.map((c) => (
-              <tr key={c.id} className="h-[52px]">
-                <td className="px-4 font-mono font-bold">{c.code}</td>
-                <td className="px-4 text-[var(--text-secondary)]">{c.termsSummary}</td>
-                <td className="px-4 font-mono-num">{c.globalUsedCount} / {c.globalUsageLimit}</td>
-                <td className="px-4 font-mono text-[12px] text-[var(--text-muted)]">{formatDateWib(c.expiresAt)}</td>
-                <td className="px-4">
-                  <StatusBadge tone={c.isActive ? "success" : "neutral"}>
-                    {c.isActive ? "Active" : "Paused"}
-                  </StatusBadge>
-                </td>
-                {role !== "developer" && (
-                  <td className="px-4 text-right">
-                    <button
-                      type="button"
-                      onClick={() => setEditing(c)}
-                      className="text-[12px] font-semibold brand-link hover:underline cursor-pointer"
-                    >
-                      {c.isActive ? "Pause" : "Activate"}
-                    </button>
-                  </td>
-                )}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {editing && (
-        <TypedConfirmCrudModal
-          open
-          onClose={() => setEditing(null)}
-          title={`Toggle Coupon · ${editing.code}`}
-          description="Every coupon mutation requires exact Coupon Code confirmation."
-          expectedToken={editing.code}
-          diffs={[{ field: "isActive", before: String(editing.isActive), after: String(!editing.isActive) }]}
-          onConfirm={async (typedToken) => {
-            if (liveMode) {
-              try {
-                await opsLiveApi.updateCoupon(
-                  editing.id,
-                  { isActive: !editing.isActive },
-                  typedToken
-                );
-                await refreshCoupons();
-                setToast(`Coupon ${editing.code} toggled.`);
-              } catch (err) {
-                setToast(err instanceof Error ? err.message : "Coupon update failed.");
-              }
-              return;
-            }
-            if (!staffUser) return;
-            const res = saveCouponMock({
-              coupon: { ...editing, isActive: !editing.isActive },
-              typedConfirmationToken: typedToken,
-              actor: staffUser,
-            });
-            if (res.ok) {
-              saveCoupon(res.coupon, res.audit);
-              setToast(`Coupon ${res.coupon.code} is now ${res.coupon.isActive ? "active" : "paused"}.`);
-            }
-          }}
-        />
-      )}
-    </div>
-  );
-}
-
-export function AdminCouriersPage() {
-  const { liveMode, role, staffUser, couriers, saveCourier, refreshCouriers } = useOps();
-  const [editing, setEditing] = useState<{ courier: Courier; tierId: string; rate: number } | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
-
-  return (
-    <div className="space-y-5">
-      <h1 className="text-[26px] font-bold">Indonesian Shipping Couriers</h1>
-      {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {couriers.map((c) => (
-          <div key={c.id} className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-[16px] font-bold">{c.courierName} ({c.courierCode})</h2>
-              <StatusBadge tone={c.isActive ? "success" : "neutral"}>
-                {c.isActive ? "Active" : "Inactive"}
-              </StatusBadge>
-            </div>
-            <div className="divide-y divide-[var(--border-subtle)] text-[13px]">
-              {c.serviceTiers.map((t) => (
-                <div key={t.id} className="py-2 flex items-center justify-between gap-2">
-                  <span>{t.tierName} · ETA {t.etaMinDays}–{t.etaMaxDays}d</span>
-                  <div className="flex items-center gap-3">
-                    <span className="font-mono-num font-semibold">{formatIdr(t.baseRateIdr)}</span>
-                    {role !== "developer" && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setEditing({ courier: c, tierId: t.id, rate: t.baseRateIdr + 2000 })
-                        }
-                        className="text-[11px] font-semibold brand-link hover:underline cursor-pointer"
-                      >
-                        +Rp 2k
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
-      {editing && (
-        <TypedConfirmCrudModal
-          open
-          onClose={() => setEditing(null)}
-          title={`Update Courier Rate · ${editing.courier.courierCode}`}
-          description="Type exact Courier Code to confirm shipping tier adjustment."
-          expectedToken={editing.courier.courierCode}
-          diffs={[
-            {
-              field: "baseRateIdr",
-              before: formatIdr(editing.courier.serviceTiers.find((t) => t.id === editing.tierId)?.baseRateIdr ?? 0),
-              after: formatIdr(editing.rate),
-            },
-          ]}
-          onConfirm={async (typedToken) => {
-            if (liveMode) {
-              try {
-                await opsLiveApi.updateCourier(
-                  editing.courier.id,
-                  {
-                    serviceTiers: editing.courier.serviceTiers.map((t) =>
-                      t.id === editing.tierId ? { ...t, baseRateIdr: editing.rate } : t
-                    ),
-                  },
-                  typedToken
-                );
-                await refreshCouriers();
-                setToast(`Updated ${editing.courier.courierCode} tier rate.`);
-              } catch (err) {
-                setToast(err instanceof Error ? err.message : "Courier update failed.");
-              }
-              return;
-            }
-            if (!staffUser) return;
-            const nextCourier: Courier = {
-              ...editing.courier,
-              serviceTiers: editing.courier.serviceTiers.map((t) =>
-                t.id === editing.tierId ? { ...t, baseRateIdr: editing.rate } : t
-              ),
-            };
-            const res = saveCourierMock({
-              courier: nextCourier,
-              typedConfirmationToken: typedToken,
-              actor: staffUser,
-            });
-            if (res.ok) {
-              saveCourier(res.courier, res.audit);
-              setToast(`Updated ${res.courier.courierCode} tier rate.`);
-            }
-          }}
-        />
-      )}
-    </div>
-  );
-}
-
 export function AdminChatsPage() {
   const {
     role,
@@ -2276,146 +2082,6 @@ export function AdminChatsPage() {
           </section>
         )}
       </div>
-    </div>
-  );
-}
-
-export function AdminFlashSalesPage() {
-  const { liveMode, role, staffUser, flashSales, saveFlashSale, refreshFlashSales } = useOps();
-  const [confirmTarget, setConfirmTarget] = useState<OpsFlashSale | null>(null);
-  const [newTitle, setNewTitle] = useState("");
-  const [newSlug, setNewSlug] = useState("");
-  const [toast, setToast] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  if (role === "ordinary_admin") {
-    return (
-      <PermissionGuardCard
-        asPageHeading
-        code="403"
-        title="Flash Sales Restricted"
-        message="Scheduled Flash Sales & Promo Banners are restricted to Admin Manager and Developer."
-      />
-    );
-  }
-
-  return (
-    <div className="space-y-5">
-      <h1 className="text-[26px] font-bold">Scheduled Flash Sales &amp; Promo Banners</h1>
-      {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
-      {errorMsg && <ValidationSummary errors={[errorMsg]} />}
-
-      <section className="rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 space-y-3">
-        <h2 className="text-[15px] font-bold">Schedule New Flash Sale</h2>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[13px]">
-          <input value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder="e.g., Weekend Local Drop 15%" className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]" />
-          <input value={newSlug} onChange={(e) => setNewSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))} placeholder="e.g., weekend-local-drop" className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono" />
-          <button
-            type="button"
-            onClick={() => {
-              if (!newTitle.trim() || !newSlug.trim()) {
-                setErrorMsg("Enter both title and promo slug.");
-                return;
-              }
-              setErrorMsg(null);
-              setConfirmTarget({
-                id: `fls_${generateNonSequentialId(16)}`,
-                promoSlug: newSlug.trim(),
-                title: newTitle.trim(),
-                bannerSubtitle: "Scheduled storefront promo banner",
-                discountType: "percentage",
-                discountValue: 15,
-                startsAt: "2026-12-25T17:00:00.000Z",
-                endsAt: "2026-12-28T16:59:59.000Z",
-                isActive: true,
-                targetProductIds: [],
-              });
-            }}
-            className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold cursor-pointer"
-          >
-            Save Promo (Typed Token)
-          </button>
-        </div>
-      </section>
-
-      <div className="space-y-3">
-        {flashSales.map((fs) => (
-          <div key={fs.id} className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <h2 className="text-[17px] font-bold">{fs.title}</h2>
-                <StatusBadge tone={fs.isActive ? "brand" : "neutral"}>
-                  {fs.isActive ? "Active" : "Scheduled / Paused"}
-                </StatusBadge>
-              </div>
-              <p className="text-[13px] text-[var(--text-secondary)]">{fs.bannerSubtitle}</p>
-              <p className="text-[12px] font-mono text-[var(--text-muted)]">
-                Slug: {fs.promoSlug} · {formatDateWib(fs.startsAt, true)} → {formatDateWib(fs.endsAt, true)}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setConfirmTarget({ ...fs, isActive: !fs.isActive })}
-              className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] text-[12px] font-semibold cursor-pointer"
-            >
-              {fs.isActive ? "Pause Sale" : "Activate Sale"}
-            </button>
-          </div>
-        ))}
-      </div>
-
-      {confirmTarget && (
-        <TypedConfirmCrudModal
-          open
-          onClose={() => setConfirmTarget(null)}
-          title={`Confirm Flash Sale · ${confirmTarget.promoSlug}`}
-          description="Type exact Promo Slug before mutating Flash Sale schedule."
-          expectedToken={confirmTarget.promoSlug}
-          diffs={[
-            { field: "title", before: "—", after: confirmTarget.title },
-            { field: "isActive", before: "—", after: String(confirmTarget.isActive) },
-          ]}
-          onConfirm={async (typedToken) => {
-            if (liveMode) {
-              try {
-                await opsLiveApi.saveFlashSale(
-                  {
-                    promoSlug: confirmTarget.promoSlug,
-                    title: confirmTarget.title,
-                    bannerSubtitle: confirmTarget.bannerSubtitle,
-                    discountPercent: confirmTarget.discountValue,
-                    startsAt: confirmTarget.startsAt,
-                    endsAt: confirmTarget.endsAt,
-                    status: confirmTarget.isActive ? "active" : "scheduled",
-                  },
-                  typedToken
-                );
-                await refreshFlashSales();
-                setNewTitle("");
-                setNewSlug("");
-                setToast(`Flash Sale "${confirmTarget.promoSlug}" saved.`);
-              } catch (err) {
-                setErrorMsg(err instanceof Error ? err.message : "Flash sale save failed.");
-              }
-              return;
-            }
-            if (!staffUser) return;
-            const res = saveFlashSaleMock({
-              promo: confirmTarget,
-              typedConfirmationToken: typedToken,
-              actor: staffUser,
-            });
-            if (!res.ok) {
-              setErrorMsg(res.error);
-              return;
-            }
-            saveFlashSale(res.promo, res.audit);
-            setNewTitle("");
-            setNewSlug("");
-            setToast(`Flash Sale "${res.promo.promoSlug}" saved.`);
-          }}
-        />
-      )}
     </div>
   );
 }
