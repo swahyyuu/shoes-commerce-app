@@ -27,8 +27,8 @@ const MANAGER_EMAIL = "manager@aus.local";
 const MANAGER_PASS = "MgrLocal!Pass2026"; // gitleaks:allow
 const DEV_EMAIL = "dev@aus.local";
 const DEV_PASS = "DevLocal!Pass2026"; // gitleaks:allow
-const CUSTOMER_PASS = "CustLocal!2026"; // gitleaks:allow
-const CUSTOMER_PIN = "246810";
+const CUSTOMER_PASS = "CustLocal!Pass2026"; // gitleaks:allow
+const CUSTOMER_PIN = "482917"; // gitleaks:allow
 
 const loadTestEnv = (): AppEnv => loadSharedTestEnv({ UPLOAD_DIR: TEST_UPLOAD_DIR });
 const extractStaffCookie = (header: string | string[] | undefined): string =>
