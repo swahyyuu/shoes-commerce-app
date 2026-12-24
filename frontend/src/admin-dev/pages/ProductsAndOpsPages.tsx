@@ -1901,7 +1901,7 @@ export function AdminReturnsPage() {
             const matchedOrder = orders.find(
               (o) => o.lookupCode.toUpperCase() === newOrderCode.trim().toUpperCase()
             );
-            const code = `RET-${generateNonSequentialId(6).toUpperCase().replace(/[^A-Z0-9]/g, "X")}`;
+            const code = `RET-${generateNonSequentialId(16).slice(0, 6).toUpperCase().replace(/[^A-Z0-9]/g, "X")}`;
             createReturn(
               {
                 id: `ret_${generateNonSequentialId(16)}`,

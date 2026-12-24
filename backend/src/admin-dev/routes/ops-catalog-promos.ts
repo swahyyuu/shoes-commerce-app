@@ -940,7 +940,7 @@ export async function registerOpsCatalogPromosRoutes(
     }
 
     const returnId = `ret_${generateNonSequentialId(18)}`;
-    const requestCode = `RET-${generateNonSequentialId(6).toUpperCase().replace(/[^A-Z0-9]/g, "X")}`;
+    const requestCode = `RET-${generateNonSequentialId(16).slice(0, 6).toUpperCase().replace(/[^A-Z0-9]/g, "X")}`;
     const ipSummary = summarizeIp(req.ip);
     const client = await deps.pool.connect();
     try {

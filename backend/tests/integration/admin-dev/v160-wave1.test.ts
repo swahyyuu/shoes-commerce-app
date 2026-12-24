@@ -80,9 +80,9 @@ describe("v1.6.0 Wave 1: Products drafts/export/soft-delete, Returns policy/staf
       env.PII_ENCRYPTION_KEY_HEX
     );
 
-    deliveredOrderId = `ord_w1d_${generateNonSequentialId(14)}`;
+    deliveredOrderId = `ord_w1d_${generateNonSequentialId(16)}`;
     deliveredOrderToken = `tok_w1d_${generateNonSequentialId(16)}`;
-    deliveredOrderLookup = `AUS-W1D${generateNonSequentialId(4).toUpperCase()}`;
+    deliveredOrderLookup = `AUS-W1D${generateNonSequentialId(16).slice(0, 4).toUpperCase()}`;
     deliveredOrderItemId = `oit_${deliveredOrderId}`;
     createdOrderIds.push(deliveredOrderId);
 
@@ -122,8 +122,8 @@ describe("v1.6.0 Wave 1: Products drafts/export/soft-delete, Returns policy/staf
       ]
     );
 
-    const unpaidOrderId = `ord_w1u_${generateNonSequentialId(14)}`;
-    unpaidOrderLookup = `AUS-W1U${generateNonSequentialId(4).toUpperCase()}`;
+    const unpaidOrderId = `ord_w1u_${generateNonSequentialId(16)}`;
+    unpaidOrderLookup = `AUS-W1U${generateNonSequentialId(16).slice(0, 4).toUpperCase()}`;
     createdOrderIds.push(unpaidOrderId);
     await migrator.query(
       `INSERT INTO commerce.orders (
@@ -196,7 +196,7 @@ describe("v1.6.0 Wave 1: Products drafts/export/soft-delete, Returns policy/staf
   });
 
   it("supports product isDraft filter, soft-delete deletedAt, and formula-safe catalog CSV export", async () => {
-    const draftSku = `W1-DRF-${generateNonSequentialId(5).toUpperCase()}`;
+    const draftSku = `W1-DRF-${generateNonSequentialId(16).slice(0, 5).toUpperCase()}`;
     const createRes = await ctx.app.inject({
       method: "POST",
       url: "/api/ops/products",
