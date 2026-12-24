@@ -14,16 +14,20 @@ async function navigateViaSidebar(page: import("@playwright/test").Page, label: 
   if (isMobile) {
     await expect(nav).toHaveCount(0);
     await openNavBtn.click();
+    await expect(nav).toBeVisible();
   }
   const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const targetLink = nav.getByRole("link", {
     name: new RegExp(`^${escaped}(?:\\s+\\d+)?$`),
   });
+  await expect(nav).toBeVisible();
   if ((await targetLink.count()) === 0) {
     const collapsedBtns = nav.locator('button[aria-expanded="false"]');
     const n = await collapsedBtns.count();
     for (let i = 0; i < n; i++) {
-      await nav.locator('button[aria-expanded="false"]').first().click();
+      const nextBtn = nav.locator('button[aria-expanded="false"]').first();
+      if ((await nextBtn.count()) === 0) break;
+      await nextBtn.click();
       if ((await targetLink.count()) > 0) break;
     }
   }

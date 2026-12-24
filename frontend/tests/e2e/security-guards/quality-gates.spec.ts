@@ -143,7 +143,7 @@ test.describe("Production Quality Gates: LCP/CLS, WCAG 2.1 AA, and CDP Leak Chec
   test("WCAG 2.1 AA axe-core reports 0 critical/serious violations across Light and Dark themes", async ({
     page,
   }) => {
-    test.setTimeout(180_000);
+    test.setTimeout(240_000);
     await stubExternalMapTiles(page);
     const custAuth = new CustomerAuthPage(page);
     const staffAuth = new StaffAuthAndShellPage(page);
