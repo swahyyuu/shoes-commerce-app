@@ -64,6 +64,7 @@ export function TypedConfirmCrudModal({
             onClick={onClose}
             className="fixed inset-0 z-50 bg-[#15110F]/55"
           />
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-none">
           <motion.div
             key="tc-dialog"
             ref={dialogRef}
@@ -75,7 +76,7 @@ export function TypedConfirmCrudModal({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 6 }}
             transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-            className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 w-[94vw] max-w-[520px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] overflow-hidden"
+            className="pointer-events-auto w-full max-w-[520px] max-h-[90vh] overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)]"
             style={{ boxShadow: "var(--shadow-modal)" }}
           >
             <div
@@ -85,7 +86,7 @@ export function TypedConfirmCrudModal({
                   : "bg-[var(--bg-surface)]"
               }`}
             >
-              <div className="flex items-start gap-2.5">
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
                 <AlertTriangle
                   className={`w-5 h-5 shrink-0 mt-0.5 ${
                     risk === "destructive"
@@ -94,8 +95,8 @@ export function TypedConfirmCrudModal({
                   }`}
                   aria-hidden="true"
                 />
-                <div>
-                  <h3 className="text-[16px] font-bold text-[var(--text-primary)]">
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-[16px] font-bold text-[var(--text-primary)] break-words">
                     {title}
                   </h3>
                   <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
@@ -107,7 +108,7 @@ export function TypedConfirmCrudModal({
                 type="button"
                 onClick={onClose}
                 aria-label="Close confirmation modal"
-                className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer"
+                className="w-8 h-8 shrink-0 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -204,6 +205,7 @@ export function TypedConfirmCrudModal({
               </div>
             </div>
           </motion.div>
+          </div>
         </>
       )}
     </AnimatePresence>

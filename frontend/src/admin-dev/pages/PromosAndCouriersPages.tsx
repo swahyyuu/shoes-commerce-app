@@ -1380,7 +1380,7 @@ export function AdminFlashSalesPage() {
             Create, schedule, and monitor time-limited promotional events, discounted collections, and storefront promo banners.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 xl:shrink-0">
           <Link
             to="/admin/analytics"
             data-testid="flash-analytics-link"
