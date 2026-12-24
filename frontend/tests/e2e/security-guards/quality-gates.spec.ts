@@ -178,6 +178,7 @@ test.describe("Production Quality Gates: LCP/CLS, WCAG 2.1 AA, and CDP Leak Chec
         await setTheme(page, theme);
         await page.waitForLoadState("networkidle");
         await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+        await expect(page.getByText(/UI State:/i)).toHaveCount(0);
         await assertNoSeriousAxeViolations(page, `customer:${route}`, theme);
       }
       await page.evaluate(() => window.localStorage.removeItem("aus:customer:mock-session-id"));
@@ -216,8 +217,10 @@ test.describe("Production Quality Gates: LCP/CLS, WCAG 2.1 AA, and CDP Leak Chec
       "/admin/coupons",
       "/admin/flash-sales",
       "/admin/couriers",
+      "/admin/chats",
       "/admin/tickets",
       "/admin/analytics",
+      "/admin/reports",
       "/dev/customers",
     ];
 
@@ -227,6 +230,7 @@ test.describe("Production Quality Gates: LCP/CLS, WCAG 2.1 AA, and CDP Leak Chec
         await setTheme(page, theme);
         await page.waitForLoadState("networkidle");
         await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+        await expect(page.getByText(/UI State:/i)).toHaveCount(0);
         await assertNoSeriousAxeViolations(page, `admin:${route}`, theme);
       }
     }

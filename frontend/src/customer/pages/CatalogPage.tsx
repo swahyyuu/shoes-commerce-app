@@ -10,13 +10,11 @@ import {
 } from "@aus/shared/contracts/common";
 import {
   ApiErrorBanner,
-  PermissionGuardCard,
   ProductCardSkeleton,
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { buildProductPath, formatIdr } from "@common/format";
-import { useUiStateMode } from "@common/useUiStateMode";
 import { filterCatalogProducts } from "../data/catalogHelpers";
 import { SEED_PRODUCTS } from "../data/mockData";
 import { useCustomer } from "../context/CustomerContext";
@@ -96,7 +94,6 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
   const { liveMode, products: ctxProducts } = useCustomer();
   const location = useLocation();
   const [params, setParams] = useSearchParams();
-  const [stateMode, setStateMode] = useUiStateMode("populated");
   const [liveItems, setLiveItems] = useState<Product[]>([]);
   const [liveLoading, setLiveLoading] = useState(liveMode);
   const [liveError, setLiveError] = useState<string | null>(null);
@@ -198,7 +195,6 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
     };
     setDraft(empty);
     const next = new URLSearchParams();
-    if (stateMode !== "populated") next.set("state", stateMode);
     setMobileFilterOpen(false);
     setParams(next, { replace: true });
     scrollPageToTop();
@@ -675,46 +671,27 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
             </div>
           )}
 
-          {(stateMode === "validation" || validationErrors.length > 0) && (
-            <ValidationSummary
-              errors={
-                validationErrors.length > 0
-                  ? validationErrors
-                  : ["Minimum price cannot exceed maximum price (Rp)."]
-              }
-            />
+          {validationErrors.length > 0 && (
+            <ValidationSummary errors={validationErrors} />
           )}
 
-          {stateMode === "guard" ? (
-            <PermissionGuardCard
-              title="Catalog Preview Guard"
-              message="Public browsing is open to all roles. This preview demonstrates the 403 card layout."
-              actionLabel="Return to Catalog"
-              onAction={() => setStateMode("populated")}
-            />
-          ) : stateMode === "error" || (liveMode && liveError) ? (
+          {liveMode && liveError ? (
             <ApiErrorBanner
-              title={liveError ?? "Unable to fetch sneaker catalog"}
-              onRetry={() => {
-                setLiveError(null);
-                setStateMode("populated");
-              }}
+              title={liveError}
+              onRetry={() => setLiveError(null)}
             />
-          ) : stateMode === "loading" || (liveMode && liveLoading) ? (
+          ) : liveMode && liveLoading ? (
             <div className="grid grid-cols-2 md:grid-cols-3 gap-4 sm:gap-5">
               {Array.from({ length: 6 }).map((_, i) => <ProductCardSkeleton key={i} />)}
             </div>
-          ) : stateMode === "empty" || filtered.length === 0 ? (
+          ) : filtered.length === 0 ? (
             <SneakerEmptyState
               title="No shoes match filters"
               description="Try clearing a size, brand origin, or gender facet to see more models."
               action={
                 <button
                   type="button"
-                  onClick={() => {
-                    resetFilters();
-                    setStateMode("populated");
-                  }}
+                  onClick={() => resetFilters()}
                   className="h-10 px-5 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer"
                 >
                   Reset Filters

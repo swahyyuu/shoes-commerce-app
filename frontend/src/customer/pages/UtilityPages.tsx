@@ -8,7 +8,6 @@ import {
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { ThemeToggle } from "@common/components/ThemeToggle";
 import { formatDateWib } from "@common/format";
-import { useUiStateMode } from "@common/useUiStateMode";
 import {
   INDONESIA_CITY_PRESETS,
   INDONESIAN_PROVINCES,
@@ -63,7 +62,6 @@ export function WishlistPage({
   onToggleWishlist: (id: string) => void;
 }) {
   const { liveMode, products, stockAlerts, toggleStockAlert, addToCart } = useCustomer();
-  const [stateMode] = useUiStateMode("populated");
   const [cartPopup, setCartPopup] = useState<AddToCartPopupItem | null>(null);
   const lastAddTriggerRef = useRef<HTMLButtonElement | null>(null);
   const sourceProducts = liveMode ? products : SEED_PRODUCTS;
@@ -81,7 +79,7 @@ export function WishlistPage({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="font-display text-[26px] sm:text-[30px] font-bold">Wishlist</h1>
         </div>
-        {stateMode === "empty" || saved.length === 0 ? (
+        {saved.length === 0 ? (
           <SneakerEmptyState
             title="No saved shoes yet"
             description="Tap the heart icon on any sneaker to save it here or set back-in-stock alerts."

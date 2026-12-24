@@ -37,13 +37,11 @@ import {
 import { getPriceDisplay } from "@aus/shared/utils/format";
 import {
   ApiErrorBanner,
-  PermissionGuardCard,
   StatusBadge,
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { buildProductPath, formatDateWib, formatIdr } from "@common/format";
-import { useUiStateMode } from "@common/useUiStateMode";
 import {
   SEED_COUPONS,
   SEED_COURIERS,
@@ -187,7 +185,6 @@ export function CartPage() {
     checkoutDraft,
     updateCheckoutDraft,
   } = useCustomer();
-  const [stateMode, setStateMode] = useUiStateMode("populated");
   const [couponInput, setCouponInput] = useState(
     checkoutDraft.couponCode ?? ""
   );
@@ -530,16 +527,7 @@ export function CartPage() {
         </div>
       </div>
 
-      {stateMode === "guard" ? (
-        <PermissionGuardCard
-          title="Sign in to view your cart"
-          message="Your cart is reserved per authenticated Customer session."
-          actionLabel="Back to Cart Preview"
-          onAction={() => setStateMode("populated")}
-        />
-      ) : stateMode === "error" ? (
-        <ApiErrorBanner onRetry={() => setStateMode("populated")} />
-      ) : stateMode === "empty" || (liveMode ? liveCartItems.length === 0 : cart.length === 0) ? (
+      {(liveMode ? liveCartItems.length === 0 : cart.length === 0) ? (
         <SneakerEmptyState
           title="Your cart is empty"
           description="Explore local Indonesian and imported sneakers to add your first pair."
@@ -552,11 +540,6 @@ export function CartPage() {
             </Link>
           }
         />
-      ) : stateMode === "loading" ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-8 h-[280px] rounded-[var(--radius-xl)] skeleton-pulse" />
-          <div className="lg:col-span-4 h-[280px] rounded-[var(--radius-xl)] skeleton-pulse" />
-        </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-8 space-y-3">
@@ -881,7 +864,7 @@ export function CartPage() {
                 <Tag className="w-3.5 h-3.5 text-[var(--brand-primary-aa)]" aria-hidden="true" />
                 Promo Codes &amp; T&amp;C
               </button>
-              {(couponErr || stateMode === "validation" || pricing.couponError) && (
+              {(couponErr || pricing.couponError) && (
                 <ValidationSummary
                   errors={[
                     couponErr ??
@@ -1488,7 +1471,6 @@ export function CheckoutPage() {
     refreshOrders,
     refreshAddresses,
   } = useCustomer();
-  const [stateMode, setStateMode] = useUiStateMode("populated");
   const [openStep, setOpenStep] = useState<CheckoutStep | null>(1);
   const [submitErrors, setSubmitErrors] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
@@ -1505,8 +1487,7 @@ export function CheckoutPage() {
   const leaveGuardActive =
     !orderSubmittedRef.current &&
     !allowLeaveRef.current &&
-    hasCartItems &&
-    stateMode === "populated";
+    hasCartItems;
 
   const requestLeave = (href: string) => {
     if (!leaveGuardActive || href.startsWith("/login")) {
@@ -1905,20 +1886,7 @@ export function CheckoutPage() {
         </div>
       </div>
 
-      {stateMode === "guard" ? (
-        <PermissionGuardCard
-          title="Customer Sign-In Required"
-          message="Checkout requires an authenticated Customer session."
-          actionLabel="Back to Checkout"
-          onAction={() => setStateMode("populated")}
-        />
-      ) : stateMode === "error" ? (
-        <ApiErrorBanner
-          title="Stock hold conflict (HTTP 409)"
-          message="Another shopper reserved the final EU 42 pair. Refresh availability or pick another size."
-          onRetry={() => setStateMode("populated")}
-        />
-      ) : (liveMode ? liveCartItems.length === 0 : cart.length === 0) ? (
+      {(liveMode ? liveCartItems.length === 0 : cart.length === 0) ? (
         <SneakerEmptyState
           title="Nothing to check out"
           description="Your cart is currently empty. Add sneakers before confirming an order."
@@ -2325,7 +2293,7 @@ export function CheckoutPage() {
                   <PhoneRequiredAlert idPrefix="step4" onSavePhone={(phone) => updateProfile({ phone })} />
                 )}
 
-                {(stateMode === "validation" || submitErrors.length > 0) && (
+                {submitErrors.length > 0 && (
                   <ValidationSummary
                     errors={
                       submitErrors.length > 0

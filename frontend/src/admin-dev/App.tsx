@@ -50,7 +50,7 @@ const AdminCouriersPage = lazy(() =>
   }))
 );
 const AdminChatsPage = lazy(() =>
-  import("./pages/ProductsAndOpsPages").then((m) => ({
+  import("./pages/AdminChatsPage").then((m) => ({
     default: m.AdminChatsPage,
   }))
 );
@@ -68,7 +68,7 @@ const AnalyticsPage = lazy(() =>
   import("./pages/AnalyticsPage").then((m) => ({ default: m.AnalyticsPage }))
 );
 const AdminReportsPage = lazy(() =>
-  import("./pages/GovernancePages").then((m) => ({
+  import("./pages/AdminReportsPage").then((m) => ({
     default: m.AdminReportsPage,
   }))
 );

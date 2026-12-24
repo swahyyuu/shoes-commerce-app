@@ -629,17 +629,128 @@ export const opsLiveApi = {
     opsJson<LiveAnalyticsOverview>(
       `/analytics/overview${toQueryString({ startDate, endDate, ...(filters ?? {}) })}`
     ),
-  getReportPreview: (startDate: string, endDate: string) =>
+  getAnalyticsConfig: () =>
+    opsJson<{
+      config: {
+        defaultWindowDays: number;
+        currencyUnit: "juta_idr" | "full_idr";
+        showComparisonDelta: boolean;
+        conversionTargetPercent: number;
+      };
+      updatedAt: string | null;
+    }>("/analytics/config"),
+  updateAnalyticsConfig: (
+    config: {
+      defaultWindowDays: number;
+      currencyUnit: "juta_idr" | "full_idr";
+      showComparisonDelta: boolean;
+      conversionTargetPercent: number;
+    },
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{ config: Record<string, unknown>; updatedAt: string }>("/analytics/config", {
+      method: "PATCH",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...config, typedConfirmationToken }),
+    }),
+  exportAnalyticsCsv: async (params: {
+    startDate: string;
+    endDate: string;
+    gender?: string;
+    origin?: string;
+    province?: string;
+    paymentChannel?: string;
+  }) => {
+    const res = await fetch(`${getOpsApiBase()}/analytics/export${toQueryString(params)}`, {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!res.ok) throw new OpsApiError(`Analytics export failed (${res.status})`, res.status);
+    return res.text();
+  },
+  getReportConfig: () =>
+    opsJson<{
+      config: {
+        defaultWindowDays: number;
+        includeZeroValueOrders: boolean;
+        reconciliationMode: "wib_calendar" | "utc_calendar";
+        defaultExportFormat: "csv" | "pdf";
+      };
+      updatedAt: string | null;
+    }>("/reports/config"),
+  updateReportConfig: (
+    config: {
+      defaultWindowDays: number;
+      includeZeroValueOrders: boolean;
+      reconciliationMode: "wib_calendar" | "utc_calendar";
+      defaultExportFormat: "csv" | "pdf";
+    },
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{ config: Record<string, unknown>; updatedAt: string }>("/reports/config", {
+      method: "PATCH",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...config, typedConfirmationToken }),
+    }),
+  getReportPreview: (
+    startDate: string,
+    endDate: string,
+    filters?: { payment?: string; courier?: string; status?: string; q?: string }
+  ) =>
     opsJson<{
       dateRange: { startDate: string; endDate: string; startDateWib: string; endDateWib: string };
+      activeFeeConfig: {
+        taxEnabled: boolean;
+        taxRatePercent: number;
+        taxMode: string;
+        serviceChargeEnabled: boolean;
+        serviceChargeType: string;
+        serviceChargeValue: number;
+        serviceChargeLabel: string;
+        serviceChargeTaxable: boolean;
+      } | null;
       summary: {
         orderCount: number;
         merchandiseSubtotalIdr: number;
+        discountAmountIdr: number;
         netMerchandiseIdr: number;
+        shippingFeeIdr: number;
+        serviceChargeAmountIdr: number;
         taxAmountIdr: number;
         totalPaymentIdr: number;
       };
-    }>(`/reports/preview${toQueryString({ startDate, endDate })}`),
+      dailySeries: Array<{
+        date: string;
+        labelWib: string;
+        grossIdr: number;
+        netIdr: number;
+        orderCount: number;
+      }>;
+      categoryBreakdown: Array<{
+        category: string;
+        revenueIdr: number;
+        unitsSold: number;
+        sharePercent: number;
+      }>;
+      orders: Array<{
+        id: string;
+        orderToken: string;
+        lookupCode: string;
+        status: string;
+        paymentChannel: string;
+        paymentStatus: string;
+        courierName: string;
+        shippingProvince: string;
+        merchandiseSubtotalIdr: number;
+        discountAmountIdr: number;
+        netMerchandiseIdr: number;
+        serviceChargeAmountIdr: number;
+        taxAmountIdr: number;
+        totalPaymentIdr: number;
+        createdAt: string;
+        createdAtWib: string;
+      }>;
+    }>(`/reports/preview${toQueryString({ startDate, endDate, ...(filters ?? {}) })}`),
   exportReportBinary: async (startDate: string, endDate: string, format: "csv" | "pdf") => {
     const res = await fetch(`${getOpsApiBase()}/reports/export`, {
       method: "POST",
@@ -792,7 +903,73 @@ export const opsLiveApi = {
       method: "PATCH",
       body: JSON.stringify({ mode: "all" }),
     }),
-  listChats: () => opsJson<{ threads: LiveOpsChatThreadSummary[] }>("/chats"),
+  listChats: () =>
+    opsJson<{
+      threads: Array<
+        LiveOpsChatThreadSummary & {
+          productName?: string | null;
+          assignedStaffName?: string | null;
+          unreadCount?: number;
+        }
+      >;
+    }>("/chats"),
+  getChatStaffOptions: () =>
+    opsJson<{ staff: Array<{ id: string; fullName: string; role: string }> }>("/chats/staff-options"),
+  getChatSettings: () =>
+    opsJson<{
+      settings: {
+        autoCloseInactiveDays: number;
+        defaultAssignmentMode: "manual" | "round_robin";
+        requireProductContext: boolean;
+        greetingMessage: string;
+      };
+      updatedAt: string | null;
+    }>("/chats/settings"),
+  updateChatSettings: (
+    settings: {
+      autoCloseInactiveDays: number;
+      defaultAssignmentMode: "manual" | "round_robin";
+      requireProductContext: boolean;
+      greetingMessage: string;
+    },
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{ settings: Record<string, unknown>; updatedAt: string }>("/chats/settings", {
+      method: "PATCH",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...settings, typedConfirmationToken }),
+    }),
+  exportChatsCsv: async () => {
+    const res = await fetch(`${getOpsApiBase()}/chats/export`, {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!res.ok) throw new OpsApiError(`Chat export failed (${res.status})`, res.status);
+    return res.text();
+  },
+  createChat: (
+    payload: {
+      customerId: string;
+      topic: "product_inquiry" | "order_support" | "general_help";
+      orderLookupCode?: string | null;
+      assignedStaffId?: string | null;
+      initialMessage?: string;
+    },
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{ thread: Record<string, unknown> }>("/chats", {
+      method: "POST",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...payload, typedConfirmationToken }),
+    }),
+  patchChat: (
+    threadId: string,
+    payload: { status?: string; assignToSelf?: boolean; assignedStaffId?: string | null }
+  ) =>
+    opsJson<{ thread: Record<string, unknown> }>(`/chats/${encodeURIComponent(threadId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
   getChatThread: (threadId: string) =>
     opsJson<{ thread: LiveOpsChatThreadSummary; messages: LiveOpsChatMessage[] }>(
       `/chats/${encodeURIComponent(threadId)}`
@@ -803,13 +980,23 @@ export const opsLiveApi = {
       body: JSON.stringify({ body }),
     }),
 
-  // Support Tickets Console (v1.4.0 Wave 3, #10)
-  listTickets: (params?: { status?: string; q?: string }) =>
+  // Support Tickets Console (v1.4.0 Wave 3 + v1.6.0 Wave 3 priority/assignee/settings/export)
+  listTickets: (params?: {
+    status?: string;
+    priority?: string;
+    category?: string;
+    assigneeStaffId?: string;
+    q?: string;
+  }) =>
     opsJson<{
+      avgResponseMinutes?: number | null;
       tickets: Array<{
         id: string;
         ticketCode: string;
         category: string;
+        priority?: "low" | "normal" | "high" | "urgent";
+        assigneeStaffId?: string | null;
+        assigneeName?: string | null;
         orderId: string | null;
         orderLookupCode: string | null;
         subject: string;
@@ -824,12 +1011,77 @@ export const opsLiveApi = {
         resolvedAt: string | null;
       }>;
     }>(`/tickets${toQueryString(params ?? {})}`),
+  getTicketSettings: () =>
+    opsJson<{
+      settings: {
+        defaultPriority: "low" | "normal" | "high" | "urgent";
+        slaFirstResponseMinutes: number;
+        slaResolutionHours: number;
+        allowCustomerAttachments: boolean;
+      };
+      updatedAt: string | null;
+    }>("/tickets/settings"),
+  updateTicketSettings: (
+    settings: {
+      defaultPriority: "low" | "normal" | "high" | "urgent";
+      slaFirstResponseMinutes: number;
+      slaResolutionHours: number;
+      allowCustomerAttachments: boolean;
+    },
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{ settings: Record<string, unknown>; updatedAt: string }>("/tickets/settings", {
+      method: "PATCH",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...settings, typedConfirmationToken }),
+    }),
+  exportTicketsCsv: async () => {
+    const res = await fetch(`${getOpsApiBase()}/tickets/export`, {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!res.ok) throw new OpsApiError(`Tickets export failed (${res.status})`, res.status);
+    return res.text();
+  },
+  createTicket: (
+    payload: {
+      customerId: string;
+      category: string;
+      priority: "low" | "normal" | "high" | "urgent";
+      assigneeStaffId?: string | null;
+      orderLookupCode?: string | null;
+      subject: string;
+      message: string;
+    },
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{ ticket: Record<string, unknown> }>("/tickets", {
+      method: "POST",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...payload, typedConfirmationToken }),
+    }),
+  updateTicketMeta: (
+    ticketCode: string,
+    payload: { priority?: "low" | "normal" | "high" | "urgent"; assigneeStaffId?: string | null }
+  ) =>
+    opsJson<{
+      ticketCode: string;
+      priority: "low" | "normal" | "high" | "urgent";
+      assigneeStaffId: string | null;
+      updatedAt: string;
+    }>(`/tickets/${encodeURIComponent(ticketCode)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
   getTicketDetail: (ticketCode: string) =>
     opsJson<{
       ticket: {
         id: string;
         ticketCode: string;
         category: string;
+        priority?: "low" | "normal" | "high" | "urgent";
+        assigneeStaffId?: string | null;
+        assigneeName?: string | null;
         subject: string;
         message: string;
         status: "open" | "in_progress" | "resolved" | "closed";

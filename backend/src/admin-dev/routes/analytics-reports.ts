@@ -11,7 +11,11 @@ import {
 import { formatDateWib, formatIdr } from "@aus/shared/utils/format";
 import { AppError, generateNonSequentialId, parseOrThrow, summarizeIp } from "../../common/index.js";
 import { appendAuditLog } from "../audit.js";
-import { sanitizeCsvCell as csvCell } from "../csv.js";
+import { buildCsv, sanitizeCsvCell as csvCell } from "../csv.js";
+import {
+  assertTypedConfirmation,
+  extractTypedConfirmationToken,
+} from "../typed-confirmation.js";
 import type { StaffAuthRealm } from "../auth-realm.js";
 
 export interface AnalyticsReportsDeps {
@@ -27,22 +31,70 @@ const PAID_STATUSES_SQL = "('paid','packing','shipped','delivered')";
 const AnalyticsFilterSchema = z.object({
   startDate: z.string().regex(DATE_YMD_REGEX).optional(),
   endDate: z.string().regex(DATE_YMD_REGEX).optional(),
+  dateFrom: z.string().regex(DATE_YMD_REGEX).optional(),
+  dateTo: z.string().regex(DATE_YMD_REGEX).optional(),
   gender: GenderSchema.optional(),
   origin: BrandOriginSchema.optional(),
   brand: z.string().trim().max(60).optional(),
   province: z.string().trim().max(80).optional(),
+  region: z.string().trim().max(80).optional(),
   paymentChannel: PaymentChannelSchema.optional(),
+  payment: PaymentChannelSchema.optional(),
 });
 
 const ReportPreviewQuerySchema = z.object({
   startDate: z.string().regex(DATE_YMD_REGEX).optional(),
   endDate: z.string().regex(DATE_YMD_REGEX).optional(),
+  dateFrom: z.string().regex(DATE_YMD_REGEX).optional(),
+  dateTo: z.string().regex(DATE_YMD_REGEX).optional(),
   gender: GenderSchema.optional(),
   origin: BrandOriginSchema.optional(),
   paymentChannel: PaymentChannelSchema.optional(),
+  payment: PaymentChannelSchema.optional(),
+  courier: z.string().trim().max(60).optional(),
   orderStatus: OrderStatusSchema.optional(),
+  status: OrderStatusSchema.optional(),
   province: z.string().trim().max(80).optional(),
+  q: z.string().trim().max(80).optional(),
 });
+
+const AnalyticsConfigSchema = z.object({
+  defaultWindowDays: z.number().int().min(7).max(365),
+  currencyUnit: z.enum(["juta_idr", "full_idr"]),
+  showComparisonDelta: z.boolean(),
+  conversionTargetPercent: z.number().min(0.1).max(100),
+});
+
+const ReportConfigSchema = z.object({
+  defaultWindowDays: z.number().int().min(7).max(365),
+  includeZeroValueOrders: z.boolean(),
+  reconciliationMode: z.enum(["wib_calendar", "utc_calendar"]),
+  defaultExportFormat: z.enum(["csv", "pdf"]),
+});
+
+const DEFAULT_ANALYTICS_CONFIG: z.infer<typeof AnalyticsConfigSchema> = {
+  defaultWindowDays: 30,
+  currencyUnit: "juta_idr",
+  showComparisonDelta: true,
+  conversionTargetPercent: 2.5,
+};
+
+const DEFAULT_REPORT_CONFIG: z.infer<typeof ReportConfigSchema> = {
+  defaultWindowDays: 20,
+  includeZeroValueOrders: false,
+  reconciliationMode: "wib_calendar",
+  defaultExportFormat: "csv",
+};
+
+function normalizeFilters<T extends z.infer<typeof AnalyticsFilterSchema>>(raw: T) {
+  return {
+    ...raw,
+    startDate: raw.startDate ?? raw.dateFrom,
+    endDate: raw.endDate ?? raw.dateTo,
+    province: raw.province ?? raw.region,
+    paymentChannel: raw.paymentChannel ?? raw.payment,
+  };
+}
 
 const ReportExportBodySchema = ReportPreviewQuerySchema.extend({
   format: z.enum(["csv", "pdf"]),
@@ -797,10 +849,16 @@ export async function registerAnalyticsAndReportRoutes(
 
   async function queryReportData(
     range: ParsedDateRange,
-    filters: z.infer<typeof ReportPreviewQuerySchema>
+    rawFilters: z.infer<typeof ReportPreviewQuerySchema>
   ) {
+    const filters = {
+      ...rawFilters,
+      province: rawFilters.province,
+      paymentChannel: rawFilters.paymentChannel ?? rawFilters.payment,
+      orderStatus: rawFilters.orderStatus ?? rawFilters.status,
+    };
     const { clause, params } = buildOrderWhere(range, filters, "o");
-    const [ordersRes, feeRes] = await Promise.all([
+    const [ordersRes, feeRes, categoryRes] = await Promise.all([
       deps.analyticsPool.query<{
         id: string;
         order_token: string;
@@ -808,6 +866,7 @@ export async function registerAnalyticsAndReportRoutes(
         status: string;
         payment_channel: string;
         payment_status: string;
+        courier_name_snapshot: string;
         shipping_province: string;
         coupon_code_snapshot: string | null;
         merchandise_subtotal_idr: string;
@@ -821,7 +880,7 @@ export async function registerAnalyticsAndReportRoutes(
       }>(
         `SELECT
            o.id, o.order_token, o.lookup_code, o.status, o.payment_channel, o.payment_status,
-           o.shipping_province, o.coupon_code_snapshot,
+           o.courier_name_snapshot, o.shipping_province, o.coupon_code_snapshot,
            o.merchandise_subtotal_idr::text, o.discount_amount_idr::text,
            o.net_merchandise_idr::text, o.shipping_fee_idr::text,
            o.service_charge_amount_idr::text, o.tax_amount_idr::text,
@@ -849,6 +908,23 @@ export async function registerAnalyticsAndReportRoutes(
          WHERE id = 'active_fee_config'
          LIMIT 1`
       ),
+      deps.analyticsPool.query<{
+        category: string;
+        revenue_idr: string;
+        units_sold: number;
+      }>(
+        `SELECT
+           COALESCE(p.activity_category, 'casual_lifestyle') AS category,
+           COALESCE(SUM(oi.unit_price_idr * oi.quantity), 0)::bigint::text AS revenue_idr,
+           COALESCE(SUM(oi.quantity), 0)::int AS units_sold
+         FROM commerce.order_items oi
+         JOIN commerce.orders o ON o.id = oi.order_id
+         LEFT JOIN commerce.products p ON p.id = oi.product_id
+         WHERE ${clause}
+         GROUP BY category
+         ORDER BY revenue_idr DESC`,
+        params
+      ),
     ]);
 
     const summary = {
@@ -862,45 +938,80 @@ export async function registerAnalyticsAndReportRoutes(
       totalPaymentIdr: 0,
     };
 
-    const orders = ordersRes.rows.map((o) => {
-      const merchandiseSubtotalIdr = Number(o.merchandise_subtotal_idr);
-      const discountAmountIdr = Number(o.discount_amount_idr);
-      const netMerchandiseIdr = Number(o.net_merchandise_idr);
-      const shippingFeeIdr = Number(o.shipping_fee_idr);
-      const serviceChargeAmountIdr = Number(o.service_charge_amount_idr);
-      const taxAmountIdr = Number(o.tax_amount_idr);
-      const totalPaymentIdr = Number(o.total_payment_idr);
+    const dailyMap = new Map<string, { date: string; labelWib: string; grossIdr: number; netIdr: number; orderCount: number }>();
+    const courierFilter = rawFilters.courier?.trim().toLowerCase() ?? "";
+    const qFilter = rawFilters.q?.trim().toLowerCase() ?? "";
 
-      summary.orderCount += 1;
-      summary.merchandiseSubtotalIdr += merchandiseSubtotalIdr;
-      summary.discountAmountIdr += discountAmountIdr;
-      summary.netMerchandiseIdr += netMerchandiseIdr;
-      summary.shippingFeeIdr += shippingFeeIdr;
-      summary.serviceChargeAmountIdr += serviceChargeAmountIdr;
-      summary.taxAmountIdr += taxAmountIdr;
-      summary.totalPaymentIdr += totalPaymentIdr;
+    const orders = ordersRes.rows
+      .filter((o) => {
+        if (courierFilter && !o.courier_name_snapshot.toLowerCase().includes(courierFilter)) {
+          return false;
+        }
+        if (
+          qFilter &&
+          !o.lookup_code.toLowerCase().includes(qFilter) &&
+          !o.shipping_province.toLowerCase().includes(qFilter) &&
+          !o.courier_name_snapshot.toLowerCase().includes(qFilter) &&
+          !o.payment_channel.toLowerCase().includes(qFilter)
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .map((o) => {
+        const merchandiseSubtotalIdr = Number(o.merchandise_subtotal_idr);
+        const discountAmountIdr = Number(o.discount_amount_idr);
+        const netMerchandiseIdr = Number(o.net_merchandise_idr);
+        const shippingFeeIdr = Number(o.shipping_fee_idr);
+        const serviceChargeAmountIdr = Number(o.service_charge_amount_idr);
+        const taxAmountIdr = Number(o.tax_amount_idr);
+        const totalPaymentIdr = Number(o.total_payment_idr);
+        const dayIso = new Date(o.created_at).toISOString().slice(0, 10);
+        const labelWib = formatDateWib(o.created_at, false);
 
-      return {
-        id: o.id,
-        orderToken: o.order_token,
-        lookupCode: o.lookup_code,
-        status: o.status,
-        paymentChannel: o.payment_channel,
-        paymentStatus: o.payment_status,
-        shippingProvince: o.shipping_province,
-        couponCode: o.coupon_code_snapshot,
-        merchandiseSubtotalIdr,
-        discountAmountIdr,
-        netMerchandiseIdr,
-        shippingFeeIdr,
-        serviceChargeAmountIdr,
-        taxAmountIdr,
-        totalPaymentIdr,
-        createdAt: new Date(o.created_at).toISOString(),
-        createdAtDateWib: formatDateWib(o.created_at, false),
-        createdAtWib: formatDateWib(o.created_at, true),
-      };
-    });
+        summary.orderCount += 1;
+        summary.merchandiseSubtotalIdr += merchandiseSubtotalIdr;
+        summary.discountAmountIdr += discountAmountIdr;
+        summary.netMerchandiseIdr += netMerchandiseIdr;
+        summary.shippingFeeIdr += shippingFeeIdr;
+        summary.serviceChargeAmountIdr += serviceChargeAmountIdr;
+        summary.taxAmountIdr += taxAmountIdr;
+        summary.totalPaymentIdr += totalPaymentIdr;
+
+        const bucket = dailyMap.get(dayIso) ?? {
+          date: dayIso,
+          labelWib,
+          grossIdr: 0,
+          netIdr: 0,
+          orderCount: 0,
+        };
+        bucket.grossIdr += merchandiseSubtotalIdr;
+        bucket.netIdr += netMerchandiseIdr;
+        bucket.orderCount += 1;
+        dailyMap.set(dayIso, bucket);
+
+        return {
+          id: o.id,
+          orderToken: o.order_token,
+          lookupCode: o.lookup_code,
+          status: o.status,
+          paymentChannel: o.payment_channel,
+          paymentStatus: o.payment_status,
+          courierName: o.courier_name_snapshot,
+          shippingProvince: o.shipping_province,
+          couponCode: o.coupon_code_snapshot,
+          merchandiseSubtotalIdr,
+          discountAmountIdr,
+          netMerchandiseIdr,
+          shippingFeeIdr,
+          serviceChargeAmountIdr,
+          taxAmountIdr,
+          totalPaymentIdr,
+          createdAt: new Date(o.created_at).toISOString(),
+          createdAtDateWib: labelWib,
+          createdAtWib: formatDateWib(o.created_at, true),
+        };
+      });
 
     const f = feeRes.rows[0];
     const activeFeeConfig = f
@@ -916,12 +1027,29 @@ export async function registerAnalyticsAndReportRoutes(
         }
       : null;
 
-    return { activeFeeConfig, summary, orders };
+    const categoryTotal = categoryRes.rows.reduce((sum, r) => sum + Number(r.revenue_idr), 0);
+    const categoryBreakdown = categoryRes.rows.map((r) => {
+      const revenueIdr = Number(r.revenue_idr);
+      return {
+        category: r.category,
+        revenueIdr,
+        unitsSold: r.units_sold,
+        sharePercent: categoryTotal > 0 ? Math.round((revenueIdr / categoryTotal) * 1000) / 10 : 0,
+      };
+    });
+
+    return {
+      activeFeeConfig,
+      summary,
+      dailySeries: Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
+      categoryBreakdown,
+      orders,
+    };
   }
 
   app.get("/api/ops/analytics/overview", async (req, reply) => {
     await requireManagerOrDev(req, reply);
-    const filters = parseOrThrow(AnalyticsFilterSchema, req.query ?? {});
+    const filters = normalizeFilters(parseOrThrow(AnalyticsFilterSchema, req.query ?? {}));
     const range = resolveDateRange(filters.startDate, filters.endDate);
 
     const [revenue, provinces, products, funnel, paymentRails, orderHealth, couponImpact] =
@@ -951,6 +1079,86 @@ export async function registerAnalyticsAndReportRoutes(
       orderHealth,
       couponImpact,
     };
+  });
+
+  app.get("/api/ops/analytics/config", async (req, reply) => {
+    await requireManagerOrDev(req, reply);
+    const res = await deps.pool.query<{ value_json: unknown; updated_at: Date }>(
+      "SELECT value_json, updated_at FROM ops.platform_settings WHERE key = 'analytics_config' LIMIT 1"
+    );
+    const row = res.rows[0];
+    const parsed = AnalyticsConfigSchema.safeParse(row?.value_json);
+    return {
+      config: parsed.success ? parsed.data : DEFAULT_ANALYTICS_CONFIG,
+      updatedAt: row?.updated_at ? new Date(row.updated_at).toISOString() : null,
+    };
+  });
+
+  app.patch("/api/ops/analytics/config", async (req, reply) => {
+    const { staff } = await requireManagerOrDev(req, reply);
+    assertTypedConfirmation(extractTypedConfirmationToken(req), "ANALYTICS-CONFIG");
+    const next = parseOrThrow(AnalyticsConfigSchema, req.body);
+    const beforeRes = await deps.pool.query<{ value_json: unknown }>(
+      "SELECT value_json FROM ops.platform_settings WHERE key = 'analytics_config' LIMIT 1"
+    );
+    const beforeVal = (beforeRes.rows[0]?.value_json as Record<string, unknown> | undefined) ?? null;
+    const updRes = await deps.pool.query<{ updated_at: Date }>(
+      `INSERT INTO ops.platform_settings (key, value_json, updated_by, updated_at)
+       VALUES ('analytics_config', $1::jsonb, $2, NOW())
+       ON CONFLICT (key) DO UPDATE
+         SET value_json = EXCLUDED.value_json,
+             updated_by = EXCLUDED.updated_by,
+             updated_at = NOW()
+       RETURNING updated_at`,
+      [JSON.stringify(next), staff.id]
+    );
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "ANALYTICS_CONFIG_UPDATED",
+      targetType: "platform_settings",
+      targetId: "analytics_config",
+      beforeJson: beforeVal,
+      afterJson: next,
+      ipSummary: summarizeIp(req.ip),
+    });
+    return { config: next, updatedAt: new Date(updRes.rows[0]!.updated_at).toISOString() };
+  });
+
+  app.get("/api/ops/analytics/export", async (req, reply) => {
+    const { staff } = await requireManagerOrDev(req, reply);
+    const filters = normalizeFilters(parseOrThrow(AnalyticsFilterSchema, req.query ?? {}));
+    const range = resolveDateRange(filters.startDate, filters.endDate);
+    const revenue = await queryRevenue(range, filters);
+
+    const csv = buildCsv(
+      ["metric_date_wib", "order_count", "paid_order_count", "gross_idr", "net_idr"],
+      revenue.revenueSeries.map((r) => [
+        r.labelWib,
+        r.orderCount,
+        r.paidOrderCount,
+        r.grossIdr,
+        r.netIdr,
+      ])
+    );
+
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "ANALYTICS_EXPORTED",
+      targetType: "analytics_export",
+      targetId: `anl_exp_${generateNonSequentialId(16)}`,
+      afterJson: { startDate: range.startDate, endDate: range.endDate, rows: revenue.revenueSeries.length },
+      ipSummary: summarizeIp(req.ip),
+    });
+
+    return reply
+      .header("Content-Type", "text/csv; charset=utf-8")
+      .header(
+        "Content-Disposition",
+        `attachment; filename="aus-analytics-${range.startDate}-to-${range.endDate}.csv"`
+      )
+      .send(csv);
   });
 
   app.get("/api/ops/analytics/revenue", async (req, reply) => {
@@ -1003,11 +1211,55 @@ export async function registerAnalyticsAndReportRoutes(
     return { couponImpact: await queryCoupons(range, filters) };
   });
 
+  app.get("/api/ops/reports/config", async (req, reply) => {
+    await requireManagerOrDev(req, reply);
+    const res = await deps.pool.query<{ value_json: unknown; updated_at: Date }>(
+      "SELECT value_json, updated_at FROM ops.platform_settings WHERE key = 'report_config' LIMIT 1"
+    );
+    const row = res.rows[0];
+    const parsed = ReportConfigSchema.safeParse(row?.value_json);
+    return {
+      config: parsed.success ? parsed.data : DEFAULT_REPORT_CONFIG,
+      updatedAt: row?.updated_at ? new Date(row.updated_at).toISOString() : null,
+    };
+  });
+
+  app.patch("/api/ops/reports/config", async (req, reply) => {
+    const { staff } = await requireManagerOrDev(req, reply);
+    assertTypedConfirmation(extractTypedConfirmationToken(req), "REPORT-CONFIG");
+    const next = parseOrThrow(ReportConfigSchema, req.body);
+    const beforeRes = await deps.pool.query<{ value_json: unknown }>(
+      "SELECT value_json FROM ops.platform_settings WHERE key = 'report_config' LIMIT 1"
+    );
+    const beforeVal = (beforeRes.rows[0]?.value_json as Record<string, unknown> | undefined) ?? null;
+    const updRes = await deps.pool.query<{ updated_at: Date }>(
+      `INSERT INTO ops.platform_settings (key, value_json, updated_by, updated_at)
+       VALUES ('report_config', $1::jsonb, $2, NOW())
+       ON CONFLICT (key) DO UPDATE
+         SET value_json = EXCLUDED.value_json,
+             updated_by = EXCLUDED.updated_by,
+             updated_at = NOW()
+       RETURNING updated_at`,
+      [JSON.stringify(next), staff.id]
+    );
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "REPORT_CONFIG_UPDATED",
+      targetType: "platform_settings",
+      targetId: "report_config",
+      beforeJson: beforeVal,
+      afterJson: next,
+      ipSummary: summarizeIp(req.ip),
+    });
+    return { config: next, updatedAt: new Date(updRes.rows[0]!.updated_at).toISOString() };
+  });
+
   app.get("/api/ops/reports/preview", async (req, reply) => {
     await requireManagerOrDev(req, reply);
-    const filters = parseOrThrow(ReportPreviewQuerySchema, req.query ?? {});
-    const range = resolveDateRange(filters.startDate, filters.endDate);
-    const data = await queryReportData(range, filters);
+    const raw = parseOrThrow(ReportPreviewQuerySchema, req.query ?? {});
+    const range = resolveDateRange(raw.startDate ?? raw.dateFrom, raw.endDate ?? raw.dateTo);
+    const data = await queryReportData(range, raw);
 
     return {
       dateRange: {

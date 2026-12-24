@@ -3,15 +3,12 @@ import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import {
-  ApiErrorBanner,
-  PermissionGuardCard,
   StatusBadge,
   TableSkeleton,
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { formatDateWib, formatIdr } from "@common/format";
-import { useUiStateMode } from "@common/useUiStateMode";
 import { ProfileDashboardLayout } from "../components/ProfileDashboardLayout";
 import { useCustomer } from "../context/CustomerContext";
 import {
@@ -93,7 +90,6 @@ const STATUS_TONE = {
 
 export function OrdersPage() {
   const { liveMode, orders, cancelUnpaidOrder } = useCustomer();
-  const [stateMode, setStateMode] = useUiStateMode("populated");
   const [tab, setTab] = useState<"all" | "ongoing" | "succeed" | "cancelled">("all");
   const [paymentFilter, setPaymentFilter] = useState("");
   const [q, setQ] = useState("");
@@ -370,18 +366,9 @@ export function OrdersPage() {
           </div>
         </div>
 
-        {stateMode === "guard" ? (
-          <PermissionGuardCard
-            title="Order Owner Only"
-            message="Orders are protected by server-verified ownership checks (Anti-IDOR)."
-            actionLabel="Back to Orders"
-            onAction={() => setStateMode("populated")}
-          />
-        ) : stateMode === "error" ? (
-          <ApiErrorBanner onRetry={() => setStateMode("populated")} />
-        ) : stateMode === "loading" || (liveMode && !liveHasLoaded) ? (
+        {liveMode && !liveHasLoaded ? (
           <TableSkeleton rows={4} />
-        ) : stateMode === "empty" || pagedOrders.length === 0 ? (
+        ) : pagedOrders.length === 0 ? (
           <SneakerEmptyState
             title={q.trim() ? `No orders found for "${q.trim()}"` : "No orders match filters"}
             description={
@@ -398,7 +385,6 @@ export function OrdersPage() {
                   setQ("");
                   setDebouncedQ("");
                   setPage(1);
-                  setStateMode("populated");
                 }}
                 className="h-10 px-5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer"
               >

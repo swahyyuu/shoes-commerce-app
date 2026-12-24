@@ -1,14 +1,6 @@
 import { AlertCircle, Lock, RefreshCw } from "lucide-react";
 import type { ReactNode } from "react";
 
-export type UiStateMode =
-  | "populated"
-  | "loading"
-  | "empty"
-  | "validation"
-  | "error"
-  | "guard";
-
 export function StatusBadge({
   tone,
   children,
@@ -221,50 +213,6 @@ export function PermissionGuardCard({
           {actionLabel}
         </button>
       )}
-    </div>
-  );
-}
-
-export function UiStatePreviewBar({
-  value,
-  onChange,
-}: {
-  value: UiStateMode;
-  onChange: (next: UiStateMode) => void;
-}) {
-  const states: Array<{ id: UiStateMode; label: string }> = [
-    { id: "populated", label: "Populated" },
-    { id: "loading", label: "Loading" },
-    { id: "empty", label: "Empty" },
-    { id: "validation", label: "Validation" },
-    { id: "error", label: "API Error" },
-    { id: "guard", label: "403 Guard" },
-  ];
-
-  return (
-    <div
-      className="no-print flex flex-wrap items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[12px]"
-      role="group"
-      aria-label="Preview UI state switcher"
-    >
-      <span className="font-medium text-[var(--text-muted)] mr-1">
-        UI State:
-      </span>
-      {states.map((s) => (
-        <button
-          key={s.id}
-          type="button"
-          onClick={() => onChange(s.id)}
-          aria-pressed={value === s.id}
-          className={`min-h-[26px] px-2.5 py-1 rounded-full font-medium transition-colors cursor-pointer ${
-            value === s.id
-              ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
-              : "text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
-          }`}
-        >
-          {s.label}
-        </button>
-      ))}
     </div>
   );
 }

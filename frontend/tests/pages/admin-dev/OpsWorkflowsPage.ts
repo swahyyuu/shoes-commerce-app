@@ -3,14 +3,12 @@ import { ADMIN_BASE_URL } from "../urls";
 
 export class OpsWorkflowsPage {
   readonly page: Page;
-  readonly bucketDropdown: Locator;
   readonly onlineStaffPanel: Locator;
   readonly confirmInput: Locator;
   readonly confirmSubmit: Locator;
 
   constructor(page: Page) {
     this.page = page;
-    this.bucketDropdown = this.page.getByTestId("dashboard-status-dropdown");
     this.onlineStaffPanel = this.page.getByTestId("online-staff-panel");
     this.confirmInput = this.page.getByTestId("typed-confirm-input");
     this.confirmSubmit = this.page.getByTestId("typed-confirm-submit");
@@ -20,8 +18,8 @@ export class OpsWorkflowsPage {
     await this.page.goto(`${ADMIN_BASE_URL}/admin/dashboard`);
   }
 
-  async selectOrderBucket(bucket: string): Promise<void> {
-    await this.bucketDropdown.selectOption(bucket);
+  async selectOrderTab(label: "Active Orders" | "All Orders" | "Completed" | "Pending"): Promise<void> {
+    await this.page.getByRole("tab", { name: new RegExp(`^${label}\\b`) }).click();
   }
 
   async openKpiTooltip(title: string): Promise<Locator> {

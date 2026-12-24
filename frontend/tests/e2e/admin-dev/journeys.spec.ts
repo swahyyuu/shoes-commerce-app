@@ -79,9 +79,11 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     // Ordinary Admin must NOT see Online Staff panel
     await expect(ops.onlineStaffPanel).toBeHidden();
 
-    // Quick-Tracker bucket sync
-    await ops.selectOrderBucket("not_processed");
-    await expect(page).toHaveURL(/bucket=not_processed/);
+    // Quick-Tracker tab strip sync (duplicate dropdown removed)
+    await expect(page.getByTestId("dashboard-status-dropdown")).toHaveCount(0);
+    await expect(page.getByText(/UI State:/i)).toHaveCount(0);
+    await ops.selectOrderTab("Pending");
+    await expect(page).toHaveURL(/bucket=pending_payment/);
 
     // (i) Tooltip click/tap & Escape dismiss
     const tooltip = await ops.openKpiTooltip("Today's Net Revenue");
@@ -430,6 +432,60 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await firstSwitch.click();
     await expect(page.getByTestId("typed-confirm-modal")).toBeVisible();
     await page.getByRole("button", { name: "Close confirmation modal" }).click();
+
+    // Verify zero horizontal overflow on current viewport
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+  });
+
+  test("J-15 @mock v1.6.0 Wave 3 Chats, Tickets, Analytics, Reports, BUG-160-04 Developer read-only & BUG-160-07 zero UI State bar", async ({
+    page,
+  }) => {
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("dev@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    // 1. Customer Chat Inbox (Developer read-only per BUG-160-04)
+    await navigateViaSidebar(page, "Chats");
+    await expect(page.getByRole("heading", { name: "Customer Chat Inbox" })).toBeVisible();
+    await expect(page.getByText(/UI State:/i)).toHaveCount(0);
+    await expect(page.getByTestId("chats-export-btn")).toBeVisible();
+    await expect(page.getByTestId("chats-settings-btn")).toBeVisible();
+    await expect(page.getByTestId("chats-new-btn")).toHaveCount(0);
+    await expect(page.getByTestId("chats-developer-readonly-notice")).toBeVisible();
+    await expect(page.locator("body")).not.toContainText("Replying as");
+
+    // 2. Support Tickets (4 KPIs, 5 tabs, filters)
+    await navigateViaSidebar(page, "Support Tickets");
+    await expect(page.getByRole("heading", { name: "Support Tickets" })).toBeVisible();
+    await expect(page.getByTestId("tickets-export-btn")).toBeVisible();
+    await expect(page.getByTestId("tickets-settings-btn")).toBeVisible();
+    await expect(page.getByTestId("tickets-new-btn")).toHaveCount(0);
+    await expect(page.getByText("Open Tickets")).toBeVisible();
+    await expect(page.getByText("Avg. Response")).toBeVisible();
+
+    // 3. Analytics (actions + 10 charts + WebP thumbnails)
+    await navigateViaSidebar(page, "Analytics");
+    await expect(page.getByRole("heading", { name: "Full E-Commerce Analytics" })).toBeVisible();
+    await expect(page.getByTestId("analytics-export-csv-btn")).toBeVisible();
+    await expect(page.getByTestId("analytics-print-pdf-btn")).toBeVisible();
+    await expect(page.getByTestId("analytics-config-btn")).toBeVisible();
+    await expect(page.getByRole("link", { name: "View Live Reports" })).toBeVisible();
+    await expect(page.getByText(/UI State:/i)).toHaveCount(0);
+
+    // 4. Reports (distinct KPIs, charts, Reconciled Transactions table)
+    await navigateViaSidebar(page, "Reports");
+    await expect(page.getByRole("heading", { name: "Date-Range Sales Reports" })).toBeVisible();
+    await expect(page.getByTestId("reports-config-btn")).toBeVisible();
+    await expect(page.getByTestId("export-report-csv")).toBeVisible();
+    await expect(page.getByTestId("export-report-pdf")).toBeVisible();
+    await expect(page.getByText("Collected PPN")).toBeVisible();
+    await expect(page.getByText("Service Fees")).toBeVisible();
+    await expect(page.getByRole("region", { name: "Reconciled transactions table" })).toBeVisible();
+    await expect(page.getByText(/UI State:/i)).toHaveCount(0);
 
     // Verify zero horizontal overflow on current viewport
     const overflow = await page.evaluate(

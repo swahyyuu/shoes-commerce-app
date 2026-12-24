@@ -23,12 +23,10 @@ import {
 import { generateNonSequentialId } from "@aus/shared/utils/ids";
 import {
   StatusBadge,
-  UiStatePreviewBar,
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { formatDateWib, formatIdr } from "@common/format";
-import { useUiStateMode } from "@common/useUiStateMode";
 import type { OpsProduct, OpsReturn, ReturnPolicy } from "../data/mockData";
 import { useOps } from "../context/OpsContext";
 import {
@@ -68,7 +66,6 @@ export function AdminProductsPage() {
     liveMode,
     refreshProducts,
   } = useOps();
-  const [stateMode, setStateMode] = useUiStateMode("populated");
   const [searchParams, setSearchParams] = useSearchParams();
   const q = searchParams.get("q") || "";
   const origin = searchParams.get("origin") || "";
@@ -284,7 +281,6 @@ export function AdminProductsPage() {
               </button>
             </>
           )}
-          <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
         </div>
       </div>
 

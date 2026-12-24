@@ -10,12 +10,22 @@ import {
   summarizeIp,
   type IStorageAdapter,
 } from "../../common/index.js";
+import { formatDateWib } from "@aus/shared/utils/format";
 import { appendAuditLog } from "../audit.js";
+import { buildCsv } from "../csv.js";
+import {
+  assertTypedConfirmation,
+  extractTypedConfirmationToken,
+} from "../typed-confirmation.js";
 import type { StaffAuthRealm } from "../auth-realm.js";
 
 const TicketStatusSchema = z.enum(["open", "in_progress", "resolved", "closed"]);
+const TicketPrioritySchema = z.enum(["low", "normal", "high", "urgent"]);
 const TicketListQuerySchema = z.object({
   status: z.enum(["all", "open", "in_progress", "resolved", "closed"]).default("all"),
+  priority: z.enum(["all", "low", "normal", "high", "urgent"]).default("all"),
+  assigneeStaffId: z.string().trim().max(64).optional(),
+  category: z.string().trim().max(64).optional(),
   q: z.string().trim().max(80).optional(),
 });
 const StaffReplySchema = z.object({
@@ -24,6 +34,31 @@ const StaffReplySchema = z.object({
 const StatusPatchSchema = z.object({
   status: TicketStatusSchema,
 });
+const TicketUpdateSchema = z.object({
+  priority: TicketPrioritySchema.optional(),
+  assigneeStaffId: z.string().trim().min(1).max(64).nullable().optional(),
+});
+const TicketSettingsSchema = z.object({
+  defaultPriority: TicketPrioritySchema,
+  slaFirstResponseMinutes: z.number().int().min(5).max(1440),
+  slaResolutionHours: z.number().int().min(1).max(720),
+  allowCustomerAttachments: z.boolean(),
+});
+const CreateOpsTicketSchema = z.object({
+  customerId: z.string().trim().min(1).max(64),
+  category: z.string().trim().min(2).max(64),
+  priority: TicketPrioritySchema.default("normal"),
+  assigneeStaffId: z.string().trim().min(1).max(64).nullable().optional(),
+  orderLookupCode: z.string().trim().max(40).nullable().optional(),
+  subject: z.string().trim().min(3).max(160),
+  message: z.string().trim().min(5).max(3000),
+});
+const DEFAULT_TICKET_SETTINGS: z.infer<typeof TicketSettingsSchema> = {
+  defaultPriority: "normal",
+  slaFirstResponseMinutes: 30,
+  slaResolutionHours: 24,
+  allowCustomerAttachments: true,
+};
 const TicketCodeParamSchema = z.object({
   ticketCode: z
     .string()
@@ -82,6 +117,20 @@ export async function registerOpsTicketRoutes(
       params.push(query.status);
       where.push(`st.status = $${params.length}`);
     }
+    if (query.priority !== "all") {
+      params.push(query.priority);
+      where.push(`st.priority = $${params.length}`);
+    }
+    if (query.category && query.category !== "all") {
+      params.push(query.category);
+      where.push(`st.category = $${params.length}`);
+    }
+    if (query.assigneeStaffId === "unassigned") {
+      where.push("st.assignee_staff_id IS NULL");
+    } else if (query.assigneeStaffId && query.assigneeStaffId !== "all") {
+      params.push(query.assigneeStaffId);
+      where.push(`st.assignee_staff_id = $${params.length}`);
+    }
     if (query.q) {
       params.push(`%${escapeLike(query.q)}%`);
       where.push(
@@ -93,6 +142,9 @@ export async function registerOpsTicketRoutes(
       id: string;
       ticket_code: string;
       category: string;
+      priority: string;
+      assignee_staff_id: string | null;
+      assignee_name: string | null;
       order_id: string | null;
       order_lookup_code: string | null;
       subject: string;
@@ -105,26 +157,51 @@ export async function registerOpsTicketRoutes(
       customer_email_masked: string;
       attachment_count: number;
       message_count: number;
+      first_staff_reply_at: Date | null;
     }>(
       `SELECT
-         st.id, st.ticket_code, st.category, st.order_id, st.order_lookup_code,
+         st.id, st.ticket_code, st.category, st.priority,
+         st.assignee_staff_id, sa.full_name AS assignee_name,
+         st.order_id, st.order_lookup_code,
          st.subject, st.message, st.status, st.created_at, st.updated_at, st.resolved_at,
          u.full_name AS customer_name, u.email_masked AS customer_email_masked,
          (SELECT COUNT(*)::int FROM commerce.support_ticket_attachments a WHERE a.ticket_id = st.id) AS attachment_count,
-         (SELECT COUNT(*)::int FROM commerce.support_ticket_messages m WHERE m.ticket_id = st.id) AS message_count
+         (SELECT COUNT(*)::int FROM commerce.support_ticket_messages m WHERE m.ticket_id = st.id) AS message_count,
+         (SELECT MIN(m.created_at) FROM commerce.support_ticket_messages m WHERE m.ticket_id = st.id AND m.sender_role = 'staff') AS first_staff_reply_at
        FROM commerce.support_tickets st
        JOIN auth_customer.users u ON u.id = st.user_id
+       LEFT JOIN auth_staff.staff_accounts sa ON sa.id = st.assignee_staff_id
        ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
        ORDER BY st.created_at DESC
        LIMIT 100`,
       params
     );
 
+    const responseDeltas = res.rows
+      .filter((r) => r.first_staff_reply_at)
+      .map((r) =>
+        Math.max(
+          1,
+          Math.round(
+            (new Date(r.first_staff_reply_at!).getTime() - new Date(r.created_at).getTime()) /
+              60_000
+          )
+        )
+      );
+    const avgResponseMinutes =
+      responseDeltas.length > 0
+        ? Math.round(responseDeltas.reduce((a, b) => a + b, 0) / responseDeltas.length)
+        : null;
+
     return {
+      avgResponseMinutes,
       tickets: res.rows.map((r) => ({
         id: r.id,
         ticketCode: r.ticket_code,
         category: r.category,
+        priority: r.priority,
+        assigneeStaffId: r.assignee_staff_id,
+        assigneeName: r.assignee_name,
         orderId: r.order_id,
         orderLookupCode: r.order_lookup_code,
         subject: r.subject,
@@ -141,6 +218,203 @@ export async function registerOpsTicketRoutes(
     };
   });
 
+  // FR-add-09: Static routes registered before /:ticketCode
+  app.get("/api/ops/tickets/settings", async (req, reply) => {
+    await deps.realm.requireStaffSession(req, reply);
+    const res = await deps.pool.query<{ value_json: unknown; updated_at: Date }>(
+      "SELECT value_json, updated_at FROM ops.platform_settings WHERE key = 'ticket_settings' LIMIT 1"
+    );
+    const row = res.rows[0];
+    const parsed = TicketSettingsSchema.safeParse(row?.value_json);
+    return {
+      settings: parsed.success ? parsed.data : DEFAULT_TICKET_SETTINGS,
+      updatedAt: row?.updated_at ? new Date(row.updated_at).toISOString() : null,
+    };
+  });
+
+  app.patch("/api/ops/tickets/settings", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["ordinary_admin", "admin_manager"],
+    });
+    assertTypedConfirmation(extractTypedConfirmationToken(req), "TICKET-SETTINGS");
+    const next = parseOrThrow(TicketSettingsSchema, req.body);
+
+    const beforeRes = await deps.pool.query<{ value_json: unknown }>(
+      "SELECT value_json FROM ops.platform_settings WHERE key = 'ticket_settings' LIMIT 1"
+    );
+    const beforeVal = (beforeRes.rows[0]?.value_json as Record<string, unknown> | undefined) ?? null;
+    const updRes = await deps.pool.query<{ updated_at: Date }>(
+      `INSERT INTO ops.platform_settings (key, value_json, updated_by, updated_at)
+       VALUES ('ticket_settings', $1::jsonb, $2, NOW())
+       ON CONFLICT (key) DO UPDATE
+         SET value_json = EXCLUDED.value_json,
+             updated_by = EXCLUDED.updated_by,
+             updated_at = NOW()
+       RETURNING updated_at`,
+      [JSON.stringify(next), staff.id]
+    );
+
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "TICKET_SETTINGS_UPDATED",
+      targetType: "platform_settings",
+      targetId: "ticket_settings",
+      beforeJson: beforeVal,
+      afterJson: next,
+      ipSummary: summarizeIp(req.ip),
+    });
+
+    return {
+      settings: next,
+      updatedAt: new Date(updRes.rows[0]!.updated_at).toISOString(),
+    };
+  });
+
+  app.get("/api/ops/tickets/export", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply);
+    const res = await deps.pool.query<{
+      ticket_code: string;
+      status: string;
+      priority: string;
+      category: string;
+      assignee_name: string | null;
+      customer_name: string;
+      customer_email_masked: string;
+      order_lookup_code: string | null;
+      subject: string;
+      created_at: Date;
+      resolved_at: Date | null;
+    }>(
+      `SELECT
+         st.ticket_code, st.status, st.priority, st.category,
+         sa.full_name AS assignee_name,
+         u.full_name AS customer_name, u.email_masked AS customer_email_masked,
+         st.order_lookup_code, st.subject, st.created_at, st.resolved_at
+       FROM commerce.support_tickets st
+       JOIN auth_customer.users u ON u.id = st.user_id
+       LEFT JOIN auth_staff.staff_accounts sa ON sa.id = st.assignee_staff_id
+       ORDER BY st.created_at DESC
+       LIMIT 2000`
+    );
+
+    const csv = buildCsv(
+      [
+        "ticket_code",
+        "status",
+        "priority",
+        "category",
+        "assignee",
+        "customer_name",
+        "customer_email_masked",
+        "order_lookup_code",
+        "subject",
+        "opened_at_wib",
+        "resolved_at_wib",
+      ],
+      res.rows.map((r) => [
+        r.ticket_code,
+        r.status,
+        r.priority,
+        r.category,
+        r.assignee_name ?? "Unassigned",
+        r.customer_name,
+        r.customer_email_masked,
+        r.order_lookup_code ?? "",
+        r.subject,
+        formatDateWib(r.created_at, true),
+        r.resolved_at ? formatDateWib(r.resolved_at, true) : "",
+      ])
+    );
+
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "TICKETS_EXPORTED",
+      targetType: "support_tickets_export",
+      targetId: `tkt_exp_${generateNonSequentialId(16)}`,
+      afterJson: { rowCount: res.rows.length },
+      ipSummary: summarizeIp(req.ip),
+    });
+
+    return reply
+      .header("Content-Type", "text/csv; charset=utf-8")
+      .header("Content-Disposition", 'attachment; filename="aus-support-tickets.csv"')
+      .send(csv);
+  });
+
+  app.post("/api/ops/tickets", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["ordinary_admin", "admin_manager"],
+    });
+    assertTypedConfirmation(extractTypedConfirmationToken(req), "NEW-TICKET");
+    const body = parseOrThrow(CreateOpsTicketSchema, req.body);
+
+    const custRes = await deps.pool.query<{ id: string; full_name: string }>(
+      "SELECT id, full_name FROM auth_customer.users WHERE id = $1 LIMIT 1",
+      [body.customerId]
+    );
+    const customer = custRes.rows[0];
+    if (!customer) {
+      throw new AppError(404, "CUSTOMER_NOT_FOUND", "Customer not found");
+    }
+
+    let orderId: string | null = null;
+    if (body.orderLookupCode) {
+      const ordRes = await deps.pool.query<{ id: string }>(
+        "SELECT id FROM commerce.orders WHERE lookup_code = $1 AND user_id = $2 LIMIT 1",
+        [body.orderLookupCode.toUpperCase(), customer.id]
+      );
+      orderId = ordRes.rows[0]?.id ?? null;
+    }
+
+    const ticketId = `tkt_${generateNonSequentialId(16)}`;
+    const ticketCode = `TKT-${generateNonSequentialId(16).slice(0, 6).toUpperCase()}`;
+    const ins = await deps.pool.query<{ created_at: Date }>(
+      `INSERT INTO commerce.support_tickets (
+         id, ticket_code, user_id, category, priority, assignee_staff_id,
+         order_id, order_lookup_code, subject, message, status
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'open')
+       RETURNING created_at`,
+      [
+        ticketId,
+        ticketCode,
+        customer.id,
+        body.category,
+        body.priority,
+        body.assigneeStaffId ?? null,
+        orderId,
+        body.orderLookupCode ? body.orderLookupCode.toUpperCase() : null,
+        body.subject,
+        body.message,
+      ]
+    );
+
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "SUPPORT_TICKET_CREATED_BY_STAFF",
+      targetType: "support_ticket",
+      targetId: ticketCode,
+      afterJson: { priority: body.priority, category: body.category, assigneeStaffId: body.assigneeStaffId ?? null },
+      ipSummary: summarizeIp(req.ip),
+    });
+
+    return reply.status(201).send({
+      ticket: {
+        id: ticketId,
+        ticketCode,
+        category: body.category,
+        priority: body.priority,
+        assigneeStaffId: body.assigneeStaffId ?? null,
+        subject: body.subject,
+        message: body.message,
+        status: "open",
+        createdAt: ins.rows[0]!.created_at.toISOString(),
+      },
+    });
+  });
+
   app.get<{ Params: { ticketCode: string } }>("/api/ops/tickets/:ticketCode", async (req, reply) => {
     await deps.realm.requireStaffSession(req, reply);
     const paramParsed = TicketCodeParamSchema.safeParse(req.params);
@@ -153,6 +427,9 @@ export async function registerOpsTicketRoutes(
       ticket_code: string;
       user_id: string;
       category: string;
+      priority: string;
+      assignee_staff_id: string | null;
+      assignee_name: string | null;
       order_id: string | null;
       order_lookup_code: string | null;
       subject: string;
@@ -172,7 +449,9 @@ export async function registerOpsTicketRoutes(
       primary_product_name: string | null;
     }>(
       `SELECT
-         st.id, st.ticket_code, st.user_id, st.category, st.order_id, st.order_lookup_code,
+         st.id, st.ticket_code, st.user_id, st.category, st.priority,
+         st.assignee_staff_id, sa.full_name AS assignee_name,
+         st.order_id, st.order_lookup_code,
          st.subject, st.message, st.status, st.created_at, st.updated_at, st.resolved_at,
          u.full_name AS customer_name, u.email_masked AS customer_email_masked, u.phone_masked AS customer_phone_masked,
          o.status AS order_status, o.total_payment_idr AS order_total_idr,
@@ -181,6 +460,7 @@ export async function registerOpsTicketRoutes(
          (SELECT oi.product_name_snapshot FROM commerce.order_items oi WHERE oi.order_id = o.id ORDER BY oi.id ASC LIMIT 1) AS primary_product_name
        FROM commerce.support_tickets st
        JOIN auth_customer.users u ON u.id = st.user_id
+       LEFT JOIN auth_staff.staff_accounts sa ON sa.id = st.assignee_staff_id
        LEFT JOIN commerce.orders o ON o.id = st.order_id
        WHERE st.ticket_code = $1
        LIMIT 1`,
@@ -219,6 +499,9 @@ export async function registerOpsTicketRoutes(
         id: row.id,
         ticketCode: row.ticket_code,
         category: row.category,
+        priority: row.priority,
+        assigneeStaffId: row.assignee_staff_id,
+        assigneeName: row.assignee_name,
         subject: row.subject,
         message: row.message,
         status: row.status,
@@ -360,6 +643,71 @@ export async function registerOpsTicketRoutes(
           createdAt: mIns.rows[0]!.created_at.toISOString(),
         },
       });
+    }
+  );
+
+  // Update priority or assignee (Developer -> 403)
+  app.patch<{ Params: { ticketCode: string } }>(
+    "/api/ops/tickets/:ticketCode",
+    async (req, reply) => {
+      const { staff } = await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["ordinary_admin", "admin_manager"],
+      });
+      const paramParsed = TicketCodeParamSchema.safeParse(req.params);
+      if (!paramParsed.success) {
+        throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
+      }
+      const body = parseOrThrow(TicketUpdateSchema, req.body);
+      const hasAssignee = body.assigneeStaffId !== undefined;
+
+      const cur = await deps.pool.query<{
+        id: string;
+        ticket_code: string;
+        priority: string;
+        assignee_staff_id: string | null;
+      }>(
+        "SELECT id, ticket_code, priority, assignee_staff_id FROM commerce.support_tickets WHERE ticket_code = $1 LIMIT 1",
+        [paramParsed.data.ticketCode]
+      );
+      const existing = cur.rows[0];
+      if (!existing) {
+        throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
+      }
+
+      const upd = await deps.pool.query<{
+        priority: string;
+        assignee_staff_id: string | null;
+        updated_at: Date;
+      }>(
+        `UPDATE commerce.support_tickets
+         SET priority = COALESCE($2, priority),
+             assignee_staff_id = CASE WHEN $3::boolean THEN $4 ELSE assignee_staff_id END,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING priority, assignee_staff_id, updated_at`,
+        [existing.id, body.priority ?? null, hasAssignee, body.assigneeStaffId ?? null]
+      );
+
+      await appendAuditLog(deps.pool, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "SUPPORT_TICKET_UPDATED",
+        targetType: "support_ticket",
+        targetId: existing.ticket_code,
+        beforeJson: { priority: existing.priority, assigneeStaffId: existing.assignee_staff_id },
+        afterJson: {
+          priority: upd.rows[0]!.priority,
+          assigneeStaffId: upd.rows[0]!.assignee_staff_id,
+        },
+        ipSummary: summarizeIp(req.ip),
+      });
+
+      return {
+        ticketCode: existing.ticket_code,
+        priority: upd.rows[0]!.priority,
+        assigneeStaffId: upd.rows[0]!.assignee_staff_id,
+        updatedAt: upd.rows[0]!.updated_at.toISOString(),
+      };
     }
   );
 

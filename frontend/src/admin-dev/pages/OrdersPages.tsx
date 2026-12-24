@@ -18,16 +18,11 @@ import {
 } from "@aus/shared/contracts/common";
 import { InfoTooltip } from "@common/components/InfoTooltip";
 import {
-  ApiErrorBanner,
-  PermissionGuardCard,
   StatusBadge,
-  TableSkeleton,
-  UiStatePreviewBar,
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { formatDateWib, formatIdr } from "@common/format";
-import { useUiStateMode } from "@common/useUiStateMode";
 import type { OpsOrder } from "../data/mockData";
 import { useOps } from "../context/OpsContext";
 import { transitionOrderStatusMock } from "../services/opsApi";
@@ -54,7 +49,6 @@ export function AdminOrdersPage() {
     logOrderPiiViewed,
     refreshOrders,
   } = useOps();
-  const [stateMode, setStateMode] = useUiStateMode("populated");
   const [searchParams, setSearchParams] = useSearchParams();
 
   const q = searchParams.get("q") || "";
@@ -223,7 +217,6 @@ export function AdminOrdersPage() {
             <Columns3 className="w-4 h-4" aria-hidden="true" />
             Column View
           </button>
-          <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
         </div>
       </div>
 
@@ -360,17 +353,7 @@ export function AdminOrdersPage() {
       {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
       {errorMsg && <ValidationSummary errors={[errorMsg]} />}
 
-      {stateMode === "guard" ? (
-        <PermissionGuardCard
-          title="Staff Session Required"
-          actionLabel="Return"
-          onAction={() => setStateMode("populated")}
-        />
-      ) : stateMode === "error" ? (
-        <ApiErrorBanner onRetry={() => setStateMode("populated")} />
-      ) : stateMode === "loading" ? (
-        <TableSkeleton rows={6} />
-      ) : stateMode === "empty" || filtered.length === 0 ? (
+      {filtered.length === 0 ? (
         <SneakerEmptyState
           title="No orders match filters"
           description="Clear search or status filters to inspect placed orders."
@@ -481,7 +464,7 @@ export function AdminOrdersPage() {
 
       {/* 480px Slide-Over Preview Drawer */}
       <AnimatePresence>
-        {drawerOrder && stateMode === "populated" && (
+        {drawerOrder && (
           <>
             <motion.div
               key="od-bg"

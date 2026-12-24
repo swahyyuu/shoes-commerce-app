@@ -9,8 +9,15 @@ import {
   parseOrThrow,
   RealtimeChannels,
   streamSse,
+  summarizeIp,
   type IRealtimeBrokerAdapter,
 } from "../../common/index.js";
+import { appendAuditLog } from "../audit.js";
+import { buildCsv } from "../csv.js";
+import {
+  assertTypedConfirmation,
+  extractTypedConfirmationToken,
+} from "../typed-confirmation.js";
 import type { StaffAuthRealm } from "../auth-realm.js";
 
 export interface OpsChatRoutesDeps {
@@ -33,7 +40,31 @@ const StaffReplySchema = z.object({
 const PatchThreadSchema = z.object({
   status: z.enum(["open", "waiting_customer", "resolved", "closed"]).optional(),
   assignToSelf: z.boolean().optional(),
+  assignedStaffId: z.string().trim().min(1).max(64).nullable().optional(),
 });
+
+const ChatSettingsSchema = z.object({
+  autoCloseInactiveDays: z.number().int().min(1).max(365),
+  defaultAssignmentMode: z.enum(["manual", "round_robin"]),
+  requireProductContext: z.boolean(),
+  greetingMessage: z.string().trim().min(1).max(300),
+});
+
+const CreateOpsChatSchema = z.object({
+  customerId: z.string().trim().min(1).max(64),
+  topic: z.enum(["product_inquiry", "order_support", "general_help"]),
+  productId: z.string().trim().min(1).max(64).nullable().optional(),
+  orderLookupCode: z.string().trim().max(40).nullable().optional(),
+  assignedStaffId: z.string().trim().min(1).max(64).nullable().optional(),
+  initialMessage: z.string().trim().min(1).max(1500).optional(),
+});
+
+const DEFAULT_CHAT_SETTINGS: z.infer<typeof ChatSettingsSchema> = {
+  autoCloseInactiveDays: 30,
+  defaultAssignmentMode: "manual",
+  requireProductContext: true,
+  greetingMessage: "Hi! An Alpha Operations specialist will reply shortly.",
+};
 
 export async function registerOpsChatRoutes(
   app: FastifyInstance,
@@ -67,24 +98,31 @@ export async function registerOpsChatRoutes(
       customer_name: string;
       topic: string;
       product_id: string | null;
+      product_name: string | null;
       order_lookup_code: string | null;
       assigned_staff_id: string | null;
+      assigned_staff_name: string | null;
       status: string;
       last_message_at: Date;
       created_at: Date;
       last_body: string | null;
       last_sender_name: string | null;
       last_sender_type: string | null;
+      unread_count: number;
     }>(
       `SELECT
          ct.id, ct.user_id, u.full_name AS customer_name, ct.topic,
-         ct.product_id, ct.order_lookup_code, ct.assigned_staff_id, ct.status,
+         ct.product_id, p.name AS product_name, ct.order_lookup_code,
+         ct.assigned_staff_id, sa.full_name AS assigned_staff_name, ct.status,
          ct.last_message_at, ct.created_at,
          lm.body AS last_body,
          lm.sender_display_name AS last_sender_name,
-         lm.sender_type AS last_sender_type
+         lm.sender_type AS last_sender_type,
+         CASE WHEN lm.sender_type = 'customer' AND ct.status IN ('open', 'waiting_customer') THEN 1 ELSE 0 END::int AS unread_count
        FROM commerce.chat_threads ct
        JOIN auth_customer.users u ON u.id = ct.user_id
+       LEFT JOIN commerce.products p ON p.id = ct.product_id
+       LEFT JOIN auth_staff.staff_accounts sa ON sa.id = ct.assigned_staff_id
        LEFT JOIN LATERAL (
          SELECT body, sender_display_name, sender_type
          FROM commerce.chat_messages
@@ -105,9 +143,12 @@ export async function registerOpsChatRoutes(
         customerName: r.customer_name,
         topic: r.topic,
         productId: r.product_id,
+        productName: r.product_name,
         orderLookupCode: r.order_lookup_code,
         assignedStaffId: r.assigned_staff_id,
+        assignedStaffName: r.assigned_staff_name,
         status: r.status,
+        unreadCount: r.unread_count,
         lastMessage: r.last_body,
         lastSenderName: r.last_sender_name,
         lastSenderType: r.last_sender_type,
@@ -115,6 +156,230 @@ export async function registerOpsChatRoutes(
         lastMessageAtWib: formatDateWib(r.last_message_at, true),
       })),
     };
+  });
+
+  // FR-add-08: Static routes registered before /:threadId
+  app.get("/api/ops/chats/staff-options", async (req, reply) => {
+    await deps.realm.requireStaffSession(req, reply);
+    const res = await deps.pool.query<{ id: string; full_name: string; role: string }>(
+      `SELECT id, full_name, role
+       FROM auth_staff.staff_accounts
+       WHERE status = 'active' AND role IN ('ordinary_admin', 'admin_manager')
+       ORDER BY full_name ASC`
+    );
+    return {
+      staff: res.rows.map((r) => ({ id: r.id, fullName: r.full_name, role: r.role })),
+    };
+  });
+
+  app.get("/api/ops/chats/settings", async (req, reply) => {
+    await deps.realm.requireStaffSession(req, reply);
+    const res = await deps.pool.query<{ value_json: unknown; updated_at: Date }>(
+      "SELECT value_json, updated_at FROM ops.platform_settings WHERE key = 'chat_settings' LIMIT 1"
+    );
+    const row = res.rows[0];
+    const parsed = ChatSettingsSchema.safeParse(row?.value_json);
+    return {
+      settings: parsed.success ? parsed.data : DEFAULT_CHAT_SETTINGS,
+      updatedAt: row?.updated_at ? new Date(row.updated_at).toISOString() : null,
+    };
+  });
+
+  app.patch("/api/ops/chats/settings", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["ordinary_admin", "admin_manager"],
+    });
+    assertTypedConfirmation(extractTypedConfirmationToken(req), "CHAT-SETTINGS");
+    const next = parseOrThrow(ChatSettingsSchema, req.body);
+
+    const beforeRes = await deps.pool.query<{ value_json: unknown }>(
+      "SELECT value_json FROM ops.platform_settings WHERE key = 'chat_settings' LIMIT 1"
+    );
+    const beforeVal = (beforeRes.rows[0]?.value_json as Record<string, unknown> | undefined) ?? null;
+    const updRes = await deps.pool.query<{ updated_at: Date }>(
+      `INSERT INTO ops.platform_settings (key, value_json, updated_by, updated_at)
+       VALUES ('chat_settings', $1::jsonb, $2, NOW())
+       ON CONFLICT (key) DO UPDATE
+         SET value_json = EXCLUDED.value_json,
+             updated_by = EXCLUDED.updated_by,
+             updated_at = NOW()
+       RETURNING updated_at`,
+      [JSON.stringify(next), staff.id]
+    );
+
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "CHAT_SETTINGS_UPDATED",
+      targetType: "platform_settings",
+      targetId: "chat_settings",
+      beforeJson: beforeVal,
+      afterJson: next,
+      ipSummary: summarizeIp(req.ip),
+    });
+
+    return {
+      settings: next,
+      updatedAt: new Date(updRes.rows[0]!.updated_at).toISOString(),
+    };
+  });
+
+  app.get("/api/ops/chats/export", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply);
+    const res = await deps.pool.query<{
+      thread_id: string;
+      customer_name: string;
+      topic: string;
+      order_lookup_code: string | null;
+      status: string;
+      assigned_staff_name: string | null;
+      sender_type: string;
+      sender_display_name: string;
+      sender_role_label: string | null;
+      body: string;
+      created_at: Date;
+    }>(
+      `SELECT
+         ct.id AS thread_id,
+         u.full_name AS customer_name,
+         ct.topic,
+         ct.order_lookup_code,
+         ct.status,
+         sa.full_name AS assigned_staff_name,
+         cm.sender_type,
+         cm.sender_display_name,
+         cm.sender_role_label,
+         cm.body,
+         cm.created_at
+       FROM commerce.chat_threads ct
+       JOIN auth_customer.users u ON u.id = ct.user_id
+       LEFT JOIN auth_staff.staff_accounts sa ON sa.id = ct.assigned_staff_id
+       LEFT JOIN commerce.chat_messages cm ON cm.thread_id = ct.id
+       ORDER BY ct.last_message_at DESC, cm.created_at ASC
+       LIMIT 2000`
+    );
+
+    const csv = buildCsv(
+      [
+        "thread_id",
+        "customer_name",
+        "topic",
+        "order_lookup_code",
+        "status",
+        "assigned_staff",
+        "sender_type",
+        "sender_name",
+        "sender_role",
+        "message_body",
+        "sent_at_wib",
+      ],
+      res.rows.map((r) => [
+        r.thread_id,
+        r.customer_name,
+        r.topic,
+        r.order_lookup_code ?? "",
+        r.status,
+        r.assigned_staff_name ?? "",
+        r.sender_type ?? "",
+        r.sender_display_name ?? "",
+        r.sender_role_label ?? "",
+        r.body ?? "",
+        r.created_at ? formatDateWib(r.created_at, true) : "",
+      ])
+    );
+
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "CHAT_TRANSCRIPTS_EXPORTED",
+      targetType: "chat_export",
+      targetId: `chat_exp_${generateNonSequentialId(16)}`,
+      afterJson: { rowCount: res.rows.length },
+      ipSummary: summarizeIp(req.ip),
+    });
+
+    return reply
+      .header("Content-Type", "text/csv; charset=utf-8")
+      .header("Content-Disposition", 'attachment; filename="aus-chat-transcripts.csv"')
+      .send(csv);
+  });
+
+  app.post("/api/ops/chats", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["ordinary_admin", "admin_manager"],
+    });
+    assertTypedConfirmation(extractTypedConfirmationToken(req), "NEW-CHAT");
+    const body = parseOrThrow(CreateOpsChatSchema, req.body);
+
+    const custRes = await deps.pool.query<{ id: string; full_name: string }>(
+      "SELECT id, full_name FROM auth_customer.users WHERE id = $1 LIMIT 1",
+      [body.customerId]
+    );
+    const customer = custRes.rows[0];
+    if (!customer) {
+      throw new AppError(404, "CUSTOMER_NOT_FOUND", "Customer not found");
+    }
+
+    const threadId = `cht_${generateNonSequentialId(16)}`;
+    const assigneeId = body.assignedStaffId ?? staff.id;
+    const roleLabel = staff.role === "admin_manager" ? "Manager" : "Staff";
+
+    const client = await deps.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        `INSERT INTO commerce.chat_threads (
+           id, user_id, topic, product_id, order_lookup_code,
+           assigned_staff_id, status, last_message_at, last_activity_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,'waiting_customer',NOW(),NOW())`,
+        [
+          threadId,
+          customer.id,
+          body.topic,
+          body.productId ?? null,
+          body.orderLookupCode ?? null,
+          assigneeId,
+        ]
+      );
+      if (body.initialMessage) {
+        const msgId = `chm_${generateNonSequentialId(16)}`;
+        await client.query(
+          `INSERT INTO commerce.chat_messages (
+             id, thread_id, sender_type, sender_id, sender_display_name, sender_role_label, body
+           ) VALUES ($1,$2,'staff',$3,$4,$5,$6)`,
+          [msgId, threadId, staff.id, staff.full_name, roleLabel, body.initialMessage]
+        );
+      }
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "CHAT_CREATED_BY_STAFF",
+      targetType: "chat_thread",
+      targetId: threadId,
+      afterJson: { topic: body.topic, assignedStaffId: assigneeId },
+      ipSummary: summarizeIp(req.ip),
+    });
+
+    return reply.status(201).send({
+      thread: {
+        id: threadId,
+        customerId: customer.id,
+        customerName: customer.full_name,
+        topic: body.topic,
+        productId: body.productId ?? null,
+        orderLookupCode: body.orderLookupCode ?? null,
+        assignedStaffId: assigneeId,
+        status: "waiting_customer",
+      },
+    });
   });
 
   app.get<{ Params: { threadId: string } }>("/api/ops/chats/:threadId", async (req, reply) => {
@@ -332,13 +597,25 @@ export async function registerOpsChatRoutes(
       allowedRoles: ["ordinary_admin", "admin_manager"],
     });
     const body = parseOrThrow(PatchThreadSchema, req.body);
+    const hasExplicitAssignee = body.assignedStaffId !== undefined;
     const res = await deps.pool.query(
       `UPDATE commerce.chat_threads
        SET status = COALESCE($2, status),
-           assigned_staff_id = CASE WHEN $3::boolean THEN $4 ELSE assigned_staff_id END
+           assigned_staff_id = CASE
+             WHEN $3::boolean THEN $4
+             WHEN $5::boolean THEN $6
+             ELSE assigned_staff_id
+           END
        WHERE id = $1
        RETURNING id, status, assigned_staff_id`,
-      [req.params.threadId, body.status ?? null, Boolean(body.assignToSelf), staff.id]
+      [
+        req.params.threadId,
+        body.status ?? null,
+        Boolean(body.assignToSelf),
+        staff.id,
+        hasExplicitAssignee,
+        body.assignedStaffId ?? null,
+      ]
     );
     if (!res.rows[0]) {
       throw new AppError(404, "CHAT_THREAD_NOT_FOUND", "Chat thread not found");

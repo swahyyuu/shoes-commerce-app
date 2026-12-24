@@ -30,14 +30,11 @@ import {
 } from "@aus/shared/contracts/common";
 import { getPriceDisplay } from "@aus/shared/utils/format";
 import {
-  ApiErrorBanner,
-  PermissionGuardCard,
   StatusBadge,
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { formatDateWib, formatIdr } from "@common/format";
-import { useUiStateMode } from "@common/useUiStateMode";
 import { resolveProductByRouteParams } from "../data/catalogHelpers";
 import { SEED_PRODUCTS, SIZE_GUIDE_ROWS } from "../data/mockData";
 import {
@@ -87,7 +84,6 @@ export function ProductDetailPage({
   const location = useLocation();
   const navigate = useNavigate();
   const { liveMode, authStatus, stockAlerts, toggleStockAlert, reviews } = useCustomer();
-  const [stateMode, setStateMode] = useUiStateMode("populated");
   const [angleIdx, setAngleIdx] = useState(0);
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
   const [sizeGuideOpen, setSizeGuideOpen] = useState(false);
@@ -489,30 +485,8 @@ export function ProductDetailPage({
         </nav>
       </div>
 
-      {stateMode === "guard" ? (
-        <PermissionGuardCard
-          title="Sign in to complete purchase or chat"
-          message="Public visitors can view specs and reviews; Cart, Wishlist, and Chat Admin require a Customer session."
-          actionLabel="Continue Viewing Product"
-          onAction={() => setStateMode("populated")}
-        />
-      ) : stateMode === "error" ? (
-        <ApiErrorBanner
-          title="Unable to load live stock"
-          onRetry={() => setStateMode("populated")}
-        />
-      ) : stateMode === "loading" ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-          <div className="lg:col-span-7 h-[460px] rounded-[var(--radius-xl)] skeleton-pulse" />
-          <div className="lg:col-span-5 h-[460px] rounded-[var(--radius-xl)] skeleton-pulse" />
-        </div>
-      ) : (
-        <>
-          {(stateMode === "validation" || sizeError) && (
-            <ValidationSummary
-              errors={[sizeError ?? "Select a shoe size (EU) before adding to cart."]}
-            />
-          )}
+      <>
+          {sizeError && <ValidationSummary errors={[sizeError]} />}
 
           {/* Editorial Studio Sneaker Stage + Sticky Buy Rail */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
@@ -958,7 +932,7 @@ export function ProductDetailPage({
               )}
             </div>
 
-            {stateMode === "empty" || breakdown.total === 0 ? (
+            {breakdown.total === 0 ? (
               <SneakerEmptyState
                 title="No reviews yet"
                 description="Verified buyers who receive this pair can post a review within their Order Detail page."
@@ -1510,8 +1484,7 @@ export function ProductDetailPage({
               </>
             )}
           </AnimatePresence>
-        </>
-      )}
+      </>
 
       {/* Add-to-Cart Confirmation Popup (#35) */}
       <AddToCartPopup item={cartPopup} onClose={() => setCartPopup(null)} />

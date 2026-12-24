@@ -16,18 +16,11 @@ import { Link, useSearchParams } from "react-router-dom";
 import type { PiiAccessScope } from "@aus/shared/contracts/common";
 import { InfoTooltip } from "@common/components/InfoTooltip";
 import {
-  ApiErrorBanner,
-  ChartCardSkeleton,
-  KpiCardSkeleton,
-  PermissionGuardCard,
   StatusBadge,
-  TableSkeleton,
-  UiStatePreviewBar,
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { formatDateWib, formatIdr } from "@common/format";
-import { useUiStateMode } from "@common/useUiStateMode";
 import {
   ANALYTICS_PAYMENT_METHODS,
   ANALYTICS_TOP_PRODUCTS,
@@ -47,18 +40,6 @@ const CHART_COLORS = [
   "#CA8A04",
 ];
 
-const BUCKET_OPTIONS = [
-  { id: "active_all", label: "Active Orders" },
-  { id: "all", label: "All Orders" },
-  { id: "not_processed", label: "Not Processed Orders" },
-  { id: "pending_payment", label: "Pending Payment" },
-  { id: "packing", label: "Packing" },
-  { id: "shipping", label: "Shipping Orders" },
-  { id: "refund_exchange_active", label: "Active Refund & Exchange" },
-  { id: "delivered", label: "Delivered" },
-  { id: "cancelled", label: "Cancelled" },
-] as const;
-
 const TRACKER_TABS = [
   { id: "active_all", label: "Active Orders" },
   { id: "all", label: "All Orders" },
@@ -77,7 +58,6 @@ export function DashboardPage() {
     submitPiiRequest,
     refreshPiiGrants,
   } = useOps();
-  const [stateMode, setStateMode] = useUiStateMode("populated");
   const [searchParams, setSearchParams] = useSearchParams();
   const bucket = searchParams.get("bucket") || "active_all";
 
@@ -191,7 +171,6 @@ export function DashboardPage() {
               Request PII Access
             </button>
           )}
-          <UiStatePreviewBar value={stateMode} onChange={setStateMode} />
         </div>
       </div>
 
@@ -305,22 +284,8 @@ export function DashboardPage() {
         </section>
       )}
 
-      {stateMode === "guard" ? (
-        <PermissionGuardCard
-          title="Staff TOTP Session Required"
-          message="Direct URL navigation without a verified TOTP session redirects cleanly to /admin/login."
-          actionLabel="Return to Dashboard"
-          onAction={() => setStateMode("populated")}
-        />
-      ) : stateMode === "error" ? (
-        <ApiErrorBanner onRetry={() => setStateMode("populated")} />
-      ) : (
-        <>
           {/* 4 KPI Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-            {stateMode === "loading" ? (
-              [0, 1, 2, 3].map((i) => <KpiCardSkeleton key={i} />)
-            ) : (
               <>
                 <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4 flex flex-col justify-between min-h-[120px]">
                   <div className="flex items-center justify-between gap-2">
@@ -440,15 +405,11 @@ export function DashboardPage() {
                   </div>
                 </div>
               </>
-            )}
           </div>
 
           {/* Analytics Row: 8-Day Bar Chart + Top Footwear Models + Payment Mix */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
             <div className="xl:col-span-5">
-              {stateMode === "loading" ? (
-                <ChartCardSkeleton title="8-Day Revenue" />
-              ) : (
                 <section className="h-[328px] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 flex flex-col">
                   <div className="flex items-center justify-between gap-2 mb-3">
                     <h2 className="text-[15px] font-semibold flex items-center gap-1.5">
@@ -465,7 +426,7 @@ export function DashboardPage() {
                   </div>
                   <div className="flex-1 min-h-0" aria-hidden="true">
                     <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={barData} accessibilityLayer={false}>
+                      <BarChart data={barData} margin={{ top: 4, right: 6, left: 0, bottom: 2 }} accessibilityLayer={false}>
                         <CartesianGrid
                           strokeDasharray="3 3"
                           stroke="var(--border-subtle)"
@@ -473,7 +434,9 @@ export function DashboardPage() {
                         />
                         <XAxis
                           dataKey="label"
-                          tick={{ fill: "var(--text-muted)", fontSize: 11 }}
+                          interval={0}
+                          tick={{ fill: "var(--text-muted)", fontSize: 10 }}
+                          tickMargin={6}
                           axisLine={false}
                           tickLine={false}
                         />
@@ -505,7 +468,6 @@ export function DashboardPage() {
                     </ResponsiveContainer>
                   </div>
                 </section>
-              )}
             </div>
 
             <div className="xl:col-span-4 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 h-[328px] flex flex-col">
@@ -552,9 +514,6 @@ export function DashboardPage() {
             </div>
 
             <div className="xl:col-span-3">
-              {stateMode === "loading" ? (
-                <ChartCardSkeleton title="Payment Mix" />
-              ) : (
                 <section className="h-[328px] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 flex flex-col">
                   <h2 className="text-[15px] font-semibold mb-2 flex items-center gap-1.5">
                     Payment Mix
@@ -623,7 +582,6 @@ export function DashboardPage() {
                     })}
                   </div>
                 </section>
-              )}
             </div>
           </div>
 
@@ -637,28 +595,13 @@ export function DashboardPage() {
               <div className="px-5 pt-4 pb-3 border-b border-[var(--border-subtle)] space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-[16px] font-bold">Order Status Quick-Tracker</h2>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      value={bucket}
-                      onChange={(e) => setBucket(e.target.value)}
-                      aria-label="Filter dashboard order status bucket"
-                      data-testid="dashboard-status-dropdown"
-                      className="h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px] font-medium"
-                    >
-                      {BUCKET_OPTIONS.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.label} ({countForBucket(b.id)})
-                        </option>
-                      ))}
-                    </select>
-                    <Link
-                      to="/admin/orders"
-                      className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold inline-flex items-center gap-1"
-                    >
-                      View All Orders
-                      <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
-                    </Link>
-                  </div>
+                  <Link
+                    to="/admin/orders"
+                    className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold inline-flex items-center gap-1"
+                  >
+                    View All Orders
+                    <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </Link>
                 </div>
 
                 <div role="tablist" aria-label="Order quick-tracker tabs" className="flex flex-wrap gap-4 border-t border-[var(--border-subtle)] pt-2">
@@ -684,15 +627,11 @@ export function DashboardPage() {
                 </div>
               </div>
 
-              {stateMode === "loading" ? (
-                <div className="p-4">
-                  <TableSkeleton rows={4} />
-                </div>
-              ) : stateMode === "empty" || queueOrders.length === 0 ? (
+              {queueOrders.length === 0 ? (
                 <div className="p-6">
                   <SneakerEmptyState
                     title="No orders in selected bucket"
-                    description="Switch the Order Status Quick-Tracker tab or dropdown to view another operational queue."
+                    description="Switch the Order Status Quick-Tracker tab to view another operational queue."
                   />
                 </div>
               ) : (
@@ -819,8 +758,6 @@ export function DashboardPage() {
               </aside>
             )}
           </div>
-        </>
-      )}
     </div>
   );
 }
