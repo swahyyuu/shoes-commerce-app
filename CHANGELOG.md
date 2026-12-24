@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-24 (Verified — Pending Approval, Feature Branch Only)
+
+### Added & Fixed
+- **Hotfix — Chat Admin Bubble Active-Only Picker, Enlarged Unboxed Order Images & Wishlist Rename/Symmetry (`hotfix/v1.5.1-chat-bubble-orders-wishlist`):**
+  - Updated `ChatDrawer.tsx` (`#1`, `FR-add-01`, `2A`) to open on a selectable list of **opened / on-going** chat questions only (excluding `closed` / `inactivity_30d` archive threads inside the bubble while preserving `/chat`'s 30-day archive). Clicking a question opens it with a **`Back to questions`** button, preserving the `activeAdminCount`-only presence header, replying admin display name on staff messages, clickable product header routing to the PDP (`scrollY === 0`), `Escape` close with focus return, and bubble hidden on `/chat`. Added `"No open questions"` empty state with a contextual ask-current-product button on PDP routes and a **`Product Live Chat`** (`/chat`) link elsewhere.
+  - Enlarged `Order History & Tracking` product thumbnails across summary previews, expanded line items, and order details (`OrdersPages.tsx`, `#2`, `FR-add-02`, `3A`) to **`96×96px` desktop / `80×80px` mobile** with explicit `width`/`height` attributes, `object-contain`, and an unboxed white/neutral mat integrated directly into the order row (no nested rounded-rectangle border box).
+  - Renamed two-word `"Wish List"` -> **`"Wishlist"`** across the Wishlist heading and Profile sidebar (`ProfileDashboardLayout.tsx`, `UtilityPages.tsx`, `#3`, `BUG-01`, `1A`), and aligned mixed discounted vs. non-discounted Wishlist cards symmetrically (`flex flex-col h-full`, reserved 2-line title & secondary MSRP/discount row slot in `ProductCard.tsx`, `mt-auto` bottom `"Add to cart"` / disabled `"Out of stock"` baseline) across `1440×900` and `390×844` Light & Dark while preserving the `"Thank you"` `AddToCartPopup`.
+  - Added tracked `@mock` Playwright regression specs `J-15` (`US-151-01`), `J-16` (`US-151-02`), and `J-17` (`US-151-03`), and updated `J-04` and `J-07` selectors.
+
 ## [1.5.0] - 2026-12-24 (Verified — Pending Approval, Waves 1–2, Feature Branch Only)
 
 ### Added & Changed

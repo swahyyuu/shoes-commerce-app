@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { CustomerShell } from "./components/CustomerShell";
 import { RequireCustomerAuth } from "./components/RequireCustomerAuth";
@@ -87,10 +87,21 @@ function CustomerRoutes() {
     null
   );
 
+  useEffect(() => {
+    setChatContextProduct(null);
+  }, [location.pathname]);
+
+  const handleChatOpenChange = (nextOpen: boolean) => {
+    setChatOpen(nextOpen);
+    if (!nextOpen) {
+      setChatContextProduct(null);
+    }
+  };
+
   return (
     <CustomerShell
       chatOpen={chatOpen}
-      onChatOpenChange={setChatOpen}
+      onChatOpenChange={handleChatOpenChange}
       chatContextProduct={chatContextProduct}
     >
       <Suspense fallback={<StorefrontSkeleton variant={pickSkeletonVariant(location.pathname)} />}>

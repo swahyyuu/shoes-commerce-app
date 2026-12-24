@@ -1,7 +1,10 @@
-import { ArrowRight, MessageCircle, Send, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, MessageCircle, Send, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import { StatusBadge } from "@common/components/States";
 import { formatDateWib } from "@common/format";
+import { resolveProductByRouteParams } from "../data/catalogHelpers";
 import { useCustomer, type ChatProductContext } from "../context/CustomerContext";
 
 interface ChatDrawerProps {
@@ -17,11 +20,12 @@ export function ChatDrawer({
 }: ChatDrawerProps) {
   const location = useLocation();
   const navigate = useNavigate();
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const {
     authStatus,
     activeAdminCount,
+    products,
     chatThreads,
-    activeChatThreadId,
     selectChatThread,
     chatMessages,
     chatDraft,
@@ -29,28 +33,95 @@ export function ChatDrawer({
     sendChatMessage,
   } = useCustomer();
 
+  const [openedThreadId, setOpenedThreadId] = useState<string | null>(null);
+  const [composerProduct, setComposerProduct] = useState<ChatProductContext | null>(null);
+
   const isHiddenRoute =
     location.pathname.startsWith("/checkout") ||
     location.pathname.startsWith("/pay/") ||
     location.pathname.startsWith("/chat");
+
+  const currentPdpProduct = useMemo<ChatProductContext | null>(() => {
+    const parts = location.pathname.split("/").filter(Boolean);
+    if (parts.length !== 2) return null;
+    const matched = resolveProductByRouteParams(parts[0], parts[1], products);
+    if (!matched) return null;
+    return { id: matched.id, name: matched.name, image: matched.images[0] ?? null };
+  }, [location.pathname, products]);
+
+  // Only show opened / on-going questions inside the floating bubble (keep 30-day archive on /chat).
+  const openThreads = useMemo(
+    () =>
+      chatThreads.filter(
+        (t) => !t.isClosed && t.status !== "closed" && t.closedReason !== "inactivity_30d"
+      ),
+    [chatThreads]
+  );
+
+  useEffect(() => {
+    if (!open) {
+      setOpenedThreadId(null);
+      setComposerProduct(null);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    setOpenedThreadId(null);
+    setComposerProduct(null);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onOpenChange(false);
+        window.setTimeout(() => triggerRef.current?.focus(), 0);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [open, onOpenChange]);
+
+  const effectiveProduct = contextProduct ?? composerProduct;
 
   const handleOpen = () => {
     if (authStatus !== "authenticated") {
       navigate("/login?next=%2Fchat");
       return;
     }
+    setOpenedThreadId(null);
+    setComposerProduct(null);
     onOpenChange(true);
   };
 
-  const activeThread =
-    chatThreads.find((t) => t.id === activeChatThreadId) ?? null;
-  const isActiveClosed =
-    !contextProduct && Boolean(activeThread?.isClosed || activeThread?.status === "closed");
+  const handleSelectThread = (threadId: string) => {
+    setOpenedThreadId(threadId);
+    selectChatThread(threadId);
+  };
 
-  // Product-only initiation: composer shown only for product context or active (non-closed) product thread.
+  const handleStartCurrentProduct = () => {
+    if (!currentPdpProduct) return;
+    const existing = openThreads.find((t) => t.productId === currentPdpProduct.id);
+    if (existing) {
+      setComposerProduct(null);
+      handleSelectThread(existing.id);
+      return;
+    }
+    setOpenedThreadId(null);
+    setComposerProduct(currentPdpProduct);
+  };
+
+  const activeThread = !effectiveProduct && openedThreadId
+    ? (openThreads.find((t) => t.id === openedThreadId) ?? null)
+    : null;
+
+  const matchingOpenForComposer = effectiveProduct
+    ? (openThreads.find((t) => t.productId === effectiveProduct.id) ?? null)
+    : null;
+
+  // Product-only initiation: composer shown only for product context or selected open product thread.
   const canSendMessage =
-    Boolean(contextProduct?.id) ||
-    (Boolean(activeThread?.productId) && !isActiveClosed);
+    Boolean(effectiveProduct?.id) || Boolean(activeThread?.productId);
 
   const presenceLabel =
     activeAdminCount > 0
@@ -60,15 +131,20 @@ export function ChatDrawer({
   const handleSend = () => {
     const trimmed = chatDraft.trim();
     if (!trimmed || !canSendMessage) return;
-    sendChatMessage(trimmed, contextProduct ?? null);
+    sendChatMessage(trimmed, effectiveProduct ?? null);
   };
 
-  const visibleMessages = authStatus === "authenticated" ? chatMessages : [];
+  const visibleMessages =
+    authStatus === "authenticated" &&
+    (activeThread || matchingOpenForComposer)
+      ? chatMessages
+      : [];
 
   return (
     <>
       {!isHiddenRoute && !open && (
         <button
+          ref={triggerRef}
           type="button"
           onClick={handleOpen}
           data-testid="chat-staff-pill"
@@ -82,7 +158,7 @@ export function ChatDrawer({
           Chat Admin
           {authStatus === "authenticated" && (
             <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[11px] font-mono-num">
-              {visibleMessages.filter((m) => m.senderRole === "staff").length}
+              {openThreads.length}
             </span>
           )}
         </button>
@@ -127,7 +203,10 @@ export function ChatDrawer({
                 </div>
                 <button
                   type="button"
-                  onClick={() => onOpenChange(false)}
+                  onClick={() => {
+                    onOpenChange(false);
+                    window.setTimeout(() => triggerRef.current?.focus(), 0);
+                  }}
                   aria-label="Close chat drawer"
                   className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center text-[var(--text-secondary)] cursor-pointer"
                 >
@@ -135,11 +214,28 @@ export function ChatDrawer({
                 </button>
               </div>
 
-              {contextProduct ? (
-                <div className="px-4 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-secondary)] flex items-center gap-2.5">
-                  {contextProduct.image && (
+              {activeThread && !effectiveProduct && (
+                <div className="px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+                  <button
+                    type="button"
+                    onClick={() => setOpenedThreadId(null)}
+                    data-testid="chat-drawer-back"
+                    className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold brand-link hover:underline cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                    Back to questions
+                  </button>
+                </div>
+              )}
+
+              {effectiveProduct ? (
+                <div
+                  data-testid="chat-drawer-context-product"
+                  className="px-4 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-secondary)] flex items-center gap-2.5"
+                >
+                  {effectiveProduct.image && (
                     <img
-                      src={contextProduct.image}
+                      src={effectiveProduct.image}
                       alt=""
                       className="w-8 h-8 rounded-[var(--radius-sm)] shoe-mat object-contain p-0.5 shrink-0"
                     />
@@ -147,7 +243,7 @@ export function ChatDrawer({
                   <div className="min-w-0">
                     <span className="block text-[11px] text-[var(--text-muted)]">Asking about product</span>
                     <strong className="text-[var(--text-primary)] truncate block">
-                      {contextProduct.name}
+                      {effectiveProduct.name}
                     </strong>
                   </div>
                 </div>
@@ -173,59 +269,107 @@ export function ChatDrawer({
                   </div>
                   <ArrowRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
                 </Link>
+              ) : activeThread ? (
+                <div className="px-4 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px] flex items-center gap-2.5">
+                  {activeThread.productImage && (
+                    <img
+                      src={activeThread.productImage}
+                      alt=""
+                      className="w-9 h-9 rounded-[var(--radius-sm)] shoe-mat object-contain p-0.5 shrink-0"
+                    />
+                  )}
+                  <strong className="text-[var(--text-primary)] truncate block">
+                    {activeThread.productName ?? "Product Inquiry"}
+                  </strong>
+                </div>
               ) : null}
 
-              {!contextProduct && chatThreads.length > 0 && (
-                <div className="px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5">
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)]">
-                    Your Product Threads
-                  </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {chatThreads.slice(0, 4).map((t) => {
-                      const active = t.id === activeChatThreadId;
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => selectChatThread(t.id)}
-                          className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer truncate max-w-[180px] ${
-                            active
-                              ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
-                              : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                          }`}
-                        >
-                          {t.productName ?? "Product Inquiry"}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
               <div className="flex-1 overflow-y-auto p-4 space-y-3">
-                {!contextProduct && chatThreads.length === 0 ? (
-                  <div className="h-full flex flex-col items-center justify-center text-center px-4 space-y-3">
-                    <MessageCircle
-                      className="w-9 h-9 text-[var(--text-muted)]"
-                      aria-hidden="true"
-                    />
-                    <div className="space-y-1">
-                      <p className="text-[14px] font-semibold text-[var(--text-primary)]">
-                        Product-only Chat Admin
-                      </p>
-                      <p className="text-[12.5px] text-[var(--text-secondary)] leading-relaxed">
-                        Open any sneaker page and click <strong>Chat Admin</strong> to ask about EU sizing, stock, or fit.
-                      </p>
-                    </div>
-                    <Link
-                      to="/catalog"
-                      onClick={() => onOpenChange(false)}
-                      className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12.5px] font-semibold"
+                {!effectiveProduct && !activeThread ? (
+                  openThreads.length === 0 ? (
+                    <div
+                      data-testid="chat-drawer-empty"
+                      className="h-full flex flex-col items-center justify-center text-center px-4 space-y-3"
                     >
-                      Browse Catalog
-                      <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                    </Link>
-                  </div>
+                      <MessageCircle
+                        className="w-9 h-9 text-[var(--text-muted)]"
+                        aria-hidden="true"
+                      />
+                      <div className="space-y-1">
+                        <p className="text-[14px] font-semibold text-[var(--text-primary)]">
+                          No open questions
+                        </p>
+                        <p className="text-[12.5px] text-[var(--text-secondary)] leading-relaxed">
+                          {currentPdpProduct
+                            ? "Ask our team about EU sizing, stock, or fit for this sneaker."
+                            : "View past conversations or check archived replies in Product Live Chat."}
+                        </p>
+                      </div>
+                      {currentPdpProduct ? (
+                        <button
+                          type="button"
+                          onClick={handleStartCurrentProduct}
+                          data-testid="chat-drawer-ask-current-product"
+                          className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold cursor-pointer max-w-full"
+                        >
+                          <span className="truncate">Ask about {currentPdpProduct.name}</span>
+                          <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        </button>
+                      ) : (
+                        <Link
+                          to="/chat"
+                          onClick={() => onOpenChange(false)}
+                          data-testid="chat-drawer-live-chat-link"
+                          className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold"
+                        >
+                          Product Live Chat
+                          <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                        </Link>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5" data-testid="chat-drawer-open-list">
+                      <p className="text-[11px] font-bold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                        Open Questions ({openThreads.length})
+                      </p>
+                      <div className="space-y-2" role="list" aria-label="Open product chat questions">
+                        {openThreads.map((t) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => handleSelectThread(t.id)}
+                            data-testid={`chat-drawer-thread-${t.id}`}
+                            className="w-full text-left p-3 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)] flex items-center gap-3 cursor-pointer transition-colors"
+                          >
+                            {t.productImage && (
+                              <img
+                                src={t.productImage}
+                                alt=""
+                                width={44}
+                                height={44}
+                                className="w-11 h-11 rounded-[var(--radius-sm)] shoe-mat object-contain shoe-cutout-img p-0.5 shrink-0"
+                              />
+                            )}
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="text-[13px] font-bold text-[var(--text-primary)] truncate">
+                                  {t.productName ?? "Product Inquiry"}
+                                </p>
+                                <StatusBadge tone="info">Open</StatusBadge>
+                              </div>
+                              <p className="text-[11px] font-mono text-[var(--text-muted)]">
+                                {t.lastMessageAtWib}
+                              </p>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )
+                ) : visibleMessages.length === 0 ? (
+                  <p className="text-[12.5px] text-[var(--text-muted)] text-center py-8">
+                    Start the conversation below — ask about sizing, stock, or shipping.
+                  </p>
                 ) : (
                   visibleMessages.map((m) => {
                     const isMe = m.senderRole === "customer";
@@ -276,30 +420,17 @@ export function ChatDrawer({
                     <Send className="w-4 h-4" aria-hidden="true" />
                   </button>
                 </div>
-              ) : isActiveClosed ? (
-                <div className="p-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-center space-y-1">
-                  <p className="text-[12px] font-medium text-[var(--text-secondary)]">
-                    Permanently closed after 30 days of inactivity.
-                  </p>
-                  <Link
-                    to={activeThread?.productPath ?? "/catalog"}
-                    onClick={() => onOpenChange(false)}
-                    className="text-[12px] font-semibold brand-link hover:underline"
-                  >
-                    {activeThread?.productPath ? "Open product page to ask again" : "Browse Catalog"}
-                  </Link>
-                </div>
-              ) : (
+              ) : openThreads.length > 0 ? (
                 <div className="p-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-center">
                   <Link
-                    to="/catalog"
+                    to="/chat"
                     onClick={() => onOpenChange(false)}
                     className="text-[12px] font-semibold brand-link hover:underline"
                   >
-                    Select a product from Catalog to start a new Chat Admin thread
+                    Open Product Live Chat
                   </Link>
                 </div>
-              )}
+              ) : null}
             </motion.aside>
           </>
         )}

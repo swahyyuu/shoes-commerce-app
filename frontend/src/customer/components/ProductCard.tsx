@@ -91,7 +91,7 @@ export function ProductCard({
     <motion.article
       whileHover={{ y: -2 }}
       transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-      className="group relative flex flex-col rounded-[var(--radius-lg)] border border-[var(--border-subtle)] card-caption-tint hover:border-[var(--border-strong)] transition-colors overflow-hidden"
+      className="group relative flex flex-col h-full flex-1 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] card-caption-tint hover:border-[var(--border-strong)] transition-colors overflow-hidden"
     >
       <Link
         to={path}
@@ -140,28 +140,30 @@ export function ProductCard({
             </span>
           </div>
           <Link to={path} className="block">
-            <h3 className="text-[14px] font-semibold leading-snug text-[var(--text-primary)] line-clamp-2 group-hover:text-[var(--brand-link-aa)] transition-colors">
+            <h3 className="text-[14px] font-semibold leading-snug text-[var(--text-primary)] line-clamp-2 min-h-[2.75rem] group-hover:text-[var(--brand-link-aa)] transition-colors">
               {product.name}
             </h3>
           </Link>
         </div>
 
-        <div className="flex items-end justify-between gap-2 pt-0.5">
+        <div className="mt-auto flex items-end justify-between gap-2 pt-0.5">
           <div className="flex flex-col leading-tight min-w-0">
             <span className="font-mono-num text-[14px] font-bold text-[var(--text-primary)] tabular-nums">
               {formatIdr(priceDisplay.currentPriceIdr)}
             </span>
-            {priceDisplay.hasDiscount && priceDisplay.originalPriceIdr !== null && (
-              <span className="inline-flex items-center gap-1.5 mt-0.5">
-                <span className="font-mono-num text-[11px] text-[var(--text-muted)] line-through tabular-nums">
-                  <span className="sr-only">Original price </span>
-                  {formatIdr(priceDisplay.originalPriceIdr)}
-                </span>
-                <span className="text-[10.5px] font-bold text-[var(--brand-link-aa)] tabular-nums">
-                  -{discountPct}%
-                </span>
-              </span>
-            )}
+            <span className="inline-flex items-center gap-1.5 mt-0.5 min-h-[1.125rem]">
+              {priceDisplay.hasDiscount && priceDisplay.originalPriceIdr !== null && (
+                <>
+                  <span className="font-mono-num text-[11px] text-[var(--text-muted)] line-through tabular-nums">
+                    <span className="sr-only">Original price </span>
+                    {formatIdr(priceDisplay.originalPriceIdr)}
+                  </span>
+                  <span className="text-[10.5px] font-bold text-[var(--brand-link-aa)] tabular-nums">
+                    -{discountPct}%
+                  </span>
+                </>
+              )}
+            </span>
             <div className="flex items-center gap-1 mt-1.5" aria-hidden="true">
               {uniqueColorways.map((cw, idx) => (
                 <span

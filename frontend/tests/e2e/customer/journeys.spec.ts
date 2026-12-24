@@ -404,18 +404,23 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     // Wishlist route renders saved items
     await page.goto(`${CUSTOMER_BASE_URL}/wishlist`);
     await expect(
-      page.getByRole("heading", { name: /My Wish List/i })
+      page.getByRole("heading", { name: /^Wishlist$/i })
     ).toBeVisible();
 
-    // Active-admin-count-only ChatDrawer header (#15) + named replies kept in transcript + draft persistence
+    // Active-admin-count-only ChatDrawer header (#15) + open-only list-first flow (v1.5.1 #1)
     await flow.openChatDrawer();
     const drawerPresence = page.getByTestId("chat-drawer-presence");
     await expect(drawerPresence).toContainText(/2 admins active/i);
     await expect(drawerPresence).not.toContainText(/Budi|Rina|Manager|Developer|Ordinary Admin/i);
+    await expect(page.getByTestId("chat-drawer-open-list")).toBeVisible();
+    await expect(page.getByTestId("chat-drawer-thread-cht_mock_af1_closed")).toHaveCount(0);
+    await page.getByTestId("chat-drawer-thread-cht_mock_vns_osk").click();
+    await expect(page.getByTestId("chat-drawer-back")).toBeVisible();
     await expect(page.getByText(/Budi Santoso/i).first()).toBeVisible();
     await flow.typeChatDraft("Does EU 42 fit wide feet?");
     await page.reload();
     await flow.openChatDrawer();
+    await page.getByTestId("chat-drawer-thread-cht_mock_vns_osk").click();
     await expect(flow.chatDraftInput).toHaveValue("Does EU 42 fit wide feet?");
     await flow.sendChat();
     await expect(page.getByText("Does EU 42 fit wide feet?")).toBeVisible();
@@ -594,7 +599,7 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
 
     const tabs = [
       { testId: "profile-tab-orders", label: /Order History & Tracking/i, panel: "profile-panel-orders", heading: /Order History & Tracking/i },
-      { testId: "profile-tab-wishlist", label: /My Wish List/i, panel: "profile-panel-wishlist", heading: /My Wish List/i },
+      { testId: "profile-tab-wishlist", label: /^Wishlist$/i, panel: "profile-panel-wishlist", heading: /^Wishlist$/i },
       { testId: "profile-tab-addresses", label: /Delivery Address/i, panel: "profile-panel-addresses", heading: /Delivery Address/i },
       { testId: "profile-tab-chat", label: /Product Live Chat/i, panel: "profile-panel-chat", heading: /Product Live Chat/i },
       { testId: "profile-tab-support", label: /Help & Support/i, panel: "profile-panel-support", heading: /Help & Support/i },
@@ -609,7 +614,7 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     }
 
     // 2. Wishlist CTA renamed to "Add to cart"
-    await clickProfileTab("profile-tab-wishlist", /My Wish List/i);
+    await clickProfileTab("profile-tab-wishlist", /^Wishlist$/i);
     await expect(page.getByText(/Move .* to Bag/i)).toHaveCount(0);
     await expect(page.getByRole("button", { name: /to cart/i }).first()).toBeVisible();
 
@@ -1286,5 +1291,183 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(popup).toContainText(/Thank you/i);
     await page.keyboard.press("Escape");
     await expect(popup).toHaveCount(0);
+  });
+
+  test("J-15 @mock v1.5.1 US-151-01 Chat Admin bubble open-only picker, Back to questions, PDP link & empty state", async ({
+    page,
+  }) => {
+    const auth = new CustomerAuthPage(page);
+    const flow = new CheckoutAndOrdersPage(page);
+    await auth.loginAsBudi();
+
+    // 1. Open bubble from Home -> selectable open questions ONLY (0 closed/30d archive threads)
+    await page.goto(`${CUSTOMER_BASE_URL}/`);
+    await flow.openChatDrawer();
+    const presence = page.getByTestId("chat-drawer-presence");
+    await expect(presence).toContainText(/2 admins active/i);
+    await expect(presence).not.toContainText(/Budi|Rina|Manager|Developer|Ordinary Admin/i);
+    await expect(page.getByTestId("chat-drawer-open-list")).toBeVisible();
+    await expect(page.getByTestId("chat-drawer-thread-cht_mock_vns_osk")).toBeVisible();
+    await expect(page.getByTestId("chat-drawer-thread-cht_mock_af1_closed")).toHaveCount(0);
+    await expect(page.getByRole("dialog", { name: "Chat Admin" })).not.toContainText(/30-Day Archive|Closed Threads/i);
+
+    // 2. Selecting open question opens thread with Back to questions, replying staff name & clickable PDP link
+    await page.getByTestId("chat-drawer-thread-cht_mock_vns_osk").click();
+    await expect(page.getByTestId("chat-drawer-back")).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Chat Admin" })).toContainText("Budi Santoso");
+    await page.getByTestId("chat-drawer-back").click();
+    await expect(page.getByTestId("chat-drawer-open-list")).toBeVisible();
+
+    await page.getByTestId("chat-drawer-thread-cht_mock_vns_osk").click();
+    await page.getByTestId("chat-drawer-product-link").click();
+    await expect(page).toHaveURL(/\/local\/vans-old-skool-\d+-\d+$/);
+    await page.waitForFunction(() => window.scrollY === 0);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+    // 3. Escape closes drawer; bubble hidden on /chat while /chat keeps 30-day archive
+    await flow.openChatDrawer();
+    await expect(page.getByRole("dialog", { name: "Chat Admin" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "Chat Admin" })).toHaveCount(0);
+
+    await page.goto(`${CUSTOMER_BASE_URL}/chat`);
+    await expect(page.getByTestId("chat-staff-pill")).toHaveCount(0);
+    await expect(page.getByTestId("chat-thread-cht_mock_vns_osk")).toBeVisible();
+    await expect(page.getByTestId("chat-thread-cht_mock_af1_closed")).toBeVisible();
+
+    // 4. Empty state (0 open questions via Sari persona): non-PDP -> /chat link, PDP -> ask current product CTA
+    await page.evaluate(() => {
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+    });
+    await auth.gotoLogin();
+    await auth.submitPasswordStep("sari@aus.local", "CustLocal!Pass2026");
+    await auth.submitPinStep("482917");
+    await auth.submitOtp("482917");
+    await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/`);
+
+    await flow.openChatDrawer();
+    const emptyNonPdp = page.getByTestId("chat-drawer-empty");
+    await expect(emptyNonPdp).toContainText("No open questions");
+    const liveChatLink = page.getByTestId("chat-drawer-live-chat-link");
+    await expect(liveChatLink).toHaveAttribute("href", "/chat");
+    await page.keyboard.press("Escape");
+
+    await page.goto(`${CUSTOMER_BASE_URL}/imported/nike-air-force-1-low-9018273645102938475-5162738495016273849`);
+    await flow.openChatDrawer();
+    await expect(page.getByTestId("chat-drawer-empty")).toContainText("No open questions");
+    const askCurrentBtn = page.getByTestId("chat-drawer-ask-current-product");
+    await expect(askCurrentBtn).toBeVisible();
+    await askCurrentBtn.click();
+    await expect(page.getByTestId("chat-drawer-context-product")).toContainText(/Air Force 1 Low/i);
+    await expect(flow.chatDraftInput).toBeVisible();
+  });
+
+  test("J-16 @mock v1.5.1 US-151-02 Order History enlarged unboxed white/neutral product thumbnails", async ({
+    page,
+  }) => {
+    const auth = new CustomerAuthPage(page);
+    await auth.loginAsBudi();
+    await page.goto(`${CUSTOMER_BASE_URL}/orders`);
+
+    const isMobile = (page.viewportSize()?.width ?? 1440) < 640;
+    const minPx = isMobile ? 79 : 95;
+
+    const previewImg = page.locator('[data-testid="order-card-AUS-8K4P2M"] [data-testid="order-summary-thumb"]');
+    await expect(previewImg).toBeVisible();
+    const previewMetrics = await previewImg.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      const cs = window.getComputedStyle(el);
+      return {
+        width: rect.width,
+        height: rect.height,
+        hasWidthAttr: el.hasAttribute("width"),
+        hasHeightAttr: el.hasAttribute("height"),
+        objectFit: cs.objectFit,
+        borderTopWidth: cs.borderTopWidth,
+        borderRadius: cs.borderRadius,
+      };
+    });
+    expect(previewMetrics.width).toBeGreaterThanOrEqual(minPx);
+    expect(previewMetrics.height).toBeGreaterThanOrEqual(minPx);
+    expect(previewMetrics.hasWidthAttr).toBe(true);
+    expect(previewMetrics.hasHeightAttr).toBe(true);
+    expect(previewMetrics.objectFit).toBe("contain");
+    expect(previewMetrics.borderTopWidth).toBe("0px");
+    expect(previewMetrics.borderRadius).toBe("0px");
+
+    await page.getByTestId("order-toggle-AUS-8K4P2M").click();
+    const itemImg = page.locator('[data-testid="order-details-AUS-8K4P2M"] [data-testid="order-item-thumb"]').first();
+    await expect(itemImg).toBeVisible();
+    const itemMetrics = await itemImg.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      const cs = window.getComputedStyle(el);
+      return {
+        width: rect.width,
+        height: rect.height,
+        hasWidthAttr: el.hasAttribute("width"),
+        hasHeightAttr: el.hasAttribute("height"),
+        objectFit: cs.objectFit,
+        borderTopWidth: cs.borderTopWidth,
+        borderRadius: cs.borderRadius,
+      };
+    });
+    expect(itemMetrics.width).toBeGreaterThanOrEqual(minPx);
+    expect(itemMetrics.height).toBeGreaterThanOrEqual(minPx);
+    expect(itemMetrics.hasWidthAttr).toBe(true);
+    expect(itemMetrics.hasHeightAttr).toBe(true);
+    expect(itemMetrics.objectFit).toBe("contain");
+    expect(itemMetrics.borderTopWidth).toBe("0px");
+    expect(itemMetrics.borderRadius).toBe("0px");
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+  });
+
+  test("J-17 @mock v1.5.1 US-151-03 Wishlist rename and mixed discounted vs regular card symmetry", async ({
+    page,
+  }) => {
+    const auth = new CustomerAuthPage(page);
+    await auth.loginAsBudi();
+    await page.goto(`${CUSTOMER_BASE_URL}/wishlist`);
+
+    // Rename: "Wishlist" everywhere (0 occurrences of two-word "Wish List")
+    await expect(page.getByRole("heading", { level: 1, name: "Wishlist" })).toBeVisible();
+    await expect(page.locator("body")).not.toContainText(/Wish\s+List/i);
+    if ((page.viewportSize()?.width ?? 1440) >= 1024) {
+      await expect(page.getByTestId("profile-tab-wishlist")).toContainText("Wishlist");
+    }
+
+    // Symmetry across mixed discounted + regular Wishlist cards (Light & Dark)
+    const checkSymmetry = async () => {
+      const cards = page.locator('[data-testid="wishlist-card-item"]');
+      await expect(cards).toHaveCount(2);
+      const card0 = await cards.nth(0).boundingBox();
+      const card1 = await cards.nth(1).boundingBox();
+      expect(card0).not.toBeNull();
+      expect(card1).not.toBeNull();
+      expect(Math.abs(card0!.height - card1!.height)).toBeLessThanOrEqual(1);
+      expect(Math.abs(card0!.y + card0!.height - (card1!.y + card1!.height))).toBeLessThanOrEqual(1);
+
+      const art0 = await cards.nth(0).locator("article").boundingBox();
+      const art1 = await cards.nth(1).locator("article").boundingBox();
+      expect(Math.abs(art0!.height - art1!.height)).toBeLessThanOrEqual(1);
+
+      const btn0 = await cards.nth(0).getByRole("button", { name: /Add to cart:/i }).boundingBox();
+      const btn1 = await cards.nth(1).getByRole("button", { name: /Add to cart:/i }).boundingBox();
+      expect(Math.abs(btn0!.y - btn1!.y)).toBeLessThanOrEqual(1);
+    };
+
+    await checkSymmetry();
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await checkSymmetry();
+    await page.evaluate(() => document.documentElement.removeAttribute("data-theme"));
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
   });
 });

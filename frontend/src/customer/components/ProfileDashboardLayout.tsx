@@ -28,7 +28,7 @@ export const PROFILE_DASHBOARD_TABS: Array<{
 }> = [
   { key: "profile", label: "Profile Information", to: "/settings/profile", icon: User },
   { key: "orders", label: "Order History & Tracking", to: "/orders", icon: Package },
-  { key: "wishlist", label: "My Wish List", to: "/wishlist", icon: Heart },
+  { key: "wishlist", label: "Wishlist", to: "/wishlist", icon: Heart },
   { key: "addresses", label: "Delivery Address", to: "/settings/addresses", icon: MapPin },
   { key: "chat", label: "Product Live Chat", to: "/chat", icon: MessageSquare },
   { key: "support", label: "Help & Support", to: "/settings/support", icon: HelpCircle },

@@ -325,12 +325,16 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     return CUSTOMER_MOCK_PERSONAS.find((p) => p.id === savedId) ?? null;
   });
   const [liveAuthResolved, setLiveAuthResolved] = useState(!liveMode);
-  const [chatThreads, setChatThreads] = useState<LiveCustomerChatThread[]>(
-    liveMode ? [] : DEFAULT_MOCK_CHAT_THREADS
-  );
-  const [activeChatThreadId, setActiveChatThreadId] = useState<string | null>(
-    liveMode ? null : DEFAULT_MOCK_CHAT_THREADS[0]!.id
-  );
+  const [chatThreads, setChatThreads] = useState<LiveCustomerChatThread[]>(() => {
+    if (liveMode) return [];
+    const savedId = readMockSessionId();
+    return savedId === "cst_drm_Q5vR9nJxP6mK3wHt" ? [] : DEFAULT_MOCK_CHAT_THREADS;
+  });
+  const [activeChatThreadId, setActiveChatThreadId] = useState<string | null>(() => {
+    if (liveMode) return null;
+    const savedId = readMockSessionId();
+    return savedId === "cst_drm_Q5vR9nJxP6mK3wHt" ? null : DEFAULT_MOCK_CHAT_THREADS[0]!.id;
+  });
 
   const [products, setProducts] = useState<Product[]>(liveMode ? [] : SEED_PRODUCTS);
   const [couriers, setCouriers] = useState<Courier[]>(liveMode ? [] : SEED_COURIERS);
@@ -694,9 +698,16 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       setUser(profile);
       if (!liveMode) {
         writeMockSessionId(profile.id);
+        const threads =
+          profile.id === "cst_drm_Q5vR9nJxP6mK3wHt" ? [] : DEFAULT_MOCK_CHAT_THREADS;
+        setChatThreads(threads);
+        setActiveChatThreadId(threads[0]?.id ?? null);
+        setChatMessages(
+          threads[0] ? (mockMessagesByThread[threads[0].id] ?? []) : []
+        );
       }
     },
-    [liveMode]
+    [liveMode, mockMessagesByThread]
   );
 
   const hydrateLiveUser = useCallback((me: LiveCustomerProfile) => {
@@ -725,6 +736,8 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     setActiveChatThreadId(null);
     if (!liveMode) {
       writeMockSessionId(null);
+      setChatThreads(DEFAULT_MOCK_CHAT_THREADS);
+      setChatMessages(CUSTOMER_CHAT_MESSAGES);
     }
     clearAllCustomerDrafts();
     setChatDraft("");
@@ -1464,6 +1477,8 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     setUser(null);
     if (!liveMode) {
       writeMockSessionId(null);
+      setChatThreads(DEFAULT_MOCK_CHAT_THREADS);
+      setChatMessages(CUSTOMER_CHAT_MESSAGES);
     }
     clearAllCustomerDrafts();
     setCart([]);

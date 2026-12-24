@@ -79,7 +79,7 @@ export function WishlistPage({
     <ProfileDashboardLayout activeTab="wishlist">
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="font-display text-[26px] sm:text-[30px] font-bold">My Wish List</h1>
+          <h1 className="font-display text-[26px] sm:text-[30px] font-bold">Wishlist</h1>
         </div>
         {stateMode === "empty" || saved.length === 0 ? (
           <SneakerEmptyState
@@ -97,17 +97,21 @@ export function WishlistPage({
         ) : (
           <section aria-labelledby="wishlist-grid-heading" className="space-y-4">
             <h2 id="wishlist-grid-heading" className="sr-only">Saved Sneakers</h2>
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-4 sm:gap-5">
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-4 sm:gap-5 items-stretch">
               {saved.map((p) => {
                 const firstInStock = p.variants.find((v) => v.stockAvailable > 0);
                 return (
-                  <div key={p.id} className="space-y-2">
+                  <div
+                    key={p.id}
+                    data-testid="wishlist-card-item"
+                    className="flex flex-col h-full gap-2"
+                  >
                     <ProductCard
                       product={p}
                       wishlisted
                       onToggleWishlist={onToggleWishlist}
                     />
-                    {firstInStock && (
+                    {firstInStock ? (
                       <button
                         type="button"
                         onClick={(e) => {
@@ -122,9 +126,17 @@ export function WishlistPage({
                           });
                         }}
                         aria-label={`Add to cart: ${p.name} EU ${firstInStock.sizeEu}`}
-                        className="w-full h-9 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-muted)] text-[12px] font-semibold cursor-pointer"
+                        className="mt-auto w-full h-9 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-muted)] text-[12px] font-semibold cursor-pointer shrink-0"
                       >
                         Add to cart
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled
+                        className="mt-auto w-full h-9 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] text-[12px] font-semibold opacity-60 cursor-not-allowed shrink-0"
+                      >
+                        Out of stock
                       </button>
                     )}
                   </div>

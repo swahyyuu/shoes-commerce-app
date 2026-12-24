@@ -419,16 +419,21 @@ export function OrdersPage() {
                   data-testid={`order-card-${o.lookupCode}`}
                   className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden"
                 >
-                  <div className="px-4 sm:px-5 py-3.5 bg-[var(--bg-peach-soft)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 text-[12.5px]">
-                    <div className="flex items-center gap-3 min-w-0 sm:flex-1">
-                      {firstItem && (
+                  <div className="bg-[var(--bg-peach-soft)] flex items-stretch min-w-0">
+                    {firstItem && (
+                      <div className="shoe-mat shrink-0 flex items-center justify-center">
                         <img
                           src={firstItem.image}
                           alt=""
-                          className="w-10 h-10 rounded-[var(--radius-sm)] shoe-mat object-contain shoe-cutout-img p-1 shrink-0 hidden sm:block"
+                          width={96}
+                          height={96}
+                          data-testid="order-summary-thumb"
+                          className="w-20 h-20 sm:w-24 sm:h-24 object-contain shoe-cutout-img p-2 shrink-0"
                         />
-                      )}
-                      <div className="min-w-0 flex-1 space-y-0.5">
+                      </div>
+                    )}
+                    <div className="flex-1 min-w-0 px-3 sm:px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 text-[12.5px]">
+                      <div className="min-w-0 sm:flex-1 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                           <Link
                             to={`/orders/${o.orderToken}`}
@@ -450,26 +455,26 @@ export function OrdersPage() {
                           {o.items.length > 1 ? ` +${o.items.length - 1} more` : ""}
                         </p>
                       </div>
-                    </div>
 
-                    <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-2 sm:pt-0 border-t border-[var(--border-subtle)]/70 sm:border-t-0">
-                      <span className="font-mono-num text-[14px] font-bold text-[var(--text-primary)] tabular-nums">
-                        {formatIdr(o.totalIdr)}
-                      </span>
-                      <button
-                        type="button"
-                        aria-expanded={isExpanded}
-                        aria-controls={detailsId}
-                        data-testid={`order-toggle-${o.lookupCode}`}
-                        onClick={() => toggleExpand(o.orderToken)}
-                        className="h-8 px-3 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                      >
-                        {isExpanded ? "Hide Details" : "View Details"}
-                        <ChevronDown
-                          className={`w-3.5 h-3.5 transition-transform duration-150 ${isExpanded ? "rotate-180" : ""}`}
-                          aria-hidden="true"
-                        />
-                      </button>
+                      <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-2 sm:pt-0 border-t border-[var(--border-subtle)]/70 sm:border-t-0">
+                        <span className="font-mono-num text-[14px] font-bold text-[var(--text-primary)] tabular-nums">
+                          {formatIdr(o.totalIdr)}
+                        </span>
+                        <button
+                          type="button"
+                          aria-expanded={isExpanded}
+                          aria-controls={detailsId}
+                          data-testid={`order-toggle-${o.lookupCode}`}
+                          onClick={() => toggleExpand(o.orderToken)}
+                          className="h-8 px-3 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          {isExpanded ? "Hide Details" : "View Details"}
+                          <ChevronDown
+                            className={`w-3.5 h-3.5 transition-transform duration-150 ${isExpanded ? "rotate-180" : ""}`}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -484,11 +489,14 @@ export function OrdersPage() {
                       <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 grid grid-cols-1 md:grid-cols-12 gap-4 text-[13px]">
                         <div className="md:col-span-7 space-y-2">
                           {o.items.map((it, idx) => (
-                            <div key={idx} className="flex items-center gap-3">
+                            <div key={idx} className="flex items-center gap-3.5">
                               <img
                                 src={it.image}
                                 alt=""
-                                className="w-12 h-12 rounded-[var(--radius-sm)] shoe-mat object-contain shoe-cutout-img p-1 shrink-0"
+                                width={96}
+                                height={96}
+                                data-testid="order-item-thumb"
+                                className="w-20 h-20 sm:w-24 sm:h-24 shoe-mat object-contain shoe-cutout-img p-2 shrink-0"
                               />
                               <div className="min-w-0 flex-1">
                                 <p className="font-semibold text-[var(--text-primary)] truncate">
@@ -942,8 +950,15 @@ export function OrderDetailPage() {
                 <div className="space-y-2">
                   <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)] font-semibold">Order Items</p>
                   {order.items.map((it, idx) => (
-                    <div key={idx} className="flex items-center gap-3">
-                      <img src={it.image} alt="" className="w-11 h-11 rounded-[var(--radius-sm)] bg-[var(--bg-surface)] object-contain p-1 shrink-0" />
+                    <div key={idx} className="flex items-center gap-3.5">
+                      <img
+                        src={it.image}
+                        alt=""
+                        width={96}
+                        height={96}
+                        data-testid="order-detail-item-thumb"
+                        className="w-20 h-20 sm:w-24 sm:h-24 shoe-mat object-contain shoe-cutout-img p-2 shrink-0"
+                      />
                       <div className="min-w-0 flex-1">
                         <p className="text-[13px] font-semibold text-[var(--text-primary)] truncate">{it.name}</p>
                         <p className="text-[11px] text-[var(--text-muted)]">EU {it.sizeEu} · Qty {it.qty} · {formatIdr(it.unitPriceIdr)}</p>
