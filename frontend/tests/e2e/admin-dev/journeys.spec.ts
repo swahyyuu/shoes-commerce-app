@@ -168,12 +168,17 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
 
     // Manager /admin/staff shows ONLY ordinary_admin rows (no Manager/Dev)
     await gov.gotoStaff();
-    const tableBody = await page.locator("tbody").innerText();
+    const tableBody = await page
+      .getByRole("region", { name: "Staff accounts table" })
+      .locator("tbody")
+      .innerText();
     expect(tableBody).not.toMatch(/admin manager/i);
     expect(tableBody).not.toMatch(/developer/i);
     await gov.provisionOrdinaryAdmin("Citra Pratama", "citra@aus.local");
     await expect(
-      page.getByRole("cell", { name: "citra@aus.local" })
+      page
+        .getByRole("region", { name: "Staff accounts table" })
+        .getByRole("cell", { name: "citra@aus.local", exact: true })
     ).toBeVisible();
   });
 
@@ -191,10 +196,14 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await gov.updateServiceFee("3500", "confirm-fees", "CONFIRM-FEES");
     await expect(page.getByText(/FEE_CONFIG_UPDATED logged/i)).toBeVisible();
 
-    // /dev/customers is strictly read-only (zero Edit/Delete buttons in table)
+    // /dev/customers is strictly read-only (zero Edit/Delete buttons in PII vault table)
     await gov.gotoDevCustomers();
-    await expect(page.locator("tbody button")).toHaveCount(0);
-    await expect(page.locator("tbody tr")).toHaveCount(2);
+    const piiTable = page.getByRole("region", { name: "Customer PII vault table" });
+    await expect(piiTable.locator("tbody button")).toHaveCount(0);
+    await expect(piiTable.locator("tbody tr")).toHaveCount(2);
+    // Masked by default prior to 3-step Break-Glass
+    await expect(piiTable.locator("tbody")).toContainText("b***@aus.local");
+    await expect(piiTable.locator("tbody")).not.toContainText("budi@aus.local");
 
     // Grant pending single_customer break-glass request for Budi Hartono
     await gov.grantPiiBreakGlass({
@@ -204,19 +213,20 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     });
     await expect(gov.piiActiveBanner).toBeVisible();
     await expect(gov.piiActiveBanner).toContainText("Single Customer");
+    await expect(piiTable.locator("tbody")).toContainText("budi@aus.local");
 
     // Verify R1 read-only role badge exists and zero role switcher dropdown
     await expect(page.getByTestId("role-preview-select")).toHaveCount(0);
     await expect(shell.roleBadge).toContainText("Developer");
 
     // Developer sees all 2 rows
-    await expect(page.locator("tbody tr")).toHaveCount(2);
+    await expect(piiTable.locator("tbody tr")).toHaveCount(2);
 
     // Sign in as Admin Manager in-SPA -> MUST see ONLY Budi Hartono (1 row)
     await shell.switchRole("admin_manager", "/dev/customers");
-    await expect(page.locator("tbody tr")).toHaveCount(1);
-    await expect(page.locator("tbody")).toContainText("Budi Hartono");
-    await expect(page.locator("tbody")).not.toContainText("Sari Kusuma");
+    await expect(piiTable.locator("tbody tr")).toHaveCount(1);
+    await expect(piiTable.locator("tbody")).toContainText("Budi Hartono");
+    await expect(piiTable.locator("tbody")).not.toContainText("Sari Kusuma");
 
     // Sign in as Developer & revoke -> Manager immediately gets HTTP 403
     await shell.switchRole("developer", "/dev/customers");
@@ -489,6 +499,53 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByText("Collected PPN")).toBeVisible();
     await expect(page.getByText("Service Fees")).toBeVisible();
     await expect(page.getByRole("region", { name: "Reconciled transactions table" })).toBeVisible();
+    await expect(page.getByText(/UI State:/i)).toHaveCount(0);
+
+    // Verify zero horizontal overflow on current viewport
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+  });
+
+  test("J-16 @mock v1.6.0 Wave 4 Staff, Admins (self-action guard), Tax & Fees (CONFIRM-FEES), PII Vault (masked default & audit log) + DEV GOVERNANCE pill", async ({
+    page,
+  }) => {
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("dev@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    // 1. /admin/staff
+    await navigateViaSidebar(page, "Staff");
+    await expect(page.getByRole("heading", { name: /Admin Staff Management/i })).toBeVisible();
+    await expect(page.getByTestId("staff-export-audit-btn")).toBeVisible();
+    await expect(page.getByTestId("staff-rules-btn")).toBeVisible();
+    await expect(page.getByText("Account Change & Update History")).toBeVisible();
+
+    // 2. /dev/admins (DEV GOVERNANCE pill + self-action guard)
+    await navigateViaSidebar(page, "Admins");
+    await expect(page.getByRole("heading", { name: /All Staff & Admin Tier Lifecycle/i })).toBeVisible();
+    await expect(page.getByText("DEV GOVERNANCE")).toBeVisible();
+    await expect(page.getByTestId("admins-export-audit-btn")).toBeVisible();
+    await expect(page.getByTestId("admins-policies-btn")).toBeVisible();
+    await expect(page.locator('[data-testid^="self-action-guard-"]')).toHaveCount(1);
+
+    // 3. /dev/fees (DEV GOVERNANCE pill + rules + history)
+    await navigateViaSidebar(page, "Tax & Fees");
+    await expect(page.getByRole("heading", { name: /Tax \(PPN\) & Service Charge Config/i })).toBeVisible();
+    await expect(page.getByText("DEV GOVERNANCE")).toBeVisible();
+    await expect(page.getByTestId("fees-export-audit-btn")).toBeVisible();
+    await expect(page.getByRole("button", { name: "View Tax Rules" })).toBeVisible();
+    await expect(page.getByText("Tax & Service Charge Modification History")).toBeVisible();
+
+    // 4. /dev/customers (masked default + PII-free access log export + history)
+    await navigateViaSidebar(page, "PII Vault");
+    await expect(page.getByRole("heading", { name: /Customer PII Vault/i })).toBeVisible();
+    await expect(page.getByText("DEV GOVERNANCE")).toBeVisible();
+    await expect(page.getByTestId("pii-export-log-btn")).toBeVisible();
+    await expect(page.getByTestId("pii-policies-btn")).toBeVisible();
+    await expect(page.getByText("Vault Access, Change & Policy History")).toBeVisible();
     await expect(page.getByText(/UI State:/i)).toHaveCount(0);
 
     // Verify zero horizontal overflow on current viewport

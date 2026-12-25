@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.6.0] - 2026-12-24 (In Progress — Waves 1–3 Verified, Feature Branch Only)
+## [1.6.0] - 2026-12-25 (Verified — Waves 1–4 Complete, Feature Branch Only)
 
 ### Added & Changed
+- **Wave 4 — Governance, Staff/Admin Lifecycle, Tax (PPN) Config, PII Vault & Delta Security (`feat/v1.6.0-ops-wave4-governance-tax-pii-vault`):**
+  - Added backward-compatible additive migration `014_v160_tax_mode_and_vault_policies.sql`: idempotent safety guards on `ops.fee_configurations` (`tax_mode`, `service_charge_taxable` already existed in `001_init.sql`) and seeded `ops.platform_settings` defaults (`staff_access_rules`, `admin_access_policies`, `tax_rules_reference`, `vault_policies`; verified `aus_analytics_ro_role` has zero access).
+  - Hardened backend `governance-pii.ts`: server-side **self-action guard** (`403 SELF_ACTION_FORBIDDEN`, logs `SELF_ACTION_BLOCKED` on self-suspend / self-role-strip / self-TOTP-reset), `POST .../resend-invite`, `GET/PATCH` role-scoped `staff_access_rules` (`STAFF-ACCESS-RULES`) & `admin_access_policies` (`ADMIN-ACCESS-POLICIES`), filterable paginated Staff/Admin/Fee/PII audit history endpoints, `GET /api/ops/dev/fees/rules`, structured `authTokenTag: "CONFIRM-FEES"` diff logging, **masked-by-default PII Vault** (unmasked RO only during active server-verified 3-step Break-Glass session incl. Developer `selfSession: true` with real expiry timestamp), immutable **`PII_MUTATION_BLOCKED` (`HTTP 405 Denied`)** audit logging on mutations, `GET/PATCH /api/ops/dev/pii/policies` (`VAULT-POLICIES`), and formula-safe CSV exports (`csv.ts`) with **zero credential hashes/secrets/raw unmasked PII**.
+  - Redesigned `GovernancePages.tsx` matching all 4 Wave 4 reference layouts (`AdminStaffPage` `/admin/staff` & `/dev/admins`, `DevFeesPage` `/dev/fees`, `DevCustomersVaultPage` `/dev/customers`) with `DEV GOVERNANCE` topbar pill, KPI cards, inline provisioning, self-action guard (`—`), `xl:shrink-0` mobile-safe action bars, Light & Dark WCAG 2.1 AA contrast, and paginated filterable audit histories.
+  - Removed unreferenced legacy `AdminReportsPage` from `GovernancePages.tsx` and unreferenced legacy `AdminChatsPage` from `ProductsAndOpsPages.tsx`.
+  - Added `v160-wave4.test.ts`, `wave4-ops-helpers.test.ts`, Playwright `J-16 @mock`, updated `governance-pii.test.ts` (verifying masked default before Break-Glass), `J-09`/`J-10`, and added `/admin/staff`, `/dev/admins`, `/dev/fees` to `quality-gates.spec.ts` Light & Dark `axe-core` sweeps.
 - **Wave 3 — Customer Chat Inbox, Support Tickets, Full E-Commerce Analytics, Date-Range Sales Reports & `"UI State"` Bar Removal (`feat/v1.6.0-ops-wave3-support-analytics-reports`):**
   - Removed prototype `UiStatePreviewBar`, `UiStateMode`, `useUiStateMode.ts`, and `?state=` overrides across Ops and storefront pages (`BUG-160-07`) while keeping genuine runtime loading/empty/validation/error/RBAC `403` states (`UI_STATE_BAR_HITS=0`).
   - Polished Wave 1 `DashboardPage.tsx`: forced `interval={0}` on `8-Day Net Revenue (Rp Juta)` so all 8 date ticks (incl. `19 Dec`) render cleanly, and removed the duplicate `Active Orders` dropdown beside the `Order Status Quick-Tracker` tab strip.

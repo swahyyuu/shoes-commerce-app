@@ -418,7 +418,7 @@ describe("admin-dev-api 5-role governance, fees, read-only PII vault & triple-co
       expect(mgrMut.statusCode).toBe(405);
     }
 
-    // 2. Developer sees read-only Customer PII vault with zero credential hashes/secrets
+    // 2. Developer sees read-only Customer PII vault MASKED by default with zero credential hashes/secrets
     const devList = await ctx.app.inject({
       method: "GET",
       url: "/api/ops/dev/customers",
@@ -430,6 +430,7 @@ describe("admin-dev-api 5-role governance, fees, read-only PII vault & triple-co
     expect(devList.body).not.toContain("phone_enc");
     expect(devList.body).not.toContain("email_hmac");
     expect(devList.body).not.toContain("$argon2id$");
+    expect(devList.body).not.toContain(budi.email);
 
     const devDetail = await ctx.app.inject({
       method: "GET",
@@ -441,7 +442,7 @@ describe("admin-dev-api 5-role governance, fees, read-only PII vault & triple-co
       customer: {
         id: budi.id,
         fullName: budi.fullName,
-        email: budi.email,
+        email: budi.emailMasked,
       },
     });
 

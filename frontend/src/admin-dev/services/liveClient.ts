@@ -799,6 +799,83 @@ export const opsLiveApi = {
         body: JSON.stringify({ ...payload, typedConfirmationToken }),
       }
     ),
+  resendStaffInvite: (staffId: string, typedConfirmationToken: string, devMode = false) =>
+    opsJson<{ resent: boolean; email: string }>(
+      `${devMode ? "/dev/admins" : "/staff"}/${encodeURIComponent(staffId)}/resend-invite`,
+      {
+        method: "POST",
+        typedConfirmationToken,
+        body: JSON.stringify({ typedConfirmationToken }),
+      }
+    ),
+  getStaffAccessRules: () =>
+    opsJson<{
+      rules: {
+        requireTotpForNewStaff: boolean;
+        inviteExpiryHours: number;
+        idleTimeoutMinutes: number;
+        allowManagerSuspendOrdinary: boolean;
+        allowManagerResetTotp: boolean;
+      };
+      updatedAt: string | null;
+    }>("/staff/access-rules"),
+  updateStaffAccessRules: (
+    rules: {
+      requireTotpForNewStaff: boolean;
+      inviteExpiryHours: number;
+      idleTimeoutMinutes: number;
+      allowManagerSuspendOrdinary: boolean;
+      allowManagerResetTotp: boolean;
+    },
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{ rules: Record<string, unknown>; updatedAt: string }>("/staff/access-rules", {
+      method: "PATCH",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...rules, typedConfirmationToken }),
+    }),
+  getStaffAudit: (params?: { category?: string; q?: string; page?: number; limit?: number }) =>
+    opsJson<{ total: number; page: number; limit: number; entries: LiveAuditEntry[] }>(
+      `/staff/audit${toQueryString(params ?? {})}`
+    ),
+  exportStaffAuditCsv: async (devMode = false) => {
+    const res = await fetch(`${getOpsApiBase()}${devMode ? "/dev/admins/audit/export" : "/staff/audit/export"}`, {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!res.ok) throw new OpsApiError(`Audit export failed (${res.status})`, res.status);
+    return res.text();
+  },
+  getAdminAccessPolicies: () =>
+    opsJson<{
+      policies: {
+        developerIdleTimeoutMinutes: number;
+        requireTypedConfirmForRoleChange: boolean;
+        blockSelfSuspension: boolean;
+        blockSelfRoleStrip: boolean;
+        sessionRevokeOnTotpReset: boolean;
+      };
+      updatedAt: string | null;
+    }>("/dev/admins/access-policies"),
+  updateAdminAccessPolicies: (
+    policies: {
+      developerIdleTimeoutMinutes: number;
+      requireTypedConfirmForRoleChange: boolean;
+      blockSelfSuspension: boolean;
+      blockSelfRoleStrip: boolean;
+      sessionRevokeOnTotpReset: boolean;
+    },
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{ policies: Record<string, unknown>; updatedAt: string }>("/dev/admins/access-policies", {
+      method: "PATCH",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...policies, typedConfirmationToken }),
+    }),
+  getAdminAudit: (params?: { category?: string; q?: string; page?: number; limit?: number }) =>
+    opsJson<{ total: number; page: number; limit: number; entries: LiveAuditEntry[] }>(
+      `/dev/admins/audit${toQueryString(params ?? {})}`
+    ),
   getAuditLogs: (scope: "orders" | "products" | "all", params?: { q?: string; eventType?: string }) =>
     opsJson<{ logs: LiveAuditEntry[] }>(
       `${scope === "all" ? "/dev/audit" : `/audit/${scope}`}${toQueryString(params ?? {})}`
@@ -814,8 +891,49 @@ export const opsLiveApi = {
         serviceChargeValue: number;
         serviceChargeLabel: string;
         serviceChargeTaxable: boolean;
+        updatedAt?: string;
+        updatedAtWib?: string;
+        updatedByStaffId?: string | null;
       };
     }>("/dev/fees"),
+  getFeeRules: () =>
+    opsJson<{
+      rules: {
+        statutoryPpnPercent: number;
+        referenceLaw: string;
+        exclusiveFormula: string;
+        inclusiveFormula: string;
+        appliesTo: string;
+      };
+      updatedAt: string | null;
+    }>("/dev/fees/rules"),
+  getFeeHistory: (params?: { category?: string; q?: string; page?: number; limit?: number }) =>
+    opsJson<{
+      total: number;
+      page: number;
+      limit: number;
+      entries: Array<{
+        id: string;
+        occurredAt: string;
+        occurredAtWib: string;
+        changedBy: string;
+        actorRole: string;
+        settingChanged: string;
+        previousValue: string;
+        newValue: string;
+        changeReason: string;
+        authTokenTag: string;
+        bucket: string;
+      }>;
+    }>(`/dev/fees/history${toQueryString(params ?? {})}`),
+  exportFeeAuditCsv: async () => {
+    const res = await fetch(`${getOpsApiBase()}/dev/fees/export`, {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!res.ok) throw new OpsApiError(`Fee audit export failed (${res.status})`, res.status);
+    return res.text();
+  },
   updateFeeConfig: (
     payload: {
       taxEnabled: boolean;
@@ -838,21 +956,77 @@ export const opsLiveApi = {
   listCustomersVault: () =>
     opsJson<{
       readOnly: boolean;
+      breakGlassActive: boolean;
+      activeGrant: LivePiiGrant | null;
       scopedGrantId: string | null;
       customers: Array<{
         id: string;
         fullName: string;
         email: string;
-        phone: string;
+        phone: string | null;
         emailMasked: string;
         phoneMasked: string;
+        masked: boolean;
         termsVersion: string;
-        termsAcceptedAt: string;
+        termsAcceptedAtWib: string;
         lastActiveAt: string;
         isDormant30Days: boolean;
         status: string;
       }>;
     }>("/dev/customers"),
+  grantSelfPiiBreakGlass: (payload: {
+    scope: PiiAccessScope;
+    durationMinutes: number;
+    targetCustomerId?: string;
+    reason: string;
+    typedConfirmationToken: "GRANT-PII-ACCESS";
+    totpCode: string;
+  }) =>
+    opsJson<{ grant: LivePiiGrant }>("/dev/pii/toggle", {
+      method: "POST",
+      typedConfirmationToken: payload.typedConfirmationToken,
+      body: JSON.stringify({ ...payload, selfSession: true }),
+    }),
+  getVaultPolicies: () =>
+    opsJson<{
+      policies: {
+        dormancyThresholdDays: number;
+        breakGlassTtlMinutes: number;
+        maxBreakGlassDurationMinutes: number;
+        requireTripleConfirm: boolean;
+        exportIncludesRawPii: false;
+        httpMutationPolicy: "405 Method Not Allowed";
+      };
+      updatedAt: string | null;
+    }>("/dev/pii/policies"),
+  updateVaultPolicies: (
+    policies: {
+      dormancyThresholdDays: number;
+      breakGlassTtlMinutes: number;
+      maxBreakGlassDurationMinutes: number;
+      requireTripleConfirm: boolean;
+      exportIncludesRawPii: false;
+      httpMutationPolicy: "405 Method Not Allowed";
+    },
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{ policies: Record<string, unknown>; updatedAt: string }>("/dev/pii/policies", {
+      method: "PATCH",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...policies, typedConfirmationToken }),
+    }),
+  getPiiAudit: (params?: { category?: string; q?: string; page?: number; limit?: number }) =>
+    opsJson<{ total: number; page: number; limit: number; entries: LiveAuditEntry[] }>(
+      `/dev/pii/audit${toQueryString(params ?? {})}`
+    ),
+  exportPiiAuditCsv: async () => {
+    const res = await fetch(`${getOpsApiBase()}/dev/pii/audit/export`, {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!res.ok) throw new OpsApiError(`PII audit export failed (${res.status})`, res.status);
+    return res.text();
+  },
   getCustomerVaultDetail: (customerId: string) =>
     opsJson<{
       readOnly: boolean;

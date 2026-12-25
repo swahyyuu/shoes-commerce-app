@@ -153,3 +153,22 @@ export function validateBulkRateUpdates(
   }
   return { ok: true };
 }
+
+export function maskEmailForVault(email: string): string {
+  const [local, domain] = email.split("@");
+  if (!local || !domain) return "***";
+  return `${local[0] ?? "*"}***@${domain}`;
+}
+
+export function maskPhoneForVault(phone: string | null | undefined): string {
+  const clean = (phone ?? "").trim();
+  if (clean.length < 6) return clean ? "****" : "—";
+  return `${clean.slice(0, 4)}****${clean.slice(-4)}`;
+}
+
+export function formatMinutesSeconds(expiresAtMs: number, nowMs = Date.now()): string {
+  const secs = Math.max(0, Math.floor((expiresAtMs - nowMs) / 1000));
+  const mm = Math.floor(secs / 60);
+  const ss = secs % 60;
+  return `${mm}m ${String(ss).padStart(2, "0")}s`;
+}

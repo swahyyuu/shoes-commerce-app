@@ -6,7 +6,6 @@ import {
   MoreHorizontal,
   Plus,
   Search,
-  Send,
   Settings2,
   Upload,
   X,
@@ -1968,116 +1967,6 @@ export function AdminReturnsPage() {
           }}
         />
       )}
-    </div>
-  );
-}
-
-export function AdminChatsPage() {
-  const {
-    role,
-    staffUser,
-    chatThreads,
-    chatReplyDraft,
-    setChatReplyDraft,
-    sendNamedStaffReply,
-  } = useOps();
-  const [selectedId, setSelectedId] = useState(chatThreads[0]?.id ?? "");
-  const activeThread = chatThreads.find((t) => t.id === selectedId) ?? chatThreads[0];
-
-  return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="text-[26px] font-bold">Customer Chat Inbox (Named Attribution)</h1>
-        <p className="text-[13px] text-[var(--text-secondary)]">
-          Replies persist exact <code className="font-mono">staff.full_name</code> &amp; role badge per message. Drafts persist across refresh.
-        </p>
-      </div>
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        <aside className="lg:col-span-4 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] divide-y divide-[var(--border-subtle)] overflow-hidden">
-          {chatThreads.map((th) => (
-            <button
-              key={th.id}
-              type="button"
-              onClick={() => setSelectedId(th.id)}
-              className={`w-full text-left p-4 space-y-1 cursor-pointer ${
-                activeThread?.id === th.id ? "bg-[var(--brand-soft)]/50" : "hover:bg-[var(--bg-surface)]"
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[13px] font-bold truncate">{th.customerName}</span>
-                <StatusBadge tone={th.status === "open" ? "success" : "warning"}>
-                  {th.status.replace("_", " ")}
-                </StatusBadge>
-              </div>
-              <p className="text-[12px] text-[var(--text-secondary)] truncate">{th.subject}</p>
-            </button>
-          ))}
-        </aside>
-
-        {activeThread && (
-          <section className="lg:col-span-8 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
-              <div>
-                <h2 className="text-[15px] font-bold">{activeThread.customerName} — {activeThread.subject}</h2>
-                <p className="text-[12px] text-[var(--text-muted)]">
-                  {activeThread.productContext ?? activeThread.orderLookupCode ?? activeThread.topic}
-                </p>
-              </div>
-              <StatusBadge tone="info">Replying as {staffUser?.fullName}</StatusBadge>
-            </div>
-
-            <div className="space-y-3 max-h-[340px] overflow-y-auto pr-1">
-              {activeThread.messages.map((m) => (
-                <div
-                  key={m.id}
-                  className={`rounded-[var(--radius-md)] p-3 text-[13px] border ${
-                    m.senderRole === "staff"
-                      ? "bg-[var(--bg-surface)] border-[var(--border-strong)] ml-6"
-                      : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] mr-6"
-                  }`}
-                >
-                  <p className="text-[11px] font-semibold text-[var(--text-muted)] mb-1">
-                    {m.senderName}
-                    {m.roleLabel ? ` · ${m.roleLabel}` : " · Customer"} ·{" "}
-                    {formatDateWib(m.at, true)}
-                  </p>
-                  <p className="text-[var(--text-primary)]">{m.text}</p>
-                </div>
-              ))}
-            </div>
-
-            {role === "developer" ? (
-              <p className="text-[12px] text-[var(--text-muted)]">
-                Developer has read-only audit view of customer chat threads.
-              </p>
-            ) : (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  sendNamedStaffReply(activeThread.id, chatReplyDraft);
-                }}
-                className="flex gap-2"
-              >
-                <input
-                  type="text"
-                  aria-label="Staff reply message"
-                  value={chatReplyDraft}
-                  onChange={(e) => setChatReplyDraft(e.target.value)}
-                  placeholder={`Reply as ${staffUser?.fullName ?? "Staff"}...`}
-                  className="flex-1 h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
-                />
-                <button
-                  type="submit"
-                  className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Send className="w-3.5 h-3.5" aria-hidden="true" />
-                  Send
-                </button>
-              </form>
-            )}
-          </section>
-        )}
-      </div>
     </div>
   );
 }

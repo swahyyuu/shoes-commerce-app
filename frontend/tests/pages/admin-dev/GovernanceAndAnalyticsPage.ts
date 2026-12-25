@@ -70,6 +70,7 @@ export class GovernanceAndAnalyticsPage {
     await this.page.getByLabel("Service Charge Value").fill(value);
     await this.page
       .getByRole("button", { name: /Save Fee Config/i })
+      .first()
       .click();
     await this.confirmInput.fill(wrongToken);
     await expect(this.confirmSubmit).toBeDisabled();

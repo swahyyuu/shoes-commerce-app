@@ -221,6 +221,9 @@ test.describe("Production Quality Gates: LCP/CLS, WCAG 2.1 AA, and CDP Leak Chec
       "/admin/tickets",
       "/admin/analytics",
       "/admin/reports",
+      "/admin/staff",
+      "/dev/admins",
+      "/dev/fees",
       "/dev/customers",
     ];
 
@@ -309,7 +312,7 @@ test.describe("Production Quality Gates: LCP/CLS, WCAG 2.1 AA, and CDP Leak Chec
     await runCycleCheck(
       "TypedConfirmCrudModal",
       async () => {
-        await page.getByRole("button", { name: /Save Fee Config/i }).click();
+        await page.getByRole("button", { name: /Save Fee Config/i }).first().click();
         await expect(page.getByTestId("typed-confirm-modal")).toBeVisible();
       },
       async () => {
