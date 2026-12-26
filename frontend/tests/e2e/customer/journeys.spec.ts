@@ -1477,9 +1477,6 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     const auth = new CustomerAuthPage(page);
     await auth.loginAsBudi();
 
-    const vp = page.viewportSize();
-    const isDesktop = !vp || vp.width >= 600;
-
     // 1. Support ticket thread panel redesign + filter pills with counts
     await page.goto(`${CUSTOMER_BASE_URL}/settings/support`);
     await expect(page.getByTestId("ticket-filter-all")).toContainText(/\(\d+\)/);
@@ -1488,17 +1485,13 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(threadPanel).toBeVisible();
     await expect(threadPanel).toContainText(/Conversation Thread/i);
     await expect(threadPanel).toContainText(/Rina Putri/i);
-    if (isDesktop) {
-      await page.screenshot({ path: "../tmp/v170-w2/customer-support-ticket-desktop.png", fullPage: true });
-    }
+
 
     // 2. Order Tracking vertical connecting line timeline + Shipping label
     await page.goto(`${CUSTOMER_BASE_URL}/orders/ord_tkn_K8mP2xLqR7vN4wTz`);
     await expect(page.getByTestId("order-tracking-timeline")).toBeVisible();
     await expect(page.locator("body")).toContainText(/Shipping/i);
-    if (isDesktop) {
-      await page.screenshot({ path: "../tmp/v170-w2/customer-order-tracking-desktop.png", fullPage: true });
-    }
+
 
     // 3. Checkout swipe lock when required consent checkbox is unchecked
     await page.goto(`${CUSTOMER_BASE_URL}/catalog`);
@@ -1511,9 +1504,7 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await consent.uncheck();
     await expect(page.getByTestId("swipe-to-confirm")).toHaveAttribute("aria-disabled", "true");
     await expect(page.getByTestId("swipe-lock-hint")).toContainText(/Order consent checkbox/i);
-    if (isDesktop) {
-      await page.screenshot({ path: "../tmp/v170-w2/customer-checkout-lock-desktop.png", fullPage: true });
-    }
+
     await consent.check();
     await expect(page.getByTestId("swipe-to-confirm")).toHaveAttribute("aria-disabled", "false");
   });

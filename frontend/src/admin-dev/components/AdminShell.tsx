@@ -220,6 +220,7 @@ function isRouteActive(pathname: string, to: string): boolean {
   return (
     pathname === to ||
     (to === "/admin/orders" && pathname.startsWith("/admin/orders/")) ||
+    (to === "/admin/returns" && pathname.startsWith("/admin/returns/")) ||
     (to === "/dev/customers" && pathname.startsWith("/dev/customers/"))
   );
 }

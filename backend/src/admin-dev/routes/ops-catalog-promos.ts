@@ -5,6 +5,9 @@ import {
   BrandOriginSchema,
   DiscountTypeSchema,
   GenderSchema,
+  isValidForwardReturnTransition,
+  normalizeReturnStatus,
+  type ReturnLifecycleStatus,
 } from "@aus/shared/contracts/common";
 import { formatDateWib } from "@aus/shared/utils/format";
 import {
@@ -206,14 +209,6 @@ const ReturnPolicySchema = z.object({
   restockingFeeIdr: z.number().int().min(0).max(500_000),
 });
 
-const StaffCreateReturnSchema = z.object({
-  orderLookupCode: z.string().trim().toUpperCase().min(4).max(32),
-  orderItemId: z.string().trim().min(4).max(60).optional(),
-  requestType: z.enum(["refund", "size_exchange"]),
-  requestedVariantId: z.string().min(8).max(40).optional(),
-  reason: z.string().trim().min(5).max(500),
-});
-
 const DEFAULT_RETURN_POLICY = {
   windowDays: 7,
   eligibleConditions: ["unworn", "original_box", "tags_attached"],
@@ -223,15 +218,25 @@ const DEFAULT_RETURN_POLICY = {
 };
 
 const ReturnDecisionSchema = z.object({
-  status: z.enum([
-    "approved",
-    "rejected",
-    "return_shipped",
-    "return_received",
-    "replacement_shipped",
-    "completed",
-    "refunded",
-  ]),
+  status: z
+    .enum([
+      "pending_review",
+      "on_going",
+      "done_review",
+      "packing",
+      "shipping",
+      "approved",
+      "rejected",
+      "return_shipped",
+      "return_received",
+      "replacement_shipped",
+      "completed",
+      "refunded",
+      "exchanged",
+    ])
+    .optional(),
+  reviewNotes: z.string().trim().max(2000).nullable().optional(),
+  evidenceChecklist: z.record(z.string(), z.boolean()).optional(),
   requestedVariantId: z.string().min(8).max(40).optional(),
   customerReturnAwb: z.string().trim().max(40).optional(),
   replacementAwb: z.string().trim().max(40).optional(),
@@ -300,6 +305,11 @@ interface CouponRow {
 interface ReturnRequestRow {
   id: string;
   request_code: string;
+  return_code?: string | null;
+  source_ticket_id?: string | null;
+  review_notes?: string | null;
+  evidence_checklist_json?: Record<string, boolean> | null;
+  resolution_status?: string | null;
   order_id: string;
   order_item_id: string;
   user_id: string;
@@ -1267,182 +1277,269 @@ export async function registerOpsCatalogPromosRoutes(
     return reply.send(csv);
   });
 
+  // v1.7.0 FR-add-11: Manual admin return bypass is DISABLED — returns MUST originate from an approved Support Ticket.
   app.post("/api/ops/returns", async (req, reply) => {
-    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+    await deps.realm.requireStaffSession(req, reply, {
       allowedRoles: ["ordinary_admin", "admin_manager"],
     });
-    const rawLookup =
-      req.body && typeof req.body === "object" && "orderLookupCode" in req.body
-        ? String((req.body as Record<string, unknown>).orderLookupCode ?? "").trim().toUpperCase()
-        : "";
-    if (rawLookup.length >= 4) {
-      assertTypedConfirmation(extractTypedConfirmationToken(req), rawLookup);
-    }
-    const body = parseOrThrow(StaffCreateReturnSchema, req.body);
-    assertTypedConfirmation(extractTypedConfirmationToken(req), body.orderLookupCode);
-
-    const orderRes = await deps.pool.query<{
-      id: string;
-      user_id: string;
-      lookup_code: string;
-      status: string;
-      shipping_province: string;
-    }>(
-      "SELECT id, user_id, lookup_code, status, shipping_province FROM commerce.orders WHERE UPPER(lookup_code) = $1 LIMIT 1",
-      [body.orderLookupCode]
+    throw new AppError(
+      403,
+      "TICKET_REQUIRED",
+      "Manual return creation is disabled. Approve and escalate a Product Defect or Size Exchange support ticket instead."
     );
-    const order = orderRes.rows[0];
-    if (!order) {
-      throw new AppError(404, "ORDER_NOT_FOUND", `Order "${body.orderLookupCode}" not found`);
-    }
-    if (order.status !== "delivered") {
-      throw new AppError(
-        422,
-        "ORDER_NOT_DELIVERED",
-        `Returns can only be initiated for delivered orders (current status: ${order.status})`
-      );
-    }
-
-    const itemRes = await deps.pool.query<{
-      id: string;
-      product_name_snapshot: string;
-      size_eu_snapshot: string | number;
-    }>(
-      body.orderItemId
-        ? "SELECT id, product_name_snapshot, size_eu_snapshot FROM commerce.order_items WHERE order_id = $1 AND id = $2 LIMIT 1"
-        : "SELECT id, product_name_snapshot, size_eu_snapshot FROM commerce.order_items WHERE order_id = $1 ORDER BY id ASC LIMIT 1",
-      body.orderItemId ? [order.id, body.orderItemId] : [order.id]
-    );
-    const orderItem = itemRes.rows[0];
-    if (!orderItem) {
-      throw new AppError(404, "ORDER_ITEM_NOT_FOUND", "Specified order item not found on order");
-    }
-
-    const dupRes = await deps.pool.query<{ id: string }>(
-      `SELECT id FROM commerce.return_exchange_requests
-       WHERE order_item_id = $1 AND status NOT IN ('rejected', 'completed', 'refunded')
-       LIMIT 1`,
-      [orderItem.id]
-    );
-    if (dupRes.rows[0]) {
-      throw new AppError(
-        409,
-        "DUPLICATE_RETURN_REQUEST",
-        "An active return/exchange request already exists for this order item"
-      );
-    }
-
-    const returnId = `ret_${generateNonSequentialId(18)}`;
-    const requestCode = `RET-${generateNonSequentialId(16).slice(0, 6).toUpperCase().replace(/[^A-Z0-9]/g, "X")}`;
-    const ipSummary = summarizeIp(req.ip);
-    const client = await deps.pool.connect();
-    try {
-      await client.query("BEGIN");
-      const ins = await client.query<ReturnRequestRow>(
-        `INSERT INTO commerce.return_exchange_requests (
-           id, request_code, order_id, order_item_id, user_id, request_type,
-           requested_variant_id, reason, proof_photos_json, status
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'[]'::jsonb,'requested')
-         RETURNING *`,
-        [
-          returnId,
-          requestCode,
-          order.id,
-          orderItem.id,
-          order.user_id,
-          body.requestType,
-          body.requestedVariantId ?? null,
-          body.reason,
-        ]
-      );
-      const created = ins.rows[0]!;
-      await appendAuditLog(client, {
-        actorId: staff.id,
-        actorRole: staff.role,
-        eventType: "RETURN_CREATED_BY_STAFF",
-        targetType: "return_exchange",
-        targetId: created.request_code,
-        beforeJson: null,
-        afterJson: {
-          orderLookupCode: order.lookup_code,
-          orderItemId: orderItem.id,
-          requestType: created.request_type,
-          status: created.status,
-        },
-        ipSummary,
-      });
-      await client.query("COMMIT");
-      return reply.status(201).send({
-        returnRequest: {
-          id: created.id,
-          requestCode: created.request_code,
-          orderId: created.order_id,
-          orderLookupCode: order.lookup_code,
-          orderItemId: created.order_item_id,
-          productName: orderItem.product_name_snapshot,
-          sizeEu: Number(orderItem.size_eu_snapshot),
-          shippingProvince: order.shipping_province,
-          requestType: created.request_type,
-          reason: created.reason,
-          status: created.status,
-          createdAt: new Date(created.created_at).toISOString(),
-          createdAtWib: formatDateWib(created.created_at, true),
-        },
-      });
-    } catch (err) {
-      await client.query("ROLLBACK");
-      throw err;
-    } finally {
-      client.release();
-    }
   });
 
   app.get("/api/ops/returns", async (req, reply) => {
     await deps.realm.requireStaffSession(req, reply);
+    const rawQ = (req.query ?? {}) as {
+      status?: string;
+      type?: string;
+      q?: string;
+      dateFrom?: string;
+      dateTo?: string;
+      sort?: string;
+      page?: string;
+      pageSize?: string;
+    };
+    const sortDir = rawQ.sort === "oldest" ? "ASC" : "DESC";
+    const pageSize = Math.min(50, Math.max(1, Number(rawQ.pageSize) || 10));
+    const page = Math.max(1, Number(rawQ.page) || 1);
+
     const res = await deps.pool.query<
       ReturnRequestRow & {
         lookup_code: string;
         order_token: string;
         shipping_province: string;
+        order_total_idr: string;
         product_name_snapshot: string | null;
+        product_image: string | null;
         colorway_snapshot: string | null;
         size_eu_snapshot: string | number | null;
+        source_ticket_code: string | null;
       }
     >(
-      `SELECT r.*, o.lookup_code, o.order_token, o.shipping_province,
-              oi.product_name_snapshot, oi.colorway_snapshot, oi.size_eu_snapshot
+      `SELECT r.*, o.lookup_code, o.order_token, o.shipping_province, o.total_payment_idr::text AS order_total_idr,
+              oi.product_name_snapshot, oi.colorway_snapshot, oi.size_eu_snapshot,
+              (SELECT p.images_json->>0 FROM commerce.products p WHERE p.id = oi.product_id LIMIT 1) AS product_image,
+              st.ticket_code AS source_ticket_code
        FROM commerce.return_exchange_requests r
        JOIN commerce.orders o ON o.id = r.order_id
        LEFT JOIN commerce.order_items oi ON oi.id = r.order_item_id
-       ORDER BY r.created_at DESC
-       LIMIT 100`
+       LEFT JOIN commerce.support_tickets st ON st.id = r.source_ticket_id
+       ORDER BY r.created_at ${sortDir}
+       LIMIT 200`
     );
 
-    return {
-      returns: res.rows.map((r) => ({
+    const allMapped = res.rows.map((r) => {
+      const normalized = normalizeReturnStatus(r.status);
+      return {
         id: r.id,
-        requestCode: r.request_code,
+        requestCode: r.return_code ?? r.request_code,
+        returnCode: r.return_code ?? r.request_code,
+        sourceTicketId: r.source_ticket_id ?? null,
+        sourceTicketCode: r.source_ticket_code ?? null,
         orderId: r.order_id,
         orderToken: r.order_token,
         orderLookupCode: r.lookup_code,
         orderItemId: r.order_item_id,
+        orderTotalIdr: Number(r.order_total_idr ?? 0),
         productName: r.product_name_snapshot ?? "Order Item",
+        productImage: r.product_image ?? null,
         colorway: r.colorway_snapshot ?? "",
         sizeEu: r.size_eu_snapshot !== null ? Number(r.size_eu_snapshot) : null,
         shippingProvince: r.shipping_province,
         requestType: r.request_type,
         requestedVariantId: r.requested_variant_id,
         reason: r.reason,
+        reviewNotes: r.review_notes ?? null,
+        evidenceChecklist: r.evidence_checklist_json ?? {},
         proofPhotos: Array.isArray(r.proof_photos_json) ? r.proof_photos_json : [],
-        status: r.status,
+        status: normalized,
+        rawStatus: r.status,
         customerReturnAwb: r.customer_return_awb,
         replacementAwb: r.replacement_awb,
         restockedOriginal: r.restocked_original,
         createdAt: new Date(r.created_at).toISOString(),
         createdAtWib: formatDateWib(r.created_at, true),
-      })),
+      };
+    });
+
+    const kpis = {
+      total: allMapped.length,
+      pendingReview: allMapped.filter((r) => r.status === "pending_review").length,
+      onGoing: allMapped.filter((r) => r.status === "on_going").length,
+      doneReview: allMapped.filter((r) => r.status === "done_review").length,
+      packing: allMapped.filter((r) => r.status === "packing").length,
+      shipping: allMapped.filter((r) => r.status === "shipping").length,
+      refunded: allMapped.filter((r) => r.status === "refunded").length,
+      exchanged: allMapped.filter((r) => r.status === "exchanged").length,
+      rejected: allMapped.filter((r) => r.status === "rejected").length,
+    };
+
+    const needle = rawQ.q?.trim().toLowerCase() ?? "";
+    const filtered = allMapped.filter((r) => {
+      if (rawQ.status && rawQ.status !== "all" && r.status !== normalizeReturnStatus(rawQ.status)) return false;
+      if (rawQ.type && rawQ.type !== "all" && r.requestType !== rawQ.type) return false;
+      if (rawQ.dateFrom && !Number.isNaN(Date.parse(rawQ.dateFrom)) && Date.parse(r.createdAt) < Date.parse(rawQ.dateFrom)) return false;
+      if (rawQ.dateTo && !Number.isNaN(Date.parse(rawQ.dateTo)) && Date.parse(r.createdAt) > Date.parse(rawQ.dateTo)) return false;
+      if (
+        needle &&
+        !r.returnCode.toLowerCase().includes(needle) &&
+        !r.orderLookupCode.toLowerCase().includes(needle) &&
+        !r.productName.toLowerCase().includes(needle) &&
+        !(r.sourceTicketCode ?? "").toLowerCase().includes(needle)
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const paged = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+    return {
+      page: safePage,
+      pageSize,
+      total: filtered.length,
+      totalPages,
+      kpis,
+      returns: paged,
     };
   });
+
+  // Dedicated Return & Size Exchange Review Detail endpoint (by returnCode OR id)
+  app.get<{ Params: { returnId: string } }>(
+    "/api/ops/returns/:returnId",
+    async (req, reply) => {
+      await deps.realm.requireStaffSession(req, reply);
+      const res = await deps.pool.query<
+        ReturnRequestRow & {
+          lookup_code: string;
+          order_token: string;
+          order_status: string;
+          shipping_province: string;
+          order_total_idr: string;
+          courier_name_snapshot: string;
+          awb_tracking_number: string | null;
+          product_name_snapshot: string | null;
+          product_image: string | null;
+          colorway_snapshot: string | null;
+          size_eu_snapshot: string | number | null;
+          source_ticket_code: string | null;
+          source_ticket_subject: string | null;
+          source_ticket_category: string | null;
+          source_ticket_message: string | null;
+          customer_name: string;
+          customer_email_masked: string;
+          requested_size_eu: string | null;
+        }
+      >(
+        `SELECT r.*, o.lookup_code, o.order_token, o.status AS order_status,
+                o.shipping_province, o.total_payment_idr::text AS order_total_idr,
+                o.courier_name_snapshot, o.awb_tracking_number,
+                oi.product_name_snapshot, oi.colorway_snapshot, oi.size_eu_snapshot,
+                (SELECT p.images_json->>0 FROM commerce.products p WHERE p.id = oi.product_id LIMIT 1) AS product_image,
+                st.ticket_code AS source_ticket_code, st.subject AS source_ticket_subject,
+                st.category AS source_ticket_category, st.message AS source_ticket_message,
+                u.full_name AS customer_name, u.email_masked AS customer_email_masked,
+                rv.size_eu::text AS requested_size_eu
+         FROM commerce.return_exchange_requests r
+         JOIN commerce.orders o ON o.id = r.order_id
+         JOIN auth_customer.users u ON u.id = r.user_id
+         LEFT JOIN commerce.order_items oi ON oi.id = r.order_item_id
+         LEFT JOIN commerce.support_tickets st ON st.id = r.source_ticket_id
+         LEFT JOIN commerce.product_variants rv ON rv.id = r.requested_variant_id
+         WHERE r.id = $1 OR UPPER(COALESCE(r.return_code, r.request_code)) = UPPER($1)
+         LIMIT 1`,
+        [req.params.returnId]
+      );
+      const r = res.rows[0];
+      if (!r) {
+        throw new AppError(404, "RETURN_NOT_FOUND", "Return/exchange request not found");
+      }
+
+      const code = r.return_code ?? r.request_code;
+      const [attRes, auditRes] = await Promise.all([
+        r.source_ticket_id
+          ? deps.pool.query<{ id: string; original_name_sanitized: string }>(
+              "SELECT id, original_name_sanitized FROM commerce.support_ticket_attachments WHERE ticket_id = $1 ORDER BY created_at ASC",
+              [r.source_ticket_id]
+            )
+          : Promise.resolve({ rows: [] as Array<{ id: string; original_name_sanitized: string }> }),
+        deps.pool.query<{
+          occurred_at: Date;
+          event_type: string;
+          actor_id: string;
+          actor_role: string;
+          actor_name: string | null;
+          after_json: Record<string, unknown> | null;
+        }>(
+          `SELECT a.occurred_at, a.event_type, a.actor_id, a.actor_role, sa.full_name AS actor_name, a.after_json
+           FROM ops.audit_logs a
+           LEFT JOIN auth_staff.staff_accounts sa ON sa.id = a.actor_id
+           WHERE a.target_id = ANY($1::text[])
+           ORDER BY a.occurred_at ASC`,
+          [[code, r.lookup_code]]
+        ),
+      ]);
+
+      return {
+        returnRequest: {
+          id: r.id,
+          returnCode: code,
+          requestCode: code,
+          sourceTicketId: r.source_ticket_id ?? null,
+          sourceTicketCode: r.source_ticket_code ?? null,
+          sourceTicketSubject: r.source_ticket_subject ?? null,
+          sourceTicketCategory: r.source_ticket_category ?? null,
+          sourceTicketMessage: r.source_ticket_message ?? null,
+          orderId: r.order_id,
+          orderToken: r.order_token,
+          orderLookupCode: r.lookup_code,
+          orderStatus: r.order_status,
+          orderTotalIdr: Number(r.order_total_idr ?? 0),
+          courierName: r.courier_name_snapshot,
+          orderAwb: r.awb_tracking_number,
+          customerName: r.customer_name,
+          customerEmailMasked: r.customer_email_masked,
+          shippingProvince: r.shipping_province,
+          productName: r.product_name_snapshot ?? "Order Item",
+          productImage: r.product_image ?? null,
+          colorway: r.colorway_snapshot ?? "",
+          sizeEu: r.size_eu_snapshot !== null ? Number(r.size_eu_snapshot) : null,
+          requestedSizeEu: r.requested_size_eu ? Number(r.requested_size_eu) : null,
+          requestType: r.request_type,
+          requestedVariantId: r.requested_variant_id,
+          reason: r.reason,
+          reviewNotes: r.review_notes ?? "",
+          evidenceChecklist: r.evidence_checklist_json ?? {},
+          status: normalizeReturnStatus(r.status),
+          rawStatus: r.status,
+          customerReturnAwb: r.customer_return_awb,
+          replacementAwb: r.replacement_awb,
+          restockedOriginal: r.restocked_original,
+          evidenceAttachments:
+            r.source_ticket_code
+              ? attRes.rows.map((a) => ({
+                  id: a.id,
+                  name: a.original_name_sanitized,
+                  url: `/api/ops/tickets/${encodeURIComponent(r.source_ticket_code!)}/attachments/${encodeURIComponent(a.id)}`,
+                }))
+              : [],
+          timeline: auditRes.rows.map((a) => ({
+            eventType: a.event_type,
+            actor: `${a.actor_name ?? a.actor_id} (${a.actor_role})`,
+            after: a.after_json,
+            at: new Date(a.occurred_at).toISOString(),
+            atWib: formatDateWib(a.occurred_at, true),
+          })),
+          createdAt: new Date(r.created_at).toISOString(),
+          createdAtWib: formatDateWib(r.created_at, true),
+        },
+      };
+    }
+  );
 
   app.patch<{ Params: { returnId: string } }>(
     "/api/ops/returns/:returnId",
@@ -1451,8 +1548,12 @@ export async function registerOpsCatalogPromosRoutes(
         allowedRoles: ["ordinary_admin", "admin_manager"],
       });
 
-      const preRes = await deps.pool.query<ReturnRequestRow>(
-        "SELECT * FROM commerce.return_exchange_requests WHERE id = $1 LIMIT 1",
+      const preRes = await deps.pool.query<ReturnRequestRow & { lookup_code: string }>(
+        `SELECT r.*, o.lookup_code
+         FROM commerce.return_exchange_requests r
+         JOIN commerce.orders o ON o.id = r.order_id
+         WHERE r.id = $1 OR UPPER(COALESCE(r.return_code, r.request_code)) = UPPER($1)
+         LIMIT 1`,
         [req.params.returnId]
       );
       const pre = preRes.rows[0];
@@ -1460,7 +1561,8 @@ export async function registerOpsCatalogPromosRoutes(
         throw new AppError(404, "RETURN_NOT_FOUND", "Return/exchange request not found");
       }
 
-      assertTypedConfirmation(extractTypedConfirmationToken(req), pre.request_code);
+      const code = pre.return_code ?? pre.request_code;
+      assertTypedConfirmation(extractTypedConfirmationToken(req), code);
       const body = parseOrThrow(ReturnDecisionSchema, req.body);
       const ipSummary = summarizeIp(req.ip);
 
@@ -1473,27 +1575,30 @@ export async function registerOpsCatalogPromosRoutes(
           [pre.id]
         );
         const locked = lockedRes.rows[0]!;
-        if (["rejected", "completed", "refunded"].includes(locked.status)) {
-          throw new AppError(
-            409,
-            "INVALID_RETURN_TRANSITION",
-            `Return request ${locked.request_code} is already ${locked.status}`
-          );
+        const currentNorm = normalizeReturnStatus(locked.status);
+
+        const nextNorm: ReturnLifecycleStatus = body.status
+          ? normalizeReturnStatus(body.status)
+          : currentNorm;
+
+        const isStatusChanging = body.status !== undefined && nextNorm !== currentNorm;
+        if (isStatusChanging) {
+          if (!isValidForwardReturnTransition(currentNorm, nextNorm, locked.request_type)) {
+            throw new AppError(
+              422,
+              "INVALID_RETURN_TRANSITION",
+              `Cannot transition ${locked.request_type} request ${code} from ${currentNorm} to ${nextNorm}`
+            );
+          }
         }
 
         const targetVariantId = body.requestedVariantId ?? locked.requested_variant_id;
         if (
-          body.status === "approved" &&
-          locked.status === "requested" &&
-          locked.request_type === "size_exchange"
+          isStatusChanging &&
+          nextNorm === "done_review" &&
+          locked.request_type === "size_exchange" &&
+          targetVariantId
         ) {
-          if (!targetVariantId) {
-            throw new AppError(
-              422,
-              "VARIANT_REQUIRED",
-              "requestedVariantId is required to approve a shoe-size exchange"
-            );
-          }
           const reserveRes = await client.query(
             `UPDATE commerce.product_variants
              SET stock_available = stock_available - 1,
@@ -1528,19 +1633,31 @@ export async function registerOpsCatalogPromosRoutes(
           }
         }
 
+        const nextDbStatus = isStatusChanging ? nextNorm : locked.status;
+        const resolutionStatus =
+          nextNorm === "refunded" || nextNorm === "exchanged" || nextNorm === "rejected"
+            ? nextNorm
+            : locked.resolution_status ?? null;
+
         const upd = await client.query<ReturnRequestRow>(
           `UPDATE commerce.return_exchange_requests
            SET status = $2,
-               requested_variant_id = COALESCE($3, requested_variant_id),
-               customer_return_awb = COALESCE($4, customer_return_awb),
-               replacement_awb = COALESCE($5, replacement_awb),
-               restocked_original = $6,
+               resolution_status = $3,
+               review_notes = COALESCE($4, review_notes),
+               evidence_checklist_json = COALESCE($5::jsonb, evidence_checklist_json),
+               requested_variant_id = COALESCE($6, requested_variant_id),
+               customer_return_awb = COALESCE($7, customer_return_awb),
+               replacement_awb = COALESCE($8, replacement_awb),
+               restocked_original = $9,
                updated_at = NOW()
            WHERE id = $1
            RETURNING *`,
           [
             locked.id,
-            body.status,
+            nextDbStatus,
+            resolutionStatus,
+            body.reviewNotes !== undefined ? body.reviewNotes : null,
+            body.evidenceChecklist ? JSON.stringify(body.evidenceChecklist) : null,
             targetVariantId ?? null,
             body.customerReturnAwb ?? null,
             body.replacementAwb ?? null,
@@ -1549,37 +1666,57 @@ export async function registerOpsCatalogPromosRoutes(
         );
         const updated = upd.rows[0]!;
 
-        await client.query(
-          `INSERT INTO commerce.notifications (
-             id, recipient_type, recipient_id, event_type, title, body, link_path
-           ) VALUES ($1,'customer',$2,'RETURN_STATUS_UPDATED',$3,$4,'/orders')`,
-          [
-            `ntf_${generateNonSequentialId(18)}`,
-            updated.user_id,
-            `Return ${updated.request_code}: ${updated.status.replace("_", " ")}`,
-            `Your ${updated.request_type.replace("_", " ")} request (${updated.request_code}) is now ${updated.status}.`,
-          ]
-        );
+        // 4A: Sync parent order status at terminal Refunded / Exchanged
+        if (isStatusChanging && nextNorm === "refunded") {
+          await client.query(
+            "UPDATE commerce.orders SET status = 'refunded', payment_status = 'refunded', updated_at = NOW() WHERE id = $1",
+            [locked.order_id]
+          );
+        } else if (isStatusChanging && nextNorm === "exchanged") {
+          await client.query(
+            "UPDATE commerce.orders SET status = 'exchanged', updated_at = NOW() WHERE id = $1",
+            [locked.order_id]
+          );
+        }
 
-        const auditEvent =
-          body.status === "approved"
-            ? "RETURN_APPROVED"
-            : body.status === "rejected"
-              ? "RETURN_REJECTED"
-              : "RETURN_UPDATED";
+        if (isStatusChanging) {
+          await client.query(
+            `INSERT INTO commerce.notifications (
+               id, recipient_type, recipient_id, event_type, title, body, link_path
+             ) VALUES ($1,'customer',$2,'RETURN_STATUS_UPDATED',$3,$4,'/orders')`,
+            [
+              `ntf_${generateNonSequentialId(18)}`,
+              updated.user_id,
+              `Return ${code}: ${nextNorm.replace(/_/g, " ")}`,
+              `Your ${updated.request_type.replace(/_/g, " ")} request (${code}) is now ${nextNorm.replace(/_/g, " ")}.`,
+            ]
+          );
+
+          await appendAuditLog(client, {
+            actorId: staff.id,
+            actorRole: staff.role,
+            eventType: "ORDER_RETURN_UPDATED",
+            targetType: "order",
+            targetId: pre.lookup_code,
+            beforeJson: { returnCode: code, status: currentNorm },
+            afterJson: { returnCode: code, status: nextNorm, replacementAwb: updated.replacement_awb },
+            ipSummary,
+          });
+        }
 
         await appendAuditLog(client, {
           actorId: staff.id,
           actorRole: staff.role,
-          eventType: auditEvent,
+          eventType: nextNorm === "rejected" ? "RETURN_REJECTED" : isStatusChanging ? "RETURN_UPDATED" : "RETURN_NOTES_UPDATED",
           targetType: "return_exchange",
-          targetId: updated.request_code,
-          beforeJson: { status: locked.status },
+          targetId: code,
+          beforeJson: { status: currentNorm },
           afterJson: {
-            status: updated.status,
+            status: nextNorm,
             requestedVariantId: updated.requested_variant_id,
             replacementAwb: updated.replacement_awb,
             restockedOriginal: updated.restocked_original,
+            reviewNotesUpdated: body.reviewNotes !== undefined,
           },
           ipSummary,
         });
@@ -1588,8 +1725,11 @@ export async function registerOpsCatalogPromosRoutes(
         return {
           returnRequest: {
             id: updated.id,
-            requestCode: updated.request_code,
-            status: updated.status,
+            returnCode: code,
+            requestCode: code,
+            status: nextNorm,
+            reviewNotes: updated.review_notes ?? "",
+            evidenceChecklist: updated.evidence_checklist_json ?? {},
             requestedVariantId: updated.requested_variant_id,
             replacementAwb: updated.replacement_awb,
             restockedOriginal: updated.restocked_original,

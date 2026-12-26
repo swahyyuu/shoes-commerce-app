@@ -375,9 +375,13 @@ export async function registerOrdersRoutes(
                       ? "Delivered"
                       : a.event_type === "ORDER_CANCELLED"
                         ? `Cancelled${a.reason ? ` · ${a.reason}` : ""}`
-                        : a.after_json?.status
-                          ? `Status updated to ${a.after_json.status.replace(/_/g, " ")}`
-                          : a.event_type;
+                        : a.event_type === "ORDER_RETURN_ESCALATED"
+                          ? `Return Escalated · ${(a.after_json as { returnCode?: string } | null)?.returnCode ?? ""}`
+                          : a.event_type === "ORDER_RETURN_UPDATED"
+                            ? `Return ${(a.after_json as { returnCode?: string } | null)?.returnCode ?? ""} → ${String(a.after_json?.status ?? "").replace(/_/g, " ")}`
+                            : a.after_json?.status
+                              ? `Status updated to ${a.after_json.status.replace(/_/g, " ")}`
+                              : a.event_type;
               return {
                 label,
                 actor: `${name} (${roleLabel})`,

@@ -409,7 +409,7 @@ export const OPS_RETURNS: OpsReturn[] = [
   },
 ];
 
-export type AuditScope = "orders" | "products" | "accounts" | "governance";
+export type AuditScope = "orders" | "products" | "chats" | "accounts" | "governance";
 
 export interface AuditLogEntry {
   id: string;

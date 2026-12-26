@@ -4,6 +4,7 @@ import { z } from "zod";
 import { formatDateWib } from "@aus/shared/utils/format";
 import {
   AppError,
+  buildProductPath,
   escapeLike,
   generateNonSequentialId,
   parseOrThrow,
@@ -29,6 +30,7 @@ export interface OpsChatRoutesDeps {
 
 const ChatListQuerySchema = z.object({
   status: z.enum(["open", "waiting_customer", "resolved", "closed"]).optional(),
+  tab: z.enum(["all", "open", "unanswered", "focus", "unassigned", "resolved"]).optional(),
   topic: z.enum(["product_inquiry", "order_support", "general_help"]).optional(),
   q: z.string().trim().max(80).optional(),
 });
@@ -40,6 +42,7 @@ const StaffReplySchema = z.object({
 const PatchThreadSchema = z.object({
   status: z.enum(["open", "waiting_customer", "resolved", "closed"]).optional(),
   assignToSelf: z.boolean().optional(),
+  focusMode: z.boolean().optional(),
   assignedStaffId: z.string().trim().min(1).max(64).nullable().optional(),
 });
 
@@ -72,7 +75,7 @@ export async function registerOpsChatRoutes(
 ): Promise<void> {
   // FR-15: Staff chat inbox (Developer has read-only audit view)
   app.get("/api/ops/chats", async (req, reply) => {
-    await deps.realm.requireStaffSession(req, reply);
+    const { staff } = await deps.realm.requireStaffSession(req, reply);
     const query = parseOrThrow(ChatListQuerySchema, req.query ?? {});
     const params: unknown[] = [];
     const where: string[] = [];
@@ -81,6 +84,20 @@ export async function registerOpsChatRoutes(
       params.push(query.status);
       where.push(`ct.status = $${params.length}`);
     }
+    if (query.tab === "open") {
+      where.push("ct.status = 'open'");
+    } else if (query.tab === "unanswered") {
+      where.push(
+        "(ct.unanswered_since IS NOT NULL OR (lm.sender_type = 'customer' AND ct.status IN ('open', 'waiting_customer')))"
+      );
+    } else if (query.tab === "focus") {
+      params.push(staff.id);
+      where.push(`ct.focus_staff_id = $${params.length}`);
+    } else if (query.tab === "unassigned") {
+      where.push("ct.assigned_staff_id IS NULL AND ct.status NOT IN ('resolved', 'closed')");
+    } else if (query.tab === "resolved") {
+      where.push("ct.status IN ('resolved', 'closed')");
+    }
     if (query.topic) {
       params.push(query.topic);
       where.push(`ct.topic = $${params.length}`);
@@ -88,7 +105,7 @@ export async function registerOpsChatRoutes(
     if (query.q) {
       params.push(`%${escapeLike(query.q)}%`);
       where.push(
-        `(u.full_name ILIKE $${params.length} ESCAPE '\\' OR COALESCE(ct.order_lookup_code, '') ILIKE $${params.length} ESCAPE '\\')`
+        `(u.full_name ILIKE $${params.length} ESCAPE '\\' OR COALESCE(ct.order_lookup_code, '') ILIKE $${params.length} ESCAPE '\\' OR COALESCE(p.name, '') ILIKE $${params.length} ESCAPE '\\')`
       );
     }
 
@@ -99,9 +116,19 @@ export async function registerOpsChatRoutes(
       topic: string;
       product_id: string | null;
       product_name: string | null;
+      product_brand: string | null;
+      product_image: string | null;
+      product_origin: "local" | "imported" | null;
+      product_slug: string | null;
+      product_pub_a: string | null;
+      product_pub_b: string | null;
+      product_price_idr: string | null;
       order_lookup_code: string | null;
       assigned_staff_id: string | null;
       assigned_staff_name: string | null;
+      focus_staff_id: string | null;
+      focus_staff_name: string | null;
+      unanswered_since: Date | null;
       status: string;
       last_message_at: Date;
       created_at: Date;
@@ -112,17 +139,24 @@ export async function registerOpsChatRoutes(
     }>(
       `SELECT
          ct.id, ct.user_id, u.full_name AS customer_name, ct.topic,
-         ct.product_id, p.name AS product_name, ct.order_lookup_code,
-         ct.assigned_staff_id, sa.full_name AS assigned_staff_name, ct.status,
+         ct.product_id, p.name AS product_name, p.brand AS product_brand,
+         p.images_json->>0 AS product_image, p.brand_origin AS product_origin,
+         p.seo_slug AS product_slug, p.public_id_a AS product_pub_a, p.public_id_b AS product_pub_b,
+         (SELECT MIN(COALESCE(pv.sale_price_idr, pv.price_idr)) FROM commerce.product_variants pv WHERE pv.product_id = p.id)::text AS product_price_idr,
+         ct.order_lookup_code,
+         ct.assigned_staff_id, sa.full_name AS assigned_staff_name,
+         ct.focus_staff_id, fa.full_name AS focus_staff_name,
+         ct.unanswered_since, ct.status,
          ct.last_message_at, ct.created_at,
          lm.body AS last_body,
          lm.sender_display_name AS last_sender_name,
          lm.sender_type AS last_sender_type,
-         CASE WHEN lm.sender_type = 'customer' AND ct.status IN ('open', 'waiting_customer') THEN 1 ELSE 0 END::int AS unread_count
+         CASE WHEN ct.unanswered_since IS NOT NULL OR (lm.sender_type = 'customer' AND ct.status IN ('open', 'waiting_customer')) THEN 1 ELSE 0 END::int AS unread_count
        FROM commerce.chat_threads ct
        JOIN auth_customer.users u ON u.id = ct.user_id
        LEFT JOIN commerce.products p ON p.id = ct.product_id
        LEFT JOIN auth_staff.staff_accounts sa ON sa.id = ct.assigned_staff_id
+       LEFT JOIN auth_staff.staff_accounts fa ON fa.id = ct.focus_staff_id
        LEFT JOIN LATERAL (
          SELECT body, sender_display_name, sender_type
          FROM commerce.chat_messages
@@ -144,9 +178,20 @@ export async function registerOpsChatRoutes(
         topic: r.topic,
         productId: r.product_id,
         productName: r.product_name,
+        productBrand: r.product_brand,
+        productImage: r.product_image,
+        productPriceIdr: r.product_price_idr ? Number(r.product_price_idr) : null,
+        productPath:
+          r.product_origin && r.product_slug && r.product_pub_a && r.product_pub_b
+            ? buildProductPath(r.product_origin, r.product_slug, r.product_pub_a, r.product_pub_b)
+            : null,
         orderLookupCode: r.order_lookup_code,
         assignedStaffId: r.assigned_staff_id,
         assignedStaffName: r.assigned_staff_name,
+        focusStaffId: r.focus_staff_id,
+        focusStaffName: r.focus_staff_name,
+        isUnanswered: r.unread_count > 0,
+        unansweredSince: r.unanswered_since ? new Date(r.unanswered_since).toISOString() : null,
         status: r.status,
         unreadCount: r.unread_count,
         lastMessage: r.last_body,
@@ -390,16 +435,34 @@ export async function registerOpsChatRoutes(
       customer_name: string;
       topic: string;
       product_id: string | null;
+      product_name: string | null;
+      product_brand: string | null;
+      product_image: string | null;
+      product_origin: "local" | "imported" | null;
+      product_slug: string | null;
+      product_pub_a: string | null;
+      product_pub_b: string | null;
+      product_price_idr: string | null;
       order_lookup_code: string | null;
       assigned_staff_id: string | null;
+      focus_staff_id: string | null;
+      focus_staff_name: string | null;
+      unanswered_since: Date | null;
       status: string;
       last_message_at: Date;
     }>(
       `SELECT ct.id, ct.user_id, u.full_name AS customer_name, ct.topic,
-              ct.product_id, ct.order_lookup_code, ct.assigned_staff_id,
-              ct.status, ct.last_message_at
+              ct.product_id, p.name AS product_name, p.brand AS product_brand,
+              p.images_json->>0 AS product_image, p.brand_origin AS product_origin,
+              p.seo_slug AS product_slug, p.public_id_a AS product_pub_a, p.public_id_b AS product_pub_b,
+              (SELECT MIN(COALESCE(pv.sale_price_idr, pv.price_idr)) FROM commerce.product_variants pv WHERE pv.product_id = p.id)::text AS product_price_idr,
+              ct.order_lookup_code, ct.assigned_staff_id,
+              ct.focus_staff_id, fa.full_name AS focus_staff_name,
+              ct.unanswered_since, ct.status, ct.last_message_at
        FROM commerce.chat_threads ct
        JOIN auth_customer.users u ON u.id = ct.user_id
+       LEFT JOIN commerce.products p ON p.id = ct.product_id
+       LEFT JOIN auth_staff.staff_accounts fa ON fa.id = ct.focus_staff_id
        WHERE ct.id = $1
        LIMIT 1`,
       [req.params.threadId]
@@ -424,6 +487,12 @@ export async function registerOpsChatRoutes(
       [thread.id]
     );
 
+    const lastMsg = msgRes.rows.at(-1);
+    const isUnanswered =
+      Boolean(thread.unanswered_since) ||
+      (lastMsg?.sender_type === "customer" &&
+        (thread.status === "open" || thread.status === "waiting_customer"));
+
     return {
       thread: {
         id: thread.id,
@@ -431,8 +500,20 @@ export async function registerOpsChatRoutes(
         customerName: thread.customer_name,
         topic: thread.topic,
         productId: thread.product_id,
+        productName: thread.product_name,
+        productBrand: thread.product_brand,
+        productImage: thread.product_image,
+        productPriceIdr: thread.product_price_idr ? Number(thread.product_price_idr) : null,
+        productPath:
+          thread.product_origin && thread.product_slug && thread.product_pub_a && thread.product_pub_b
+            ? buildProductPath(thread.product_origin, thread.product_slug, thread.product_pub_a, thread.product_pub_b)
+            : null,
         orderLookupCode: thread.order_lookup_code,
         assignedStaffId: thread.assigned_staff_id,
+        focusStaffId: thread.focus_staff_id,
+        focusStaffName: thread.focus_staff_name,
+        isUnanswered,
+        unansweredSince: thread.unanswered_since ? new Date(thread.unanswered_since).toISOString() : null,
         status: thread.status,
         lastMessageAt: new Date(thread.last_message_at).toISOString(),
         lastMessageAtWib: formatDateWib(thread.last_message_at, true),
@@ -524,10 +605,24 @@ export async function registerOpsChatRoutes(
 
         await client.query(
           `UPDATE commerce.chat_threads
-           SET assigned_staff_id = $2, status = 'waiting_customer', last_message_at = NOW(), last_activity_at = NOW()
+           SET assigned_staff_id = $2,
+               status = 'waiting_customer',
+               unanswered_since = NULL,
+               last_message_at = NOW(),
+               last_activity_at = NOW()
            WHERE id = $1`,
           [thread.id, staff.id]
         );
+
+        await appendAuditLog(client, {
+          actorId: staff.id,
+          actorRole: staff.role,
+          eventType: "CHAT_REPLIED",
+          targetType: "chat_thread",
+          targetId: thread.id,
+          afterJson: { messageId: msgId, status: "waiting_customer", roleLabel },
+          ipSummary: summarizeIp(req.ip),
+        });
 
         await client.query(
           `INSERT INTO commerce.notifications (
@@ -598,29 +693,88 @@ export async function registerOpsChatRoutes(
     });
     const body = parseOrThrow(PatchThreadSchema, req.body);
     const hasExplicitAssignee = body.assignedStaffId !== undefined;
+    const hasFocusMode = body.focusMode !== undefined;
+
+    const beforeRes = await deps.pool.query<{
+      id: string;
+      status: string;
+      assigned_staff_id: string | null;
+      focus_staff_id: string | null;
+    }>(
+      "SELECT id, status, assigned_staff_id, focus_staff_id FROM commerce.chat_threads WHERE id = $1 LIMIT 1",
+      [req.params.threadId]
+    );
+    const before = beforeRes.rows[0];
+    if (!before) {
+      throw new AppError(404, "CHAT_THREAD_NOT_FOUND", "Chat thread not found");
+    }
+
     const res = await deps.pool.query(
       `UPDATE commerce.chat_threads
        SET status = COALESCE($2, status),
            assigned_staff_id = CASE
              WHEN $3::boolean THEN $4
-             WHEN $5::boolean THEN $6
+             WHEN $5::boolean AND $6::boolean THEN $4
+             WHEN $7::boolean THEN $8
              ELSE assigned_staff_id
+           END,
+           focus_staff_id = CASE
+             WHEN $5::boolean AND $6::boolean THEN $4
+             WHEN $5::boolean AND NOT $6::boolean THEN NULL
+             ELSE focus_staff_id
            END
        WHERE id = $1
-       RETURNING id, status, assigned_staff_id`,
+       RETURNING id, status, assigned_staff_id, focus_staff_id`,
       [
         req.params.threadId,
         body.status ?? null,
         Boolean(body.assignToSelf),
         staff.id,
+        hasFocusMode,
+        Boolean(body.focusMode),
         hasExplicitAssignee,
         body.assignedStaffId ?? null,
       ]
     );
-    if (!res.rows[0]) {
-      throw new AppError(404, "CHAT_THREAD_NOT_FOUND", "Chat thread not found");
+    const updated = res.rows[0]!;
+    const ipSummary = summarizeIp(req.ip);
+
+    if (hasFocusMode) {
+      await appendAuditLog(deps.pool, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: body.focusMode ? "CHAT_FOCUSED" : "CHAT_UNFOCUSED",
+        targetType: "chat_thread",
+        targetId: updated.id,
+        beforeJson: { focusStaffId: before.focus_staff_id },
+        afterJson: { focusStaffId: updated.focus_staff_id },
+        ipSummary,
+      });
+    } else if (body.status && body.status !== before.status) {
+      await appendAuditLog(deps.pool, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "CHAT_STATUS_UPDATED",
+        targetType: "chat_thread",
+        targetId: updated.id,
+        beforeJson: { status: before.status },
+        afterJson: { status: updated.status },
+        ipSummary,
+      });
+    } else if (Boolean(body.assignToSelf) || hasExplicitAssignee) {
+      await appendAuditLog(deps.pool, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "CHAT_CLAIMED",
+        targetType: "chat_thread",
+        targetId: updated.id,
+        beforeJson: { assignedStaffId: before.assigned_staff_id },
+        afterJson: { assignedStaffId: updated.assigned_staff_id },
+        ipSummary,
+      });
     }
-    return { thread: res.rows[0] };
+
+    return { thread: updated };
   });
 
   // Strict staff-only SSE stream (role-scoped notifications + inbox + manager/dev presence)

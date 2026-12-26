@@ -167,6 +167,7 @@ export async function buildAdminDevApp(
     allowedOrigins,
   });
   await registerOpsTicketRoutes(app, {
+    env,
     pool,
     realm,
     storage,

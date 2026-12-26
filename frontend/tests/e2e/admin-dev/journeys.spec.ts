@@ -282,7 +282,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByTestId("totp-enrolled-toast")).toBeVisible();
   });
 
-  test("J-12 @mock v1.4.0 Wave 3 Support Tickets console filters, views delivered order & WebP evidence, replies, transitions status, and enforces Developer read-only RBAC", async ({
+  test("J-12 @mock v1.4.0/v1.7.0 Support Tickets 3-col redesign, ownership, internal note, escalate & Developer read-only RBAC", async ({
     page,
   }) => {
     const shell = new StaffAuthAndShellPage(page);
@@ -298,31 +298,32 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     expect(overflow).toBeLessThanOrEqual(0);
 
     // Filter by resolved -> shows TKT-4M9K2P only
-    await page.getByTestId("ops-ticket-filter-resolved").click();
-    await expect(page.getByTestId("ops-ticket-row-TKT-4M9K2P")).toBeVisible();
-    await expect(page.getByTestId("ops-ticket-row-TKT-7P2M9K")).toHaveCount(0);
-    await page.getByTestId("ops-ticket-filter-all").click();
+    await page.getByTestId("tickets-tab-resolved").click();
+    await expect(page.getByTestId("ticket-row-TKT-4M9K2P")).toBeVisible();
+    await expect(page.getByTestId("ticket-row-TKT-7P2M9K")).toHaveCount(0);
+    await page.getByTestId("tickets-tab-all").click();
 
-    // Select TKT-7P2M9K -> inspect linked delivered order & WebP evidence gallery
-    await page.getByTestId("ops-ticket-row-TKT-7P2M9K").click();
-    await expect(page.getByTestId("ops-ticket-linked-order")).toContainText("AUS-3R9W5T");
-    await expect(page.getByTestId("ops-ticket-evidence-gallery")).toContainText("image/webp");
+    // Select TKT-7P2M9K -> inspect linked delivered order & WebP attachment
+    await page.getByTestId("ticket-row-TKT-7P2M9K").click();
+    await expect(page.getByText("AUS-3R9W5T").first()).toBeVisible();
+    await expect(page.getByText(/private WebP attachment/i)).toBeVisible();
 
-    // Staff reply auto-moves open -> in_progress
-    await page.getByTestId("ops-ticket-reply-input").fill("Replacement box approved and dispatched tomorrow.");
-    await page.getByTestId("ops-ticket-reply-send").click();
-    await expect(page.getByText("Replacement box approved and dispatched tomorrow.")).toBeVisible();
-    await expect(page.getByTestId("ops-ticket-row-TKT-7P2M9K")).toContainText("In Progress");
+    // Internal note tab persists staff-only note
+    await page.getByTestId("ticket-internal-note-tab").click();
+    await page.getByTestId("ticket-reply-input").fill("Internal box check before escalation.");
+    await page.getByTestId("ticket-reply-send").click();
+    await expect(page.getByText("Internal box check before escalation.")).toBeVisible();
 
-    // Mark Resolved
-    await page.getByTestId("ops-ticket-set-status-resolved").click();
-    await expect(page.getByTestId("ops-ticket-row-TKT-7P2M9K")).toContainText("Resolved");
+    // Advance status forward -> In Progress
+    await page.getByTestId("ticket-advance-status-btn").click();
+    await expect(page.getByTestId("ticket-row-TKT-7P2M9K")).toContainText("In Progress");
 
-    // Sign in as Developer -> read-only RBAC hides reply composer & status transition buttons
+    // Sign in as Developer -> read-only RBAC hides composer & advance/escalate buttons
     await shell.switchRole("developer", "/admin/tickets");
-    await expect(page.getByText(/Developer Read-Only View/i)).toBeVisible();
-    await expect(page.getByTestId("ops-ticket-reply-input")).toHaveCount(0);
-    await expect(page.getByTestId("ops-ticket-set-status-closed")).toHaveCount(0);
+    await expect(page.getByTestId("tickets-developer-readonly-notice")).toBeVisible();
+    await expect(page.getByTestId("ticket-reply-input")).toHaveCount(0);
+    await expect(page.getByTestId("ticket-advance-status-btn")).toHaveCount(0);
+    await expect(page.getByTestId("ticket-escalate-return-btn")).toHaveCount(0);
   });
 
   test("J-13 @mock v1.6.0 Wave 1 accordion sidebar, R1 read-only role pill, C1 Orders drawer masked contact, Products drafts/badges & Returns policy/create", async ({
@@ -387,17 +388,16 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByTestId("products-tab-out")).toBeVisible();
     await expect(page.getByTestId("products-tab-drafts")).toBeVisible();
 
-    // Returns & Size Exchanges: 6 tabs + Return Policy Settings + Export Reports
+    // Returns & Size Product Exchange (v1.7.0 W3: ticket-driven, policy/export/manual new return removed, "Shipping" canonical label)
     await navigateViaSidebar(page, "Returns");
-    await expect(page.getByTestId("returns-policy-btn")).toBeVisible();
-    await expect(page.getByTestId("returns-export-btn")).toBeVisible();
-    await expect(page.getByTestId("returns-tab-in_transit")).toBeVisible();
-    await expect(page.getByTestId("returns-tab-rejected")).toBeVisible();
-    // Developer is read-only -> + Process New Return hidden
+    await expect(page.getByRole("heading", { name: "Returns & Size Product Exchange" })).toBeVisible();
+    await expect(page.getByTestId("returns-policy-btn")).toHaveCount(0);
+    await expect(page.getByTestId("returns-export-btn")).toHaveCount(0);
     await expect(page.getByTestId("returns-new-btn")).toHaveCount(0);
-    // Switch to Ordinary Admin to verify + Process New Return appears
-    await shell.switchRole("ordinary_admin", "/admin/returns");
-    await expect(page.getByTestId("returns-new-btn")).toBeVisible();
+    await expect(page.getByTestId("returns-tab-shipping")).toBeVisible();
+    await expect(page.getByTestId("returns-tab-exchanged")).toBeVisible();
+    await expect(page.getByTestId("returns-tab-refunded")).toBeVisible();
+    await expect(page.getByTestId("returns-tab-rejected")).toBeVisible();
   });
 
   test("J-14 @mock v1.6.0 Wave 2 Coupons, Flash Sales scheduler & Couriers tabs/switches/double-confirmations", async ({
@@ -467,24 +467,26 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await shell.loginAs("dev@aus.local", "482917");
     await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
 
-    // 1. Customer Chat Inbox (Developer read-only per BUG-160-04)
+    // 1. Customer Chat Inbox (v1.7.0 W3: removed export/settings/dropdown, Focus Mode & Unanswered tabs, Developer read-only)
     await navigateViaSidebar(page, "Chats");
     await expect(page.getByRole("heading", { name: "Customer Chat Inbox" })).toBeVisible();
     await expect(page.getByText(/UI State:/i)).toHaveCount(0);
-    await expect(page.getByTestId("chats-export-btn")).toBeVisible();
-    await expect(page.getByTestId("chats-settings-btn")).toBeVisible();
+    await expect(page.getByTestId("chats-export-btn")).toHaveCount(0);
+    await expect(page.getByTestId("chats-settings-btn")).toHaveCount(0);
     await expect(page.getByTestId("chats-new-btn")).toHaveCount(0);
+    await expect(page.getByTestId("chats-filter-unanswered")).toBeVisible();
+    await expect(page.getByTestId("chats-filter-focus")).toBeVisible();
     await expect(page.getByTestId("chats-developer-readonly-notice")).toBeVisible();
     await expect(page.locator("body")).not.toContainText("Replying as");
 
-    // 2. Support Tickets (4 KPIs, 5 tabs, filters)
+    // 2. Support Tickets (v1.7.0 W3: removed export/settings, 4 KPIs, 5 tabs, 3-column workspace)
     await navigateViaSidebar(page, "Support Tickets");
     await expect(page.getByRole("heading", { name: "Support Tickets" })).toBeVisible();
-    await expect(page.getByTestId("tickets-export-btn")).toBeVisible();
-    await expect(page.getByTestId("tickets-settings-btn")).toBeVisible();
+    await expect(page.getByTestId("tickets-export-btn")).toHaveCount(0);
+    await expect(page.getByTestId("tickets-settings-btn")).toHaveCount(0);
     await expect(page.getByTestId("tickets-new-btn")).toHaveCount(0);
     await expect(page.getByText("Open Tickets")).toBeVisible();
-    await expect(page.getByText("Avg. Response")).toBeVisible();
+    await expect(page.getByText("Avg. First Response")).toBeVisible();
 
     // 3. Analytics (actions + 10 charts + WebP thumbnails)
     await navigateViaSidebar(page, "Analytics");
@@ -672,11 +674,6 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
 
     const vp = page.viewportSize();
     const tag = vp && vp.width < 600 ? "mobile" : "desktop";
-    if (tag === "desktop") {
-      await page.screenshot({ path: "../tmp/v170-w2/ops-dashboard-desktop.png", fullPage: true });
-    } else {
-      await page.screenshot({ path: "../tmp/v170-w2/ops-dashboard-mobile.png", fullPage: true });
-    }
 
     // 2. Product Orders redesign + search caption + sort + Shipping rename
     await page.goto(`${ADMIN_BASE_URL}/admin/orders`);
@@ -685,9 +682,6 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByText(/Searchable fields:/i)).toBeVisible();
     await expect(page.getByTestId("orders-sort-select")).toBeVisible();
     await expect(page.getByTestId("orders-pagination")).toBeVisible();
-    if (tag === "desktop") {
-      await page.screenshot({ path: "../tmp/v170-w2/ops-product-orders-desktop.png", fullPage: true });
-    }
 
     // 3. Specific Order Detail page: Customer Notes below Items, Reveal Information + CONFIRM, forward-only bar, Update Status
     await page.goto(`${ADMIN_BASE_URL}/admin/orders/ord_tkn_K8mP2xLqR7vN4wTz`);
@@ -703,8 +697,70 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(confirmInput).toHaveValue("CONFIRM");
     await page.getByTestId("typed-confirm-submit").click();
     await expect(page.getByText("Budi Hartono")).toBeVisible();
-    if (tag === "desktop") {
-      await page.screenshot({ path: "../tmp/v170-w2/ops-order-detail-desktop.png", fullPage: true });
-    }
+    void tag;
+  });
+
+  test("O-11 @mock v1.7.0 Wave 3: Support Tickets 3-col + escalate, Returns & Size Product Exchange review detail, Chats Focus Mode & Chat Audit", async ({
+    page,
+  }) => {
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    const vp = page.viewportSize();
+    const tag = vp && vp.width < 600 ? "mobile" : "desktop";
+
+    // 1. Support Tickets redesign + Reveal Contact (auto-CAPSLOCK CONFIRM) + Approve & Escalate
+    await page.goto(`${ADMIN_BASE_URL}/admin/tickets`);
+    await expect(page.getByRole("heading", { name: "Support Tickets" })).toBeVisible();
+    await page.getByTestId("ticket-row-TKT-7P2M9K").click();
+    await page.getByTestId("ticket-reveal-contact-btn").click();
+    const confirmInput = page.getByTestId("typed-confirm-input");
+    await confirmInput.fill("confirm");
+    await expect(confirmInput).toHaveValue("CONFIRM");
+    await page.getByTestId("typed-confirm-submit").click();
+    await expect(page.getByText("budi@aus.local")).toBeVisible();
+
+    await page.getByTestId("ticket-escalate-return-btn").click();
+    await page.getByTestId("ticket-escalate-confirm-btn").click();
+    await expect(page.getByTestId("ticket-linked-return-link")).toBeVisible();
+    await page.screenshot({ path: `../tmp/v170-w3/ops-tickets-${tag}.png`, fullPage: true });
+
+    // 2. Returns & Size Product Exchange + dedicated Review Detail Page
+    await page.goto(`${ADMIN_BASE_URL}/admin/returns`);
+    await expect(page.getByRole("heading", { name: "Returns & Size Product Exchange" })).toBeVisible();
+    await expect(page.getByTestId("returns-tab-shipping")).toBeVisible();
+    await expect(page.getByTestId("returns-tab-exchanged")).toBeVisible();
+    await expect(page.getByTestId("returns-policy-btn")).toHaveCount(0);
+    await expect(page.getByTestId("returns-new-btn")).toHaveCount(0);
+    await page.screenshot({ path: `../tmp/v170-w3/ops-returns-${tag}.png`, fullPage: true });
+
+    const firstReviewLink = page.locator('[data-testid^="return-review-link-"]').first();
+    await firstReviewLink.click();
+    await expect(page.getByTestId("ops-return-detail-page")).toBeVisible();
+    await page.getByTestId("return-review-notes").fill("Box intact, tags verified.");
+    await page.getByTestId("return-save-notes-btn").click();
+    await page.screenshot({ path: `../tmp/v170-w3/ops-return-detail-${tag}.png`, fullPage: true });
+
+    // 3. Customer Chats: clickable WebP product card, Unanswered badge, Focus Mode tab
+    await page.goto(`${ADMIN_BASE_URL}/admin/chats`);
+    await expect(page.getByTestId("chat-attached-product-card")).toBeVisible();
+    await page.getByTestId("chats-focus-toggle-btn").click();
+    await page.getByTestId("chats-filter-focus").click();
+    await expect(page.getByTestId("chats-focus-toggle-btn")).toContainText("Release Focus");
+    await page.screenshot({ path: `../tmp/v170-w3/ops-chats-${tag}.png`, fullPage: true });
+
+    // 4. Chat Audit History with filters & pagination (SPA nav keeps mock audit log populated)
+    await navigateViaSidebar(page, "Chat Audit");
+    await expect(page.getByTestId("audit-page-chats")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Chat Audit History" })).toBeVisible();
+    await expect(page.getByText("CHAT_FOCUSED")).toBeVisible();
+    await page.screenshot({ path: `../tmp/v170-w3/ops-chat-audit-${tag}.png`, fullPage: true });
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
   });
 });

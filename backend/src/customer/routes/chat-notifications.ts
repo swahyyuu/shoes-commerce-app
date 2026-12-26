@@ -277,8 +277,8 @@ export async function registerCustomerChatAndNotificationRoutes(
       await client.query("BEGIN");
       const tIns = await client.query<{ created_at: Date }>(
         `INSERT INTO commerce.chat_threads (
-           id, user_id, topic, product_id, order_lookup_code, status, last_message_at, last_activity_at
-         ) VALUES ($1,$2,'product_inquiry',$3,$4,'open',NOW(),NOW())
+           id, user_id, topic, product_id, order_lookup_code, status, last_message_at, last_activity_at, unanswered_since
+         ) VALUES ($1,$2,'product_inquiry',$3,$4,'open',NOW(),NOW(),NOW())
          RETURNING created_at`,
         [threadId, user.id, linkedProduct.id, body.orderLookupCode ?? null]
       );
@@ -426,7 +426,7 @@ export async function registerCustomerChatAndNotificationRoutes(
         );
         createdAt = mIns.rows[0]!.created_at;
         await client.query(
-          "UPDATE commerce.chat_threads SET status = 'open', last_message_at = NOW(), last_activity_at = NOW() WHERE id = $1",
+          "UPDATE commerce.chat_threads SET status = 'open', last_message_at = NOW(), last_activity_at = NOW(), unanswered_since = COALESCE(unanswered_since, NOW()) WHERE id = $1",
           [req.params.threadId]
         );
         await client.query(

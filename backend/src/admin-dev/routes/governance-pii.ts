@@ -161,6 +161,7 @@ interface AuditLogRow {
   occurred_at: Date;
   actor_id: string;
   actor_role: string;
+  actor_name?: string | null;
   event_type: string;
   target_type: string;
   target_id: string;
@@ -252,6 +253,7 @@ function formatAuditEntry(r: AuditLogRow) {
     occurredAt: new Date(r.occurred_at).toISOString(),
     occurredAtWib: formatDateWib(r.occurred_at, true),
     actorId: r.actor_id,
+    actorName: r.actor_name ?? null,
     actorRole: r.actor_role,
     eventType: r.event_type,
     targetType: r.target_type,
@@ -829,55 +831,71 @@ export async function registerGovernanceAndPiiRoutes(
 
     if (query.eventType) {
       params.push(query.eventType);
-      conditions.push(`event_type = $${params.length}`);
+      conditions.push(`a.event_type = $${params.length}`);
     }
     if (query.targetType) {
       params.push(query.targetType);
-      conditions.push(`target_type = $${params.length}`);
+      conditions.push(`a.target_type = $${params.length}`);
     }
     if (query.actorId) {
       params.push(query.actorId);
-      conditions.push(`actor_id = $${params.length}`);
+      conditions.push(`a.actor_id = $${params.length}`);
     }
     if (query.actorRole) {
       params.push(query.actorRole);
-      conditions.push(`actor_role = $${params.length}`);
+      conditions.push(`a.actor_role = $${params.length}`);
     }
     if (query.category === "admin_accounts") {
-      conditions.push("target_type = 'staff_account'");
+      conditions.push("a.target_type = 'staff_account'");
     }
     if (query.startDate) {
       params.push(`${query.startDate}T00:00:00+07:00`);
-      conditions.push(`occurred_at >= $${params.length}::timestamptz`);
+      conditions.push(`a.occurred_at >= $${params.length}::timestamptz`);
     }
     if (query.endDate) {
       params.push(`${query.endDate}T23:59:59.999+07:00`);
-      conditions.push(`occurred_at <= $${params.length}::timestamptz`);
+      conditions.push(`a.occurred_at <= $${params.length}::timestamptz`);
     }
     if (query.q && query.q.length > 0) {
       params.push(`%${escapeLike(query.q)}%`);
       conditions.push(
-        `(event_type ILIKE $${params.length} ESCAPE '\\' OR target_id ILIKE $${params.length} ESCAPE '\\' OR COALESCE(reason, '') ILIKE $${params.length} ESCAPE '\\')`
+        `(a.event_type ILIKE $${params.length} ESCAPE '\\' OR a.target_id ILIKE $${params.length} ESCAPE '\\' OR a.actor_id ILIKE $${params.length} ESCAPE '\\' OR COALESCE(sa.full_name, '') ILIKE $${params.length} ESCAPE '\\' OR COALESCE(a.reason, '') ILIKE $${params.length} ESCAPE '\\')`
       );
     }
+
+    const whereSql = conditions.join(" AND ");
+    const countRes = await deps.pool.query<{ total: number }>(
+      `SELECT COUNT(*)::int AS total
+       FROM ops.audit_logs a
+       LEFT JOIN auth_staff.staff_accounts sa ON sa.id = a.actor_id
+       WHERE ${whereSql}`,
+      params
+    );
+    const total = countRes.rows[0]?.total ?? 0;
 
     const offset = (query.page - 1) * query.limit;
     params.push(query.limit, offset);
 
     const res = await deps.pool.query<AuditLogRow>(
-      `SELECT id, occurred_at, actor_id, actor_role, event_type, target_type, target_id,
-              before_json, after_json, ip_summary, reason
-       FROM ops.audit_logs
-       WHERE ${conditions.join(" AND ")}
-       ORDER BY occurred_at DESC
+      `SELECT a.id, a.occurred_at, a.actor_id, a.actor_role, sa.full_name AS actor_name,
+              a.event_type, a.target_type, a.target_id,
+              a.before_json, a.after_json, a.ip_summary, a.reason
+       FROM ops.audit_logs a
+       LEFT JOIN auth_staff.staff_accounts sa ON sa.id = a.actor_id
+       WHERE ${whereSql}
+       ORDER BY a.occurred_at DESC
        LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );
 
+    const entries = res.rows.map(formatAuditEntry);
     return {
       page: query.page,
       limit: query.limit,
-      entries: res.rows.map(formatAuditEntry),
+      total,
+      totalPages: Math.max(1, Math.ceil(total / query.limit)),
+      entries,
+      logs: entries,
     };
   }
 
@@ -886,7 +904,7 @@ export async function registerGovernanceAndPiiRoutes(
     const query = parseOrThrow(AuditListQuerySchema, req.query ?? {});
     // ORDER_PII_VIEWED stays strictly in the Developer-only full audit trail (FR-20).
     return queryAuditLogs(
-      "target_type IN ('order','return_exchange') AND event_type <> 'ORDER_PII_VIEWED'",
+      "a.target_type IN ('order','return_exchange') AND a.event_type <> 'ORDER_PII_VIEWED'",
       query
     );
   });
@@ -895,7 +913,7 @@ export async function registerGovernanceAndPiiRoutes(
     await requireManagerOrDev(req, reply);
     const query = parseOrThrow(AuditListQuerySchema, req.query ?? {});
     return queryAuditLogs(
-      "(target_type IN ('product','variant','csv_import','product_csv_import') OR event_type LIKE 'PRODUCT_%' OR event_type LIKE 'CSV_IMPORT_%')",
+      "(a.target_type IN ('product','variant','csv_import','product_csv_import') OR a.event_type LIKE 'PRODUCT_%' OR a.event_type LIKE 'CSV_IMPORT_%')",
       query
     );
   });
@@ -904,7 +922,7 @@ export async function registerGovernanceAndPiiRoutes(
     await requireManagerOrDev(req, reply);
     const query = parseOrThrow(AuditListQuerySchema, req.query ?? {});
     return queryAuditLogs(
-      "(target_type IN ('chat','chat_thread') OR event_type LIKE 'CHAT_%')",
+      "(a.target_type IN ('chat','chat_thread') OR a.event_type LIKE 'CHAT_%')",
       query
     );
   });

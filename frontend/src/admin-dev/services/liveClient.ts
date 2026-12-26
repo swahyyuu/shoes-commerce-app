@@ -97,9 +97,20 @@ export interface LiveOpsChatThreadSummary {
   customerName: string;
   topic: string;
   productId: string | null;
+  productName?: string | null;
+  productBrand?: string | null;
+  productImage?: string | null;
+  productPriceIdr?: number | null;
+  productPath?: string | null;
   orderLookupCode: string | null;
   assignedStaffId: string | null;
+  assignedStaffName?: string | null;
+  focusStaffId?: string | null;
+  focusStaffName?: string | null;
+  isUnanswered?: boolean;
+  unansweredSince?: string | null;
   status: string;
+  unreadCount?: number;
   lastMessage: string | null;
   lastSenderName: string | null;
   lastSenderType: string | null;
@@ -136,15 +147,20 @@ export interface LivePiiGrant {
 export interface LiveAuditEntry {
   id: string;
   actorId: string;
+  actorName?: string | null;
   actorRole: string;
   eventType: string;
   targetType: string;
   targetId: string;
-  beforeJson: Record<string, unknown> | null;
-  afterJson: Record<string, unknown> | null;
+  beforeJson?: Record<string, unknown> | null;
+  afterJson?: Record<string, unknown> | null;
+  before?: Record<string, unknown> | null;
+  after?: Record<string, unknown> | null;
   reason: string | null;
-  createdAt: string;
-  createdAtWib: string;
+  createdAt?: string;
+  occurredAt?: string;
+  createdAtWib?: string;
+  occurredAtWib?: string;
 }
 
 export interface LiveAnalyticsOverview {
@@ -574,7 +590,93 @@ export const opsLiveApi = {
       typedConfirmationToken,
       body: JSON.stringify({ ...settings, typedConfirmationToken }),
     }),
-  listReturns: () => opsJson<{ returns: Array<Record<string, unknown>> }>("/returns"),
+  listReturns: (params?: {
+    status?: string;
+    type?: string;
+    q?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    sort?: "newest" | "oldest";
+    page?: number;
+    pageSize?: number;
+  }) =>
+    opsJson<{
+      page?: number;
+      pageSize?: number;
+      total?: number;
+      totalPages?: number;
+      kpis?: {
+        total: number;
+        pendingReview: number;
+        onGoing: number;
+        doneReview: number;
+        packing: number;
+        shipping: number;
+        refunded: number;
+        exchanged: number;
+        rejected: number;
+      };
+      returns: Array<Record<string, unknown>>;
+    }>(`/returns${toQueryString(params ?? {})}`),
+  getReturnDetail: (returnCodeOrId: string) =>
+    opsJson<{
+      returnRequest: {
+        id: string;
+        returnCode: string;
+        requestCode: string;
+        sourceTicketId: string | null;
+        sourceTicketCode: string | null;
+        sourceTicketSubject: string | null;
+        sourceTicketCategory: string | null;
+        sourceTicketMessage: string | null;
+        orderId: string;
+        orderToken: string;
+        orderLookupCode: string;
+        orderStatus: string;
+        orderTotalIdr: number;
+        courierName: string;
+        orderAwb: string | null;
+        customerName: string;
+        customerEmailMasked: string;
+        shippingProvince: string;
+        productName: string;
+        productImage: string | null;
+        colorway: string;
+        sizeEu: number | null;
+        requestedSizeEu: number | null;
+        requestType: "refund" | "size_exchange";
+        requestedVariantId: string | null;
+        reason: string;
+        reviewNotes: string;
+        evidenceChecklist: Record<string, boolean>;
+        status: string;
+        rawStatus: string;
+        customerReturnAwb: string | null;
+        replacementAwb: string | null;
+        restockedOriginal: boolean;
+        evidenceAttachments: Array<{ id: string; name: string; url: string }>;
+        timeline: Array<{ eventType: string; actor: string; after: Record<string, unknown> | null; at: string; atWib: string }>;
+        createdAt: string;
+        createdAtWib: string;
+      };
+    }>(`/returns/${encodeURIComponent(returnCodeOrId)}`),
+  updateReturnDetail: (
+    returnCodeOrId: string,
+    payload: {
+      status?: string;
+      reviewNotes?: string | null;
+      evidenceChecklist?: Record<string, boolean>;
+      replacementAwb?: string;
+      customerReturnAwb?: string;
+      restockOriginal?: boolean;
+    },
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{ returnRequest: Record<string, unknown> }>(`/returns/${encodeURIComponent(returnCodeOrId)}`, {
+      method: "PATCH",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...payload, typedConfirmationToken }),
+    }),
   getReturnPolicy: () =>
     opsJson<{
       policy: {
@@ -933,10 +1035,26 @@ export const opsLiveApi = {
     opsJson<{ total: number; page: number; limit: number; entries: LiveAuditEntry[] }>(
       `/dev/admins/audit${toQueryString(params ?? {})}`
     ),
-  getAuditLogs: (scope: "orders" | "products" | "chats" | "all", params?: { q?: string; eventType?: string }) =>
-    opsJson<{ logs: LiveAuditEntry[] }>(
-      `${scope === "all" ? "/dev/audit" : `/audit/${scope}`}${toQueryString(params ?? {})}`
-    ),
+  getAuditLogs: (
+    scope: "orders" | "products" | "chats" | "all",
+    params?: {
+      q?: string;
+      eventType?: string;
+      actorRole?: string;
+      startDate?: string;
+      endDate?: string;
+      page?: number;
+      limit?: number;
+    }
+  ) =>
+    opsJson<{
+      logs: LiveAuditEntry[];
+      entries?: LiveAuditEntry[];
+      total?: number;
+      page?: number;
+      totalPages?: number;
+      limit?: number;
+    }>(`${scope === "all" ? "/dev/audit" : `/audit/${scope}`}${toQueryString(params ?? {})}`),
   getFeeConfig: () =>
     opsJson<{
       feeConfig: {
@@ -1137,16 +1255,10 @@ export const opsLiveApi = {
     opsJson<{ updated: boolean }>("/notifications/read-all", {
       method: "POST",
     }),
-  listChats: () =>
+  listChats: (params?: { tab?: string; q?: string }) =>
     opsJson<{
-      threads: Array<
-        LiveOpsChatThreadSummary & {
-          productName?: string | null;
-          assignedStaffName?: string | null;
-          unreadCount?: number;
-        }
-      >;
-    }>("/chats"),
+      threads: LiveOpsChatThreadSummary[];
+    }>(`/chats${toQueryString(params ?? {})}`),
   getChatStaffOptions: () =>
     opsJson<{ staff: Array<{ id: string; fullName: string; role: string }> }>("/chats/staff-options"),
   getChatSettings: () =>
@@ -1198,7 +1310,7 @@ export const opsLiveApi = {
     }),
   patchChat: (
     threadId: string,
-    payload: { status?: string; assignToSelf?: boolean; assignedStaffId?: string | null }
+    payload: { status?: string; assignToSelf?: boolean; focusMode?: boolean; assignedStaffId?: string | null }
   ) =>
     opsJson<{ thread: Record<string, unknown> }>(`/chats/${encodeURIComponent(threadId)}`, {
       method: "PATCH",
@@ -1220,6 +1332,7 @@ export const opsLiveApi = {
     priority?: string;
     category?: string;
     assigneeStaffId?: string;
+    sort?: "oldest" | "newest";
     q?: string;
   }) =>
     opsJson<{
@@ -1233,6 +1346,9 @@ export const opsLiveApi = {
         assigneeName?: string | null;
         orderId: string | null;
         orderLookupCode: string | null;
+        linkedReturnId?: string | null;
+        linkedReturnCode?: string | null;
+        linkedReturnStatus?: string | null;
         subject: string;
         message: string;
         status: "open" | "in_progress" | "resolved" | "closed";
@@ -1316,12 +1432,17 @@ export const opsLiveApi = {
         priority?: "low" | "normal" | "high" | "urgent";
         assigneeStaffId?: string | null;
         assigneeName?: string | null;
+        linkedReturnId?: string | null;
+        linkedReturnCode?: string | null;
+        linkedReturnStatus?: string | null;
+        canEscalateToReturn?: boolean;
         subject: string;
         message: string;
         status: "open" | "in_progress" | "resolved" | "closed";
         customer: { fullName: string; emailMasked: string; phoneMasked: string };
         linkedOrder: {
           id: string | null;
+          orderToken?: string | null;
           lookupCode: string;
           status: string | null;
           totalPaymentIdr: number | null;
@@ -1335,6 +1456,7 @@ export const opsLiveApi = {
           senderRole: "customer" | "staff";
           senderDisplayName: string;
           body: string;
+          isInternal?: boolean;
           createdAt: string;
         }>;
         attachments: Array<{
@@ -1352,19 +1474,43 @@ export const opsLiveApi = {
         resolvedAt: string | null;
       };
     }>(`/tickets/${encodeURIComponent(ticketCode)}`),
-  replyTicket: (ticketCode: string, body: string) =>
+  replyTicket: (ticketCode: string, body: string, isInternal = false) =>
     opsJson<{
       status: "open" | "in_progress" | "resolved" | "closed";
+      assigneeStaffId?: string;
       message: {
         id: string;
         senderRole: "staff";
         senderDisplayName: string;
         body: string;
+        isInternal?: boolean;
         createdAt: string;
       };
     }>(`/tickets/${encodeURIComponent(ticketCode)}/messages`, {
       method: "POST",
-      body: JSON.stringify({ body }),
+      body: JSON.stringify({ body, isInternal }),
+    }),
+  revealTicketContact: (ticketCode: string, typedConfirmationToken: string) =>
+    opsJson<{ email: string; phone: string }>(`/tickets/${encodeURIComponent(ticketCode)}/reveal-contact`, {
+      method: "POST",
+      typedConfirmationToken,
+    }),
+  escalateTicketToReturn: (
+    ticketCode: string,
+    payload: { requestType: "refund" | "size_exchange"; reason?: string }
+  ) =>
+    opsJson<{
+      returnRequest: {
+        id: string;
+        returnCode: string;
+        orderLookupCode: string;
+        ticketCode: string;
+        requestType: "refund" | "size_exchange";
+        status: string;
+      };
+    }>(`/tickets/${encodeURIComponent(ticketCode)}/escalate-return`, {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
   updateTicketStatus: (
     ticketCode: string,

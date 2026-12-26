@@ -322,7 +322,7 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
           target: e.targetId,
           eventType: e.eventType,
           details: e.reason ?? (e.afterJson ? JSON.stringify(e.afterJson) : "Verified update"),
-          at: e.createdAt,
+          at: e.occurredAt ?? e.createdAt ?? "",
         }))
       : auditLogs
           .filter((a) => a.scope === "accounts")
@@ -1071,22 +1071,40 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
   const [searchParams, setSearchParams] = useSearchParams();
   const q = searchParams.get("q") || "";
   const scopeFilter = searchParams.get("scope") || "";
+  const roleFilter = searchParams.get("role") || "";
+  const startDate = searchParams.get("startDate") || "";
+  const endDate = searchParams.get("endDate") || "";
+  const [page, setPage] = useState(1);
+  const pageSize = 15;
   const [liveRows, setLiveRows] = useState<LiveAuditEntry[]>([]);
+  const [liveTotalPages, setLiveTotalPages] = useState(1);
+  const [liveTotal, setLiveTotal] = useState(0);
 
   useEffect(() => {
     if (!liveMode) return;
     if (scope === "all" ? role !== "developer" : role === "ordinary_admin") return;
     let active = true;
     opsLiveApi
-      .getAuditLogs(scope, { q })
+      .getAuditLogs(scope, {
+        q: q || undefined,
+        actorRole: roleFilter || undefined,
+        startDate: startDate || undefined,
+        endDate: endDate || undefined,
+        page,
+        limit: pageSize,
+      })
       .then((res) => {
-        if (active) setLiveRows(res.logs);
+        if (!active) return;
+        const list = res.entries ?? res.logs ?? [];
+        setLiveRows(list);
+        setLiveTotal(res.total ?? list.length);
+        setLiveTotalPages(res.totalPages ?? 1);
       })
       .catch(() => undefined);
     return () => {
       active = false;
     };
-  }, [liveMode, role, scope, q]);
+  }, [liveMode, role, scope, q, roleFilter, startDate, endDate, page]);
 
   if (scope === "all" ? role !== "developer" : role === "ordinary_admin") {
     return (
@@ -1099,19 +1117,22 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
     );
   }
 
-  const rows = liveMode
+  const allRows = liveMode
     ? liveRows.map((a) => ({
         id: a.id,
         action: a.eventType,
-        actor: `${a.actorId} (${a.actorRole})`,
+        actor: a.actorName ? `${a.actorName} (${a.actorRole})` : `${a.actorId} (${a.actorRole})`,
         target: `${a.targetType}:${a.targetId}`,
-        before: a.beforeJson ? JSON.stringify(a.beforeJson) : "—",
-        after: a.afterJson ? JSON.stringify(a.afterJson) : a.reason ?? "—",
-        at: a.createdAt,
+        before: a.before ?? a.beforeJson ? JSON.stringify(a.before ?? a.beforeJson) : "—",
+        after: a.after ?? a.afterJson ? JSON.stringify(a.after ?? a.afterJson) : (a.reason ?? "—"),
+        at: a.occurredAt ?? a.createdAt ?? new Date().toISOString(),
       }))
     : auditLogs.filter((a) => {
         if (scope !== "all" && a.scope !== scope) return false;
         if (scope === "all" && scopeFilter && a.scope !== scopeFilter) return false;
+        if (roleFilter && !a.actor.toLowerCase().includes(roleFilter.toLowerCase())) return false;
+        if (startDate && Date.parse(a.at) < Date.parse(startDate)) return false;
+        if (endDate && Date.parse(a.at) > Date.parse(`${endDate}T23:59:59+07:00`)) return false;
         if (
           q.trim() &&
           !a.action.toLowerCase().includes(q.toLowerCase()) &&
@@ -1123,35 +1144,81 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
         return true;
       });
 
+  const totalCount = liveMode ? liveTotal : allRows.length;
+  const totalPages = liveMode ? liveTotalPages : Math.max(1, Math.ceil(allRows.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const rows = liveMode ? allRows : allRows.slice((safePage - 1) * pageSize, safePage * pageSize);
+
   const setParam = (key: string, val: string) => {
     const next = new URLSearchParams(searchParams);
     if (val) next.set(key, val);
     else next.delete(key);
     setSearchParams(next, { replace: true });
+    setPage(1);
   };
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-2">
+    <div className="space-y-5" data-testid={`audit-page-${scope}`}>
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-[26px] font-bold">
+          <h1 className="font-display text-[26px] font-bold">
             {scope === "all"
               ? "Full Immutable Audit Trail (/dev/audit)"
               : scope === "chats"
                 ? "Chat Audit History"
                 : `${scope === "orders" ? "Orders" : "Products"} Audit History`}
           </h1>
-          <p className="text-[12px] text-[var(--text-muted)]">
-            Append-only · Zero UPDATE/DELETE privileges granted on ops.audit_logs.
+          <p className="text-[12.5px] text-[var(--text-muted)]">
+            {scope === "chats"
+              ? "Tracks every chat claim, Focus Mode toggle, reply, and status change with responsible actor name and role."
+              : "Append-only · Zero UPDATE/DELETE privileges granted on ops.audit_logs."}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <input type="search" aria-label="Search audit events" value={q} onChange={(e) => setParam("q", e.target.value)} placeholder="Search action, actor, target..." className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]" />
+          <input
+            type="search"
+            aria-label="Search audit events"
+            value={q}
+            onChange={(e) => setParam("q", e.target.value)}
+            placeholder="Search action, actor, target..."
+            className="h-9 min-w-[230px] px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
+          />
+          <select
+            value={roleFilter}
+            aria-label="Filter actor role"
+            onChange={(e) => setParam("role", e.target.value)}
+            className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
+          >
+            <option value="">All Roles</option>
+            <option value="ordinary_admin">Basic Admin</option>
+            <option value="admin_manager">Admin Manager</option>
+            <option value="developer">Developer</option>
+          </select>
+          <input
+            type="date"
+            aria-label="Audit start date"
+            value={startDate}
+            onChange={(e) => setParam("startDate", e.target.value)}
+            className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
+          />
+          <input
+            type="date"
+            aria-label="Audit end date"
+            value={endDate}
+            onChange={(e) => setParam("endDate", e.target.value)}
+            className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
+          />
           {scope === "all" && (
-            <select value={scopeFilter} aria-label="Filter audit scope" onChange={(e) => setParam("scope", e.target.value)} className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]">
+            <select
+              value={scopeFilter}
+              aria-label="Filter audit scope"
+              onChange={(e) => setParam("scope", e.target.value)}
+              className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
+            >
               <option value="">All Scopes</option>
               <option value="orders">Orders</option>
               <option value="products">Products</option>
+              <option value="chats">Chats</option>
               <option value="accounts">Admin Account History</option>
               <option value="governance">Governance &amp; PII</option>
             </select>
@@ -1159,33 +1226,66 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
         </div>
       </div>
 
-      <div tabIndex={0} role="region" aria-label="Audit logs table" className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-x-auto">
-        <table className="w-full text-[13px]">
-          <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left">
-            <tr>
-              <th className="py-3 px-4 font-medium">Action</th>
-              <th className="py-3 px-4 font-medium">Actor</th>
-              <th className="py-3 px-4 font-medium">Target</th>
-              <th className="py-3 px-4 font-medium">Before → After</th>
-              <th className="py-3 px-4 font-medium">Timestamp (WIB)</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[var(--border-subtle)]">
-            {rows.map((a) => (
-              <tr key={a.id} className="h-[52px]">
-                <td className="px-4 font-mono text-[12px] font-semibold">{a.action}</td>
-                <td className="px-4">{a.actor}</td>
-                <td className="px-4 font-mono text-[12px]">{a.target}</td>
-                <td className="px-4 text-[12px] text-[var(--text-secondary)]">
-                  {a.before} → <strong>{a.after}</strong>
-                </td>
-                <td className="px-4 font-mono text-[12px] text-[var(--text-muted)] whitespace-nowrap">
-                  {formatDateWib(a.at, true)}
-                </td>
+      <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
+        <div tabIndex={0} role="region" aria-label="Audit logs table" className="overflow-x-auto">
+          <table className="w-full text-[13px]">
+            <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left">
+              <tr>
+                <th className="py-3 px-4 font-medium">Action</th>
+                <th className="py-3 px-4 font-medium">Actor</th>
+                <th className="py-3 px-4 font-medium">Target</th>
+                <th className="py-3 px-4 font-medium">Before → After</th>
+                <th className="py-3 px-4 font-medium">Timestamp (WIB)</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y divide-[var(--border-subtle)]">
+              {rows.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="p-8 text-center text-[var(--text-muted)]">
+                    No audit entries match these filters.
+                  </td>
+                </tr>
+              ) : (
+                rows.map((a) => (
+                  <tr key={a.id} className="h-[52px]">
+                    <td className="px-4 font-mono text-[12px] font-semibold">{a.action}</td>
+                    <td className="px-4">{a.actor}</td>
+                    <td className="px-4 font-mono text-[12px]">{a.target}</td>
+                    <td className="px-4 text-[12px] text-[var(--text-secondary)] max-w-[360px] truncate">
+                      {a.before} → <strong>{a.after}</strong>
+                    </td>
+                    <td className="px-4 font-mono text-[12px] text-[var(--text-muted)] whitespace-nowrap">
+                      {formatDateWib(a.at, true)}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+        <div className="px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
+          <span className="font-mono-num">
+            Page {safePage} of {totalPages} · {totalCount} event(s)
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="px-2.5 h-8 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] disabled:opacity-40 cursor-pointer"
+            >
+              Prev
+            </button>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              className="px-2.5 h-8 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] disabled:opacity-40 cursor-pointer"
+            >
+              Next
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -1691,7 +1791,7 @@ export function DevCustomersVaultPage() {
       ? liveAudit.map((e) => ({
           id: e.id,
           actor: `${e.actorId} (${formatRoleLabel(e.actorRole)})`,
-          at: e.createdAt,
+          at: e.occurredAt ?? e.createdAt ?? "",
           eventType: e.eventType,
           target: e.targetId,
           details: e.reason ?? (e.afterJson ? JSON.stringify(e.afterJson) : "Verified vault event"),

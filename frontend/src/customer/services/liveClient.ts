@@ -435,6 +435,7 @@ export interface LiveSupportTicket {
     deliveredAt: string | null;
   } | null;
   linkedReturnId?: string | null;
+  linkedReturnCode?: string | null;
   linkedReturnStatus?: string | null;
   createdAt: string;
   updatedAt: string;

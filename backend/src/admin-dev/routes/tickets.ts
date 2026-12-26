@@ -3,15 +3,20 @@ import type { Pool } from "pg";
 import { z } from "zod";
 import {
   AppError,
+  decryptPii,
   escapeLike,
+  generateLookupCode,
   generateNonSequentialId,
   parseOrThrow,
   readPrivateWebp,
   summarizeIp,
+  type AppEnv,
   type IStorageAdapter,
 } from "../../common/index.js";
+import { isTicketCategoryEscalatable } from "@aus/shared/contracts/common";
 import { formatDateWib } from "@aus/shared/utils/format";
 import { appendAuditLog } from "../audit.js";
+import { emitOpsNotification } from "../notifications.js";
 import { buildCsv } from "../csv.js";
 import {
   assertTypedConfirmation,
@@ -26,10 +31,18 @@ const TicketListQuerySchema = z.object({
   priority: z.enum(["all", "low", "normal", "high", "urgent"]).default("all"),
   assigneeStaffId: z.string().trim().max(64).optional(),
   category: z.string().trim().max(64).optional(),
+  sort: z.enum(["oldest", "newest"]).default("oldest"),
   q: z.string().trim().max(80).optional(),
 });
 const StaffReplySchema = z.object({
   body: z.string().trim().min(1).max(2000),
+  isInternal: z.boolean().default(false),
+});
+const EscalateReturnSchema = z.object({
+  requestType: z.enum(["refund", "size_exchange"]),
+  orderItemId: z.string().trim().min(4).max(64).optional(),
+  requestedVariantId: z.string().trim().min(4).max(64).optional(),
+  reason: z.string().trim().max(500).optional(),
 });
 const StatusPatchSchema = z.object({
   status: TicketStatusSchema,
@@ -101,6 +114,7 @@ function serializeOpsAttachment(ticketCode: string, a: OpsAttachmentRow) {
 export async function registerOpsTicketRoutes(
   app: FastifyInstance,
   deps: {
+    env: AppEnv;
     pool: Pool;
     realm: StaffAuthRealm;
     storage: IStorageAdapter;
@@ -153,6 +167,9 @@ export async function registerOpsTicketRoutes(
       created_at: Date;
       updated_at: Date;
       resolved_at: Date | null;
+      linked_return_id: string | null;
+      linked_return_code: string | null;
+      linked_return_status: string | null;
       customer_name: string;
       customer_email_masked: string;
       attachment_count: number;
@@ -164,15 +181,17 @@ export async function registerOpsTicketRoutes(
          st.assignee_staff_id, sa.full_name AS assignee_name,
          st.order_id, st.order_lookup_code,
          st.subject, st.message, st.status, st.created_at, st.updated_at, st.resolved_at,
+         st.linked_return_id, r.return_code AS linked_return_code, r.status AS linked_return_status,
          u.full_name AS customer_name, u.email_masked AS customer_email_masked,
          (SELECT COUNT(*)::int FROM commerce.support_ticket_attachments a WHERE a.ticket_id = st.id) AS attachment_count,
          (SELECT COUNT(*)::int FROM commerce.support_ticket_messages m WHERE m.ticket_id = st.id) AS message_count,
-         (SELECT MIN(m.created_at) FROM commerce.support_ticket_messages m WHERE m.ticket_id = st.id AND m.sender_role = 'staff') AS first_staff_reply_at
+         (SELECT MIN(m.created_at) FROM commerce.support_ticket_messages m WHERE m.ticket_id = st.id AND m.sender_role = 'staff' AND COALESCE(m.is_internal, FALSE) = FALSE) AS first_staff_reply_at
        FROM commerce.support_tickets st
        JOIN auth_customer.users u ON u.id = st.user_id
        LEFT JOIN auth_staff.staff_accounts sa ON sa.id = st.assignee_staff_id
+       LEFT JOIN commerce.return_exchange_requests r ON r.id = st.linked_return_id
        ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
-       ORDER BY st.created_at DESC
+       ORDER BY st.created_at ${query.sort === "newest" ? "DESC" : "ASC"}
        LIMIT 100`,
       params
     );
@@ -214,6 +233,9 @@ export async function registerOpsTicketRoutes(
         createdAt: r.created_at.toISOString(),
         updatedAt: r.updated_at.toISOString(),
         resolvedAt: r.resolved_at ? r.resolved_at.toISOString() : null,
+        linkedReturnId: r.linked_return_id ?? null,
+        linkedReturnCode: r.linked_return_code ?? null,
+        linkedReturnStatus: r.linked_return_status ?? null,
       })),
     };
   });
@@ -438,9 +460,13 @@ export async function registerOpsTicketRoutes(
       created_at: Date;
       updated_at: Date;
       resolved_at: Date | null;
+      linked_return_id: string | null;
+      linked_return_code: string | null;
+      linked_return_status: string | null;
       customer_name: string;
       customer_email_masked: string;
       customer_phone_masked: string;
+      order_token: string | null;
       order_status: string | null;
       order_total_idr: string | null;
       order_delivered_at: Date | null;
@@ -453,8 +479,9 @@ export async function registerOpsTicketRoutes(
          st.assignee_staff_id, sa.full_name AS assignee_name,
          st.order_id, st.order_lookup_code,
          st.subject, st.message, st.status, st.created_at, st.updated_at, st.resolved_at,
+         st.linked_return_id, r.return_code AS linked_return_code, r.status AS linked_return_status,
          u.full_name AS customer_name, u.email_masked AS customer_email_masked, u.phone_masked AS customer_phone_masked,
-         o.status AS order_status, o.total_payment_idr AS order_total_idr,
+         o.order_token AS order_token, o.status AS order_status, o.total_payment_idr AS order_total_idr,
          o.delivered_at AS order_delivered_at, o.courier_name_snapshot AS order_courier_name,
          o.awb_tracking_number AS order_awb,
          (SELECT oi.product_name_snapshot FROM commerce.order_items oi WHERE oi.order_id = o.id ORDER BY oi.id ASC LIMIT 1) AS primary_product_name
@@ -462,6 +489,7 @@ export async function registerOpsTicketRoutes(
        JOIN auth_customer.users u ON u.id = st.user_id
        LEFT JOIN auth_staff.staff_accounts sa ON sa.id = st.assignee_staff_id
        LEFT JOIN commerce.orders o ON o.id = st.order_id
+       LEFT JOIN commerce.return_exchange_requests r ON r.id = st.linked_return_id
        WHERE st.ticket_code = $1
        LIMIT 1`,
       [paramParsed.data.ticketCode]
@@ -477,9 +505,10 @@ export async function registerOpsTicketRoutes(
         sender_role: "customer" | "staff";
         sender_display_name: string;
         body: string;
+        is_internal: boolean;
         created_at: Date;
       }>(
-        `SELECT id, sender_role, sender_display_name, body, created_at
+        `SELECT id, sender_role, sender_display_name, body, COALESCE(is_internal, FALSE) AS is_internal, created_at
          FROM commerce.support_ticket_messages
          WHERE ticket_id = $1
          ORDER BY created_at ASC`,
@@ -505,6 +534,13 @@ export async function registerOpsTicketRoutes(
         subject: row.subject,
         message: row.message,
         status: row.status,
+        linkedReturnId: row.linked_return_id ?? null,
+        linkedReturnCode: row.linked_return_code ?? null,
+        linkedReturnStatus: row.linked_return_status ?? null,
+        canEscalateToReturn:
+          isTicketCategoryEscalatable(row.category) &&
+          !row.linked_return_id &&
+          row.order_status === "delivered",
         customer: {
           fullName: row.customer_name,
           emailMasked: row.customer_email_masked,
@@ -513,6 +549,7 @@ export async function registerOpsTicketRoutes(
         linkedOrder: row.order_lookup_code
           ? {
               id: row.order_id,
+              orderToken: row.order_token,
               lookupCode: row.order_lookup_code,
               status: row.order_status,
               totalPaymentIdr: row.order_total_idr ? Number(row.order_total_idr) : null,
@@ -527,6 +564,7 @@ export async function registerOpsTicketRoutes(
           senderRole: m.sender_role,
           senderDisplayName: m.sender_display_name,
           body: m.body,
+          isInternal: Boolean(m.is_internal),
           createdAt: m.created_at.toISOString(),
         })),
         attachments: attRes.rows.map((a) => serializeOpsAttachment(row.ticket_code, a)),
@@ -570,7 +608,7 @@ export async function registerOpsTicketRoutes(
     }
   );
 
-  // Staff reply (Developer is read-only audit view -> 403)
+  // Staff reply or internal note (single-admin ownership enforced; Developer read-only -> 403)
   app.post<{ Params: { ticketCode: string } }>(
     "/api/ops/tickets/:ticketCode/messages",
     async (req, reply) => {
@@ -588,8 +626,9 @@ export async function registerOpsTicketRoutes(
         ticket_code: string;
         user_id: string;
         status: string;
+        assignee_staff_id: string | null;
       }>(
-        `SELECT id, ticket_code, user_id, status
+        `SELECT id, ticket_code, user_id, status, assignee_staff_id
          FROM commerce.support_tickets
          WHERE ticket_code = $1
          LIMIT 1`,
@@ -602,47 +641,341 @@ export async function registerOpsTicketRoutes(
       if (ticket.status === "closed") {
         throw new AppError(409, "TICKET_CLOSED", "Cannot reply to a closed ticket");
       }
+      if (ticket.assignee_staff_id && ticket.assignee_staff_id !== staff.id) {
+        throw new AppError(
+          409,
+          "TICKET_OWNED_BY_OTHER_ADMIN",
+          "This ticket is assigned to another admin. Reassign it explicitly before replying."
+        );
+      }
 
       const msgId = `tkm_${generateNonSequentialId(16)}`;
-      const notifId = `ntf_${generateNonSequentialId(16)}`;
-      const nextStatus = ticket.status === "open" ? "in_progress" : ticket.status;
+      const isInternal = Boolean(body.isInternal);
+      const nextAssignee = ticket.assignee_staff_id ?? staff.id;
+      const nextStatus =
+        !isInternal && ticket.status === "open" ? "in_progress" : ticket.status;
 
       const mIns = await deps.pool.query<{ created_at: Date }>(
         `INSERT INTO commerce.support_ticket_messages (
-           id, ticket_id, sender_role, sender_id, sender_display_name, body
-         ) VALUES ($1,$2,'staff',$3,$4,$5)
+           id, ticket_id, sender_role, sender_id, sender_display_name, body, is_internal
+         ) VALUES ($1,$2,'staff',$3,$4,$5,$6)
          RETURNING created_at`,
-        [msgId, ticket.id, staff.id, staff.full_name, body.body]
+        [msgId, ticket.id, staff.id, staff.full_name, body.body, isInternal]
       );
       await deps.pool.query(
         `UPDATE commerce.support_tickets
-         SET status = $2, updated_at = NOW()
+         SET status = $2,
+             assignee_staff_id = $3,
+             updated_at = NOW()
          WHERE id = $1`,
-        [ticket.id, nextStatus]
+        [ticket.id, nextStatus, nextAssignee]
       );
-      await deps.pool.query(
-        `INSERT INTO commerce.notifications (
-           id, recipient_type, recipient_id, event_type, title, body, link_path
-         ) VALUES ($1,'customer',$2,'SUPPORT_TICKET_REPLY',$3,$4,$5)`,
-        [
-          notifId,
-          ticket.user_id,
-          `Update on ticket ${ticket.ticket_code}`,
-          body.body.slice(0, 120),
-          `/help?ticket=${encodeURIComponent(ticket.ticket_code)}`,
-        ]
-      );
+
+      if (isInternal) {
+        await appendAuditLog(deps.pool, {
+          actorId: staff.id,
+          actorRole: staff.role,
+          eventType: "SUPPORT_TICKET_INTERNAL_NOTE",
+          targetType: "support_ticket",
+          targetId: ticket.ticket_code,
+          afterJson: { messageId: msgId, isInternal: true },
+          ipSummary: summarizeIp(req.ip),
+        });
+      } else {
+        const notifId = `ntf_${generateNonSequentialId(16)}`;
+        await deps.pool.query(
+          `INSERT INTO commerce.notifications (
+             id, recipient_type, recipient_id, event_type, title, body, link_path
+           ) VALUES ($1,'customer',$2,'SUPPORT_TICKET_REPLY',$3,$4,$5)`,
+          [
+            notifId,
+            ticket.user_id,
+            `Update on ticket ${ticket.ticket_code}`,
+            body.body.slice(0, 120),
+            `/help?ticket=${encodeURIComponent(ticket.ticket_code)}`,
+          ]
+        );
+      }
 
       return reply.status(201).send({
         status: nextStatus,
+        assigneeStaffId: nextAssignee,
         message: {
           id: msgId,
           senderRole: "staff",
           senderDisplayName: staff.full_name,
           body: body.body,
+          isInternal,
           createdAt: mIns.rows[0]!.created_at.toISOString(),
         },
       });
+    }
+  );
+
+  // Reveal masked customer contact on support ticket (audit logged, requires typed CONFIRM)
+  app.post<{ Params: { ticketCode: string } }>(
+    "/api/ops/tickets/:ticketCode/reveal-contact",
+    async (req, reply) => {
+      const { staff } = await deps.realm.requireStaffSession(req, reply);
+      const paramParsed = TicketCodeParamSchema.safeParse(req.params);
+      if (!paramParsed.success) {
+        throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
+      }
+      assertTypedConfirmation(extractTypedConfirmationToken(req), "CONFIRM");
+
+      const res = await deps.pool.query<{
+        email_enc: string;
+        phone_enc: string | null;
+        email_masked: string;
+        phone_masked: string | null;
+      }>(
+        `SELECT u.email_enc, u.phone_enc, u.email_masked, u.phone_masked
+         FROM commerce.support_tickets st
+         JOIN auth_customer.users u ON u.id = st.user_id
+         WHERE st.ticket_code = $1
+         LIMIT 1`,
+        [paramParsed.data.ticketCode]
+      );
+      const u = res.rows[0];
+      if (!u) throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
+
+      await appendAuditLog(deps.pool, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "TICKET_CONTACT_REVEALED",
+        targetType: "support_ticket",
+        targetId: paramParsed.data.ticketCode,
+        afterJson: { surface: "ticket_detail_reveal" },
+        ipSummary: summarizeIp(req.ip),
+      });
+
+      return {
+        email: decryptPii(u.email_enc, deps.env.PII_ENCRYPTION_KEY_HEX),
+        phone: u.phone_enc ? decryptPii(u.phone_enc, deps.env.PII_ENCRYPTION_KEY_HEX) : u.phone_masked ?? "",
+      };
+    }
+  );
+
+  // Explicit Approve & Escalate from Product Defect / Size Exchange ticket to Returns & Size Product Exchange
+  app.post<{ Params: { ticketCode: string } }>(
+    "/api/ops/tickets/:ticketCode/escalate-return",
+    async (req, reply) => {
+      const { staff } = await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["ordinary_admin", "admin_manager"],
+      });
+      const paramParsed = TicketCodeParamSchema.safeParse(req.params);
+      if (!paramParsed.success) {
+        throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
+      }
+      const body = parseOrThrow(EscalateReturnSchema, req.body);
+
+      const client = await deps.pool.connect();
+      try {
+        await client.query("BEGIN");
+        const tRes = await client.query<{
+          id: string;
+          ticket_code: string;
+          user_id: string;
+          category: string;
+          status: string;
+          order_id: string | null;
+          order_lookup_code: string | null;
+          assignee_staff_id: string | null;
+          linked_return_id: string | null;
+          subject: string;
+          message: string;
+        }>(
+          `SELECT id, ticket_code, user_id, category, status, order_id, order_lookup_code,
+                  assignee_staff_id, linked_return_id, subject, message
+           FROM commerce.support_tickets
+           WHERE ticket_code = $1
+           FOR UPDATE`,
+          [paramParsed.data.ticketCode]
+        );
+        const ticket = tRes.rows[0];
+        if (!ticket) {
+          throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
+        }
+        if (ticket.assignee_staff_id && ticket.assignee_staff_id !== staff.id) {
+          throw new AppError(
+            409,
+            "TICKET_OWNED_BY_OTHER_ADMIN",
+            "Only the assigned admin can escalate this ticket. Reassign it first."
+          );
+        }
+        if (!isTicketCategoryEscalatable(ticket.category)) {
+          throw new AppError(
+            422,
+            "ESCALATION_CATEGORY_NOT_ELIGIBLE",
+            "Only Product Defect and Size Exchange tickets can be escalated to Returns & Size Product Exchange."
+          );
+        }
+        if (ticket.linked_return_id) {
+          throw new AppError(
+            409,
+            "TICKET_ALREADY_ESCALATED",
+            "This support ticket has already been escalated to a return/exchange request."
+          );
+        }
+        if (!ticket.order_id && !ticket.order_lookup_code) {
+          throw new AppError(
+            422,
+            "LINKED_ORDER_REQUIRED",
+            "A linked delivered order is required before escalating to Returns & Size Product Exchange."
+          );
+        }
+
+        const ordRes = await client.query<{
+          id: string;
+          lookup_code: string;
+          status: string;
+          user_id: string;
+        }>(
+          ticket.order_id
+            ? "SELECT id, lookup_code, status, user_id FROM commerce.orders WHERE id = $1 AND user_id = $2 LIMIT 1"
+            : "SELECT id, lookup_code, status, user_id FROM commerce.orders WHERE UPPER(lookup_code) = $1 AND user_id = $2 LIMIT 1",
+          [ticket.order_id ?? ticket.order_lookup_code!.toUpperCase(), ticket.user_id]
+        );
+        const order = ordRes.rows[0];
+        if (!order) {
+          throw new AppError(404, "ORDER_NOT_FOUND", "Linked order was not found for this customer.");
+        }
+        if (order.status !== "delivered") {
+          throw new AppError(
+            422,
+            "ORDER_NOT_DELIVERED",
+            `Only delivered orders can be escalated to returns/exchanges (current status: ${order.status}).`
+          );
+        }
+
+        const itemRes = await client.query<{ id: string }>(
+          body.orderItemId
+            ? "SELECT id FROM commerce.order_items WHERE order_id = $1 AND id = $2 LIMIT 1"
+            : "SELECT id FROM commerce.order_items WHERE order_id = $1 ORDER BY id ASC LIMIT 1",
+          body.orderItemId ? [order.id, body.orderItemId] : [order.id]
+        );
+        const orderItem = itemRes.rows[0];
+        if (!orderItem) {
+          throw new AppError(404, "ORDER_ITEM_NOT_FOUND", "No order item found for this order.");
+        }
+
+        const dupRes = await client.query(
+          `SELECT id FROM commerce.return_exchange_requests
+           WHERE order_item_id = $1
+             AND status NOT IN ('rejected', 'completed', 'refunded', 'exchanged')
+           LIMIT 1`,
+          [orderItem.id]
+        );
+        if (dupRes.rows[0]) {
+          throw new AppError(
+            409,
+            "DUPLICATE_RETURN_REQUEST",
+            "An active return/exchange request already exists for this order item."
+          );
+        }
+
+        const returnId = `ret_${generateNonSequentialId(16)}`;
+        const returnCode = generateLookupCode("RET", 6);
+        const reasonText = (body.reason?.trim() || `${ticket.subject}: ${ticket.message}`).slice(0, 500);
+
+        await client.query(
+          `INSERT INTO commerce.return_exchange_requests (
+             id, request_code, return_code, source_ticket_id, order_id, order_item_id, user_id,
+             request_type, requested_variant_id, reason, proof_photos_json, status, evidence_checklist_json
+           ) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,'[]'::jsonb,'pending_review','{}'::jsonb)`,
+          [
+            returnId,
+            returnCode,
+            ticket.id,
+            order.id,
+            orderItem.id,
+            ticket.user_id,
+            body.requestType,
+            body.requestedVariantId ?? null,
+            reasonText,
+          ]
+        );
+
+        await client.query(
+          `UPDATE commerce.support_tickets
+           SET linked_return_id = $2,
+               assignee_staff_id = COALESCE(assignee_staff_id, $3),
+               status = CASE WHEN status = 'open' THEN 'in_progress' ELSE status END,
+               updated_at = NOW()
+           WHERE id = $1`,
+          [ticket.id, returnId, staff.id]
+        );
+
+        const ipSummary = summarizeIp(req.ip);
+        await appendAuditLog(client, {
+          actorId: staff.id,
+          actorRole: staff.role,
+          eventType: "RETURN_ESCALATED_FROM_TICKET",
+          targetType: "return_exchange",
+          targetId: returnCode,
+          afterJson: {
+            ticketCode: ticket.ticket_code,
+            orderLookupCode: order.lookup_code,
+            requestType: body.requestType,
+            status: "pending_review",
+          },
+          ipSummary,
+        });
+        await appendAuditLog(client, {
+          actorId: staff.id,
+          actorRole: staff.role,
+          eventType: "ORDER_RETURN_ESCALATED",
+          targetType: "order",
+          targetId: order.lookup_code,
+          afterJson: {
+            returnCode,
+            ticketCode: ticket.ticket_code,
+            requestType: body.requestType,
+            status: "pending_review",
+          },
+          ipSummary,
+        });
+
+        await emitOpsNotification(client, {
+          recipientScope: "role:ops_staff",
+          category: "returns",
+          eventType: "RETURN_ESCALATED",
+          title: `New ${body.requestType === "size_exchange" ? "Size Exchange" : "Return"} · ${returnCode}`,
+          body: `Approved from ticket ${ticket.ticket_code} for order ${order.lookup_code}.`,
+          linkPath: `/admin/returns/${returnCode}`,
+          metadata: { returnCode, ticketCode: ticket.ticket_code, orderLookupCode: order.lookup_code },
+        });
+
+        await client.query(
+          `INSERT INTO commerce.notifications (
+             id, recipient_type, recipient_id, event_type, title, body, link_path
+           ) VALUES ($1,'customer',$2,'RETURN_ESCALATED',$3,$4,$5)`,
+          [
+            `ntf_${generateNonSequentialId(16)}`,
+            ticket.user_id,
+            `Return request ${returnCode} opened`,
+            `Your support ticket ${ticket.ticket_code} was approved for ${body.requestType === "size_exchange" ? "size exchange" : "refund"} review.`,
+            `/orders`,
+          ]
+        );
+
+        await client.query("COMMIT");
+        return reply.status(201).send({
+          returnRequest: {
+            id: returnId,
+            returnCode,
+            orderLookupCode: order.lookup_code,
+            ticketCode: ticket.ticket_code,
+            requestType: body.requestType,
+            status: "pending_review",
+          },
+        });
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw err;
+      } finally {
+        client.release();
+      }
     }
   );
 
@@ -688,10 +1021,11 @@ export async function registerOpsTicketRoutes(
         [existing.id, body.priority ?? null, hasAssignee, body.assigneeStaffId ?? null]
       );
 
+      const assigneeChanged = hasAssignee && (body.assigneeStaffId ?? null) !== existing.assignee_staff_id;
       await appendAuditLog(deps.pool, {
         actorId: staff.id,
         actorRole: staff.role,
-        eventType: "SUPPORT_TICKET_UPDATED",
+        eventType: assigneeChanged ? "SUPPORT_TICKET_REASSIGNED" : "SUPPORT_TICKET_UPDATED",
         targetType: "support_ticket",
         targetId: existing.ticket_code,
         beforeJson: { priority: existing.priority, assigneeStaffId: existing.assignee_staff_id },
@@ -728,8 +1062,9 @@ export async function registerOpsTicketRoutes(
         id: string;
         ticket_code: string;
         status: z.infer<typeof TicketStatusSchema>;
+        assignee_staff_id: string | null;
       }>(
-        `SELECT id, ticket_code, status
+        `SELECT id, ticket_code, status, assignee_staff_id
          FROM commerce.support_tickets
          WHERE ticket_code = $1
          LIMIT 1`,
@@ -738,6 +1073,13 @@ export async function registerOpsTicketRoutes(
       const ticket = tRes.rows[0];
       if (!ticket) {
         throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
+      }
+      if (ticket.assignee_staff_id && ticket.assignee_staff_id !== staff.id) {
+        throw new AppError(
+          409,
+          "TICKET_OWNED_BY_OTHER_ADMIN",
+          "This ticket is assigned to another admin. Reassign it explicitly before changing status."
+        );
       }
       if (ticket.status === nextStatus) {
         return { ticketCode: ticket.ticket_code, status: ticket.status };

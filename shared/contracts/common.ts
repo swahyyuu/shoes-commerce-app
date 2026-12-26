@@ -283,3 +283,113 @@ export type ThemePreference = z.infer<typeof ThemePreferenceSchema>;
 export type OrderStatus = z.infer<typeof OrderStatusSchema>;
 export type DiscountType = z.infer<typeof DiscountTypeSchema>;
 export type PiiAccessScope = z.infer<typeof PiiAccessScopeSchema>;
+
+// v1.7.0 Wave 3: Ticket-Driven Returns & Size Product Exchange lifecycle (4A)
+export const RETURN_LIFECYCLE_STATUSES = [
+  "pending_review",
+  "on_going",
+  "done_review",
+  "packing",
+  "shipping",
+  "refunded",
+  "exchanged",
+  "rejected",
+] as const;
+
+export const ReturnLifecycleStatusSchema = /* @__PURE__ */ z.enum(RETURN_LIFECYCLE_STATUSES);
+export type ReturnLifecycleStatus = z.infer<typeof ReturnLifecycleStatusSchema>;
+
+export const RETURN_STATUS_LABELS: Record<string, string> = {
+  requested: "Pending Review",
+  pending_review: "Pending Review",
+  on_going: "On-Going",
+  approved: "Done Review",
+  done_review: "Done Review",
+  packing: "Packing",
+  return_shipped: "Shipping",
+  return_received: "On-Going",
+  replacement_shipped: "Shipping",
+  in_transit: "Shipping",
+  shipping: "Shipping",
+  completed: "Refunded",
+  refunded: "Refunded",
+  exchanged: "Exchanged",
+  rejected: "Rejected",
+};
+
+export function formatReturnStatusLabel(status: string): string {
+  return RETURN_STATUS_LABELS[status] ?? status.replace(/_/g, " ");
+}
+
+export function normalizeReturnStatus(status: string): ReturnLifecycleStatus {
+  switch (status) {
+    case "requested":
+    case "pending_review":
+      return "pending_review";
+    case "on_going":
+    case "return_received":
+      return "on_going";
+    case "approved":
+    case "done_review":
+      return "done_review";
+    case "packing":
+      return "packing";
+    case "in_transit":
+    case "return_shipped":
+    case "replacement_shipped":
+    case "shipping":
+      return "shipping";
+    case "exchanged":
+      return "exchanged";
+    case "rejected":
+      return "rejected";
+    case "completed":
+    case "refunded":
+    default:
+      return status === "refunded" || status === "completed" ? "refunded" : "pending_review";
+  }
+}
+
+export function isValidForwardReturnTransition(
+  fromRaw: string,
+  to: ReturnLifecycleStatus,
+  requestType: "refund" | "size_exchange"
+): boolean {
+  const from = normalizeReturnStatus(fromRaw);
+  if (from === "refunded" || from === "exchanged" || from === "rejected") return false;
+  switch (from) {
+    case "pending_review":
+      return to === "on_going" || to === "rejected";
+    case "on_going":
+      return to === "done_review" || to === "rejected";
+    case "done_review":
+      return to === "packing";
+    case "packing":
+      return to === "shipping";
+    case "shipping":
+      return requestType === "size_exchange" ? to === "exchanged" : to === "refunded";
+    default:
+      return false;
+  }
+}
+
+export const RETURN_EVIDENCE_CHECKLIST_ITEMS = [
+  { id: "box_intact", label: "Original shoebox intact & undamaged" },
+  { id: "tags_attached", label: "Original tags & authenticity seal attached" },
+  { id: "unworn_condition", label: "Shoes unworn with clean outsole" },
+  { id: "photos_verified", label: "Evidence photos match claimed issue" },
+  { id: "sku_size_matched", label: "SKU & EU size verified against order" },
+] as const;
+
+export const ESCALATABLE_TICKET_CATEGORIES = [
+  "product_quality",
+  "product_defect",
+  "size_exchange",
+  "sizing",
+  "returns_exchanges",
+] as const;
+
+export function isTicketCategoryEscalatable(category: string): boolean {
+  return (ESCALATABLE_TICKET_CATEGORIES as readonly string[]).includes(category.toLowerCase());
+}
+

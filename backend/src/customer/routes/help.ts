@@ -136,6 +136,7 @@ interface TicketListRow {
   updated_at: Date;
   resolved_at: Date | null;
   linked_return_id?: string | null;
+  linked_return_code?: string | null;
   linked_return_status?: string | null;
   attachment_count: number;
   message_count: number;
@@ -219,9 +220,9 @@ export async function registerHelpRoutes(
       `SELECT
          st.id, st.ticket_code, st.category, st.order_id, st.order_lookup_code,
          st.subject, st.message, st.status, st.created_at, st.updated_at, st.resolved_at,
-         st.linked_return_id, r.status AS linked_return_status,
+         st.linked_return_id, r.return_code AS linked_return_code, r.status AS linked_return_status,
          (SELECT COUNT(*)::int FROM commerce.support_ticket_attachments a WHERE a.ticket_id = st.id) AS attachment_count,
-         (SELECT COUNT(*)::int FROM commerce.support_ticket_messages m WHERE m.ticket_id = st.id) AS message_count
+         (SELECT COUNT(*)::int FROM commerce.support_ticket_messages m WHERE m.ticket_id = st.id AND COALESCE(m.is_internal, FALSE) = FALSE) AS message_count
        FROM commerce.support_tickets st
        LEFT JOIN commerce.return_exchange_requests r ON r.id = st.linked_return_id
        WHERE st.user_id = $1 ${statusClause}
@@ -264,6 +265,7 @@ export async function registerHelpRoutes(
       updatedAt: r.updated_at.toISOString(),
       resolvedAt: r.resolved_at ? r.resolved_at.toISOString() : null,
       linkedReturnId: r.linked_return_id ?? null,
+      linkedReturnCode: r.linked_return_code ?? null,
       linkedReturnStatus: r.linked_return_status ?? null,
     }));
   }
@@ -510,6 +512,7 @@ export async function registerHelpRoutes(
       updated_at: Date;
       resolved_at: Date | null;
       linked_return_id: string | null;
+      linked_return_code: string | null;
       linked_return_status: string | null;
       order_status: string | null;
       order_total_idr: string | null;
@@ -518,7 +521,7 @@ export async function registerHelpRoutes(
       `SELECT
          st.id, st.ticket_code, st.category, st.order_id, st.order_lookup_code,
          st.subject, st.message, st.status, st.created_at, st.updated_at, st.resolved_at,
-         st.linked_return_id, r.status AS linked_return_status,
+         st.linked_return_id, r.return_code AS linked_return_code, r.status AS linked_return_status,
          o.status AS order_status, o.total_payment_idr AS order_total_idr, o.delivered_at AS order_delivered_at
        FROM commerce.support_tickets st
        LEFT JOIN commerce.orders o ON o.id = st.order_id AND o.user_id = $2
@@ -542,7 +545,7 @@ export async function registerHelpRoutes(
       }>(
         `SELECT id, sender_role, sender_display_name, body, created_at
          FROM commerce.support_ticket_messages
-         WHERE ticket_id = $1
+         WHERE ticket_id = $1 AND COALESCE(is_internal, FALSE) = FALSE
          ORDER BY created_at ASC`,
         [row.id]
       ),
@@ -578,6 +581,7 @@ export async function registerHelpRoutes(
         updatedAt: row.updated_at.toISOString(),
         resolvedAt: row.resolved_at ? row.resolved_at.toISOString() : null,
         linkedReturnId: row.linked_return_id ?? null,
+        linkedReturnCode: row.linked_return_code ?? null,
         linkedReturnStatus: row.linked_return_status ?? null,
         messages: msgRes.rows.map((m) => ({
           id: m.id,
