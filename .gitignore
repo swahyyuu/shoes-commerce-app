@@ -37,6 +37,7 @@ playwright-report/
 test-results/
 coverage/
 tmp/
+docs/releases/test-reports/
 
 # Knowledge Graph Output
 graphify-out/
