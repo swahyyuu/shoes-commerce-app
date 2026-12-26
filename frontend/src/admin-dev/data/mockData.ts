@@ -566,6 +566,20 @@ export const DEFAULT_SHIPPING_RULES: ShippingRules = {
   insuranceRequiredAboveIdr: 2_000_000,
 };
 
+export interface DefaultShoeBox {
+  lengthCm: number;
+  widthCm: number;
+  heightCm: number;
+  weightGrams: number;
+}
+
+export const DEFAULT_SHOE_BOX: DefaultShoeBox = {
+  lengthCm: 33,
+  widthCm: 23,
+  heightCm: 13,
+  weightGrams: 1100,
+};
+
 export interface PromoRules {
   maxDiscountPercent: number;
   maxConcurrentActive: number;
@@ -651,6 +665,12 @@ export interface OpsChatThread {
   status: "open" | "waiting_customer" | "resolved";
   unreadCount: number;
   productContext?: string;
+  productBrand?: string;
+  productImage?: string;
+  productPriceIdr?: number;
+  productPath?: string;
+  focusStaffId?: string | null;
+  focusStaffName?: string | null;
   orderLookupCode?: string;
   messages: OpsChatMessage[];
 }
@@ -660,17 +680,26 @@ export const INITIAL_OPS_CHAT_THREADS: OpsChatThread[] = [
     id: "cht_1_K8mP2xLqR7vN4wTz",
     customerName: "Budi Hartono",
     topic: "product_inquiry",
-    subject: "Compass Gazelle Low sizing & exchange policy",
+    subject: "Air Force 1 Low sizing & exchange policy",
     status: "open",
     unreadCount: 1,
-    productContext: "Compass Gazelle Low Black White · EU 42",
+    productContext: SEED_PRODUCTS[0]!.name,
+    productBrand: SEED_PRODUCTS[0]!.brand,
+    productImage: SEED_PRODUCTS[0]!.images[0] ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+    productPriceIdr:
+      SEED_PRODUCTS[0]!.variants[0]?.salePriceIdr ??
+      SEED_PRODUCTS[0]!.variants[0]?.priceIdr ??
+      1599000,
+    productPath: `/${SEED_PRODUCTS[0]!.brandOrigin}/${SEED_PRODUCTS[0]!.seoSlug}-${SEED_PRODUCTS[0]!.publicIds.idA}-${SEED_PRODUCTS[0]!.publicIds.idB}`,
+    focusStaffId: null,
+    focusStaffName: null,
     messages: [
       {
         id: "cmsg_1_K8mP2xLq",
         senderRole: "customer",
         senderName: "Budi Hartono",
         at: "2026-12-20T11:10:00.000Z",
-        text: "Hi, is Compass Gazelle Low EU 42 true to size for wide feet?",
+        text: "Hi, is Air Force 1 Low EU 42 true to size for wide feet?",
       },
       {
         id: "cmsg_2_B4nQ8yWr",
@@ -678,7 +707,7 @@ export const INITIAL_OPS_CHAT_THREADS: OpsChatThread[] = [
         senderName: "Budi Santoso",
         roleLabel: "Staff",
         at: "2026-12-20T11:14:00.000Z",
-        text: "Hi Budi! It runs slightly snug in the toe box — if you wear thick socks, sizing up to EU 43 is safer.",
+        text: "Hi Budi! It runs slightly roomy in the toe box — true to size works great for everyday wear.",
       },
       {
         id: "cmsg_3_H7cV5jNs",
@@ -697,6 +726,16 @@ export const INITIAL_OPS_CHAT_THREADS: OpsChatThread[] = [
     subject: "Dispatch time for SiCepat BEST",
     status: "waiting_customer",
     unreadCount: 0,
+    productContext: SEED_PRODUCTS[1]!.name,
+    productBrand: SEED_PRODUCTS[1]!.brand,
+    productImage: SEED_PRODUCTS[1]!.images[0] ?? "/shoes-catalog/adidas-superstar/01-hero.webp",
+    productPriceIdr:
+      SEED_PRODUCTS[1]!.variants[0]?.salePriceIdr ??
+      SEED_PRODUCTS[1]!.variants[0]?.priceIdr ??
+      1499000,
+    productPath: `/${SEED_PRODUCTS[1]!.brandOrigin}/${SEED_PRODUCTS[1]!.seoSlug}-${SEED_PRODUCTS[1]!.publicIds.idA}-${SEED_PRODUCTS[1]!.publicIds.idB}`,
+    focusStaffId: "stf_adm_H7cV5jNsT2mL9qKp",
+    focusStaffName: "Budi Santoso",
     orderLookupCode: "AUS-9L2M7Q",
     messages: [
       {
@@ -704,7 +743,7 @@ export const INITIAL_OPS_CHAT_THREADS: OpsChatThread[] = [
         senderRole: "customer",
         senderName: "Sari Kusuma",
         at: "2026-12-20T09:20:00.000Z",
-        text: "When will my Adidas Samba OG order be picked up by SiCepat?",
+        text: "When will my Superstar order be picked up by SiCepat?",
       },
       {
         id: "cmsg_5_Q5vR9nJx",

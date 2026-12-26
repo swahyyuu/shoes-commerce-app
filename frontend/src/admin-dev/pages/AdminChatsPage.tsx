@@ -2,9 +2,12 @@ import {
   Crosshair,
   ExternalLink,
   Info,
+  Lock,
   MessageSquare,
   Search,
   Send,
+  UserCheck,
+  X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { StatusBadge } from "@common/components/States";
@@ -12,7 +15,8 @@ import { formatDateWib, formatIdr } from "@common/format";
 import { useOps } from "../context/OpsContext";
 import { createAuditEntry } from "../services/opsApi";
 import { opsLiveApi, type LiveOpsChatMessage, type LiveOpsChatThreadSummary } from "../services/liveClient";
-import { getStaffInitials } from "../utils/opsHelpers";
+import { getStaffInitials, getStorefrontOrigin } from "../utils/opsHelpers";
+import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 
 type ChatFilterTab = "all" | "open" | "unanswered" | "focus" | "resolved";
 
@@ -69,6 +73,7 @@ export function AdminChatsPage() {
     liveMode,
     role,
     staffUser,
+    staffList,
     chatThreads,
     chatReplyDraft,
     setChatReplyDraft,
@@ -77,12 +82,18 @@ export function AdminChatsPage() {
   } = useOps();
 
   const canMutate = role !== "developer";
+  const isManager = role === "admin_manager";
+  const storefrontOrigin = getStorefrontOrigin();
 
   const [filterTab, setFilterTab] = useState<ChatFilterTab>("all");
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState(liveMode ? "" : (chatThreads[0]?.id ?? ""));
-  const [mockFocusIds, setMockFocusIds] = useState<Record<string, boolean>>({});
+  const [mockFocusMap, setMockFocusMap] = useState<Record<string, { id: string; name: string } | null>>({});
   const [mockRepliedIds, setMockRepliedIds] = useState<Record<string, boolean>>({});
+  const [staffOptions, setStaffOptions] = useState<Array<{ id: string; fullName: string; role: string }>>([]);
+  const [reassignOpen, setReassignOpen] = useState(false);
+  const [reassignTargetId, setReassignTargetId] = useState<string>("");
+  const [reassignConfirmOpen, setReassignConfirmOpen] = useState(false);
 
   // Live state
   const [liveThreads, setLiveThreads] = useState<LiveOpsChatThreadSummary[]>([]);
@@ -93,6 +104,27 @@ export function AdminChatsPage() {
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!liveMode) {
+      setStaffOptions(
+        staffList
+          .filter((s) => s.role !== "developer")
+          .map((s) => ({ id: s.id, fullName: s.fullName, role: s.role }))
+      );
+      return;
+    }
+    let active = true;
+    opsLiveApi
+      .getChatStaffOptions()
+      .then((res) => {
+        if (active) setStaffOptions(res.staff);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [liveMode, staffList]);
 
   useEffect(() => {
     if (!liveMode) return;
@@ -179,23 +211,30 @@ export function AdminChatsPage() {
     }
     return chatThreads.map((t) => {
       const last = t.messages.at(-1);
-      const isFocused = Boolean(mockFocusIds[t.id]);
+      const overrideFocus = Object.prototype.hasOwnProperty.call(mockFocusMap, t.id)
+        ? mockFocusMap[t.id]
+        : undefined;
+      const focusStaffId =
+        overrideFocus !== undefined
+          ? (overrideFocus?.id ?? null)
+          : (t.focusStaffId ?? null);
+      const focusStaffName =
+        overrideFocus !== undefined
+          ? (overrideFocus?.name ?? null)
+          : (t.focusStaffName ?? null);
       const isUnanswered = !mockRepliedIds[t.id] && (last ? last.senderRole === "customer" : t.unreadCount > 0);
-      const prodName = t.productContext ?? "Air Force 1 Low — Triple White";
       return {
         id: t.id,
         customerName: t.customerName,
         topic: t.topic,
-        productContext: prodName,
-        productBrand: prodName.split(" ")[0] ?? "AUS",
-        productImage: prodName.toLowerCase().includes("compass")
-          ? "/shoes-catalog/vans-old-skool/01-hero.webp"
-          : "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
-        productPriceIdr: 1599000,
-        productPath: "/imported/nike-air-force-1-low",
+        productContext: t.productContext ?? null,
+        productBrand: t.productBrand ?? null,
+        productImage: t.productImage ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+        productPriceIdr: t.productPriceIdr ?? null,
+        productPath: t.productPath ?? null,
         orderLookupCode: t.orderLookupCode,
-        focusStaffId: isFocused ? (staffUser?.id ?? "me") : null,
-        focusStaffName: isFocused ? (staffUser?.fullName ?? "Me") : null,
+        focusStaffId,
+        focusStaffName,
         isUnanswered,
         status: t.status,
         unreadCount: isUnanswered ? 1 : 0,
@@ -211,7 +250,7 @@ export function AdminChatsPage() {
         })),
       };
     });
-  }, [liveMode, liveThreads, liveMessages, liveActiveMeta, selectedId, chatThreads, mockFocusIds, mockRepliedIds, staffUser]);
+  }, [liveMode, liveThreads, liveMessages, liveActiveMeta, selectedId, chatThreads, mockFocusMap, mockRepliedIds]);
 
   const counts = useMemo(
     () => ({
@@ -246,9 +285,14 @@ export function AdminChatsPage() {
 
   const activeThread = filteredThreads.find((t) => t.id === selectedId) ?? filteredThreads[0] ?? null;
   const isActiveFocusedByMe = Boolean(activeThread?.focusStaffId && activeThread.focusStaffId === staffUser?.id);
+  const isActiveFocusedByOther = Boolean(
+    activeThread?.focusStaffId &&
+      staffUser?.id &&
+      activeThread.focusStaffId !== staffUser.id
+  );
 
   const handleToggleFocus = async () => {
-    if (!activeThread || !canMutate || busy) return;
+    if (!activeThread || !canMutate || isActiveFocusedByOther || busy) return;
     const nextFocus = !isActiveFocusedByMe;
     setBusy(true);
     setErrorMsg(null);
@@ -276,7 +320,12 @@ export function AdminChatsPage() {
             : prev
         );
       } else {
-        setMockFocusIds((prev) => ({ ...prev, [activeThread.id]: nextFocus }));
+        setMockFocusMap((prev) => ({
+          ...prev,
+          [activeThread.id]: nextFocus && staffUser
+            ? { id: staffUser.id, name: staffUser.fullName }
+            : null,
+        }));
         if (staffUser) {
           appendAudit(
             createAuditEntry(
@@ -290,7 +339,7 @@ export function AdminChatsPage() {
           );
         }
       }
-      setToast(nextFocus ? "Added to your Focus Chat tab (logged in Chat Audit)." : "Released from Focus Mode.");
+      setToast(nextFocus ? "Focus Chat lock enabled — other admins are read-only." : "Released from Focus Mode.");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to update Focus Mode.");
     } finally {
@@ -298,9 +347,58 @@ export function AdminChatsPage() {
     }
   };
 
+  const handleReassignFocusConfirm = async (token: string) => {
+    if (!activeThread || !isManager) return;
+    const targetId = reassignTargetId || null;
+    const targetName = targetId
+      ? (staffOptions.find((s) => s.id === targetId)?.fullName ?? "Staff")
+      : null;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      if (liveMode) {
+        await opsLiveApi.patchChat(activeThread.id, { reassignFocusStaffId: targetId }, token);
+        setLiveThreads((prev) =>
+          prev.map((t) =>
+            t.id === activeThread.id
+              ? { ...t, focusStaffId: targetId, focusStaffName: targetName }
+              : t
+          )
+        );
+        setLiveActiveMeta((prev) =>
+          prev ? { ...prev, focusStaffId: targetId, focusStaffName: targetName } : prev
+        );
+      } else {
+        setMockFocusMap((prev) => ({
+          ...prev,
+          [activeThread.id]: targetId && targetName ? { id: targetId, name: targetName } : null,
+        }));
+        if (staffUser) {
+          appendAudit(
+            createAuditEntry(
+              "chats",
+              "CHAT_FOCUS_REASSIGNED",
+              staffUser,
+              activeThread.id,
+              `focus: ${activeThread.focusStaffName ?? "none"}`,
+              `focus: ${targetName ?? "released"}`
+            )
+          );
+        }
+      }
+      setReassignConfirmOpen(false);
+      setReassignOpen(false);
+      setToast(targetName ? `Focus reassigned to ${targetName} (logged in Chat Audit).` : "Focus lock released (logged in Chat Audit).");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to reassign focus.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeThread || !chatReplyDraft.trim() || !canMutate || busy) return;
+    if (!activeThread || !chatReplyDraft.trim() || !canMutate || isActiveFocusedByOther || busy) return;
     setErrorMsg(null);
     setBusy(true);
     try {
@@ -361,7 +459,14 @@ export function AdminChatsPage() {
         {!canMutate && <StatusBadge tone="info">Developer Read-Only Audit</StatusBadge>}
       </div>
 
-      {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
+      {toast && (
+        <p
+          role="status"
+          className="rounded-[var(--radius-md)] border border-[var(--status-success-ink)]/30 bg-[var(--status-success-bg)] px-3.5 py-2 text-[12.5px] font-medium text-[var(--status-success-ink)] break-words"
+        >
+          {toast}
+        </p>
+      )}
       {errorMsg && (
         <p role="alert" className="rounded-[var(--radius-md)] bg-[var(--status-danger-bg)] px-4 py-2.5 text-[13px] font-medium text-[var(--status-danger-ink)]">
           {errorMsg}
@@ -522,7 +627,7 @@ export function AdminChatsPage() {
                     </div>
                   </div>
 
-                  {canMutate && (
+                  {canMutate && !isActiveFocusedByOther && (
                     <button
                       type="button"
                       disabled={busy}
@@ -538,12 +643,26 @@ export function AdminChatsPage() {
                       {isActiveFocusedByMe ? "Release Focus" : "Focus Chat"}
                     </button>
                   )}
+                  {isManager && isActiveFocusedByOther && (
+                    <button
+                      type="button"
+                      data-testid="chats-reassign-focus-btn"
+                      onClick={() => {
+                        setReassignTargetId(staffUser?.id ?? "");
+                        setReassignOpen(true);
+                      }}
+                      className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                      Reassign Focus
+                    </button>
+                  )}
                 </div>
 
-                {/* Clickable Attached Product Card with WebP Thumbnail */}
+                {/* Clickable Attached Product Card with Canonical Storefront URL */}
                 {activeThread.productContext && (
                   <a
-                    href={activeThread.productPath ? `http://127.0.0.1:5173${activeThread.productPath}` : "http://127.0.0.1:5173/catalog"}
+                    href={activeThread.productPath ? `${storefrontOrigin}${activeThread.productPath}` : `${storefrontOrigin}/catalog`}
                     target="_blank"
                     rel="noreferrer"
                     data-testid="chat-attached-product-card"
@@ -610,7 +729,7 @@ export function AdminChatsPage() {
                 )}
               </div>
 
-              {/* Role-gated composer */}
+              {/* Role & Exclusive Focus Chat (2B) gated composer */}
               <div className="p-4 border-t border-[var(--border-subtle)] space-y-2.5 bg-[var(--bg-surface)]/40">
                 {!canMutate ? (
                   <>
@@ -641,6 +760,51 @@ export function AdminChatsPage() {
                       </button>
                     </div>
                   </>
+                ) : isActiveFocusedByOther ? (
+                  <>
+                    <div
+                      role="status"
+                      data-testid="chats-focus-lock-banner"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--status-warning-ink)]/40 bg-[var(--status-warning-bg)] px-3 py-2 text-[12px] font-medium text-[var(--status-warning-ink)]"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        Focused by <strong>{activeThread.focusStaffName ?? "another admin"}</strong> — read-only until released
+                      </span>
+                      {isManager && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReassignTargetId(staffUser?.id ?? "");
+                            setReassignOpen(true);
+                          }}
+                          className="text-[11.5px] font-bold underline cursor-pointer shrink-0"
+                        >
+                          Reassign Focus
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        disabled
+                        data-testid="chats-reply-input"
+                        aria-label="Reply locked while focused by another admin"
+                        placeholder={`Locked while focused by ${activeThread.focusStaffName ?? "another admin"}`}
+                        className="flex-1 h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[13px] opacity-60 cursor-not-allowed"
+                      />
+                      <button
+                        type="button"
+                        disabled
+                        data-testid="chats-reply-send"
+                        aria-label="Send locked"
+                        className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--bg-muted)] text-[var(--text-muted)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-not-allowed"
+                      >
+                        <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                        Send
+                      </button>
+                    </div>
+                  </>
                 ) : (
                   <form onSubmit={handleSendReply} className="flex gap-2">
                     <input
@@ -668,6 +832,90 @@ export function AdminChatsPage() {
           )}
         </section>
       </div>
+
+      {/* Admin Manager-only Reassign Focus Modal */}
+      {reassignOpen && activeThread && isManager && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#15110F]/55">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Reassign Focus Chat"
+            className="w-full max-w-[420px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 space-y-4"
+            style={{ boxShadow: "var(--shadow-modal)" }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-[16px] font-bold">Reassign Focus Chat</h2>
+              <button
+                type="button"
+                aria-label="Close reassign focus modal"
+                onClick={() => setReassignOpen(false)}
+                className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] inline-flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+            <p className="text-[12.5px] text-[var(--text-secondary)]">
+              Transfer focus lock from <strong>{activeThread.focusStaffName ?? "current owner"}</strong> to another admin, or release focus completely. Logged in Chat Audit.
+            </p>
+            <label className="block space-y-1 text-[13px]">
+              <span className="font-medium">New Focus Owner</span>
+              <select
+                value={reassignTargetId}
+                onChange={(e) => setReassignTargetId(e.target.value)}
+                data-testid="chats-reassign-select"
+                className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              >
+                <option value="">Release focus (unfocused)</option>
+                {staffOptions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.fullName}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReassignOpen(false)}
+                className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] text-[13px] font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="chats-reassign-continue-btn"
+                onClick={() => {
+                  setReassignOpen(false);
+                  setReassignConfirmOpen(true);
+                }}
+                className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
+              >
+                Continue
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {reassignConfirmOpen && activeThread && (
+        <TypedConfirmCrudModal
+          open
+          onClose={() => setReassignConfirmOpen(false)}
+          title="Confirm Focus Chat Reassignment"
+          description="Type REASSIGN-FOCUS to override the active exclusive Focus Chat lock and log it in Chat Audit."
+          expectedToken="REASSIGN-FOCUS"
+          diffs={[
+            {
+              field: "focusOwner",
+              before: activeThread.focusStaffName ?? "Unfocused",
+              after: reassignTargetId
+                ? (staffOptions.find((s) => s.id === reassignTargetId)?.fullName ?? "Staff")
+                : "Released",
+            },
+          ]}
+          onConfirm={handleReassignFocusConfirm}
+        />
+      )}
     </div>
   );
 }

@@ -26,8 +26,10 @@ import {
   DEFAULT_PROMO_RULES,
   DEFAULT_RETURN_POLICY,
   DEFAULT_SHIPPING_RULES,
+  DEFAULT_SHOE_BOX,
   OPS_CUSTOMER_PII_DETAILS,
   type ActivePiiGrant,
+  type DefaultShoeBox,
   type OpsCourier,
   type OpsCustomerPiiDetail,
   type OpsStaffMember,
@@ -57,6 +59,7 @@ import {
   getStaffInitials,
   maskEmailForVault,
   maskPhoneForVault,
+  validateBulkRateUpdates,
 } from "../utils/opsHelpers";
 
 const DEFAULT_STAFF_RULES = {
@@ -607,7 +610,14 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
         </div>
       </div>
 
-      {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
+      {toast && (
+        <p
+          role="status"
+          className="rounded-[var(--radius-md)] border border-[var(--status-success-ink)]/30 bg-[var(--status-success-bg)] px-3.5 py-2 text-[12.5px] font-medium text-[var(--status-success-ink)] break-words"
+        >
+          {toast}
+        </p>
+      )}
       {errorMsg && <ValidationSummary errors={[errorMsg]} />}
 
       {/* 4 KPI Cards wired to real DB aggregates */}
@@ -1597,6 +1607,8 @@ export function AdminSettingsPage() {
     saveCourier,
     shippingRules,
     saveShippingRules,
+    defaultShoeBox,
+    saveDefaultShoeBox,
     returnPolicy,
     saveReturnPolicy,
     couponSettings,
@@ -1607,13 +1619,20 @@ export function AdminSettingsPage() {
     appendAudit,
   } = useOps();
 
-  const [activeTab, setActiveTab] = useState<"chats" | "couriers" | "policies" | "vault">("chats");
+  const [searchParams] = useSearchParams();
+  const initialTab = searchParams.get("tab");
+  const [activeTab, setActiveTab] = useState<"chats" | "couriers" | "policies" | "vault">(
+    initialTab === "couriers" || initialTab === "policies" || initialTab === "vault"
+      ? initialTab
+      : "chats"
+  );
   const [chatCfg, setChatCfg] = useState(DEFAULT_CHAT_SETTINGS);
   const [ticketCfg, setTicketCfg] = useState(DEFAULT_TICKET_SETTINGS);
   const [retCfg, setRetCfg] = useState(returnPolicy ?? DEFAULT_RETURN_POLICY);
   const [cpnCfg, setCpnCfg] = useState(couponSettings ?? DEFAULT_COUPON_SETTINGS);
   const [prmCfg, setPrmCfg] = useState(promoRules ?? DEFAULT_PROMO_RULES);
   const [shipCfg, setShipCfg] = useState(shippingRules ?? DEFAULT_SHIPPING_RULES);
+  const [boxCfg, setBoxCfg] = useState<DefaultShoeBox>(defaultShoeBox ?? DEFAULT_SHOE_BOX);
   const [vaultCfg, setVaultCfg] = useState(DEFAULT_VAULT_POLICIES);
   const [toast, setToast] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -1631,13 +1650,21 @@ export function AdminSettingsPage() {
   const [newCourierName, setNewCourierName] = useState("");
   const [newTierName, setNewTierName] = useState("REG");
   const [newTierRate, setNewTierRate] = useState("15000");
+  const [manageTarget, setManageTarget] = useState<OpsCourier | null>(null);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkRates, setBulkRates] = useState<Record<string, string>>({});
+  const [confirmBulk, setConfirmBulk] = useState(false);
   const [confirmCourier, setConfirmCourier] = useState<{
-    mode: "create" | "toggle";
+    mode: "create" | "toggle" | "manage";
     courier?: OpsCourier;
   } | null>(null);
 
   const isDev = role === "developer";
   const allowed = role === "admin_manager" || role === "developer";
+
+  useEffect(() => {
+    setBoxCfg(defaultShoeBox ?? DEFAULT_SHOE_BOX);
+  }, [defaultShoeBox]);
 
   useEffect(() => {
     if (!liveMode || !allowed) return;
@@ -1653,6 +1680,7 @@ export function AdminSettingsPage() {
         if (map.has("coupon_settings")) setCpnCfg({ ...DEFAULT_COUPON_SETTINGS, ...(map.get("coupon_settings") as object) });
         if (map.has("promo_rules")) setPrmCfg({ ...DEFAULT_PROMO_RULES, ...(map.get("promo_rules") as object) });
         if (map.has("shipping_rules")) setShipCfg({ ...DEFAULT_SHIPPING_RULES, ...(map.get("shipping_rules") as object) });
+        if (map.has("default_shoe_box")) setBoxCfg({ ...DEFAULT_SHOE_BOX, ...(map.get("default_shoe_box") as object) });
         if (map.has("vault_policies")) setVaultCfg({ ...DEFAULT_VAULT_POLICIES, ...(map.get("vault_policies") as object) });
       })
       .catch(() => undefined);
@@ -1674,7 +1702,7 @@ export function AdminSettingsPage() {
 
   const tabs: Array<{ id: typeof activeTab; label: string }> = [
     { id: "chats", label: "Customer Chats" },
-    { id: "couriers", label: "Shipping Couriers" },
+    { id: "couriers", label: "Shipping Courier" },
     { id: "policies", label: "Store & Promo Policies" },
     { id: "vault", label: "Tax & Vault Policies" },
   ];
@@ -1690,7 +1718,14 @@ export function AdminSettingsPage() {
         </p>
       </div>
 
-      {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
+      {toast && (
+        <p
+          role="status"
+          className="rounded-[var(--radius-md)] border border-[var(--status-success-ink)]/30 bg-[var(--status-success-bg)] px-3.5 py-2 text-[12.5px] font-medium text-[var(--status-success-ink)] break-words"
+        >
+          {toast}
+        </p>
+      )}
       {errorMsg && <ValidationSummary errors={[errorMsg]} />}
 
       <div role="tablist" aria-label="Settings sections" className="flex flex-wrap gap-1.5 border-b border-[var(--border-subtle)] pb-2">
@@ -1789,6 +1824,102 @@ export function AdminSettingsPage() {
       {activeTab === "couriers" && (
         <div className="space-y-4">
           <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-4">
+            <div>
+              <h2 className="text-[15px] font-bold">Default Shoe Box</h2>
+              <p className="text-[12px] text-[var(--text-muted)]">
+                Standard single-pair parcel dimensions (cm) and gross weight (grams) shown on Couriers and used as the shipping baseline.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-[13px]">
+              <label className="block space-y-1">
+                <span className="font-medium">Length (cm)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={200}
+                  step={1}
+                  data-testid="settings-box-length-input"
+                  value={boxCfg.lengthCm}
+                  onChange={(e) => setBoxCfg({ ...boxCfg, lengthCm: Number(e.target.value) })}
+                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="font-medium">Width (cm)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={200}
+                  step={1}
+                  data-testid="settings-box-width-input"
+                  value={boxCfg.widthCm}
+                  onChange={(e) => setBoxCfg({ ...boxCfg, widthCm: Number(e.target.value) })}
+                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="font-medium">Height (cm)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={200}
+                  step={1}
+                  data-testid="settings-box-height-input"
+                  value={boxCfg.heightCm}
+                  onChange={(e) => setBoxCfg({ ...boxCfg, heightCm: Number(e.target.value) })}
+                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="font-medium">Weight (g)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50000}
+                  step={10}
+                  data-testid="settings-box-weight-input"
+                  value={boxCfg.weightGrams}
+                  onChange={(e) => setBoxCfg({ ...boxCfg, weightGrams: Number(e.target.value) })}
+                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+                />
+              </label>
+            </div>
+            <button
+              type="button"
+              data-testid="settings-save-box-btn"
+              onClick={() => {
+                const vals = [boxCfg.lengthCm, boxCfg.widthCm, boxCfg.heightCm, boxCfg.weightGrams];
+                if (vals.some((v) => !Number.isInteger(v) || v <= 0)) {
+                  setErrorMsg("Default shoe box dimensions and weight must be positive whole numbers.");
+                  return;
+                }
+                setErrorMsg(null);
+                setPendingSave({
+                  key: "default_shoe_box",
+                  title: "Save Default Shoe Box",
+                  token: "DEFAULT-SHOE-BOX",
+                  value: boxCfg as unknown as Record<string, unknown>,
+                  diffs: [
+                    {
+                      field: "dimensionsCm",
+                      before: `${defaultShoeBox.lengthCm}×${defaultShoeBox.widthCm}×${defaultShoeBox.heightCm} cm`,
+                      after: `${boxCfg.lengthCm}×${boxCfg.widthCm}×${boxCfg.heightCm} cm`,
+                    },
+                    {
+                      field: "weightGrams",
+                      before: `${defaultShoeBox.weightGrams} g`,
+                      after: `${boxCfg.weightGrams} g`,
+                    },
+                  ],
+                });
+              }}
+              className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
+            >
+              Save Default Shoe Box
+            </button>
+          </section>
+
+          <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-[15px] font-bold">Shipping Rules</h2>
@@ -1796,15 +1927,32 @@ export function AdminSettingsPage() {
                   Default coverage region, automatic AWB mode, and free-shipping/insurance thresholds.
                 </p>
               </div>
-              <button
-                type="button"
-                data-testid="settings-connect-courier-btn"
-                onClick={() => setConnectCourierOpen(true)}
-                className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                Connect Courier
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="settings-update-rates-btn"
+                  onClick={() => {
+                    const map: Record<string, string> = {};
+                    for (const c of couriers) {
+                      for (const t of c.serviceTiers) map[t.id] = String(t.baseRateIdr);
+                    }
+                    setBulkRates(map);
+                    setBulkOpen(true);
+                  }}
+                  className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  Update Rates
+                </button>
+                <button
+                  type="button"
+                  data-testid="settings-connect-courier-btn"
+                  onClick={() => setConnectCourierOpen(true)}
+                  className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  Connect Courier
+                </button>
+              </div>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-[13px]">
               <label className="block space-y-1">
@@ -1845,24 +1993,36 @@ export function AdminSettingsPage() {
                 />
               </label>
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                setPendingSave({
-                  key: "shipping_rules",
-                  title: "Save Shipping Rules",
-                  token: "SHIPPING-RULES",
-                  value: shipCfg as unknown as Record<string, unknown>,
-                  diffs: [
-                    { field: "defaultRegion", before: "current", after: shipCfg.defaultRegion },
-                    { field: "freeShippingThresholdIdr", before: "current", after: formatIdr(shipCfg.freeShippingThresholdIdr) },
-                  ],
-                })
-              }
-              className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
-            >
-              Save Shipping Rules
-            </button>
+            <label className="inline-flex items-center gap-2 text-[13px]">
+              <input
+                type="checkbox"
+                checked={shipCfg.autoAwbEnabled}
+                onChange={(e) => setShipCfg({ ...shipCfg, autoAwbEnabled: e.target.checked })}
+                className="w-4 h-4 accent-[var(--brand-primary-aa)]"
+              />
+              <span>Enable Auto-AWB generation</span>
+            </label>
+            <div>
+              <button
+                type="button"
+                data-testid="settings-save-shipping-rules-btn"
+                onClick={() =>
+                  setPendingSave({
+                    key: "shipping_rules",
+                    title: "Save Shipping Rules",
+                    token: "SHIPPING-RULES",
+                    value: shipCfg as unknown as Record<string, unknown>,
+                    diffs: [
+                      { field: "defaultRegion", before: "current", after: shipCfg.defaultRegion },
+                      { field: "freeShippingThresholdIdr", before: "current", after: formatIdr(shipCfg.freeShippingThresholdIdr) },
+                    ],
+                  })
+                }
+                className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
+              >
+                Save Shipping Rules
+              </button>
+            </div>
           </section>
 
           <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
@@ -1877,30 +2037,50 @@ export function AdminSettingsPage() {
                     <th className="py-2.5 px-4 font-medium">Code</th>
                     <th className="py-2.5 px-4 font-medium">Active Tiers</th>
                     <th className="py-2.5 px-4 font-medium">Status</th>
-                    <th className="py-2.5 px-4 font-medium text-right">Toggle</th>
+                    <th className="py-2.5 px-4 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-subtle)]">
                   {couriers.map((c) => (
-                    <tr key={c.id} className="h-[52px]">
-                      <td className="px-4 font-semibold">{c.courierName}</td>
-                      <td className="px-4 font-mono text-[12px]">{c.courierCode}</td>
+                    <tr key={c.id} className="h-[56px]">
+                      <td className="px-4 font-semibold whitespace-nowrap">{c.courierName}</td>
+                      <td className="px-4 font-mono text-[12px] whitespace-nowrap">{c.courierCode}</td>
                       <td className="px-4 text-[12px] text-[var(--text-secondary)]">
                         {c.serviceTiers.map((t) => `${t.tierName} (${formatIdr(t.baseRateIdr)})`).join(" · ")}
                       </td>
-                      <td className="px-4">
+                      <td className="px-4 whitespace-nowrap">
                         <StatusBadge tone={c.isActive ? "success" : "warning"}>
                           {c.isActive ? "Active" : "Paused"}
                         </StatusBadge>
                       </td>
-                      <td className="px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => setConfirmCourier({ mode: "toggle", courier: c })}
-                          className="h-8 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] text-[12px] font-semibold cursor-pointer"
-                        >
-                          {c.isActive ? "Pause" : "Enable"}
-                        </button>
+                      <td className="px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            data-testid={`settings-manage-tiers-${c.courierCode}`}
+                            onClick={() => setManageTarget(c)}
+                            className="h-8 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold cursor-pointer"
+                          >
+                            Manage Tiers
+                          </button>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={c.isActive}
+                            aria-label={`Toggle ${c.courierName} active status`}
+                            data-testid={`settings-toggle-courier-${c.courierCode}`}
+                            onClick={() => setConfirmCourier({ mode: "toggle", courier: c })}
+                            className={`relative w-10 h-6 rounded-full transition-colors cursor-pointer ${
+                              c.isActive ? "bg-[var(--brand-primary-aa)]" : "bg-[var(--border-strong)]"
+                            }`}
+                          >
+                            <span
+                              className={`block w-4 h-4 rounded-full bg-white transition-transform mx-1 ${
+                                c.isActive ? "translate-x-4" : "translate-x-0"
+                              }`}
+                            />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -2153,6 +2333,18 @@ export function AdminSettingsPage() {
                     shipCfg,
                     createAuditEntry("governance", "SHIPPING_RULES_UPDATED", staffUser, "shipping_rules", "previous", shipCfg.defaultRegion)
                   );
+                } else if (pendingSave.key === "default_shoe_box") {
+                  saveDefaultShoeBox(
+                    boxCfg,
+                    createAuditEntry(
+                      "governance",
+                      "DEFAULT_SHOE_BOX_UPDATED",
+                      staffUser,
+                      "default_shoe_box",
+                      `${defaultShoeBox.lengthCm}x${defaultShoeBox.widthCm}x${defaultShoeBox.heightCm}cm ${defaultShoeBox.weightGrams}g`,
+                      `${boxCfg.lengthCm}x${boxCfg.widthCm}x${boxCfg.heightCm}cm ${boxCfg.weightGrams}g`
+                    )
+                  );
                 } else if (pendingSave.key === "return_policy") {
                   saveReturnPolicy(
                     retCfg,
@@ -2253,6 +2445,193 @@ export function AdminSettingsPage() {
         </div>
       </ModalShell>
 
+      <ModalShell
+        open={bulkOpen}
+        title="Bulk Update Rates (Integer IDR)"
+        onClose={() => setBulkOpen(false)}
+      >
+        <div className="space-y-3">
+          {couriers.flatMap((c) =>
+            c.serviceTiers.map((t) => (
+              <label key={t.id} className="flex items-center justify-between gap-3">
+                <span className="font-medium truncate">
+                  {c.courierName} · {t.tierName}
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  step={500}
+                  value={bulkRates[t.id] ?? String(t.baseRateIdr)}
+                  onChange={(e) => setBulkRates((prev) => ({ ...prev, [t.id]: e.target.value }))}
+                  className="w-36 h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-right"
+                />
+              </label>
+            ))
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setBulkOpen(false)}
+              className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const updates = Object.entries(bulkRates).map(([tierId, val]) => ({
+                  tierId,
+                  baseRateIdr: Number(val),
+                }));
+                const check = validateBulkRateUpdates(updates);
+                if (!check.ok) {
+                  setErrorMsg(check.error);
+                  return;
+                }
+                setErrorMsg(null);
+                setBulkOpen(false);
+                setConfirmBulk(true);
+              }}
+              className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold cursor-pointer"
+            >
+              Continue to Confirm
+            </button>
+          </div>
+        </div>
+      </ModalShell>
+
+      <ModalShell
+        open={Boolean(manageTarget)}
+        title={`Manage Tiers · ${manageTarget?.courierName ?? ""}`}
+        onClose={() => setManageTarget(null)}
+      >
+        {manageTarget && (
+          <div className="space-y-3">
+            {manageTarget.serviceTiers.map((t, idx) => (
+              <div
+                key={t.id}
+                className="grid grid-cols-12 gap-2 items-center p-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
+              >
+                <input
+                  aria-label="Tier name"
+                  value={t.tierName}
+                  onChange={(e) =>
+                    setManageTarget({
+                      ...manageTarget,
+                      serviceTiers: manageTarget.serviceTiers.map((row, i) =>
+                        i === idx ? { ...row, tierName: e.target.value } : row
+                      ),
+                    })
+                  }
+                  className="col-span-5 h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)]"
+                />
+                <input
+                  aria-label="Base rate IDR"
+                  type="number"
+                  min={0}
+                  step={500}
+                  value={t.baseRateIdr}
+                  onChange={(e) =>
+                    setManageTarget({
+                      ...manageTarget,
+                      serviceTiers: manageTarget.serviceTiers.map((row, i) =>
+                        i === idx
+                          ? { ...row, baseRateIdr: Math.max(0, Math.round(Number(e.target.value) || 0)) }
+                          : row
+                      ),
+                    })
+                  }
+                  className="col-span-4 h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono-num"
+                />
+                <label className="col-span-3 inline-flex items-center justify-end gap-1.5 text-[12px]">
+                  <input
+                    type="checkbox"
+                    checked={t.isActive}
+                    onChange={(e) =>
+                      setManageTarget({
+                        ...manageTarget,
+                        serviceTiers: manageTarget.serviceTiers.map((row, i) =>
+                          i === idx ? { ...row, isActive: e.target.checked } : row
+                        ),
+                      })
+                    }
+                    className="w-4 h-4 accent-[var(--brand-primary-aa)]"
+                  />
+                  Active
+                </label>
+              </div>
+            ))}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setManageTarget(null)}
+                className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = manageTarget;
+                  setManageTarget(null);
+                  setConfirmCourier({ mode: "manage", courier: target });
+                }}
+                className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold cursor-pointer"
+              >
+                Continue to Confirm
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalShell>
+
+      {confirmBulk && (
+        <TypedConfirmCrudModal
+          open
+          onClose={() => setConfirmBulk(false)}
+          title="Confirm Bulk Rate Update"
+          description="Type BULK-RATES to apply updated integer IDR base rates."
+          expectedToken="BULK-RATES"
+          diffs={[
+            {
+              field: "tiersUpdated",
+              before: "—",
+              after: `${Object.keys(bulkRates).length} service tier(s)`,
+            },
+          ]}
+          onConfirm={async (typedToken) => {
+            const updates = Object.entries(bulkRates).map(([tierId, val]) => ({
+              tierId,
+              baseRateIdr: Number(val),
+            }));
+            if (liveMode) {
+              try {
+                await opsLiveApi.bulkUpdateCourierRates(updates, typedToken);
+                await refreshCouriers();
+                setToast("Bulk courier rates updated.");
+              } catch (err) {
+                setErrorMsg(err instanceof Error ? err.message : "Bulk rate update failed.");
+              }
+              return;
+            }
+            if (!staffUser) return;
+            const rateMap = new Map(updates.map((u) => [u.tierId, u.baseRateIdr]));
+            for (const c of couriers) {
+              saveCourier(
+                {
+                  ...c,
+                  serviceTiers: c.serviceTiers.map((t) =>
+                    rateMap.has(t.id) ? { ...t, baseRateIdr: rateMap.get(t.id)! } : t
+                  ),
+                },
+                createAuditEntry("governance", "COURIER_RATES_BULK_UPDATED", staffUser, c.courierCode, "previous rates", "bulk IDR rates saved")
+              );
+            }
+            setToast("Bulk courier rates updated.");
+          }}
+        />
+      )}
+
       {confirmCourier && (
         <TypedConfirmCrudModal
           open
@@ -2260,20 +2639,24 @@ export function AdminSettingsPage() {
           title={
             confirmCourier.mode === "create"
               ? `Connect Courier · ${newCourierCode}`
-              : `${confirmCourier.courier?.isActive ? "Pause" : "Enable"} Courier · ${confirmCourier.courier?.courierCode}`
+              : confirmCourier.mode === "manage"
+                ? `Update Service Tiers · ${confirmCourier.courier?.courierCode}`
+                : `${confirmCourier.courier?.isActive ? "Pause" : "Enable"} Courier · ${confirmCourier.courier?.courierCode}`
           }
           description="Courier configuration changes update checkout shipping options and write to ops.audit_logs."
           expectedToken={confirmCourier.mode === "create" ? newCourierCode : confirmCourier.courier!.courierCode}
           diffs={
             confirmCourier.mode === "create"
               ? [{ field: "courier", before: "—", after: `${newCourierName} (${newTierName} ${formatIdr(Number(newTierRate))})` }]
-              : [
-                  {
-                    field: "isActive",
-                    before: String(confirmCourier.courier!.isActive),
-                    after: String(!confirmCourier.courier!.isActive),
-                  },
-                ]
+              : confirmCourier.mode === "manage"
+                ? [{ field: "serviceTiers", before: "previous tiers", after: `${confirmCourier.courier!.serviceTiers.length} tier(s) updated` }]
+                : [
+                    {
+                      field: "isActive",
+                      before: String(confirmCourier.courier!.isActive),
+                      after: String(!confirmCourier.courier!.isActive),
+                    },
+                  ]
           }
           onConfirm={async (tok) => {
             try {
@@ -2297,6 +2680,16 @@ export function AdminSettingsPage() {
                     },
                     tok
                   );
+                } else if (confirmCourier.mode === "manage" && confirmCourier.courier) {
+                  await opsLiveApi.updateCourier(
+                    confirmCourier.courier.id,
+                    {
+                      courierName: confirmCourier.courier.courierName,
+                      isActive: confirmCourier.courier.isActive,
+                      serviceTiers: confirmCourier.courier.serviceTiers,
+                    },
+                    tok
+                  );
                 } else if (confirmCourier.courier) {
                   await opsLiveApi.updateCourier(
                     confirmCourier.courier.id,
@@ -2305,11 +2698,21 @@ export function AdminSettingsPage() {
                   );
                 }
                 await refreshCouriers();
-              } else if (staffUser && confirmCourier.mode === "toggle" && confirmCourier.courier) {
-                const updated = { ...confirmCourier.courier, isActive: !confirmCourier.courier.isActive };
+              } else if (staffUser && confirmCourier.courier) {
+                const updated =
+                  confirmCourier.mode === "manage"
+                    ? confirmCourier.courier
+                    : { ...confirmCourier.courier, isActive: !confirmCourier.courier.isActive };
                 saveCourier(
                   updated,
-                  createAuditEntry("governance", "COURIER_UPDATED", staffUser, updated.courierCode, String(confirmCourier.courier.isActive), String(updated.isActive))
+                  createAuditEntry(
+                    "governance",
+                    "COURIER_UPDATED",
+                    staffUser,
+                    updated.courierCode,
+                    confirmCourier.mode === "manage" ? "previous tiers" : String(confirmCourier.courier.isActive),
+                    confirmCourier.mode === "manage" ? "tiers updated" : String(updated.isActive)
+                  )
                 );
               }
               setToast("Courier configuration updated.");
@@ -2780,7 +3183,14 @@ export function DevFeesPage() {
         </div>
       </div>
 
-      {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
+      {toast && (
+        <p
+          role="status"
+          className="rounded-[var(--radius-md)] border border-[var(--status-success-ink)]/30 bg-[var(--status-success-bg)] px-3.5 py-2 text-[12.5px] font-medium text-[var(--status-success-ink)] break-words"
+        >
+          {toast}
+        </p>
+      )}
       {errorMsg && <ValidationSummary errors={[errorMsg]} />}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
@@ -3098,7 +3508,14 @@ export function PiiRequestsPage() {
         </div>
       )}
 
-      {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
+      {toast && (
+        <p
+          role="status"
+          className="rounded-[var(--radius-md)] border border-[var(--status-success-ink)]/30 bg-[var(--status-success-bg)] px-3.5 py-2 text-[12.5px] font-medium text-[var(--status-success-ink)] break-words"
+        >
+          {toast}
+        </p>
+      )}
       {errorMsg && <ValidationSummary errors={[errorMsg]} />}
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
@@ -3599,7 +4016,14 @@ export function DevCustomersVaultPage() {
         </div>
       </div>
 
-      {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
+      {toast && (
+        <p
+          role="status"
+          className="rounded-[var(--radius-md)] border border-[var(--status-success-ink)]/30 bg-[var(--status-success-bg)] px-3.5 py-2 text-[12.5px] font-medium text-[var(--status-success-ink)] break-words"
+        >
+          {toast}
+        </p>
+      )}
       {vaultError && <ValidationSummary errors={[vaultError]} />}
 
       {/* 4 KPI Cards */}

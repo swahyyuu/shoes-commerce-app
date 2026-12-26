@@ -215,7 +215,24 @@ describe("v1.7.0 Wave 3: tickets ownership & escalation, ticket-driven returns/e
   it("FR-add-10: enforces single-admin ticket ownership, explicit audited reassignment, internal notes privacy & Developer 403", async () => {
     const tkt = await seedTicket({ category: "product_quality", subject: "Sole stitching check" });
 
-    // 1. staff1 replies -> auto-claims ownership
+    // 0. Unassigned reply is locked (v1.8.0 FR-180-09)
+    const unassigned = await opsCtx.app.inject({
+      method: "POST",
+      url: `/api/ops/tickets/${tkt.ticketCode}/messages`,
+      headers: { cookie: staff1Cookie },
+      payload: { body: "Replying before claim should fail." },
+    });
+    expect(unassigned.statusCode).toBe(409);
+
+    // 1. staff1 claims via Take Support Ticket, then replies
+    const takeRes = await opsCtx.app.inject({
+      method: "POST",
+      url: `/api/ops/tickets/${tkt.ticketCode}/take`,
+      headers: { cookie: staff1Cookie, "x-typed-confirmation-token": tkt.ticketCode },
+    });
+    expect(takeRes.statusCode).toBe(200);
+    expect(takeRes.json().status).toBe("in_progress");
+
     const firstReply = await opsCtx.app.inject({
       method: "POST",
       url: `/api/ops/tickets/${tkt.ticketCode}/messages`,

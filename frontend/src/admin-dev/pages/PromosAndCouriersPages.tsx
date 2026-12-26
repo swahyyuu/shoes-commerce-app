@@ -7,7 +7,6 @@ import {
   Download,
   MoreHorizontal,
   Plus,
-  RefreshCw,
   Search,
   Settings2,
   X,
@@ -26,15 +25,12 @@ import { useOps } from "../context/OpsContext";
 import type {
   CouponSettings,
   OpsCoupon,
-  OpsCourier,
   OpsFlashSale,
   PromoRules,
-  ShippingRules,
 } from "../data/mockData";
 import {
   createAuditEntry,
   saveCouponMock,
-  saveCourierMock,
   saveFlashSaleMock,
 } from "../services/opsApi";
 import { opsLiveApi } from "../services/liveClient";
@@ -42,11 +38,11 @@ import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 import { FilterPopover } from "../components/FilterPopover";
 import { buildCsv, downloadCsvFile } from "../utils/csv";
 import {
+  formatShoeBoxLabel,
   getCouponStatus,
   getFlashSaleProgressPercent,
   getFlashSaleStatus,
   getWibDaysLeft,
-  validateBulkRateUpdates,
 } from "../utils/opsHelpers";
 
 const DEFAULT_BANNER_WEBP = "/shoes-catalog/nike-air-force-1-low/01-hero.webp";
@@ -2322,24 +2318,16 @@ export function AdminFlashSalesPage() {
 }
 
 // ============================================================================
-// 3. INDONESIAN SHIPPING COURIERS (FR-add-07 — shipping courier page.jpeg)
+// 3. INDONESIAN SHIPPING COURIERS — READ-ONLY OVERVIEW (v1.8.0 FR-180-07)
+//    All courier toggles, rates, tiers & Default Shoe Box live in /admin/settings?tab=couriers
 // ============================================================================
 type CourierTab = "all" | "active" | "inactive" | "rates";
 
 export function AdminCouriersPage() {
-  const {
-    liveMode,
-    role,
-    staffUser,
-    couriers,
-    saveCourier,
-    shippingRules,
-    saveShippingRules,
-    refreshCouriers,
-  } = useOps();
+  const { role, couriers, shippingRules, defaultShoeBox } = useOps();
+  const canManageInSettings = role === "admin_manager" || role === "developer";
+  const boxLabel = formatShoeBoxLabel(defaultShoeBox);
 
-  // v1.7.0 FR-add-13: Technical courier config strictly gated to Admin Manager & Developer (Basic Admin -> 403)
-  const canWrite = role === "admin_manager" || role === "developer";
   const [activeTab, setActiveTab] = useState<CourierTab>("all");
   const [search, setSearch] = useState("");
   const [regionFilter, setRegionFilter] = useState("all");
@@ -2350,40 +2338,6 @@ export function AdminCouriersPage() {
     tracking: string;
     sort: "priority" | "name" | "cheapest";
   }>({ region: "all", tracking: "all", sort: "priority" });
-
-  const [rulesOpen, setRulesOpen] = useState(false);
-  const [rulesDraft, setRulesDraft] = useState<ShippingRules>(shippingRules);
-  const [confirmRules, setConfirmRules] = useState(false);
-
-  const [bulkOpen, setBulkOpen] = useState(false);
-  const [bulkRates, setBulkRates] = useState<Record<string, string>>({});
-  const [confirmBulk, setConfirmBulk] = useState(false);
-
-  const [connectOpen, setConnectOpen] = useState(false);
-  const [newCode, setNewCode] = useState("");
-  const [newName, setNewName] = useState("");
-  const [newRegion, setNewRegion] = useState<"nationwide" | "java_bali" | "jabodetabek">("nationwide");
-  const [newTierName, setNewTierName] = useState("REG");
-  const [newTierRate, setNewTierRate] = useState("15000");
-  const [newEtaMin, setNewEtaMin] = useState("2");
-  const [newEtaMax, setNewEtaMax] = useState("4");
-
-  const [manageTarget, setManageTarget] = useState<OpsCourier | null>(null);
-  const [confirmCourier, setConfirmCourier] = useState<{
-    kind: "connect" | "manage" | "toggle_tier";
-    courier: OpsCourier;
-    diffLabel: string;
-    beforeVal: string;
-    afterVal: string;
-    destructive?: boolean;
-  } | null>(null);
-
-  const [toast, setToast] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    setRulesDraft(shippingRules);
-  }, [shippingRules]);
 
   const counts = useMemo(
     () => ({
@@ -2440,92 +2394,35 @@ export function AdminCouriersPage() {
       return [...list].sort((a, b) => a.courierName.localeCompare(b.courierName));
     }
     if (sortBy === "cheapest") {
-      const minRate = (c: OpsCourier) =>
+      const minRate = (c: (typeof couriers)[number]) =>
         Math.min(...c.serviceTiers.map((t) => t.baseRateIdr), Number.MAX_SAFE_INTEGER);
       return [...list].sort((a, b) => minRate(a) - minRate(b));
     }
     return [...list].sort((a, b) => (a.priority ?? 10) - (b.priority ?? 10));
   }, [couriers, activeTab, regionFilter, trackingFilter, search, sortBy]);
 
-  const openBulkEditor = () => {
-    const map: Record<string, string> = {};
-    for (const c of couriers) {
-      for (const t of c.serviceTiers) {
-        map[t.id] = String(t.baseRateIdr);
-      }
-    }
-    setBulkRates(map);
-    setBulkOpen(true);
-  };
-
   return (
-    <div className="space-y-5">
-      {/* Header */}
-      <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">
-            Indonesian Shipping Couriers
-          </h1>
-          <p className="text-[13px] text-[var(--text-secondary)]">
-            Manage shipping providers, service tiers, base rates, and fulfillment rules for nationwide shipping.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 xl:shrink-0">
-          {canWrite && (
+    <div className="space-y-5" data-testid="ops-couriers-overview">
+      <div className="space-y-1">
+        <h1 className="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">
+          Indonesian Shipping Couriers
+        </h1>
+        <p className="text-[13px] text-[var(--text-secondary)]">
+          Read-only overview of active shipping providers, service tiers, and baseline parcel settings for nationwide checkout.
+          {canManageInSettings && (
             <>
-              <Link
-                to="/admin/settings"
-                data-testid="couriers-settings-link"
-                className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-1.5"
-              >
-                <Settings2 className="w-4 h-4" aria-hidden="true" />
-                Settings
+              {" "}
+              To edit couriers, rates, or the default shoe box, go to{" "}
+              <Link to="/admin/settings?tab=couriers" className="brand-link font-semibold hover:underline">
+                Management &amp; Audit → Shipping Courier
               </Link>
-              <button
-                type="button"
-                data-testid="couriers-rules-btn"
-                onClick={() => {
-                  setRulesDraft(shippingRules);
-                  setRulesOpen(true);
-                }}
-                className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Settings2 className="w-4 h-4" aria-hidden="true" />
-                Shipping Rules
-              </button>
-              <button
-                type="button"
-                data-testid="couriers-bulk-rates-btn"
-                onClick={openBulkEditor}
-                className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <RefreshCw className="w-4 h-4" aria-hidden="true" />
-                Update Rates
-              </button>
-              <button
-                type="button"
-                data-testid="couriers-connect-btn"
-                onClick={() => {
-                  setErrorMsg(null);
-                  setConnectOpen(true);
-                }}
-                className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" aria-hidden="true" />
-                Connect Courier
-              </button>
+              .
             </>
           )}
-        </div>
+        </p>
       </div>
 
-      {!canWrite && (
-        <StatusBadge tone="info">
-          Read-only view for Basic Admin — technical courier tier edits &amp; connections require Admin Manager or Developer.
-        </StatusBadge>
-      )}
-
-      {/* Logistics Config Strip (redesign_courier_page_1.jpeg) */}
+      {/* Logistics Config Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3 text-[12.5px]">
         <div>
           <p className="text-[11px] font-semibold text-[var(--text-muted)]">Ship-From Warehouse</p>
@@ -2533,7 +2430,12 @@ export function AdminCouriersPage() {
         </div>
         <div>
           <p className="text-[11px] font-semibold text-[var(--text-muted)]">Default Shoe Box</p>
-          <p className="font-semibold font-mono-num text-[var(--text-primary)]">1.2 kg · 32x22x12 cm</p>
+          <p
+            data-testid="couriers-default-box-label"
+            className="font-semibold font-mono-num text-[var(--text-primary)]"
+          >
+            {boxLabel}
+          </p>
         </div>
         <div>
           <p className="text-[11px] font-semibold text-[var(--text-muted)]">Pricing Mode</p>
@@ -2581,9 +2483,6 @@ export function AdminCouriersPage() {
           <p className="text-[12px] text-[var(--text-muted)]">Auto-generated tracking</p>
         </div>
       </div>
-
-      {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
-      {errorMsg && <ValidationSummary errors={[errorMsg]} />}
 
       {/* Tabs + Filters */}
       <div className="space-y-4">
@@ -2704,7 +2603,7 @@ export function AdminCouriersPage() {
         </div>
       </div>
 
-      {/* Service Rates Comparison Table vs 2x2 Provider Grid */}
+      {/* Service Rates Comparison Table vs 2x2 Read-Only Provider Grid */}
       {activeTab === "rates" ? (
         <div
           tabIndex={0}
@@ -2798,44 +2697,13 @@ export function AdminCouriersPage() {
                               • {t.tierName} · ETA {t.etaMinDays}–{t.etaMaxDays}d
                             </span>
                           </div>
-                          <div className="flex items-center gap-3 shrink-0">
+                          <div className="flex items-center gap-2.5 shrink-0">
                             <span className="font-mono-num font-bold text-[var(--text-primary)]">
                               {formatIdr(t.baseRateIdr)}
                             </span>
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={t.isActive}
-                              aria-label={`Toggle ${c.courierName} ${t.tierName} tier`}
-                              disabled={!canWrite}
-                              onClick={() => {
-                                const nextActive = !t.isActive;
-                                setConfirmCourier({
-                                  kind: "toggle_tier",
-                                  courier: {
-                                    ...c,
-                                    serviceTiers: c.serviceTiers.map((row) =>
-                                      row.id === t.id ? { ...row, isActive: nextActive } : row
-                                    ),
-                                  },
-                                  diffLabel: `${t.tierName}.isActive`,
-                                  beforeVal: String(t.isActive),
-                                  afterVal: String(nextActive),
-                                  destructive: !nextActive,
-                                });
-                              }}
-                              className={`relative w-10 h-6 rounded-full transition-colors ${
-                                t.isActive
-                                  ? "bg-[var(--brand-primary-aa)]"
-                                  : "bg-[var(--border-strong)]"
-                              } ${canWrite ? "cursor-pointer" : "opacity-60 cursor-not-allowed"}`}
-                            >
-                              <span
-                                className={`block w-4 h-4 rounded-full bg-white transition-transform mx-1 ${
-                                  t.isActive ? "translate-x-4" : "translate-x-0"
-                                }`}
-                              />
-                            </button>
+                            <StatusBadge tone={c.isActive && t.isActive ? "success" : "neutral"}>
+                              {c.isActive && t.isActive ? "On" : "Off"}
+                            </StatusBadge>
                           </div>
                         </div>
                       ))}
@@ -2849,15 +2717,9 @@ export function AdminCouriersPage() {
                         : "Manual AWB"}{" "}
                       · {c.notes ?? formatRegionLabel(c.coverageRegion)}
                     </span>
-                    {canWrite && (
-                      <button
-                        type="button"
-                        onClick={() => setManageTarget(c)}
-                        className="h-8 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] font-semibold text-[var(--text-primary)] cursor-pointer"
-                      >
-                        Manage Tiers
-                      </button>
-                    )}
+                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                      Priority #{c.priority ?? 10}
+                    </span>
                   </div>
                 </article>
               );
@@ -2866,7 +2728,7 @@ export function AdminCouriersPage() {
         </div>
       )}
 
-      {/* Customer Checkout Preview Panel (redesign_courier_page_1.jpeg) */}
+      {/* Customer Checkout Preview Panel */}
       {activeTab !== "rates" && (
         <section
           aria-label="Customer Checkout Preview"
@@ -2875,7 +2737,7 @@ export function AdminCouriersPage() {
           <div>
             <h2 className="text-[15px] font-bold">Customer Checkout Preview</h2>
             <p className="text-[12px] text-[var(--text-muted)]">
-              Live active courier tiers buyers see at checkout (1 pair shoe box · 1.2 kg).
+              Live active courier tiers buyers see at checkout (1 pair shoe box · {boxLabel}).
             </p>
           </div>
           {(() => {
@@ -2921,631 +2783,6 @@ export function AdminCouriersPage() {
             );
           })()}
         </section>
-      )}
-
-      {/* Shipping Rules Modal */}
-      {rulesOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#15110F]/55">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Shipping Rules"
-            data-testid="couriers-rules-modal"
-            className="w-full max-w-[460px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-6 space-y-4"
-            style={{ boxShadow: "var(--shadow-modal)" }}
-          >
-            <div className="flex items-start justify-between gap-2">
-              <h2 className="text-[18px] font-bold">Shipping Rules</h2>
-              <button
-                type="button"
-                onClick={() => setRulesOpen(false)}
-                aria-label="Close shipping rules"
-                className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
-            <div className="space-y-3 text-[13px]">
-              <label className="block">
-                <span className="font-medium block mb-1">Default Coverage Region</span>
-                <select
-                  disabled={!canWrite}
-                  value={rulesDraft.defaultRegion}
-                  onChange={(e) =>
-                    setRulesDraft((d) => ({
-                      ...d,
-                      defaultRegion: e.target.value as ShippingRules["defaultRegion"],
-                    }))
-                  }
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-                >
-                  <option value="nationwide">Nationwide</option>
-                  <option value="java_bali">Java &amp; Bali</option>
-                  <option value="jabodetabek">Jabodetabek</option>
-                </select>
-              </label>
-              <label className="block">
-                <span className="font-medium block mb-1">Free Shipping Threshold (IDR)</span>
-                <input
-                  type="number"
-                  min={0}
-                  step={50000}
-                  disabled={!canWrite}
-                  value={rulesDraft.freeShippingThresholdIdr}
-                  onChange={(e) =>
-                    setRulesDraft((d) => ({
-                      ...d,
-                      freeShippingThresholdIdr: Math.max(0, Math.round(Number(e.target.value) || 0)),
-                    }))
-                  }
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-                />
-              </label>
-              <label className="block">
-                <span className="font-medium block mb-1">Insurance Required Above (IDR)</span>
-                <input
-                  type="number"
-                  min={0}
-                  step={50000}
-                  disabled={!canWrite}
-                  value={rulesDraft.insuranceRequiredAboveIdr}
-                  onChange={(e) =>
-                    setRulesDraft((d) => ({
-                      ...d,
-                      insuranceRequiredAboveIdr: Math.max(0, Math.round(Number(e.target.value) || 0)),
-                    }))
-                  }
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-                />
-              </label>
-              <label className="inline-flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  disabled={!canWrite}
-                  checked={rulesDraft.autoAwbEnabled}
-                  onChange={(e) =>
-                    setRulesDraft((d) => ({ ...d, autoAwbEnabled: e.target.checked }))
-                  }
-                  className="w-4 h-4 accent-[var(--brand-primary-aa)]"
-                />
-                Enable Auto-AWB generation
-              </label>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setRulesOpen(false)}
-                className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] text-[13px] font-semibold cursor-pointer"
-              >
-                Close
-              </button>
-              {canWrite && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRulesOpen(false);
-                    setConfirmRules(true);
-                  }}
-                  className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
-                >
-                  Save Rules
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Bulk Update Rates Modal */}
-      {bulkOpen && canWrite && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#15110F]/55">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Update Courier Service Rates"
-            data-testid="couriers-bulk-modal"
-            className="w-full max-w-[520px] max-h-[85vh] overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-6 space-y-4"
-            style={{ boxShadow: "var(--shadow-modal)" }}
-          >
-            <div className="flex items-start justify-between gap-2">
-              <h2 className="text-[18px] font-bold">Bulk Update Rates (Integer IDR)</h2>
-              <button
-                type="button"
-                onClick={() => setBulkOpen(false)}
-                aria-label="Close bulk rates modal"
-                className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
-            <div className="space-y-3 text-[13px]">
-              {couriers.flatMap((c) =>
-                c.serviceTiers.map((t) => (
-                  <label key={t.id} className="flex items-center justify-between gap-3">
-                    <span className="font-medium truncate">
-                      {c.courierName} · {t.tierName}
-                    </span>
-                    <input
-                      type="number"
-                      min={0}
-                      step={500}
-                      value={bulkRates[t.id] ?? String(t.baseRateIdr)}
-                      onChange={(e) =>
-                        setBulkRates((prev) => ({ ...prev, [t.id]: e.target.value }))
-                      }
-                      className="w-36 h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-right"
-                    />
-                  </label>
-                ))
-              )}
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setBulkOpen(false)}
-                className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] text-[13px] font-semibold cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const updates = Object.entries(bulkRates).map(([tierId, val]) => ({
-                    tierId,
-                    baseRateIdr: Number(val),
-                  }));
-                  const check = validateBulkRateUpdates(updates);
-                  if (!check.ok) {
-                    setErrorMsg(check.error);
-                    return;
-                  }
-                  setErrorMsg(null);
-                  setBulkOpen(false);
-                  setConfirmBulk(true);
-                }}
-                className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
-              >
-                Continue to Confirm
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Connect Courier Modal */}
-      {connectOpen && canWrite && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#15110F]/55">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Connect Courier"
-            data-testid="couriers-connect-modal"
-            className="w-full max-w-[480px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-6 space-y-4"
-            style={{ boxShadow: "var(--shadow-modal)" }}
-          >
-            <div className="flex items-start justify-between gap-2">
-              <h2 className="text-[18px] font-bold">Connect Courier Provider</h2>
-              <button
-                type="button"
-                onClick={() => setConnectOpen(false)}
-                aria-label="Close connect courier modal"
-                className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[13px]">
-              <label className="block">
-                <span className="font-medium block mb-1">Courier Code</span>
-                <input
-                  type="text"
-                  value={newCode}
-                  onChange={(e) => setNewCode(e.target.value.toUpperCase())}
-                  placeholder="e.g., PAXEL"
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono"
-                />
-              </label>
-              <label className="block">
-                <span className="font-medium block mb-1">Courier Name</span>
-                <input
-                  type="text"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  placeholder="e.g., Paxel Same Day"
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-                />
-              </label>
-              <label className="block">
-                <span className="font-medium block mb-1">Coverage Region</span>
-                <select
-                  value={newRegion}
-                  onChange={(e) => setNewRegion(e.target.value as typeof newRegion)}
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-                >
-                  <option value="nationwide">Nationwide</option>
-                  <option value="java_bali">Java &amp; Bali</option>
-                  <option value="jabodetabek">Jabodetabek</option>
-                </select>
-              </label>
-              <label className="block">
-                <span className="font-medium block mb-1">Default Tier Name</span>
-                <input
-                  type="text"
-                  value={newTierName}
-                  onChange={(e) => setNewTierName(e.target.value)}
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-                />
-              </label>
-              <label className="block">
-                <span className="font-medium block mb-1">Base Rate (Integer IDR)</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={newTierRate}
-                  onChange={(e) => setNewTierRate(e.target.value)}
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-                />
-              </label>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="block">
-                  <span className="font-medium block mb-1">ETA Min (d)</span>
-                  <input
-                    type="number"
-                    min={1}
-                    value={newEtaMin}
-                    onChange={(e) => setNewEtaMin(e.target.value)}
-                    className="w-full h-10 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-                  />
-                </label>
-                <label className="block">
-                  <span className="font-medium block mb-1">ETA Max (d)</span>
-                  <input
-                    type="number"
-                    min={1}
-                    value={newEtaMax}
-                    onChange={(e) => setNewEtaMax(e.target.value)}
-                    className="w-full h-10 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-                  />
-                </label>
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setConnectOpen(false)}
-                className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] text-[13px] font-semibold cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const code = newCode.trim().toUpperCase();
-                  const rate = Number(newTierRate);
-                  if (!/^[A-Z0-9_-]{2,16}$/.test(code) || newName.trim().length < 2) {
-                    setErrorMsg("Enter a valid courier code and name.");
-                    return;
-                  }
-                  if (!Number.isInteger(rate) || rate < 0) {
-                    setErrorMsg("Base rate must be a non-negative integer IDR.");
-                    return;
-                  }
-                  setErrorMsg(null);
-                  setConnectOpen(false);
-                  setConfirmCourier({
-                    kind: "connect",
-                    courier: {
-                      id: `crr_${generateNonSequentialId(18)}`,
-                      courierCode: code,
-                      courierName: newName.trim(),
-                      isActive: true,
-                      coverageRegion: newRegion,
-                      trackingMode: "auto_awb",
-                      priority: couriers.length + 1,
-                      notes: "Newly connected provider",
-                      serviceTiers: [
-                        {
-                          id: `ctr_${generateNonSequentialId(18)}`,
-                          tierName: newTierName.trim() || "REG",
-                          pricingMode: "flat_idr",
-                          baseRateIdr: rate,
-                          etaMinDays: Math.max(1, Number(newEtaMin) || 1),
-                          etaMaxDays: Math.max(Number(newEtaMin) || 1, Number(newEtaMax) || 2),
-                          isActive: true,
-                        },
-                      ],
-                    },
-                    diffLabel: "provider",
-                    beforeVal: "—",
-                    afterVal: `${newName.trim()} (${code})`,
-                  });
-                }}
-                className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
-              >
-                Continue to Confirm
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Manage Tiers Modal */}
-      {manageTarget && canWrite && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#15110F]/55">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Manage ${manageTarget.courierName} tiers`}
-            className="w-full max-w-[520px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-6 space-y-4"
-            style={{ boxShadow: "var(--shadow-modal)" }}
-          >
-            <div className="flex items-start justify-between gap-2">
-              <h2 className="text-[18px] font-bold">
-                Manage Tiers · {manageTarget.courierName}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setManageTarget(null)}
-                aria-label="Close manage tiers modal"
-                className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
-            <div className="space-y-3 text-[13px]">
-              {manageTarget.serviceTiers.map((t, idx) => (
-                <div
-                  key={t.id}
-                  className="grid grid-cols-12 gap-2 items-center p-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
-                >
-                  <input
-                    aria-label="Tier name"
-                    value={t.tierName}
-                    onChange={(e) =>
-                      setManageTarget({
-                        ...manageTarget,
-                        serviceTiers: manageTarget.serviceTiers.map((row, i) =>
-                          i === idx ? { ...row, tierName: e.target.value } : row
-                        ),
-                      })
-                    }
-                    className="col-span-5 h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)]"
-                  />
-                  <input
-                    aria-label="Base rate IDR"
-                    type="number"
-                    min={0}
-                    step={500}
-                    value={t.baseRateIdr}
-                    onChange={(e) =>
-                      setManageTarget({
-                        ...manageTarget,
-                        serviceTiers: manageTarget.serviceTiers.map((row, i) =>
-                          i === idx
-                            ? { ...row, baseRateIdr: Math.max(0, Math.round(Number(e.target.value) || 0)) }
-                            : row
-                        ),
-                      })
-                    }
-                    className="col-span-4 h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono-num"
-                  />
-                  <label className="col-span-3 inline-flex items-center justify-end gap-1.5 text-[12px]">
-                    <input
-                      type="checkbox"
-                      checked={t.isActive}
-                      onChange={(e) =>
-                        setManageTarget({
-                          ...manageTarget,
-                          serviceTiers: manageTarget.serviceTiers.map((row, i) =>
-                            i === idx ? { ...row, isActive: e.target.checked } : row
-                          ),
-                        })
-                      }
-                      className="w-4 h-4 accent-[var(--brand-primary-aa)]"
-                    />
-                    Active
-                  </label>
-                </div>
-              ))}
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setManageTarget(null)}
-                className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] text-[13px] font-semibold cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const target = manageTarget;
-                  setManageTarget(null);
-                  setConfirmCourier({
-                    kind: "manage",
-                    courier: target,
-                    diffLabel: "serviceTiers",
-                    beforeVal: "previous tier rates",
-                    afterVal: `${target.serviceTiers.length} tier(s) updated`,
-                  });
-                }}
-                className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
-              >
-                Continue to Confirm
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {confirmRules && (
-        <TypedConfirmCrudModal
-          open
-          onClose={() => setConfirmRules(false)}
-          title="Save Shipping Rules"
-          description="Type SHIPPING-RULES to confirm fulfillment rules update."
-          expectedToken="SHIPPING-RULES"
-          diffs={[
-            {
-              field: "defaultRegion",
-              before: shippingRules.defaultRegion,
-              after: rulesDraft.defaultRegion,
-            },
-            {
-              field: "freeShippingThresholdIdr",
-              before: formatIdr(shippingRules.freeShippingThresholdIdr),
-              after: formatIdr(rulesDraft.freeShippingThresholdIdr),
-            },
-          ]}
-          onConfirm={async (typedToken) => {
-            if (liveMode) {
-              try {
-                await opsLiveApi.updateShippingRules(rulesDraft, typedToken);
-                await refreshCouriers();
-                setToast("Shipping rules saved and audited.");
-              } catch (err) {
-                setErrorMsg(err instanceof Error ? err.message : "Shipping rules update failed.");
-              }
-              return;
-            }
-            if (!staffUser) return;
-            saveShippingRules(
-              rulesDraft,
-              createAuditEntry(
-                "orders",
-                "SHIPPING_RULES_UPDATED",
-                staffUser,
-                "shipping_rules",
-                shippingRules.defaultRegion,
-                rulesDraft.defaultRegion
-              )
-            );
-            setToast("Shipping rules saved.");
-          }}
-        />
-      )}
-
-      {confirmBulk && (
-        <TypedConfirmCrudModal
-          open
-          onClose={() => setConfirmBulk(false)}
-          title="Confirm Bulk Rate Update"
-          description="Type BULK-RATES to apply updated integer IDR base rates."
-          expectedToken="BULK-RATES"
-          diffs={[
-            {
-              field: "tiersUpdated",
-              before: "—",
-              after: `${Object.keys(bulkRates).length} service tier(s)`,
-            },
-          ]}
-          onConfirm={async (typedToken) => {
-            const updates = Object.entries(bulkRates).map(([tierId, val]) => ({
-              tierId,
-              baseRateIdr: Number(val),
-            }));
-            if (liveMode) {
-              try {
-                await opsLiveApi.bulkUpdateCourierRates(updates, typedToken);
-                await refreshCouriers();
-                setToast("Bulk courier rates updated.");
-              } catch (err) {
-                setErrorMsg(err instanceof Error ? err.message : "Bulk rate update failed.");
-              }
-              return;
-            }
-            if (!staffUser) return;
-            const rateMap = new Map(updates.map((u) => [u.tierId, u.baseRateIdr]));
-            for (const c of couriers) {
-              const nextTiers = c.serviceTiers.map((t) =>
-                rateMap.has(t.id) ? { ...t, baseRateIdr: rateMap.get(t.id)! } : t
-              );
-              saveCourier(
-                { ...c, serviceTiers: nextTiers },
-                createAuditEntry(
-                  "orders",
-                  "COURIER_RATES_BULK_UPDATED",
-                  staffUser,
-                  c.courierCode,
-                  "previous rates",
-                  "bulk IDR rates saved"
-                )
-              );
-            }
-            setToast("Bulk courier rates updated.");
-          }}
-        />
-      )}
-
-      {confirmCourier && (
-        <TypedConfirmCrudModal
-          open
-          onClose={() => setConfirmCourier(null)}
-          title={`${confirmCourier.kind === "connect" ? "Connect" : "Update"} Courier · ${confirmCourier.courier.courierCode}`}
-          description="Type exact Courier Code to confirm shipping provider mutation."
-          expectedToken={confirmCourier.courier.courierCode}
-          risk={confirmCourier.destructive ? "destructive" : "standard"}
-          diffs={[
-            {
-              field: confirmCourier.diffLabel,
-              before: confirmCourier.beforeVal,
-              after: confirmCourier.afterVal,
-            },
-          ]}
-          onConfirm={async (typedToken) => {
-            const c = confirmCourier.courier;
-            if (liveMode) {
-              try {
-                if (confirmCourier.kind === "connect") {
-                  await opsLiveApi.createCourier(
-                    {
-                      courierCode: c.courierCode,
-                      courierName: c.courierName,
-                      isActive: c.isActive,
-                      coverageRegion: c.coverageRegion ?? "nationwide",
-                      trackingMode: c.trackingMode ?? "auto_awb",
-                      priority: c.priority ?? 10,
-                      notes: c.notes ?? null,
-                      serviceTiers: c.serviceTiers,
-                    },
-                    typedToken
-                  );
-                } else {
-                  await opsLiveApi.updateCourier(
-                    c.id,
-                    {
-                      courierName: c.courierName,
-                      isActive: c.isActive,
-                      serviceTiers: c.serviceTiers,
-                    },
-                    typedToken
-                  );
-                }
-                await refreshCouriers();
-                setNewCode("");
-                setNewName("");
-                setToast(`Courier ${c.courierCode} updated.`);
-              } catch (err) {
-                setErrorMsg(err instanceof Error ? err.message : "Courier mutation failed.");
-              }
-              return;
-            }
-            if (!staffUser) return;
-            const res = saveCourierMock({
-              courier: c,
-              typedConfirmationToken: typedToken,
-              actor: staffUser,
-            });
-            if (res.ok) {
-              saveCourier({ ...c, ...res.courier }, res.audit);
-              setNewCode("");
-              setNewName("");
-              setToast(`Courier ${c.courierCode} updated.`);
-            } else {
-              setErrorMsg(res.error);
-            }
-          }}
-        />
       )}
     </div>
   );

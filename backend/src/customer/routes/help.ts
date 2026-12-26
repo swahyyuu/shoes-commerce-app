@@ -37,6 +37,7 @@ const TICKET_CATEGORIES = [
   "shipping_delivery",
   "product_quality",
   "product_defect",
+  "product_problem",
   "size_exchange",
   "account",
   "other",
@@ -47,6 +48,12 @@ const TICKET_CATEGORIES = [
   "returns_exchanges",
   "account_security",
 ] as const;
+
+const HIGH_PRIORITY_CATEGORIES = new Set<string>([
+  "size_exchange",
+  "product_defect",
+  "product_problem",
+]);
 
 const TicketCreateSchema = z.object({
   category: z.enum(TICKET_CATEGORIES),
@@ -343,6 +350,9 @@ export async function registerHelpRoutes(
 
       const id = `tkt_${generateNonSequentialId(16)}`;
       const ticketCode = generateLookupCode("TKT", 6);
+      const defaultPriority = HIGH_PRIORITY_CATEGORIES.has(parsed.data.category)
+        ? "high"
+        : "normal";
       const client = await deps.pool.connect();
       try {
         await client.query("BEGIN");
@@ -350,6 +360,7 @@ export async function registerHelpRoutes(
           id: string;
           ticket_code: string;
           category: string;
+          priority: string;
           order_id: string | null;
           order_lookup_code: string | null;
           subject: string;
@@ -359,14 +370,15 @@ export async function registerHelpRoutes(
           updated_at: Date;
         }>(
           `INSERT INTO commerce.support_tickets (
-             id, ticket_code, user_id, category, order_id, order_lookup_code, subject, message, status
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'open')
-           RETURNING id, ticket_code, category, order_id, order_lookup_code, subject, message, status, created_at, updated_at`,
+             id, ticket_code, user_id, category, priority, order_id, order_lookup_code, subject, message, status
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'open')
+           RETURNING id, ticket_code, category, priority, order_id, order_lookup_code, subject, message, status, created_at, updated_at`,
           [
             id,
             ticketCode,
             user.id,
             parsed.data.category,
+            defaultPriority,
             resolvedOrderId,
             resolvedOrderCode,
             parsed.data.subject,
@@ -402,6 +414,7 @@ export async function registerHelpRoutes(
           id: row.id,
           ticketCode: row.ticket_code,
           category: row.category,
+          priority: row.priority,
           orderId: row.order_id,
           orderLookupCode: row.order_lookup_code,
           subject: row.subject,

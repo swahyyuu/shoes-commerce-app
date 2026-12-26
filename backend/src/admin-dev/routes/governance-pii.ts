@@ -77,6 +77,13 @@ const ShippingRulesSchema = z.object({
   insuranceRequiredAboveIdr: z.number().int().min(0).max(100_000_000),
 });
 
+const DefaultShoeBoxSchema = z.object({
+  lengthCm: z.number().int().min(1).max(200),
+  widthCm: z.number().int().min(1).max(200),
+  heightCm: z.number().int().min(1).max(200),
+  weightGrams: z.number().int().min(1).max(50_000),
+});
+
 const BreakGlassRequestCreateSchema = z.object({
   reason: z.string().trim().min(10).max(500),
   durationMinutes: z.coerce.number().int().min(5).max(60),
@@ -1166,6 +1173,7 @@ export async function registerGovernanceAndPiiRoutes(
     coupon_settings: { schema: CouponSettingsSchema, token: "COUPON-SETTINGS", eventType: "COUPON_SETTINGS_UPDATED" },
     promo_rules: { schema: PromoRulesSchema, token: "PROMO-RULES", eventType: "PROMO_RULES_UPDATED" },
     shipping_rules: { schema: ShippingRulesSchema, token: "SHIPPING-RULES", eventType: "SHIPPING_RULES_UPDATED" },
+    default_shoe_box: { schema: DefaultShoeBoxSchema, token: "DEFAULT-SHOE-BOX", eventType: "DEFAULT_SHOE_BOX_UPDATED" },
     staff_access_rules: { schema: StaffAccessRulesSchema, token: "STAFF-ACCESS-RULES", eventType: "STAFF_ACCESS_RULES_UPDATED" },
     admin_access_policies: { schema: AdminAccessPoliciesSchema, token: "ADMIN-ACCESS-POLICIES", eventType: "ADMIN_ACCESS_POLICIES_UPDATED", devOnly: true },
     vault_policies: { schema: VaultPoliciesSchema, token: "VAULT-POLICIES", eventType: "PII_POLICY_UPDATED", devOnly: true },

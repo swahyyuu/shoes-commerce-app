@@ -157,6 +157,13 @@ const DEFAULT_SHIPPING_RULES = {
   insuranceRequiredAboveIdr: 2_000_000,
 };
 
+const DEFAULT_SHOE_BOX = {
+  lengthCm: 33,
+  widthCm: 23,
+  heightCm: 13,
+  weightGrams: 1100,
+};
+
 const CreateCouponSchema = z
   .object({
     code: z
@@ -441,6 +448,18 @@ export async function registerOpsCatalogPromosRoutes(
     const row = res.rows[0];
     return {
       settings: row?.value_json ?? DEFAULT_SHIPPING_RULES,
+      updatedAt: row?.updated_at ? new Date(row.updated_at).toISOString() : null,
+    };
+  });
+
+  app.get("/api/ops/couriers/default-box", async (req, reply) => {
+    await deps.realm.requireStaffSession(req, reply);
+    const res = await deps.pool.query<{ value_json: unknown; updated_at: Date }>(
+      "SELECT value_json, updated_at FROM ops.platform_settings WHERE key = 'default_shoe_box' LIMIT 1"
+    );
+    const row = res.rows[0];
+    return {
+      defaultShoeBox: row?.value_json ?? DEFAULT_SHOE_BOX,
       updatedAt: row?.updated_at ? new Date(row.updated_at).toISOString() : null,
     };
   });

@@ -39,7 +39,7 @@ import { StatusBadge } from "@common/components/States";
 import { ThemeToggle } from "@common/components/ThemeToggle";
 import { formatDateWib } from "@common/format";
 import { useOps } from "../context/OpsContext";
-import { formatStaffRoleLabel, getStaffInitials } from "../utils/opsHelpers";
+import { formatStaffRoleLabel, getStaffInitials, getStorefrontOrigin } from "../utils/opsHelpers";
 import { StaffIdleWarningModal } from "./StaffIdleWarningModal";
 import { TotpEnrollmentReminder } from "./TotpEnrollmentReminder";
 
@@ -512,7 +512,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
 
       <div className="p-3 border-t border-[var(--border-subtle)] space-y-1.5 shrink-0">
         <a
-          href="http://127.0.0.1:5173"
+          href={getStorefrontOrigin()}
           target="_blank"
           rel="noreferrer"
           className={`h-9 px-2.5 rounded-[var(--radius-md)] flex items-center gap-2 text-[12.5px] font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)] ${

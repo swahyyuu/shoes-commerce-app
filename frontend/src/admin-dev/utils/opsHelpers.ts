@@ -211,3 +211,31 @@ export function formatMinutesSeconds(expiresAtMs: number, nowMs = Date.now()): s
   const ss = secs % 60;
   return `${mm}m ${String(ss).padStart(2, "0")}s`;
 }
+
+/** Resolve the canonical customer storefront origin across local Vite (5173/5174) and Caddy (ops.localhost -> shop.localhost). */
+export function getStorefrontOrigin(): string {
+  const configured = import.meta.env.VITE_SHOP_ORIGIN as string | undefined;
+  if (configured && configured.trim().length > 0) {
+    return configured.trim().replace(/\/$/, "");
+  }
+  if (typeof window !== "undefined") {
+    const { protocol, hostname, port } = window.location;
+    if (hostname.startsWith("ops.")) {
+      return `${protocol}//${hostname.replace(/^ops\./, "shop.")}${port ? `:${port}` : ""}`;
+    }
+    if (hostname === "127.0.0.1" || hostname === "localhost") {
+      return `${protocol}//${hostname}:5173`;
+    }
+  }
+  return "http://shop.localhost:8088";
+}
+
+export function formatShoeBoxLabel(box: {
+  lengthCm: number;
+  widthCm: number;
+  heightCm: number;
+  weightGrams: number;
+}): string {
+  const kg = (box.weightGrams / 1000).toFixed(box.weightGrams % 100 === 0 ? 1 : 2);
+  return `${kg} kg · ${box.lengthCm}×${box.widthCm}×${box.heightCm} cm`;
+}

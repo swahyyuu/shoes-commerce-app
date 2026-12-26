@@ -537,6 +537,16 @@ export const opsLiveApi = {
       typedConfirmationToken,
       body: JSON.stringify({ updates, typedConfirmationToken }),
     }),
+  getDefaultShoeBox: () =>
+    opsJson<{
+      defaultShoeBox: {
+        lengthCm: number;
+        widthCm: number;
+        heightCm: number;
+        weightGrams: number;
+      };
+      updatedAt: string | null;
+    }>("/couriers/default-box"),
   getShippingRules: () =>
     opsJson<{
       settings: {
@@ -1446,10 +1456,18 @@ export const opsLiveApi = {
     }),
   patchChat: (
     threadId: string,
-    payload: { status?: string; assignToSelf?: boolean; focusMode?: boolean; assignedStaffId?: string | null }
+    payload: {
+      status?: string;
+      assignToSelf?: boolean;
+      focusMode?: boolean;
+      assignedStaffId?: string | null;
+      reassignFocusStaffId?: string | null;
+    },
+    typedConfirmationToken?: string
   ) =>
     opsJson<{ thread: Record<string, unknown> }>(`/chats/${encodeURIComponent(threadId)}`, {
       method: "PATCH",
+      typedConfirmationToken,
       body: JSON.stringify(payload),
     }),
   getChatThread: (threadId: string) =>
@@ -1545,6 +1563,29 @@ export const opsLiveApi = {
       method: "POST",
       typedConfirmationToken,
       body: JSON.stringify({ ...payload, typedConfirmationToken }),
+    }),
+  takeTicket: (ticketCode: string, typedConfirmationToken: string) =>
+    opsJson<{
+      ticketCode: string;
+      status: "open" | "in_progress" | "resolved" | "closed";
+      assigneeStaffId: string;
+      assigneeName: string;
+      updatedAt?: string;
+    }>(`/tickets/${encodeURIComponent(ticketCode)}/take`, {
+      method: "POST",
+      typedConfirmationToken,
+    }),
+  updateTicketPriority: (
+    ticketCode: string,
+    priority: "normal" | "high" | "urgent"
+  ) =>
+    opsJson<{
+      ticketCode: string;
+      priority: "normal" | "high" | "urgent";
+      updatedAt: string;
+    }>(`/tickets/${encodeURIComponent(ticketCode)}/priority`, {
+      method: "PATCH",
+      body: JSON.stringify({ priority }),
     }),
   updateTicketMeta: (
     ticketCode: string,

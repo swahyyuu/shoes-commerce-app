@@ -44,6 +44,9 @@ const EscalateReturnSchema = z.object({
   requestedVariantId: z.string().trim().min(4).max(64).optional(),
   reason: z.string().trim().max(500).optional(),
 });
+const OwnerPrioritySchema = z.object({
+  priority: z.enum(["normal", "high", "urgent"]),
+});
 const StatusPatchSchema = z.object({
   status: TicketStatusSchema,
 });
@@ -608,7 +611,198 @@ export async function registerOpsTicketRoutes(
     }
   );
 
-  // Staff reply or internal note (single-admin ownership enforced; Developer read-only -> 403)
+  // Atomic Take Support Ticket claim (assigns owner + flips open -> in_progress; Developer -> 403)
+  app.post<{ Params: { ticketCode: string } }>(
+    "/api/ops/tickets/:ticketCode/take",
+    async (req, reply) => {
+      const { staff } = await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["ordinary_admin", "admin_manager"],
+      });
+      const paramParsed = TicketCodeParamSchema.safeParse(req.params);
+      if (!paramParsed.success) {
+        throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
+      }
+      assertTypedConfirmation(extractTypedConfirmationToken(req), paramParsed.data.ticketCode);
+
+      const client = await deps.pool.connect();
+      try {
+        await client.query("BEGIN");
+        const existingRes = await client.query<{
+          id: string;
+          ticket_code: string;
+          user_id: string;
+          status: string;
+          assignee_staff_id: string | null;
+        }>(
+          `SELECT id, ticket_code, user_id, status, assignee_staff_id
+           FROM commerce.support_tickets
+           WHERE ticket_code = $1
+           FOR UPDATE`,
+          [paramParsed.data.ticketCode]
+        );
+        const ticket = existingRes.rows[0];
+        if (!ticket) {
+          throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
+        }
+        if (ticket.status === "closed") {
+          throw new AppError(409, "TICKET_CLOSED", "Cannot take a closed ticket.");
+        }
+        if (ticket.assignee_staff_id && ticket.assignee_staff_id !== staff.id) {
+          throw new AppError(
+            409,
+            "TICKET_OWNED_BY_OTHER_ADMIN",
+            "This ticket has already been taken by another admin."
+          );
+        }
+        if (ticket.assignee_staff_id === staff.id) {
+          await client.query("COMMIT");
+          return {
+            ticketCode: ticket.ticket_code,
+            status: ticket.status,
+            assigneeStaffId: staff.id,
+            assigneeName: staff.full_name,
+          };
+        }
+
+        const nextStatus = ticket.status === "open" ? "in_progress" : ticket.status;
+        const updRes = await client.query<{ updated_at: Date }>(
+          `UPDATE commerce.support_tickets
+           SET assignee_staff_id = $2,
+               status = $3,
+               updated_at = NOW()
+           WHERE id = $1 AND assignee_staff_id IS NULL
+           RETURNING updated_at`,
+          [ticket.id, staff.id, nextStatus]
+        );
+        if (!updRes.rows[0]) {
+          throw new AppError(
+            409,
+            "TICKET_OWNED_BY_OTHER_ADMIN",
+            "This ticket was just claimed by another admin."
+          );
+        }
+
+        await appendAuditLog(client, {
+          actorId: staff.id,
+          actorRole: staff.role,
+          eventType: "SUPPORT_TICKET_CLAIMED",
+          targetType: "support_ticket",
+          targetId: ticket.ticket_code,
+          beforeJson: { status: ticket.status, assigneeStaffId: null },
+          afterJson: { status: nextStatus, assigneeStaffId: staff.id },
+          ipSummary: summarizeIp(req.ip),
+        });
+
+        await emitOpsNotification(client, {
+          recipientScope: "role:ops_staff",
+          category: "tickets",
+          eventType: "SUPPORT_TICKET_CLAIMED",
+          title: `Ticket ${ticket.ticket_code} taken`,
+          body: `${staff.full_name} claimed ${ticket.ticket_code} (In-Progress).`,
+          linkPath: `/admin/tickets/${ticket.ticket_code}`,
+          metadata: { ticketCode: ticket.ticket_code, assigneeStaffId: staff.id },
+        });
+
+        await client.query(
+          `INSERT INTO commerce.notifications (
+             id, recipient_type, recipient_id, event_type, title, body, link_path
+           ) VALUES ($1,'customer',$2,'SUPPORT_TICKET_IN_PROGRESS',$3,$4,$5)`,
+          [
+            `ntf_${generateNonSequentialId(16)}`,
+            ticket.user_id,
+            `Ticket ${ticket.ticket_code} is now In-Progress`,
+            `${staff.full_name} has taken your support ticket and is reviewing it now.`,
+            `/help?ticket=${encodeURIComponent(ticket.ticket_code)}`,
+          ]
+        );
+
+        await client.query("COMMIT");
+        return {
+          ticketCode: ticket.ticket_code,
+          status: nextStatus,
+          assigneeStaffId: staff.id,
+          assigneeName: staff.full_name,
+          updatedAt: updRes.rows[0].updated_at.toISOString(),
+        };
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+  );
+
+  // Owner-only ticket priority update (single choice: normal | high | urgent; Developer -> 403)
+  app.patch<{ Params: { ticketCode: string } }>(
+    "/api/ops/tickets/:ticketCode/priority",
+    async (req, reply) => {
+      const { staff } = await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["ordinary_admin", "admin_manager"],
+      });
+      const paramParsed = TicketCodeParamSchema.safeParse(req.params);
+      if (!paramParsed.success) {
+        throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
+      }
+      const { priority } = parseOrThrow(OwnerPrioritySchema, req.body);
+
+      const cur = await deps.pool.query<{
+        id: string;
+        ticket_code: string;
+        priority: string;
+        assignee_staff_id: string | null;
+      }>(
+        "SELECT id, ticket_code, priority, assignee_staff_id FROM commerce.support_tickets WHERE ticket_code = $1 LIMIT 1",
+        [paramParsed.data.ticketCode]
+      );
+      const existing = cur.rows[0];
+      if (!existing) {
+        throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
+      }
+      if (!existing.assignee_staff_id) {
+        throw new AppError(
+          409,
+          "TICKET_NOT_CLAIMED",
+          "Take this support ticket before changing its priority."
+        );
+      }
+      if (existing.assignee_staff_id !== staff.id) {
+        throw new AppError(
+          409,
+          "TICKET_OWNED_BY_OTHER_ADMIN",
+          "Only the owning admin can change this ticket's priority."
+        );
+      }
+
+      const upd = await deps.pool.query<{ priority: string; updated_at: Date }>(
+        `UPDATE commerce.support_tickets
+         SET priority = $2,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING priority, updated_at`,
+        [existing.id, priority]
+      );
+
+      await appendAuditLog(deps.pool, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "SUPPORT_TICKET_PRIORITY_UPDATED",
+        targetType: "support_ticket",
+        targetId: existing.ticket_code,
+        beforeJson: { priority: existing.priority },
+        afterJson: { priority: upd.rows[0]!.priority },
+        ipSummary: summarizeIp(req.ip),
+      });
+
+      return {
+        ticketCode: existing.ticket_code,
+        priority: upd.rows[0]!.priority,
+        updatedAt: upd.rows[0]!.updated_at.toISOString(),
+      };
+    }
+  );
+
+  // Staff reply or internal note (unassigned locked, single-admin ownership enforced; Developer read-only -> 403)
   app.post<{ Params: { ticketCode: string } }>(
     "/api/ops/tickets/:ticketCode/messages",
     async (req, reply) => {
@@ -641,11 +835,18 @@ export async function registerOpsTicketRoutes(
       if (ticket.status === "closed") {
         throw new AppError(409, "TICKET_CLOSED", "Cannot reply to a closed ticket");
       }
-      if (ticket.assignee_staff_id && ticket.assignee_staff_id !== staff.id) {
+      if (!ticket.assignee_staff_id) {
+        throw new AppError(
+          409,
+          "TICKET_NOT_CLAIMED",
+          "Take this support ticket before sending a reply or internal note."
+        );
+      }
+      if (ticket.assignee_staff_id !== staff.id) {
         throw new AppError(
           409,
           "TICKET_OWNED_BY_OTHER_ADMIN",
-          "This ticket is assigned to another admin. Reassign it explicitly before replying."
+          "This ticket is assigned to another admin. Only the owning admin can reply."
         );
       }
 
@@ -1005,6 +1206,22 @@ export async function registerOpsTicketRoutes(
       const existing = cur.rows[0];
       if (!existing) {
         throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
+      }
+      if (body.priority !== undefined) {
+        if (!existing.assignee_staff_id) {
+          throw new AppError(
+            409,
+            "TICKET_NOT_CLAIMED",
+            "Take this support ticket before changing its priority."
+          );
+        }
+        if (existing.assignee_staff_id !== staff.id) {
+          throw new AppError(
+            409,
+            "TICKET_OWNED_BY_OTHER_ADMIN",
+            "Only the owning admin can change this ticket's priority."
+          );
+        }
       }
 
       const upd = await deps.pool.query<{

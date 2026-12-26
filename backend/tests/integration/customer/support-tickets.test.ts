@@ -424,6 +424,24 @@ describe("v1.4.0 Wave 3 Support Tickets, Private WebP Evidence, Anti-IDOR & Ops 
     expect(opsAtt.headers["content-type"]).toBe("image/webp");
     expect(opsAtt.headers["x-content-type-options"]).toBe("nosniff");
 
+    // Unassigned reply is locked until claimed (v1.8.0 FR-180-09)
+    const lockedReply = await opsCtx.app.inject({
+      method: "POST",
+      url: `/api/ops/tickets/${createdTicketCode}/messages`,
+      headers: { Cookie: staffCookie },
+      payload: { body: "Trying to reply before claiming." },
+    });
+    expect(lockedReply.statusCode).toBe(409);
+
+    // Ordinary Admin claims ticket (open -> in_progress), then replies, resolves, closes
+    const takeRes = await opsCtx.app.inject({
+      method: "POST",
+      url: `/api/ops/tickets/${createdTicketCode}/take`,
+      headers: { Cookie: staffCookie, "x-typed-confirmation-token": createdTicketCode },
+    });
+    expect(takeRes.statusCode).toBe(200);
+    expect(takeRes.json<{ status: string }>().status).toBe("in_progress");
+
     const replyRes = await opsCtx.app.inject({
       method: "POST",
       url: `/api/ops/tickets/${createdTicketCode}/messages`,

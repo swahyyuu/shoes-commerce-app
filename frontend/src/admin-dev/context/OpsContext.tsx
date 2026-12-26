@@ -16,6 +16,7 @@ import {
   DEFAULT_PROMO_RULES,
   DEFAULT_RETURN_POLICY,
   DEFAULT_SHIPPING_RULES,
+  DEFAULT_SHOE_BOX,
   EMPTY_PRODUCT_DRAFT,
   INITIAL_OPS_CHAT_THREADS,
   INITIAL_OPS_FLASH_SALES,
@@ -30,6 +31,7 @@ import {
   type ActivePiiGrant,
   type AuditLogEntry,
   type CouponSettings,
+  type DefaultShoeBox,
   type OpsChatThread,
   type OpsCoupon,
   type OpsCourier,
@@ -234,6 +236,8 @@ interface OpsContextValue {
   saveCourier: (courier: OpsCourier, audit: AuditLogEntry) => void;
   shippingRules: ShippingRules;
   saveShippingRules: (settings: ShippingRules, audit: AuditLogEntry) => void;
+  defaultShoeBox: DefaultShoeBox;
+  saveDefaultShoeBox: (box: DefaultShoeBox, audit: AuditLogEntry) => void;
 
   flashSales: OpsFlashSale[];
   saveFlashSale: (promo: OpsFlashSale, audit: AuditLogEntry) => void;
@@ -335,6 +339,7 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   const [couponSettings, setCouponSettings] = useState<CouponSettings>(DEFAULT_COUPON_SETTINGS);
   const [couriers, setCouriers] = useState<OpsCourier[]>(liveMode ? [] : SEED_COURIERS);
   const [shippingRules, setShippingRules] = useState<ShippingRules>(DEFAULT_SHIPPING_RULES);
+  const [defaultShoeBox, setDefaultShoeBox] = useState<DefaultShoeBox>(DEFAULT_SHOE_BOX);
   const [flashSales, setFlashSales] = useState<OpsFlashSale[]>(
     liveMode ? [] : INITIAL_OPS_FLASH_SALES
   );
@@ -487,11 +492,13 @@ export function OpsProvider({ children }: { children: ReactNode }) {
 
   const refreshCouriers = useCallback(async () => {
     if (!liveMode) return;
-    const [res, rulesRes] = await Promise.all([
+    const [res, rulesRes, boxRes] = await Promise.all([
       opsLiveApi.listCouriers(),
       opsLiveApi.getShippingRules().catch(() => null),
+      opsLiveApi.getDefaultShoeBox().catch(() => null),
     ]);
     if (rulesRes?.settings) setShippingRules(rulesRes.settings);
+    if (boxRes?.defaultShoeBox) setDefaultShoeBox(boxRes.defaultShoeBox);
     setCouriers(res.couriers as unknown as OpsCourier[]);
   }, [liveMode]);
 
@@ -1156,6 +1163,14 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     [appendAudit]
   );
 
+  const saveDefaultShoeBox = useCallback(
+    (box: DefaultShoeBox, audit: AuditLogEntry) => {
+      setDefaultShoeBox(box);
+      appendAudit(audit);
+    },
+    [appendAudit]
+  );
+
   const saveFlashSale = useCallback(
     (promo: OpsFlashSale, audit: AuditLogEntry) => {
       setFlashSales((prev) => {
@@ -1538,6 +1553,8 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     saveCourier,
     shippingRules,
     saveShippingRules,
+    defaultShoeBox,
+    saveDefaultShoeBox,
     flashSales,
     saveFlashSale,
     promoRules,

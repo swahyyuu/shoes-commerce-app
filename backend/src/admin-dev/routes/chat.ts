@@ -44,6 +44,7 @@ const PatchThreadSchema = z.object({
   assignToSelf: z.boolean().optional(),
   focusMode: z.boolean().optional(),
   assignedStaffId: z.string().trim().min(1).max(64).nullable().optional(),
+  reassignFocusStaffId: z.string().trim().min(1).max(64).nullable().optional(),
 });
 
 const ChatSettingsSchema = z.object({
@@ -560,18 +561,30 @@ export async function registerOpsChatRoutes(
           id: string;
           user_id: string;
           status: string;
+          focus_staff_id: string | null;
+          focus_staff_name: string | null;
           is_expired: boolean;
         }>(
-          `SELECT id, user_id, status,
-                  COALESCE(last_activity_at, last_message_at, created_at) <= NOW() - INTERVAL '30 days' AS is_expired
-           FROM commerce.chat_threads
-           WHERE id = $1
-           FOR UPDATE`,
+          `SELECT ct.id, ct.user_id, ct.status, ct.focus_staff_id, fa.full_name AS focus_staff_name,
+                  COALESCE(ct.last_activity_at, ct.last_message_at, ct.created_at) <= NOW() - INTERVAL '30 days' AS is_expired
+           FROM commerce.chat_threads ct
+           LEFT JOIN auth_staff.staff_accounts fa ON fa.id = ct.focus_staff_id
+           WHERE ct.id = $1
+           FOR UPDATE OF ct`,
           [thread.id]
         );
         const locked = threadCheck.rows[0];
         if (!locked) {
           throw new AppError(404, "CHAT_THREAD_NOT_FOUND", "Chat thread not found");
+        }
+        // Exclusive Focus Chat lock (2B): only owning admin can reply while focused
+        if (locked.focus_staff_id && locked.focus_staff_id !== staff.id) {
+          await client.query("ROLLBACK");
+          throw new AppError(
+            409,
+            "CHAT_FOCUSED_BY_OTHER_ADMIN",
+            `This chat is focused by ${locked.focus_staff_name ?? "another admin"} — read-only until released.`
+          );
         }
         if (locked.status === "closed" || locked.is_expired) {
           if (locked.status !== "closed") {
@@ -638,7 +651,10 @@ export async function registerOpsChatRoutes(
 
         await client.query("COMMIT");
       } catch (err) {
-        if (err instanceof AppError && err.code === "CHAT_CLOSED_INACTIVITY") {
+        if (
+          err instanceof AppError &&
+          (err.code === "CHAT_CLOSED_INACTIVITY" || err.code === "CHAT_FOCUSED_BY_OTHER_ADMIN")
+        ) {
           throw err;
         }
         await client.query("ROLLBACK").catch(() => undefined);
@@ -694,19 +710,92 @@ export async function registerOpsChatRoutes(
     const body = parseOrThrow(PatchThreadSchema, req.body);
     const hasExplicitAssignee = body.assignedStaffId !== undefined;
     const hasFocusMode = body.focusMode !== undefined;
+    const hasReassignFocus = body.reassignFocusStaffId !== undefined;
 
     const beforeRes = await deps.pool.query<{
       id: string;
       status: string;
       assigned_staff_id: string | null;
       focus_staff_id: string | null;
+      focus_staff_name: string | null;
     }>(
-      "SELECT id, status, assigned_staff_id, focus_staff_id FROM commerce.chat_threads WHERE id = $1 LIMIT 1",
+      `SELECT ct.id, ct.status, ct.assigned_staff_id, ct.focus_staff_id, fa.full_name AS focus_staff_name
+       FROM commerce.chat_threads ct
+       LEFT JOIN auth_staff.staff_accounts fa ON fa.id = ct.focus_staff_id
+       WHERE ct.id = $1 LIMIT 1`,
       [req.params.threadId]
     );
     const before = beforeRes.rows[0];
     if (!before) {
       throw new AppError(404, "CHAT_THREAD_NOT_FOUND", "Chat thread not found");
+    }
+
+    const ipSummary = summarizeIp(req.ip);
+
+    // Admin Manager-only explicit focus reassignment (audited as CHAT_FOCUS_REASSIGNED)
+    if (hasReassignFocus) {
+      if (staff.role !== "admin_manager") {
+        throw new AppError(
+          403,
+          "ADMIN_MANAGER_ONLY",
+          "Only an Admin Manager can reassign a focused chat."
+        );
+      }
+      assertTypedConfirmation(extractTypedConfirmationToken(req), "REASSIGN-FOCUS");
+      const targetId = body.reassignFocusStaffId ?? null;
+      let targetName: string | null = null;
+      if (targetId) {
+        const tRes = await deps.pool.query<{ id: string; full_name: string }>(
+          `SELECT id, full_name FROM auth_staff.staff_accounts
+           WHERE id = $1 AND status = 'active' AND role IN ('ordinary_admin', 'admin_manager')
+           LIMIT 1`,
+          [targetId]
+        );
+        if (!tRes.rows[0]) {
+          throw new AppError(404, "STAFF_NOT_FOUND", "Target staff member not found or ineligible.");
+        }
+        targetName = tRes.rows[0].full_name;
+      }
+
+      const reassignedRes = await deps.pool.query<{
+        id: string;
+        status: string;
+        assigned_staff_id: string | null;
+        focus_staff_id: string | null;
+      }>(
+        `UPDATE commerce.chat_threads
+         SET focus_staff_id = $2,
+             assigned_staff_id = COALESCE($2, assigned_staff_id)
+         WHERE id = $1
+         RETURNING id, status, assigned_staff_id, focus_staff_id`,
+        [before.id, targetId]
+      );
+      const reassigned = reassignedRes.rows[0]!;
+      await appendAuditLog(deps.pool, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "CHAT_FOCUS_REASSIGNED",
+        targetType: "chat_thread",
+        targetId: reassigned.id,
+        beforeJson: { focusStaffId: before.focus_staff_id, focusStaffName: before.focus_staff_name },
+        afterJson: { focusStaffId: reassigned.focus_staff_id, focusStaffName: targetName },
+        ipSummary,
+      });
+      return {
+        thread: {
+          ...reassigned,
+          focus_staff_name: targetName,
+        },
+      };
+    }
+
+    // Exclusive Focus Chat lock (2B): non-owners cannot steal or release focus directly
+    if (hasFocusMode && before.focus_staff_id && before.focus_staff_id !== staff.id) {
+      throw new AppError(
+        409,
+        "CHAT_FOCUSED_BY_OTHER_ADMIN",
+        `This chat is focused by ${before.focus_staff_name ?? "another admin"} — read-only until released.`
+      );
     }
 
     const res = await deps.pool.query(
@@ -737,7 +826,6 @@ export async function registerOpsChatRoutes(
       ]
     );
     const updated = res.rows[0]!;
-    const ipSummary = summarizeIp(req.ip);
 
     if (hasFocusMode) {
       await appendAuditLog(deps.pool, {

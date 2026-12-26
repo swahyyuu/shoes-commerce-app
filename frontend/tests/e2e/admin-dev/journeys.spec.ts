@@ -276,7 +276,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByTestId("totp-enrolled-toast")).toBeVisible();
   });
 
-  test("J-12 @mock v1.4.0/v1.7.0 Support Tickets 3-col redesign, ownership, internal note, escalate & Developer read-only RBAC", async ({
+  test("J-12 @mock v1.8.0 Support Tickets dedicated page, Take Support Ticket double-confirm, kebab filter, owner-only radio priority & Internal Note", async ({
     page,
   }) => {
     const shell = new StaffAuthAndShellPage(page);
@@ -286,10 +286,22 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await navigateViaSidebar(page, "Support Tickets");
     await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/tickets`);
     await expect(page.getByTestId("ops-tickets-console")).toBeVisible();
+    await expect(page.getByTestId("tickets-new-btn")).toHaveCount(0);
+    await expect(page.getByTestId("ticket-internal-note-tab")).toHaveCount(0);
+    await expect(page.getByTestId("tickets-filter-kebab")).toBeVisible();
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth
     );
     expect(overflow).toBeLessThanOrEqual(0);
+
+    // Kebab Apply-gated filter: Category, Priority Level, Assignee
+    await page.getByTestId("tickets-filter-kebab").click();
+    const filterDialog = page.getByRole("dialog", { name: "Filter Tickets" });
+    await expect(filterDialog).toBeVisible();
+    await expect(filterDialog.getByLabel("Filter by category")).toBeVisible();
+    await expect(filterDialog.getByLabel("Filter by priority level")).toBeVisible();
+    await expect(filterDialog.getByLabel("Filter by assignee")).toBeVisible();
+    await filterDialog.getByRole("button", { name: "Apply" }).click();
 
     // Filter by resolved -> shows TKT-4M9K2P only
     await page.getByTestId("tickets-tab-resolved").click();
@@ -297,25 +309,43 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByTestId("ticket-row-TKT-7P2M9K")).toHaveCount(0);
     await page.getByTestId("tickets-tab-all").click();
 
-    // Select TKT-7P2M9K -> inspect linked delivered order & WebP attachment
-    await page.getByTestId("ticket-row-TKT-7P2M9K").click();
+    // Take Support Ticket double-confirm flips open ticket to In-Progress
+    await page.getByTestId("ticket-take-btn-TKT-7P2M9K").click();
+    const takeInput = page.getByTestId("typed-confirm-input");
+    await takeInput.fill("tkt-7p2m9k");
+    await expect(takeInput).toHaveValue("TKT-7P2M9K");
+    await page.getByTestId("typed-confirm-submit").click();
+    await expect(page.getByTestId("ticket-row-TKT-7P2M9K")).toContainText("In-Progress");
+
+    // Navigate to dedicated /admin/tickets/:ticketCode page
+    await page.getByTestId("ticket-open-link-TKT-7P2M9K").click();
+    await expect(page).toHaveURL(/\/admin\/tickets\/TKT-7P2M9K$/);
+    await expect(page.getByTestId("ops-ticket-detail-page")).toBeVisible();
     await expect(page.getByText("AUS-3R9W5T").first()).toBeVisible();
     await expect(page.getByText(/private WebP attachment/i)).toBeVisible();
 
-    // Internal note tab persists staff-only note
+    // Assignee field removed from Ticket Details; owner-only radio priority checklist visible
+    await expect(page.getByTestId("ticket-assignee-select")).toHaveCount(0);
+    await expect(page.getByTestId("ticket-priority-radiogroup")).toBeVisible();
+    await page.getByTestId("ticket-priority-radio-urgent").click();
+    await expect(page.getByTestId("ticket-priority-radio-urgent")).toBeChecked();
+
+    // Internal note tab available strictly on dedicated ticket detail page
     await page.getByTestId("ticket-internal-note-tab").click();
     await page.getByTestId("ticket-reply-input").fill("Internal box check before escalation.");
     await page.getByTestId("ticket-reply-send").click();
     await expect(page.getByText("Internal box check before escalation.")).toBeVisible();
 
-    // Advance status forward -> In Progress
+    // Advance status forward -> Resolved
     await page.getByTestId("ticket-advance-status-btn").click();
-    await expect(page.getByTestId("ticket-row-TKT-7P2M9K")).toContainText("In Progress");
+    await expect(page.getByTestId("ops-ticket-detail-page")).toContainText("Resolved");
 
-    // Sign in as Developer -> read-only RBAC hides composer & advance/escalate buttons
-    await shell.switchRole("developer", "/admin/tickets");
+    // Sign in as Developer -> strictly read-only (no reply, no priority radio, no escalate)
+    await shell.switchRole("developer", "/admin/tickets/TKT-7P2M9K");
     await expect(page.getByTestId("tickets-developer-readonly-notice")).toBeVisible();
     await expect(page.getByTestId("ticket-reply-input")).toHaveCount(0);
+    await expect(page.getByTestId("ticket-priority-radiogroup")).toHaveCount(0);
+    await expect(page.getByTestId("ticket-priority-readonly")).toBeVisible();
     await expect(page.getByTestId("ticket-advance-status-btn")).toHaveCount(0);
     await expect(page.getByTestId("ticket-escalate-return-btn")).toHaveCount(0);
   });
@@ -439,15 +469,27 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       await expect(modal).toBeHidden();
     }
 
-    // 3. Indonesian Shipping Couriers (FR-add-07)
+    // 3. Indonesian Shipping Couriers — Read-only overview (v1.8.0 FR-180-07)
     await navigateViaSidebar(page, "Couriers");
     await expect(page.getByRole("heading", { name: "Indonesian Shipping Couriers" })).toBeVisible();
-    await expect(page.getByTestId("couriers-rules-btn")).toBeVisible();
-    await expect(page.getByTestId("couriers-bulk-rates-btn")).toBeVisible();
-    await expect(page.getByTestId("couriers-connect-btn")).toBeVisible();
+    await expect(page.getByTestId("couriers-default-box-label")).toBeVisible();
+    await expect(page.getByTestId("couriers-settings-link")).toHaveCount(0);
+    await expect(page.getByTestId("couriers-rules-btn")).toHaveCount(0);
+    await expect(page.getByTestId("couriers-bulk-rates-btn")).toHaveCount(0);
+    await expect(page.getByTestId("couriers-connect-btn")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Manage Tiers" })).toHaveCount(0);
+    await expect(page.locator('[role="switch"]')).toHaveCount(0);
     await page.getByTestId("couriers-tab-rates").click();
     await expect(page.getByRole("region", { name: "Courier service rates comparison" })).toBeVisible();
     await page.getByTestId("couriers-tab-all").click();
+
+    // Courier management & Default Shoe Box consolidated inside Settings -> Shipping Courier
+    await page.goto(`${ADMIN_BASE_URL}/admin/settings?tab=couriers`);
+    await expect(page.getByTestId("settings-tab-couriers")).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("settings-box-length-input")).toBeVisible();
+    await expect(page.getByTestId("settings-box-weight-input")).toBeVisible();
+    await expect(page.getByTestId("settings-connect-courier-btn")).toBeVisible();
+    await expect(page.getByTestId("settings-update-rates-btn")).toBeVisible();
     const firstSwitch = page.locator('[role="switch"]').first();
     await expect(firstSwitch).toBeVisible();
     await firstSwitch.click();
@@ -487,7 +529,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByTestId("tickets-export-btn")).toHaveCount(0);
     await expect(page.getByTestId("tickets-settings-btn")).toHaveCount(0);
     await expect(page.getByTestId("tickets-new-btn")).toHaveCount(0);
-    await expect(page.getByText("Open Tickets")).toBeVisible();
+    await expect(page.getByText("Open Tickets", { exact: true })).toBeVisible();
     await expect(page.getByText("Avg. First Response")).toBeVisible();
 
     // 3. Analytics (v1.7.0 W4: sparklines/Metric Config/View Live Reports removed, unified FilterPopover + multi-format export menu)
@@ -715,11 +757,26 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     const vp = page.viewportSize();
     const tag = vp && vp.width < 600 ? "mobile" : "desktop";
 
-    // 1. Support Tickets redesign + Reveal Contact (auto-CAPSLOCK CONFIRM) + Approve & Escalate
+    // 1. Support Tickets dedicated detail page + Take Support Ticket + Reveal Contact + Approve & Escalate
     await page.goto(`${ADMIN_BASE_URL}/admin/tickets`);
     await expect(page.getByRole("heading", { name: "Support Tickets" })).toBeVisible();
-    await page.getByTestId("ticket-row-TKT-7P2M9K").click();
-    await page.getByTestId("ticket-reveal-contact-btn").click();
+    await expect(page.getByTestId("tickets-new-btn")).toHaveCount(0);
+    await expect(page.getByTestId("ticket-internal-note-tab")).toHaveCount(0);
+    await page.getByTestId("ticket-open-link-TKT-7P2M9K").click();
+    await expect(page).toHaveURL(/\/admin\/tickets\/TKT-7P2M9K$/);
+    await expect(page.getByTestId("ticket-unassigned-lock-banner")).toBeVisible();
+    await expect(page.getByTestId("ticket-reply-input")).toHaveCount(0);
+    await page.getByTestId("ticket-detail-take-btn").click();
+    const takeInput = page.getByTestId("typed-confirm-input");
+    await takeInput.fill("tkt-7p2m9k");
+    await expect(takeInput).toHaveValue("TKT-7P2M9K");
+    await page.getByTestId("typed-confirm-submit").click();
+    await expect(page.getByTestId("typed-confirm-modal")).toBeHidden();
+    await expect(page.getByTestId("ticket-reply-input")).toBeVisible();
+
+    const revealBtn = page.getByTestId("ticket-reveal-contact-btn");
+    await revealBtn.evaluate((el) => el.scrollIntoView({ behavior: "instant", block: "center" }));
+    await revealBtn.click();
     const confirmInput = page.getByTestId("typed-confirm-input");
     await confirmInput.fill("confirm");
     await expect(confirmInput).toHaveValue("CONFIRM");
@@ -746,9 +803,21 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await page.getByTestId("return-review-notes").fill("Box intact, tags verified.");
     await page.getByTestId("return-save-notes-btn").click();
 
-    // 3. Customer Chats: clickable WebP product card, Unanswered badge, Focus Mode tab
+    // 3. Customer Chats: canonical two-layer product URL, exclusive Focus Chat 2B lock banner + Reassign Focus
     await page.goto(`${ADMIN_BASE_URL}/admin/chats`);
-    await expect(page.getByTestId("chat-attached-product-card")).toBeVisible();
+    const prodCard = page.getByTestId("chat-attached-product-card");
+    await expect(prodCard).toBeVisible();
+    const prodHref = await prodCard.getAttribute("href");
+    expect(prodHref).toMatch(/\/(local|imported)\/[a-z0-9-]+-\d{18,20}-\d{18,20}$/);
+
+    // Thread 2 is focused by Budi Santoso -> Manager sees lock banner + Reassign Focus button
+    await page.getByTestId("chat-thread-cht_2_M4qL9vCxR2kP7wTz").click();
+    await expect(page.getByTestId("chats-focus-lock-banner")).toContainText("Focused by Budi Santoso");
+    await expect(page.getByTestId("chats-reassign-focus-btn")).toBeVisible();
+    await expect(page.getByTestId("chats-reply-input")).toBeDisabled();
+
+    // Thread 1 is unfocused -> Manager can take Focus Chat
+    await page.getByTestId("chat-thread-cht_1_K8mP2xLqR7vN4wTz").click();
     await page.getByTestId("chats-focus-toggle-btn").click();
     await page.getByTestId("chats-filter-focus").click();
     await expect(page.getByTestId("chats-focus-toggle-btn")).toContainText("Release Focus");
