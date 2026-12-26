@@ -447,7 +447,7 @@ export async function registerOpsCatalogPromosRoutes(
 
   app.patch("/api/ops/couriers/settings", async (req, reply) => {
     const { staff } = await deps.realm.requireStaffSession(req, reply, {
-      allowedRoles: ["ordinary_admin", "admin_manager"],
+      allowedRoles: ["admin_manager", "developer"],
     });
     assertTypedConfirmation(extractTypedConfirmationToken(req), "SHIPPING-RULES");
     const body = parseOrThrow(ShippingRulesSchema, req.body);
@@ -495,7 +495,7 @@ export async function registerOpsCatalogPromosRoutes(
 
   app.patch("/api/ops/couriers/bulk-rates", async (req, reply) => {
     const { staff } = await deps.realm.requireStaffSession(req, reply, {
-      allowedRoles: ["ordinary_admin", "admin_manager"],
+      allowedRoles: ["admin_manager", "developer"],
     });
     assertTypedConfirmation(extractTypedConfirmationToken(req), "BULK-RATES");
     const body = parseOrThrow(BulkCourierRatesSchema, req.body);
@@ -540,7 +540,7 @@ export async function registerOpsCatalogPromosRoutes(
 
   app.post("/api/ops/couriers", async (req, reply) => {
     const { staff } = await deps.realm.requireStaffSession(req, reply, {
-      allowedRoles: ["ordinary_admin", "admin_manager"],
+      allowedRoles: ["admin_manager", "developer"],
     });
 
     const rawCode =
@@ -646,7 +646,7 @@ export async function registerOpsCatalogPromosRoutes(
     "/api/ops/couriers/:courierId",
     async (req, reply) => {
       const { staff } = await deps.realm.requireStaffSession(req, reply, {
-        allowedRoles: ["ordinary_admin", "admin_manager"],
+        allowedRoles: ["admin_manager", "developer"],
       });
 
       const existingRes = await deps.pool.query<{
@@ -761,7 +761,7 @@ export async function registerOpsCatalogPromosRoutes(
     "/api/ops/couriers/:courierId",
     async (req, reply) => {
       const { staff } = await deps.realm.requireStaffSession(req, reply, {
-        allowedRoles: ["ordinary_admin", "admin_manager"],
+        allowedRoles: ["admin_manager", "developer"],
       });
 
       const existingRes = await deps.pool.query<{

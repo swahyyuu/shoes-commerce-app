@@ -13,6 +13,7 @@ import { AppError, generateNonSequentialId, parseOrThrow, summarizeIp } from "..
 import { appendAuditLog } from "../audit.js";
 import { emitOpsNotification } from "../notifications.js";
 import { buildCsv, sanitizeCsvCell as csvCell } from "../csv.js";
+import { buildPrintableHtmlReport } from "../report-export.js";
 import {
   assertTypedConfirmation,
   extractTypedConfirmationToken,
@@ -97,8 +98,12 @@ function normalizeFilters<T extends z.infer<typeof AnalyticsFilterSchema>>(raw: 
   };
 }
 
+const AnalyticsExportQuerySchema = AnalyticsFilterSchema.extend({
+  format: z.enum(["csv", "pdf", "html"]).default("csv"),
+});
+
 const ReportExportBodySchema = ReportPreviewQuerySchema.extend({
-  format: z.enum(["csv", "pdf"]),
+  format: z.enum(["csv", "pdf", "html"]),
 });
 
 interface ParsedDateRange {
@@ -322,6 +327,63 @@ async function renderReportPdf(payload: {
         .text(`Showing first ${maxPdfRows} of ${payload.orders.length} orders. Use CSV export for full itemized list.`);
     }
 
+    doc.end();
+  });
+}
+
+async function renderAnalyticsPdf(payload: {
+  range: ParsedDateRange;
+  revenueTotals: {
+    orderCount: number;
+    paidOrderCount: number;
+    grossIdr: number;
+    netIdr: number;
+    deltaPercent: number | null;
+  };
+  revenueSeries: Array<{
+    labelWib: string;
+    orderCount: number;
+    paidOrderCount: number;
+    grossIdr: number;
+    netIdr: number;
+  }>;
+}): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const doc = new PDFDocument({ size: "A4", margin: 40 });
+    const chunks: Buffer[] = [];
+    doc.on("data", (chunk: Buffer) => chunks.push(chunk));
+    doc.on("end", () => resolve(Buffer.concat(chunks)));
+    doc.on("error", reject);
+
+    doc.fontSize(16).font("Helvetica-Bold").text("Alpha Universal Sneakers — Analytics Report");
+    doc
+      .fontSize(10)
+      .font("Helvetica")
+      .text(`Period (WIB / Asia/Jakarta): ${payload.range.startDateWib} to ${payload.range.endDateWib}`)
+      .text(`Generated: ${formatDateWib(new Date(), true)}`);
+    doc.moveDown(0.75);
+
+    const t = payload.revenueTotals;
+    doc.fontSize(11).font("Helvetica-Bold").text("Summary (Integer IDR)");
+    doc.fontSize(9).font("Helvetica");
+    doc.text(`Total Orders: ${t.orderCount}`);
+    doc.text(`Paid Orders: ${t.paidOrderCount}`);
+    doc.text(`Gross Revenue: ${formatIdr(t.grossIdr)}`);
+    doc.font("Helvetica-Bold").text(`Net Revenue: ${formatIdr(t.netIdr)}`);
+    if (t.deltaPercent !== null) {
+      doc.font("Helvetica").text(`Period Delta: ${t.deltaPercent >= 0 ? "+" : ""}${t.deltaPercent}%`);
+    }
+    doc.moveDown(0.75);
+
+    doc.fontSize(10).font("Helvetica-Bold").text("Daily Series");
+    doc.moveDown(0.25);
+    doc.fontSize(8).font("Helvetica");
+    for (const row of payload.revenueSeries.slice(0, 250)) {
+      doc.text(
+        `${row.labelWib} | Orders: ${row.orderCount} | Paid: ${row.paidOrderCount} | Gross: ${formatIdr(row.grossIdr)} | Net: ${formatIdr(row.netIdr)}`
+      );
+      if (doc.y > 760) doc.addPage();
+    }
     doc.end();
   });
 }
@@ -1128,9 +1190,79 @@ export async function registerAnalyticsAndReportRoutes(
 
   app.get("/api/ops/analytics/export", async (req, reply) => {
     const { staff } = await requireManagerOrDev(req, reply);
-    const filters = normalizeFilters(parseOrThrow(AnalyticsFilterSchema, req.query ?? {}));
+    const parsed = parseOrThrow(AnalyticsExportQuerySchema, req.query ?? {});
+    const filters = normalizeFilters(parsed);
+    const format = parsed.format;
     const range = resolveDateRange(filters.startDate, filters.endDate);
     const revenue = await queryRevenue(range, filters);
+    const exportId = `anl_exp_${generateNonSequentialId(16)}`;
+    const baseName = `aus-analytics-${range.startDate}-to-${range.endDate}`;
+
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "ANALYTICS_EXPORTED",
+      targetType: "analytics_export",
+      targetId: exportId,
+      afterJson: {
+        format,
+        startDate: range.startDate,
+        endDate: range.endDate,
+        rows: revenue.revenueSeries.length,
+      },
+      ipSummary: summarizeIp(req.ip),
+    });
+
+    await emitOpsNotification(deps.pool, {
+      recipientScope: "role:staff_managers_devs",
+      category: "reports",
+      eventType: "ANALYTICS_EXPORTED",
+      title: `Analytics Report Generated (${format.toUpperCase()})`,
+      body: `${staff.full_name} (${staff.role}) generated/downloaded analytics report ${range.startDate} to ${range.endDate}.`,
+      linkPath: "/admin/analytics",
+      metadata: { exportId, format, startDate: range.startDate, endDate: range.endDate },
+    });
+
+    reply.header("X-Content-Type-Options", "nosniff");
+
+    if (format === "html") {
+      const html = buildPrintableHtmlReport({
+        title: "Alpha Universal Sneakers — Analytics Report",
+        subtitle: `Period (WIB / Asia/Jakarta): ${range.startDateWib} to ${range.endDateWib}`,
+        generatedAtWib: formatDateWib(new Date(), true),
+        summaryPairs: [
+          { label: "Total Orders", value: revenue.revenueTotals.orderCount },
+          { label: "Paid Orders", value: revenue.revenueTotals.paidOrderCount },
+          { label: "Gross Revenue", value: formatIdr(revenue.revenueTotals.grossIdr) },
+          { label: "Net Revenue", value: formatIdr(revenue.revenueTotals.netIdr) },
+        ],
+        headers: ["Date (WIB)", "Orders", "Paid Orders", "Gross (IDR)", "Net (IDR)"],
+        rows: revenue.revenueSeries.map((r) => [
+          r.labelWib,
+          r.orderCount,
+          r.paidOrderCount,
+          r.grossIdr,
+          r.netIdr,
+        ]),
+        footerNote: "Read-only aggregate analytics snapshot. Zero raw customer PII included.",
+      });
+      return reply
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("Content-Disposition", `attachment; filename="${baseName}.html"`)
+        .send(html);
+    }
+
+    if (format === "pdf") {
+      const pdfBuf = await renderAnalyticsPdf({
+        range,
+        revenueTotals: revenue.revenueTotals,
+        revenueSeries: revenue.revenueSeries,
+      });
+      return reply
+        .header("Content-Type", "application/pdf")
+        .header("Content-Disposition", `attachment; filename="${baseName}.pdf"`)
+        .send(pdfBuf);
+    }
 
     const csv = buildCsv(
       ["metric_date_wib", "order_count", "paid_order_count", "gross_idr", "net_idr"],
@@ -1143,22 +1275,9 @@ export async function registerAnalyticsAndReportRoutes(
       ])
     );
 
-    await appendAuditLog(deps.pool, {
-      actorId: staff.id,
-      actorRole: staff.role,
-      eventType: "ANALYTICS_EXPORTED",
-      targetType: "analytics_export",
-      targetId: `anl_exp_${generateNonSequentialId(16)}`,
-      afterJson: { startDate: range.startDate, endDate: range.endDate, rows: revenue.revenueSeries.length },
-      ipSummary: summarizeIp(req.ip),
-    });
-
     return reply
       .header("Content-Type", "text/csv; charset=utf-8")
-      .header(
-        "Content-Disposition",
-        `attachment; filename="aus-analytics-${range.startDate}-to-${range.endDate}.csv"`
-      )
+      .header("Content-Disposition", `attachment; filename="${baseName}.csv"`)
       .send(csv);
   });
 
@@ -1316,6 +1435,7 @@ export async function registerAnalyticsAndReportRoutes(
     });
 
     const baseName = `aus-sales-report-${range.startDate}-to-${range.endDate}`;
+    reply.header("X-Content-Type-Options", "nosniff");
 
     if (body.format === "csv") {
       const s = data.summary;
@@ -1374,6 +1494,60 @@ export async function registerAnalyticsAndReportRoutes(
         .header("Content-Type", "text/csv; charset=utf-8")
         .header("Content-Disposition", `attachment; filename="${baseName}.csv"`)
         .send(lines.join("\n"));
+      return;
+    }
+
+    if (body.format === "html") {
+      const s = data.summary;
+      const html = buildPrintableHtmlReport({
+        title: "Alpha Universal Sneakers — Reconciled Sales Report",
+        subtitle: `Period (WIB / Asia/Jakarta): ${range.startDateWib} to ${range.endDateWib}`,
+        generatedAtWib: formatDateWib(new Date(), true),
+        summaryPairs: [
+          { label: "Total Orders", value: s.orderCount },
+          { label: "Gross Merchandise", value: formatIdr(s.merchandiseSubtotalIdr) },
+          { label: "Discounts", value: `-${formatIdr(s.discountAmountIdr)}` },
+          { label: "Net Revenue", value: formatIdr(s.netMerchandiseIdr) },
+          { label: "Tax (PPN)", value: formatIdr(s.taxAmountIdr) },
+          { label: "Service Fees", value: formatIdr(s.serviceChargeAmountIdr) },
+          { label: "Grand Total Payment", value: formatIdr(s.totalPaymentIdr) },
+        ],
+        headers: [
+          "Order Code",
+          "Timestamp (WIB)",
+          "Status",
+          "Payment",
+          "Courier",
+          "Province",
+          "Coupon",
+          "Gross (IDR)",
+          "Discount (IDR)",
+          "Tax (IDR)",
+          "Fee (IDR)",
+          "Net (IDR)",
+          "Total (IDR)",
+        ],
+        rows: data.orders.map((o) => [
+          o.lookupCode,
+          o.createdAtWib,
+          o.status,
+          o.paymentChannel,
+          o.courierName,
+          o.shippingProvince,
+          o.couponCode ?? "—",
+          o.merchandiseSubtotalIdr,
+          o.discountAmountIdr,
+          o.taxAmountIdr,
+          o.serviceChargeAmountIdr,
+          o.netMerchandiseIdr,
+          o.totalPaymentIdr,
+        ]),
+        footerNote: "Reconciled integer IDR snapshot. Zero raw unmasked customer PII included.",
+      });
+      reply
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("Content-Disposition", `attachment; filename="${baseName}.html"`)
+        .send(html);
       return;
     }
 

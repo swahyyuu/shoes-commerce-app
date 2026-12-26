@@ -208,7 +208,7 @@ describe("v1.6.0 Wave 1: Products drafts/export/soft-delete, Returns policy/staf
   });
 
   it("supports product isDraft filter, soft-delete deletedAt, and formula-safe catalog CSV export", async () => {
-    const draftSku = `W1-DRF-${generateNonSequentialId(16).slice(0, 5).toUpperCase()}`;
+    const draftSku = `W1-DRF-${generateNonSequentialId(16).slice(0, 5).toUpperCase().replace(/[^A-Z0-9]/g, "X")}`;
     const createRes = await ctx.app.inject({
       method: "POST",
       url: "/api/ops/products",

@@ -812,20 +812,27 @@ export const opsLiveApi = {
       typedConfirmationToken,
       body: JSON.stringify({ ...config, typedConfirmationToken }),
     }),
-  exportAnalyticsCsv: async (params: {
-    startDate: string;
-    endDate: string;
-    gender?: string;
-    origin?: string;
-    province?: string;
-    paymentChannel?: string;
-  }) => {
-    const res = await fetch(`${getOpsApiBase()}/analytics/export${toQueryString(params)}`, {
+  exportAnalyticsBinary: async (
+    params: {
+      startDate: string;
+      endDate: string;
+      gender?: string;
+      origin?: string;
+      province?: string;
+      paymentChannel?: string;
+    },
+    format: "csv" | "pdf" | "html" = "csv"
+  ) => {
+    const res = await fetch(`${getOpsApiBase()}/analytics/export${toQueryString({ ...params, format })}`, {
       method: "GET",
       credentials: "include",
     });
     if (!res.ok) throw new OpsApiError(`Analytics export failed (${res.status})`, res.status);
-    return res.text();
+    const blob = await res.blob();
+    const contentDisposition = res.headers.get("content-disposition") ?? "";
+    const match = /filename="?([^"]+)"?/i.exec(contentDisposition);
+    const filename = match?.[1] ?? `aus-analytics-${params.startDate}-to-${params.endDate}.${format}`;
+    return { blob, filename, contentType: res.headers.get("content-type") ?? "" };
   },
   getReportConfig: () =>
     opsJson<{
@@ -910,12 +917,17 @@ export const opsLiveApi = {
         createdAtWib: string;
       }>;
     }>(`/reports/preview${toQueryString({ startDate, endDate, ...(filters ?? {}) })}`),
-  exportReportBinary: async (startDate: string, endDate: string, format: "csv" | "pdf") => {
+  exportReportBinary: async (
+    startDate: string,
+    endDate: string,
+    format: "csv" | "pdf" | "html",
+    filters?: { paymentChannel?: string; courier?: string; orderStatus?: string; q?: string }
+  ) => {
     const res = await fetch(`${getOpsApiBase()}/reports/export`, {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ startDate, endDate, format }),
+      body: JSON.stringify({ startDate, endDate, format, ...(filters ?? {}) }),
     });
     if (!res.ok) {
       const errBody = (await res.json().catch(() => null)) as { message?: string; error?: string } | null;

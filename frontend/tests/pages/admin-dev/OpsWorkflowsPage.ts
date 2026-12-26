@@ -51,7 +51,7 @@ export class OpsWorkflowsPage {
   }
 
   async openAddProductForm(): Promise<void> {
-    await this.page.getByRole("button", { name: "Add Product" }).click();
+    await this.page.getByTestId("products-add-link").click();
   }
 
   async fillProductDraftName(name: string, sku?: string): Promise<void> {

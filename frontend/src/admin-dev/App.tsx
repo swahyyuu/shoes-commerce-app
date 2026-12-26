@@ -30,8 +30,13 @@ const AdminOrderDetailPage = lazy(() =>
   }))
 );
 const AdminProductsPage = lazy(() =>
-  import("./pages/ProductsAndOpsPages").then((m) => ({
+  import("./pages/AdminProductsPage").then((m) => ({
     default: m.AdminProductsPage,
+  }))
+);
+const AdminProductNewPage = lazy(() =>
+  import("./pages/AdminProductNewPage").then((m) => ({
+    default: m.AdminProductNewPage,
   }))
 );
 const AdminReturnsPage = lazy(() =>
@@ -162,6 +167,7 @@ export function App() {
                       element={<AdminOrderDetailPage />}
                     />
                     <Route path="/admin/products" element={<AdminProductsPage />} />
+                    <Route path="/admin/products/new" element={<AdminProductNewPage />} />
                     <Route path="/admin/returns" element={<AdminReturnsPage />} />
                     <Route path="/admin/returns/:returnCode" element={<AdminReturnDetailPage />} />
                     <Route path="/admin/coupons" element={<AdminCouponsPage />} />

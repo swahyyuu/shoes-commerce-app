@@ -798,11 +798,35 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
   });
 
   it("manages Couriers, Coupons, Returns/Size-Exchanges (atomic stock reserve & out-of-stock 409), and enforces Manager/Dev-only RBAC on Flash Sales (403 for Ordinary Admin)", async () => {
-    // 1. Couriers CRUD
-    const crrRes = await ctx.app.inject({
+    // 1. Couriers CRUD (v1.7.0 FR-add-13: Admin Manager & Developer only; Basic Admin -> 403)
+    const crrForbidden = await ctx.app.inject({
       method: "POST",
       url: "/api/ops/couriers",
       headers: { cookie: staffCookie },
+      payload: {
+        courierCode: "PAXEL",
+        courierName: "Paxel Same Day",
+        isActive: true,
+        trackingUrlTemplate: "https://paxel.co/id/track?awb={awb}",
+        serviceTiers: [
+          {
+            tierName: "SAMEDAY",
+            pricingMode: "flat_idr",
+            baseRateIdr: 22000,
+            etaMinDays: 1,
+            etaMaxDays: 1,
+            isActive: true,
+          },
+        ],
+        typedConfirmationToken: "PAXEL",
+      },
+    });
+    expect(crrForbidden.statusCode).toBe(403);
+
+    const crrRes = await ctx.app.inject({
+      method: "POST",
+      url: "/api/ops/couriers",
+      headers: { cookie: managerCookie },
       payload: {
         courierCode: "PAXEL",
         courierName: "Paxel Same Day",
@@ -828,7 +852,7 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
     const patchCrr = await ctx.app.inject({
       method: "PATCH",
       url: `/api/ops/couriers/${createdCrr.id}`,
-      headers: { cookie: staffCookie },
+      headers: { cookie: managerCookie },
       payload: {
         courierName: "Paxel Instant & Same Day",
         isActive: true,
@@ -851,7 +875,7 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
     const deactivateCrr = await ctx.app.inject({
       method: "DELETE",
       url: `/api/ops/couriers/${createdCrr.id}`,
-      headers: { cookie: staffCookie },
+      headers: { cookie: managerCookie },
       payload: { typedConfirmationToken: "PAXEL" },
     });
     expect(deactivateCrr.statusCode).toBe(200);

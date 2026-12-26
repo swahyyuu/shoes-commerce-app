@@ -11,7 +11,7 @@ import {
   YAxis,
   CartesianGrid,
 } from "recharts";
-import { Download, FileText, Search, Settings, X } from "lucide-react";
+import { Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -24,23 +24,15 @@ import { useOps } from "../context/OpsContext";
 import { generateSalesReportMock } from "../services/opsApi";
 import { opsLiveApi } from "../services/liveClient";
 import { buildCsv, downloadCsvFile as downloadCsv } from "../utils/csv";
-import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
+import {
+  buildPrintableHtmlReport,
+  buildSimplePdfBlob,
+  downloadBlobFile,
+} from "../utils/reportExport";
+import { FilterPopover } from "../components/FilterPopover";
+import { ExportFormatMenu, type ExportFormat } from "../components/ExportFormatMenu";
 
 const DONUT_COLORS = ["#C41E30", "#DC6C54", "#E5987E", "#F0C4AE", "#7C3AED", "#0D9488"];
-
-interface ReportConfigState {
-  defaultWindowDays: number;
-  includeZeroValueOrders: boolean;
-  reconciliationMode: "wib_calendar" | "utc_calendar";
-  defaultExportFormat: "csv" | "pdf";
-}
-
-const DEFAULT_REPORT_CONFIG: ReportConfigState = {
-  defaultWindowDays: 20,
-  includeZeroValueOrders: false,
-  reconciliationMode: "wib_calendar",
-  defaultExportFormat: "csv",
-};
 
 interface ReportOrderRow {
   id: string;
@@ -89,12 +81,6 @@ export function AdminReportsPage() {
   const [exported, setExported] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Report Config modal
-  const [configOpen, setConfigOpen] = useState(false);
-  const [config, setConfig] = useState<ReportConfigState>(DEFAULT_REPORT_CONFIG);
-  const [configDraft, setConfigDraft] = useState<ReportConfigState>(DEFAULT_REPORT_CONFIG);
-  const [configConfirmOpen, setConfigConfirmOpen] = useState(false);
-
   const [liveData, setLiveData] = useState<{
     summary: {
       orderCount: number;
@@ -115,11 +101,9 @@ export function AdminReportsPage() {
   useEffect(() => {
     if (!liveMode || role === "ordinary_admin") return;
     let active = true;
-    Promise.all([
-      opsLiveApi.getReportPreview(startDate, endDate),
-      opsLiveApi.getReportConfig(),
-    ])
-      .then(([res, cfg]) => {
+    opsLiveApi
+      .getReportPreview(startDate, endDate)
+      .then((res) => {
         if (!active) return;
         const fc = res.activeFeeConfig;
         setLiveData({
@@ -144,8 +128,6 @@ export function AdminReportsPage() {
           taxLabel: fc ? `PPN ${fc.taxRatePercent}% (${fc.taxMode})` : `PPN ${feeConfig.taxRatePercent}% (${feeConfig.taxMode})`,
           serviceLabel: fc ? formatIdr(fc.serviceChargeValue) : formatIdr(feeConfig.serviceChargeValue),
         });
-        setConfig(cfg.config);
-        setConfigDraft(cfg.config);
         setErrorMsg(null);
       })
       .catch((err) => {
@@ -295,17 +277,24 @@ export function AdminReportsPage() {
     setSearchParams(next, { replace: true });
   };
 
-  const handleExport = async (format: "csv" | "pdf") => {
+  const activeFilterCount =
+    (paymentFilter ? 1 : 0) +
+    (courierFilter ? 1 : 0) +
+    (statusFilter ? 1 : 0) +
+    (startDate !== "2026-12-01" || endDate !== "2026-12-20" ? 1 : 0);
+
+  const handleExport = async (format: ExportFormat) => {
     setErrorMsg(null);
+    const baseName = `aus-sales-report-${startDate}-to-${endDate}`;
     if (liveMode) {
       try {
-        const { blob, filename } = await opsLiveApi.exportReportBinary(startDate, endDate, format);
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = filename;
-        a.click();
-        URL.revokeObjectURL(url);
+        const { blob, filename } = await opsLiveApi.exportReportBinary(startDate, endDate, format, {
+          paymentChannel: paymentFilter || undefined,
+          courier: courierFilter || undefined,
+          orderStatus: statusFilter || undefined,
+          q: search.trim() || undefined,
+        });
+        downloadBlobFile(filename, blob);
         setExported(`${format.toUpperCase()} report downloaded (${filename}) & REPORT_GENERATED logged.`);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : "Report export failed.");
@@ -318,22 +307,21 @@ export function AdminReportsPage() {
       startDate,
       endDate,
       orders,
-      format,
+      format: format === "html" ? "pdf" : format,
     });
     if (!res.ok) {
       setErrorMsg(res.error);
       return;
     }
-    appendAudit(res.audit);
+    appendAudit({ ...res.audit, after: `${format.toUpperCase()} sales report exported` });
     if (format === "csv") {
       downloadCsv(
-        `aus-sales-${startDate}-${endDate}.csv`,
+        `${baseName}.csv`,
         buildCsv(
-          ["order_code", "date_wib", "customer", "items", "payment", "courier", "gross_idr", "discount_idr", "tax_idr", "fee_idr", "net_idr", "status"],
+          ["order_code", "date_wib", "items", "payment", "courier", "gross_idr", "discount_idr", "tax_idr", "fee_idr", "net_idr", "status"],
           filteredOrders.map((o) => [
             o.lookupCode,
             formatDateWib(o.createdAt, true),
-            o.customerLabel,
             o.itemDetails,
             o.paymentChannel,
             o.courierName,
@@ -346,23 +334,52 @@ export function AdminReportsPage() {
           ])
         )
       );
+    } else if (format === "html") {
+      const html = buildPrintableHtmlReport({
+        title: "Alpha Universal Sneakers — Reconciled Sales Report",
+        subtitle: `Period (WIB): ${formatDateWib(`${startDate}T00:00:00+07:00`)} to ${formatDateWib(`${endDate}T00:00:00+07:00`)}`,
+        generatedAtWib: formatDateWib(new Date().toISOString(), true),
+        summaryPairs: [
+          { label: "Reconciled Orders", value: summary.orderCount },
+          { label: "Gross Merchandise", value: formatIdr(summary.merchandiseSubtotalIdr) },
+          { label: "Discounts", value: `-${formatIdr(summary.discountAmountIdr)}` },
+          { label: "Net Revenue", value: formatIdr(summary.netMerchandiseIdr) },
+          { label: "Collected PPN", value: formatIdr(summary.taxAmountIdr) },
+          { label: "Service Fees", value: formatIdr(summary.serviceChargeAmountIdr) },
+        ],
+        headers: ["Order Code", "Date (WIB)", "Payment", "Courier", "Gross", "Discount", "Tax", "Fee", "Net", "Status"],
+        rows: filteredOrders.map((o) => [
+          o.lookupCode,
+          formatDateWib(o.createdAt, true),
+          o.paymentChannel,
+          o.courierName,
+          o.grossIdr,
+          o.discountIdr,
+          o.taxIdr,
+          o.serviceFeeIdr,
+          o.netIdr,
+          o.status,
+        ]),
+        footerNote: "Reconciled integer IDR snapshot. Zero raw unmasked customer PII included.",
+      });
+      downloadBlobFile(`${baseName}.html`, new Blob([html], { type: "text/html;charset=utf-8" }));
+    } else {
+      const pdfBlob = buildSimplePdfBlob(
+        "Alpha Universal Sneakers - Reconciled Sales Report",
+        [
+          `Period: ${startDate} to ${endDate} (WIB)`,
+          `Orders: ${summary.orderCount}`,
+          `Gross Merchandise: ${formatIdr(summary.merchandiseSubtotalIdr)}`,
+          `Discounts: -${formatIdr(summary.discountAmountIdr)}`,
+          `Net Revenue: ${formatIdr(summary.netMerchandiseIdr)}`,
+          `Collected PPN: ${formatIdr(summary.taxAmountIdr)} | Service Fees: ${formatIdr(summary.serviceChargeAmountIdr)}`,
+          "--- Transactions ---",
+          ...filteredOrders.slice(0, 25).map((o) => `${o.lookupCode} | ${o.paymentChannel} | ${o.courierName} | Net: ${formatIdr(o.netIdr)}`),
+        ]
+      );
+      downloadBlobFile(`${baseName}.pdf`, pdfBlob);
     }
-    setExported(`${format.toUpperCase()} report exported (${res.orderCount} orders) & REPORT_GENERATED logged.`);
-  };
-
-  const handleCommitConfig = async (token: string) => {
-    setConfigConfirmOpen(false);
-    setErrorMsg(null);
-    try {
-      if (liveMode) {
-        await opsLiveApi.updateReportConfig(configDraft, token);
-      }
-      setConfig(configDraft);
-      setConfigOpen(false);
-      setExported("Report configuration updated (REPORT-CONFIG audited).");
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to save report configuration.");
-    }
+    setExported(`${format.toUpperCase()} report exported (${filteredOrders.length} orders) & REPORT_GENERATED logged.`);
   };
 
   return (
@@ -380,53 +397,89 @@ export function AdminReportsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 xl:shrink-0">
-          <div className="flex items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 h-9">
-            <input
-              type="date"
-              aria-label="Report start date"
-              value={startDate}
-              onChange={(e) => setParam("startDate", e.target.value)}
-              className="bg-transparent font-mono text-[11.5px] outline-none"
-            />
-            <span className="text-[var(--text-muted)]">–</span>
-            <input
-              type="date"
-              aria-label="Report end date"
-              value={endDate}
-              onChange={(e) => setParam("endDate", e.target.value)}
-              className="bg-transparent font-mono text-[11.5px] outline-none"
-            />
-          </div>
-          <button
-            type="button"
-            data-testid="reports-config-btn"
-            onClick={() => {
-              setConfigDraft(config);
-              setConfigOpen(true);
+          <FilterPopover
+            label="Filters"
+            testId="reports-filter-btn"
+            activeCount={activeFilterCount}
+            onReset={() => {
+              setPaymentFilter("");
+              setCourierFilter("");
+              setStatusFilter("");
+              setSearchParams({}, { replace: true });
             }}
-            className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
           >
-            <Settings className="w-3.5 h-3.5" aria-hidden="true" />
-            Report Config
-          </button>
-          <button
-            type="button"
-            data-testid="export-report-csv"
-            onClick={() => void handleExport("csv")}
-            className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            Export CSV
-          </button>
-          <button
-            type="button"
-            data-testid="export-report-pdf"
-            onClick={() => void handleExport("pdf")}
-            className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <FileText className="w-3.5 h-3.5" aria-hidden="true" />
-            Export PDF
-          </button>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className="font-medium block mb-1">Start Date</span>
+                <input
+                  type="date"
+                  aria-label="Report start date"
+                  value={startDate}
+                  onChange={(e) => setParam("startDate", e.target.value)}
+                  className="w-full h-9 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[11.5px]"
+                />
+              </label>
+              <label className="block">
+                <span className="font-medium block mb-1">End Date</span>
+                <input
+                  type="date"
+                  aria-label="Report end date"
+                  value={endDate}
+                  onChange={(e) => setParam("endDate", e.target.value)}
+                  className="w-full h-9 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[11.5px]"
+                />
+              </label>
+            </div>
+            <label className="block">
+              <span className="font-medium block mb-1">Payment</span>
+              <select
+                aria-label="Filter payment method"
+                value={paymentFilter}
+                onChange={(e) => setPaymentFilter(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              >
+                <option value="">All Payments</option>
+                {paymentOptions.map((p) => (
+                  <option key={p} value={p}>{p}</option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="font-medium block mb-1">Courier</span>
+              <select
+                aria-label="Filter courier"
+                value={courierFilter}
+                onChange={(e) => setCourierFilter(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              >
+                <option value="">All Couriers</option>
+                {courierOptions.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="font-medium block mb-1">Status</span>
+              <select
+                aria-label="Filter status"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              >
+                <option value="">All Statuses</option>
+                <option value="paid">Paid</option>
+                <option value="packing">Packing</option>
+                <option value="shipped">Shipping</option>
+                <option value="delivered">Delivered</option>
+                <option value="pending_payment">Pending Payment</option>
+              </select>
+            </label>
+          </FilterPopover>
+          <ExportFormatMenu
+            label="Generate Report"
+            testId="reports-generate-export-btn"
+            onSelect={(fmt) => void handleExport(fmt)}
+          />
         </div>
       </div>
 
@@ -581,56 +634,19 @@ export function AdminReportsPage() {
           <h2 className="text-[16px] font-bold">
             Reconciled Transactions ({filteredOrders.length} Orders)
           </h2>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="relative flex-1 min-w-[200px]">
-              <Search
-                className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                aria-label="Search reconciled transactions"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search transaction, order code, customer..."
-                className="w-full h-9 pl-9 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12.5px]"
-              />
-            </div>
-            <select
-              aria-label="Filter payment method"
-              value={paymentFilter}
-              onChange={(e) => setPaymentFilter(e.target.value)}
-              className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12.5px]"
-            >
-              <option value="">Payment: All Payments</option>
-              {paymentOptions.map((p) => (
-                <option key={p} value={p}>{p}</option>
-              ))}
-            </select>
-            <select
-              aria-label="Filter courier"
-              value={courierFilter}
-              onChange={(e) => setCourierFilter(e.target.value)}
-              className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12.5px]"
-            >
-              <option value="">Courier: All</option>
-              {courierOptions.map((c) => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
-            <select
-              aria-label="Filter status"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12.5px]"
-            >
-              <option value="">Status: All</option>
-              <option value="paid">Paid</option>
-              <option value="packing">Packing</option>
-              <option value="shipped">Shipped</option>
-              <option value="delivered">Delivered</option>
-              <option value="pending_payment">Pending Payment</option>
-            </select>
+          <div className="relative max-w-[380px]">
+            <Search
+              className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              aria-label="Search reconciled transactions"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search transaction, order code, customer..."
+              className="w-full h-9 pl-9 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12.5px]"
+            />
           </div>
         </div>
 
@@ -724,115 +740,6 @@ export function AdminReportsPage() {
         </div>
       </section>
 
-      {/* Report Config Modal */}
-      {configOpen && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-[#15110F]/45">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Report Config"
-            className="w-full max-w-[440px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-[17px] font-bold">Report Config</h2>
-              <button
-                type="button"
-                aria-label="Close report config"
-                onClick={() => setConfigOpen(false)}
-                className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="space-y-3 text-[13px]">
-              <label className="block space-y-1">
-                <span className="font-medium text-[var(--text-secondary)]">Default window (days)</span>
-                <input
-                  type="number"
-                  min={7}
-                  max={365}
-                  value={configDraft.defaultWindowDays}
-                  onChange={(e) =>
-                    setConfigDraft((d) => ({ ...d, defaultWindowDays: Number(e.target.value) || 20 }))
-                  }
-                  className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-                />
-              </label>
-              <label className="block space-y-1">
-                <span className="font-medium text-[var(--text-secondary)]">Reconciliation calendar</span>
-                <select
-                  value={configDraft.reconciliationMode}
-                  onChange={(e) =>
-                    setConfigDraft((d) => ({
-                      ...d,
-                      reconciliationMode: e.target.value as "wib_calendar" | "utc_calendar",
-                    }))
-                  }
-                  className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-                >
-                  <option value="wib_calendar">WIB (Asia/Jakarta)</option>
-                  <option value="utc_calendar">UTC</option>
-                </select>
-              </label>
-              <label className="block space-y-1">
-                <span className="font-medium text-[var(--text-secondary)]">Default export format</span>
-                <select
-                  value={configDraft.defaultExportFormat}
-                  onChange={(e) =>
-                    setConfigDraft((d) => ({
-                      ...d,
-                      defaultExportFormat: e.target.value as "csv" | "pdf",
-                    }))
-                  }
-                  className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-                >
-                  <option value="csv">CSV</option>
-                  <option value="pdf">PDF</option>
-                </select>
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={configDraft.includeZeroValueOrders}
-                  onChange={(e) =>
-                    setConfigDraft((d) => ({ ...d, includeZeroValueOrders: e.target.checked }))
-                  }
-                />
-                <span>Include zero-value orders in summary</span>
-              </label>
-            </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
-              <button
-                type="button"
-                onClick={() => setConfigOpen(false)}
-                className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] text-[13px] font-semibold cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfigConfirmOpen(true)}
-                className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
-              >
-                Save Config
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <TypedConfirmCrudModal
-        open={configConfirmOpen}
-        onClose={() => setConfigConfirmOpen(false)}
-        title="Confirm Report Config Update"
-        description="Updates sales reconciliation settings and records an audit event."
-        expectedToken="REPORT-CONFIG"
-        diffs={[
-          { field: "Window (days)", before: String(config.defaultWindowDays), after: String(configDraft.defaultWindowDays) },
-          { field: "Default Format", before: config.defaultExportFormat, after: configDraft.defaultExportFormat },
-        ]}
-        onConfirm={(token) => void handleCommitConfig(token)}
-      />
     </div>
   );
 }

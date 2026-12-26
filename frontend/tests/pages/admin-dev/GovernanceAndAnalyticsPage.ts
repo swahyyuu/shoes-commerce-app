@@ -32,9 +32,9 @@ export class GovernanceAndAnalyticsPage {
     await this.page.goto(`${ADMIN_BASE_URL}/admin/reports`);
   }
 
-  async exportReport(format: "csv" | "pdf"): Promise<void> {
-    const label = format === "csv" ? "Export CSV" : "Export PDF";
-    await this.page.getByRole("button", { name: label }).click();
+  async exportReport(format: "csv" | "pdf" | "html"): Promise<void> {
+    await this.page.getByTestId("reports-generate-export-btn").click();
+    await this.page.getByTestId(`reports-generate-export-btn-${format}`).click();
   }
 
   async gotoStaff(): Promise<void> {

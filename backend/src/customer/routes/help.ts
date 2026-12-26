@@ -36,6 +36,8 @@ const TICKET_CATEGORIES = [
   "order_problem",
   "shipping_delivery",
   "product_quality",
+  "product_defect",
+  "size_exchange",
   "account",
   "other",
   // Legacy v1.0 categories kept accepted for compatibility

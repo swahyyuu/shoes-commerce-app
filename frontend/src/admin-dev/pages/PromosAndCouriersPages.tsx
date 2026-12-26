@@ -39,6 +39,7 @@ import {
 } from "../services/opsApi";
 import { opsLiveApi } from "../services/liveClient";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
+import { FilterPopover } from "../components/FilterPopover";
 import { buildCsv, downloadCsvFile } from "../utils/csv";
 import {
   getCouponStatus,
@@ -142,7 +143,8 @@ export function AdminCouponsPage() {
     appendAudit,
   } = useOps();
 
-  const canWrite = role !== "developer";
+  // v1.7.0 FR-add-13: Technical courier config strictly gated to Admin Manager & Developer (Basic Admin -> 403)
+  const canWrite = role === "admin_manager" || role === "developer";
   const [activeTab, setActiveTab] = useState<CouponTab>("all");
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<"all" | "percentage" | "fixed_idr">("all");
@@ -151,6 +153,7 @@ export function AdminCouponsPage() {
   const [page, setPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(10);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [selectedCouponId, setSelectedCouponId] = useState<string | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -552,7 +555,7 @@ export function AdminCouponsPage() {
           })}
         </div>
 
-        {/* Filter Bar */}
+        {/* Search + Single Filter Popover */}
         <div className="p-4 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)]">
           <div className="relative flex-1 min-w-[200px] max-w-[360px]">
             <Search
@@ -568,129 +571,117 @@ export function AdminCouponsPage() {
               className="w-full h-9 pl-9 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
             />
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
-            <select
-              aria-label="Filter by discount type"
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}
-              className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            >
-              <option value="all">Type: All Types</option>
-              <option value="percentage">Type: Percentage</option>
-              <option value="fixed_idr">Type: Fixed IDR</option>
-            </select>
-            <select
-              aria-label="Filter by coupon status"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
-              className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            >
-              <option value="all">Status: All Statuses</option>
-              <option value="active">Status: Active</option>
-              <option value="scheduled">Status: Scheduled</option>
-              <option value="expired">Status: Expired</option>
-              <option value="draft">Status: Draft</option>
-            </select>
-            <select
-              aria-label="Sort coupons"
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-              className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            >
-              <option value="newest">Sort: Newest Created</option>
-              <option value="expiring">Sort: Expiring Soon</option>
-              <option value="most_used">Sort: Most Redeemed</option>
-            </select>
-          </div>
+          <FilterPopover
+            label="Filters"
+            testId="coupons-filter-btn"
+            activeCount={(typeFilter !== "all" ? 1 : 0) + (statusFilter !== "all" ? 1 : 0) + (sortBy !== "newest" ? 1 : 0)}
+            onReset={() => {
+              setTypeFilter("all");
+              setStatusFilter("all");
+              setSortBy("newest");
+            }}
+          >
+            <label className="block">
+              <span className="font-medium block mb-1">Discount Type</span>
+              <select
+                aria-label="Filter by discount type"
+                value={typeFilter}
+                onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}
+                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              >
+                <option value="all">All Types</option>
+                <option value="percentage">Percentage (%)</option>
+                <option value="fixed_idr">Fixed IDR</option>
+              </select>
+            </label>
+            <label className="block">
+              <span className="font-medium block mb-1">Status</span>
+              <select
+                aria-label="Filter by coupon status"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
+                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              >
+                <option value="all">All Statuses</option>
+                <option value="active">Active</option>
+                <option value="scheduled">Scheduled</option>
+                <option value="expired">Expired</option>
+                <option value="draft">Draft</option>
+              </select>
+            </label>
+            <label className="block">
+              <span className="font-medium block mb-1">Sort By</span>
+              <select
+                aria-label="Sort coupons"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              >
+                <option value="newest">Newest Created</option>
+                <option value="expiring">Expiring Soon</option>
+                <option value="most_used">Most Redeemed</option>
+              </select>
+            </label>
+          </FilterPopover>
         </div>
 
-        {/* Table */}
-        <div tabIndex={0} role="region" aria-label="Discount coupons table" className="overflow-x-auto">
-          <table className="w-full text-[13px]">
-            <thead className="bg-[var(--bg-peach-soft)] text-[var(--text-secondary)] text-left border-b border-[var(--border-subtle)]">
-              <tr>
-                <th className="py-3 px-4 font-semibold whitespace-nowrap">Coupon Code</th>
-                <th className="py-3 px-4 font-semibold">Terms &amp; Description</th>
-                <th className="py-3 px-4 font-semibold whitespace-nowrap">Quota Used</th>
-                <th className="py-3 px-4 font-semibold whitespace-nowrap">Redemption Progress</th>
-                <th className="py-3 px-4 font-semibold whitespace-nowrap">Expires (WIB)</th>
-                <th className="py-3 px-4 font-semibold whitespace-nowrap">Status</th>
-                <th className="py-3 px-4 font-semibold text-right whitespace-nowrap">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border-subtle)]">
-              {pageRows.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="p-8 text-center text-[var(--text-muted)]">
-                    No coupons match your current filters.
-                  </td>
-                </tr>
-              ) : (
-                pageRows.map((c) => {
-                  const isCopied = copiedCode === c.code;
-                  return (
-                    <tr key={c.id} className="h-[64px] hover:bg-[var(--bg-surface)]">
-                      <td className="px-4 whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyCode(c.code)}
-                          aria-label={`Copy coupon code ${c.code}`}
-                          data-testid={`copy-coupon-${c.code}`}
-                          className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-peach-soft)] font-mono font-bold text-[12px] text-[var(--text-primary)] hover:border-[var(--brand-primary-aa)] cursor-pointer"
-                        >
-                          {c.code}
-                          {isCopied ? (
-                            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[var(--status-success-ink)]">
-                              <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                              COPIED
-                            </span>
-                          ) : (
-                            <Copy className="w-3.5 h-3.5 text-[var(--text-muted)]" aria-hidden="true" />
-                          )}
-                        </button>
-                      </td>
-                      <td className="px-4 min-w-[210px] max-w-[300px]">
-                        <p className="font-semibold text-[var(--text-primary)] leading-snug">
+        {/* Redesign Split Layout: Promo Coupon Inventory + Active Coupon Inspection (redesign_coupon_page.jpeg) */}
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 p-4">
+          <div className="xl:col-span-8 space-y-3" role="region" aria-label="Discount coupons inventory">
+            {pageRows.length === 0 ? (
+              <p className="p-8 text-center text-[var(--text-muted)] border border-dashed border-[var(--border-subtle)] rounded-[var(--radius-md)]">
+                No coupons match your current filters.
+              </p>
+            ) : (
+              pageRows.map((c) => {
+                const isCopied = copiedCode === c.code;
+                const isSelected = (selectedCouponId ?? pageRows[0]?.id) === c.id;
+                const remaining = Math.max(0, c.globalUsageLimit - c.globalUsedCount);
+                return (
+                  <article
+                    key={c.id}
+                    onClick={() => setSelectedCouponId(c.id)}
+                    className={`rounded-[var(--radius-lg)] border p-4 flex flex-col sm:flex-row sm:items-center gap-4 transition-colors cursor-pointer ${
+                      isSelected
+                        ? "border-[var(--brand-primary-aa)] bg-[var(--bg-peach-soft)]/50"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)]"
+                    }`}
+                  >
+                    {/* Ticket Stub Code */}
+                    <div className="sm:w-[168px] shrink-0 rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 flex flex-col items-start gap-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleCopyCode(c.code);
+                        }}
+                        aria-label={`Copy coupon code ${c.code}`}
+                        data-testid={`copy-coupon-${c.code}`}
+                        className="w-full inline-flex items-center justify-between gap-1.5 font-mono font-bold text-[13px] text-[var(--text-primary)] hover:text-[var(--brand-link-aa)] cursor-pointer"
+                      >
+                        <span className="truncate">{c.code}</span>
+                        {isCopied ? (
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[var(--status-success-ink)] shrink-0">
+                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                            COPIED
+                          </span>
+                        ) : (
+                          <Copy className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+                        )}
+                      </button>
+                      <span className="text-[11px] text-[var(--text-muted)]">
+                        {c.discountType === "percentage"
+                          ? `${c.discountValue}% OFF · Pct`
+                          : `Fixed · ${formatIdr(c.discountValue)}`}
+                      </span>
+                    </div>
+
+                    {/* Details + Progress */}
+                    <div className="flex-1 min-w-0 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="font-bold text-[14px] text-[var(--text-primary)]">
                           {formatCouponDiscountLabel(c)}
                         </p>
-                        <p className="text-[12px] text-[var(--text-muted)] truncate">
-                          {c.termsSummary}
-                        </p>
-                      </td>
-                      <td className="px-4 font-mono-num whitespace-nowrap">
-                        {c.globalUsedCount} / {c.globalUsageLimit.toLocaleString("id-ID")}
-                      </td>
-                      <td className="px-4 min-w-[155px]">
-                        <div className="flex items-center gap-2.5">
-                          <div
-                            role="progressbar"
-                            aria-label={`${c.code} redemption progress`}
-                            aria-valuemin={0}
-                            aria-valuemax={100}
-                            aria-valuenow={Math.round(c.usagePct)}
-                            className="flex-1 h-2 rounded-full bg-[var(--bg-muted)] overflow-hidden"
-                          >
-                            <div
-                              className="h-full rounded-full bg-[var(--brand-primary-aa)]"
-                              style={{ width: `${c.usagePct}%` }}
-                            />
-                          </div>
-                          <span className="text-[12px] font-mono-num text-[var(--text-secondary)] w-11 text-right">
-                            {c.usagePct.toFixed(1)}%
-                          </span>
-                        </div>
-                      </td>
-                      <td className="px-4 whitespace-nowrap">
-                        <p className="text-[12.5px] font-medium font-mono-num text-[var(--text-primary)]">
-                          {formatDateWib(c.expiresAt, false)}
-                        </p>
-                        <p className="text-[11px] font-mono-num text-[var(--text-muted)]">
-                          {c.derivedStatus === "expired"
-                            ? "Ended"
-                            : `${c.daysLeft} day${c.daysLeft === 1 ? "" : "s"} left`}
-                        </p>
-                      </td>
-                      <td className="px-4 whitespace-nowrap">
                         <StatusBadge
                           tone={
                             c.derivedStatus === "active"
@@ -710,70 +701,176 @@ export function AdminCouponsPage() {
                                 ? "Expired"
                                 : "Draft"}
                         </StatusBadge>
-                      </td>
-                      <td className="px-4 text-right whitespace-nowrap">
-                        {canWrite ? (
-                          <div className="inline-flex items-center gap-1.5 relative">
-                            <button
-                              type="button"
-                              onClick={() => openEditModal(c)}
-                              className="h-8 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold cursor-pointer"
-                            >
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`More actions for ${c.code}`}
-                              aria-expanded={openMenuId === c.id}
-                              onClick={() => setOpenMenuId((cur) => (cur === c.id ? null : c.id))}
-                              className="w-8 h-8 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] inline-flex items-center justify-center cursor-pointer"
-                            >
-                              <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
-                            </button>
-                            {openMenuId === c.id && (
-                              <div className="absolute right-0 top-9 z-30 w-44 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 text-left shadow-lg">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    const nextDraft = !(c.isDraft || !c.isActive);
-                                    setPendingCoupon({
-                                      mode: "toggle_draft",
-                                      coupon: { ...c, isDraft: nextDraft, isActive: !nextDraft },
-                                      beforeSummary: c.derivedStatus,
-                                    });
-                                  }}
-                                  className="w-full px-3 py-2 text-[12px] font-medium rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] text-left cursor-pointer"
-                                >
-                                  {c.derivedStatus === "draft" ? "Publish Coupon" : "Move to Draft"}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    setPendingCoupon({
-                                      mode: "deactivate",
-                                      coupon: { ...c, isActive: false, isDraft: false },
-                                      beforeSummary: c.derivedStatus,
-                                    });
-                                  }}
-                                  className="w-full px-3 py-2 text-[12px] font-medium rounded-[var(--radius-sm)] hover:bg-[var(--status-danger-bg)] text-[var(--status-danger-ink)] text-left cursor-pointer"
-                                >
-                                  Deactivate
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="text-[12px] text-[var(--text-muted)]">Read-only</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                      </div>
+                      <p className="text-[12px] text-[var(--text-secondary)] truncate">
+                        Min. spend {formatIdr(c.minOrderIdr)} · {c.termsSummary}
+                      </p>
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11.5px] font-mono-num text-[var(--text-secondary)]">
+                          <span>
+                            {c.globalUsedCount} / {c.globalUsageLimit.toLocaleString("id-ID")} used ({c.usagePct.toFixed(1)}%)
+                          </span>
+                          <span>{remaining.toLocaleString("id-ID")} remaining</span>
+                        </div>
+                        <div
+                          role="progressbar"
+                          aria-label={`${c.code} redemption progress`}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={Math.round(c.usagePct)}
+                          className="h-2 rounded-full bg-[var(--bg-muted)] overflow-hidden"
+                        >
+                          <div
+                            className="h-full rounded-full bg-[var(--brand-primary-aa)]"
+                            style={{ width: `${c.usagePct}%` }}
+                          />
+                        </div>
+                      </div>
+                      <p className="text-[11px] font-mono-num text-[var(--text-muted)]">
+                        Expires {formatDateWib(c.expiresAt, false)} WIB ·{" "}
+                        {c.derivedStatus === "expired"
+                          ? "Ended"
+                          : `${c.daysLeft} day${c.daysLeft === 1 ? "" : "s"} left`}
+                        {" "}· Est. discount {formatIdr(c.estimatedDiscountGiven)}
+                      </p>
+                    </div>
+
+                    {/* Actions */}
+                    <div className="flex items-center gap-1.5 relative shrink-0" onClick={(e) => e.stopPropagation()}>
+                      {canWrite ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(c)}
+                            className="h-8 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextDraft = !(c.isDraft || !c.isActive);
+                              setPendingCoupon({
+                                mode: "toggle_draft",
+                                coupon: { ...c, isDraft: nextDraft, isActive: !nextDraft },
+                                beforeSummary: c.derivedStatus,
+                              });
+                            }}
+                            className="h-8 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold cursor-pointer"
+                          >
+                            {c.derivedStatus === "draft" ? "Publish" : "Pause"}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`More actions for ${c.code}`}
+                            aria-expanded={openMenuId === c.id}
+                            onClick={() => setOpenMenuId((cur) => (cur === c.id ? null : c.id))}
+                            className="w-8 h-8 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                          {openMenuId === c.id && (
+                            <div className="absolute right-0 top-9 z-30 w-44 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 text-left shadow-lg">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  setPendingCoupon({
+                                    mode: "deactivate",
+                                    coupon: { ...c, isActive: false, isDraft: false },
+                                    beforeSummary: c.derivedStatus,
+                                  });
+                                }}
+                                className="w-full px-3 py-2 text-[12px] font-medium rounded-[var(--radius-sm)] hover:bg-[var(--status-danger-bg)] text-[var(--status-danger-ink)] text-left cursor-pointer"
+                              >
+                                Deactivate
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-[12px] text-[var(--text-muted)]">Read-only</span>
+                      )}
+                    </div>
+                  </article>
+                );
+              })
+            )}
+          </div>
+
+          {/* Right Inspection Panel */}
+          {(() => {
+            const inspected =
+              pageRows.find((c) => c.id === selectedCouponId) ?? pageRows[0] ?? null;
+            return (
+              <aside
+                aria-label="Active Coupon Inspection"
+                className="xl:col-span-4 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 space-y-4 h-fit"
+              >
+                <div>
+                  <h2 className="text-[15px] font-bold">Active Coupon Inspection</h2>
+                  <p className="text-[12px] text-[var(--text-muted)]">
+                    {inspected ? `Live telemetry for ${inspected.code}` : "Select a coupon to inspect rules"}
+                  </p>
+                </div>
+                {inspected ? (
+                  <>
+                    <div className="flex items-center justify-between gap-2 p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+                      <span className="font-mono font-bold text-[13px]">{inspected.code}</span>
+                      <span className="text-[12.5px] font-bold text-[var(--brand-link-aa)]">
+                        {formatCouponDiscountLabel(inspected)}
+                      </span>
+                    </div>
+                    <dl className="space-y-2 text-[12.5px]">
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-[var(--text-secondary)]">Minimum Spend</dt>
+                        <dd className="font-mono-num font-semibold">{formatIdr(inspected.minOrderIdr)}</dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-[var(--text-secondary)]">Max Discount Cap</dt>
+                        <dd className="font-mono-num font-semibold">
+                          {inspected.maxDiscountIdr ? formatIdr(inspected.maxDiscountIdr) : "—"}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-[var(--text-secondary)]">User Limit</dt>
+                        <dd className="font-mono-num font-semibold">{inspected.perUserLimit} / customer</dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-[var(--text-secondary)]">Stacking</dt>
+                        <dd className="font-semibold">Non-stackable</dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-[var(--text-secondary)]">Redemptions</dt>
+                        <dd className="font-mono-num font-semibold">
+                          {inspected.globalUsedCount} / {inspected.globalUsageLimit} ({inspected.usagePct.toFixed(1)}%)
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-[var(--text-secondary)]">Discount Paid</dt>
+                        <dd className="font-mono-num font-semibold">
+                          {formatIdr(inspected.estimatedDiscountGiven)}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-[var(--text-secondary)]">Anti-Abuse Checks</dt>
+                        <dd className="font-semibold text-[var(--status-success-ink)]">Drafts blocked (422)</dd>
+                      </div>
+                    </dl>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyCode(inspected.code)}
+                      className="w-full h-9 px-3 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold cursor-pointer"
+                    >
+                      {copiedCode === inspected.code ? "COPIED CODE" : `Copy ${inspected.code}`}
+                    </button>
+                  </>
+                ) : (
+                  <p className="text-[12px] text-[var(--text-muted)]">No coupon matches the active filter.</p>
+                )}
+              </aside>
+            );
+          })()}
         </div>
 
         {/* Pagination */}
@@ -1225,6 +1322,7 @@ export function AdminFlashSalesPage() {
     liveMode,
     role,
     staffUser,
+    products,
     flashSales,
     saveFlashSale,
     promoRules,
@@ -1451,6 +1549,86 @@ export function AdminFlashSalesPage() {
       {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
       {errorMsg && <ValidationSummary errors={[errorMsg]} />}
 
+      {/* Storefront Preview Banner + Rules Summary (flash_sale_admin_page.jpeg) */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+        <div
+          className="xl:col-span-8 rounded-[var(--radius-lg)] p-5 text-white flex flex-col justify-between gap-4 overflow-hidden"
+          style={{ background: "linear-gradient(135deg, #B91C2E 0%, #DC2638 60%, #991B26 100%)" }}
+          aria-label="Storefront Flash Sale Preview"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-white/20 text-[10.5px] font-semibold tracking-wide uppercase">
+                Storefront Preview
+              </span>
+              <h2 className="text-[20px] sm:text-[22px] font-extrabold tracking-[-0.02em]">
+                {enriched[0]?.title ?? "FLASH SALE"}
+              </h2>
+              <p className="text-[12.5px] text-white/90">
+                {enriched[0]?.bannerSubtitle ?? "Verified IDR discounts synced live with the storefront strip."}
+              </p>
+            </div>
+            <span className="text-[11.5px] font-mono-num bg-black/25 px-2.5 py-1 rounded-[var(--radius-sm)]">
+              {counts.active > 0 ? `${counts.active} live drop(s)` : "No live drop"}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {products.filter((p) => !p.deletedAt && !p.isDraft).slice(0, 4).map((p) => {
+              const basePrice = p.variants[0]?.priceIdr ?? 0;
+              const pct = enriched[0]?.discountType === "percentage" ? enriched[0].discountValue : 15;
+              const flashPrice = Math.round((basePrice * (100 - pct)) / 100);
+              const totalPairs = p.variants.reduce((s, v) => s + v.stockAvailable, 0);
+              return (
+                <div key={p.id} className="rounded-[var(--radius-md)] bg-white text-[#1C1917] p-2.5 space-y-1.5 min-w-0">
+                  <div className="relative h-14 flex items-center justify-center rounded bg-[#F8F5F2]">
+                    <img
+                      src={p.images[0]}
+                      alt={p.name}
+                      width={52}
+                      height={52}
+                      className="h-12 w-auto object-contain"
+                    />
+                    <span className="absolute top-1 right-1 px-1.5 py-0.5 rounded-full bg-[#B91C2E] text-white text-[9.5px] font-bold font-mono-num">
+                      -{pct}%
+                    </span>
+                  </div>
+                  <p className="text-[11px] font-semibold truncate">{p.name}</p>
+                  <p className="text-[11px] font-mono-num font-bold text-[#B91C2E]">{formatIdr(flashPrice)}</p>
+                  <p className="text-[10px] font-mono-num text-[#57534E]">{totalPairs} pairs left</p>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        <aside className="xl:col-span-4 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
+          <h2 className="text-[15px] font-bold">Rules &amp; Stacking</h2>
+          <dl className="space-y-2 text-[12.5px]">
+            <div className="flex justify-between gap-2">
+              <dt className="text-[var(--text-secondary)]">Max Discount</dt>
+              <dd className="font-mono-num font-semibold">{promoRules.maxDiscountPercent}%</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-[var(--text-secondary)]">Concurrent Limit</dt>
+              <dd className="font-mono-num font-semibold">{promoRules.maxConcurrentActive} active</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-[var(--text-secondary)]">Coupon Overlap</dt>
+              <dd className="font-semibold">{promoRules.allowCouponOverlap ? "Allowed (1 coupon)" : "Non-stackable"}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-[var(--text-secondary)]">WebP Banner Gate</dt>
+              <dd className="font-semibold">{promoRules.requireBannerPreview ? "Required" : "Optional"}</dd>
+            </div>
+          </dl>
+          <Link
+            to="/admin/settings"
+            className="mt-2 inline-flex h-8 px-3 items-center rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold"
+          >
+            Manage in Settings →
+          </Link>
+        </aside>
+      </div>
+
       {/* Inline Schedule New Flash Sale Form */}
       <section className="rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 space-y-3">
         <div>
@@ -1609,31 +1787,45 @@ export function AdminFlashSalesPage() {
               className="w-full h-9 pl-9 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
             />
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
-            <select
-              aria-label="Filter campaigns by status"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
-              className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            >
-              <option value="all">Status: All</option>
-              <option value="active">Status: Active</option>
-              <option value="scheduled">Status: Scheduled</option>
-              <option value="paused">Status: Paused</option>
-              <option value="ended">Status: Ended</option>
-            </select>
-            <select
-              aria-label="Filter campaigns by type"
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}
-              className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            >
-              <option value="all">Type: All</option>
-              <option value="flash_sale">Type: Flash Sale</option>
-              <option value="promo_banner">Type: Promo Banner</option>
-              <option value="seasonal_drop">Type: Seasonal Drop</option>
-            </select>
-          </div>
+          <FilterPopover
+            label="Filters"
+            testId="flash-filter-btn"
+            activeCount={(statusFilter !== "all" ? 1 : 0) + (typeFilter !== "all" ? 1 : 0)}
+            onReset={() => {
+              setStatusFilter("all");
+              setTypeFilter("all");
+            }}
+          >
+            <label className="block">
+              <span className="font-medium block mb-1">Status</span>
+              <select
+                aria-label="Filter campaigns by status"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
+                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              >
+                <option value="all">All Statuses</option>
+                <option value="active">Active</option>
+                <option value="scheduled">Scheduled</option>
+                <option value="paused">Paused</option>
+                <option value="ended">Ended</option>
+              </select>
+            </label>
+            <label className="block">
+              <span className="font-medium block mb-1">Campaign Type</span>
+              <select
+                aria-label="Filter campaigns by type"
+                value={typeFilter}
+                onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}
+                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              >
+                <option value="all">All Types</option>
+                <option value="flash_sale">Flash Sale</option>
+                <option value="promo_banner">Promo Banner</option>
+                <option value="seasonal_drop">Seasonal Drop</option>
+              </select>
+            </label>
+          </FilterPopover>
         </div>
 
         <div className="divide-y divide-[var(--border-subtle)]">
@@ -2112,7 +2304,8 @@ export function AdminCouriersPage() {
     refreshCouriers,
   } = useOps();
 
-  const canWrite = role !== "developer";
+  // v1.7.0 FR-add-13: Technical courier config strictly gated to Admin Manager & Developer (Basic Admin -> 403)
+  const canWrite = role === "admin_manager" || role === "developer";
   const [activeTab, setActiveTab] = useState<CourierTab>("all");
   const [search, setSearch] = useState("");
   const [regionFilter, setRegionFilter] = useState("all");
@@ -2229,8 +2422,8 @@ export function AdminCouriersPage() {
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
+      <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-3">
+        <div className="min-w-0">
           <h1 className="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">
             Indonesian Shipping Couriers
           </h1>
@@ -2238,21 +2431,29 @@ export function AdminCouriersPage() {
             Manage shipping providers, service tiers, base rates, and fulfillment rules for nationwide shipping.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            data-testid="couriers-rules-btn"
-            onClick={() => {
-              setRulesDraft(shippingRules);
-              setRulesOpen(true);
-            }}
-            className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Settings2 className="w-4 h-4" aria-hidden="true" />
-            Shipping Rules
-          </button>
+        <div className="flex flex-wrap items-center gap-2 xl:shrink-0">
           {canWrite && (
             <>
+              <Link
+                to="/admin/settings"
+                data-testid="couriers-settings-link"
+                className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-1.5"
+              >
+                <Settings2 className="w-4 h-4" aria-hidden="true" />
+                Settings
+              </Link>
+              <button
+                type="button"
+                data-testid="couriers-rules-btn"
+                onClick={() => {
+                  setRulesDraft(shippingRules);
+                  setRulesOpen(true);
+                }}
+                className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Settings2 className="w-4 h-4" aria-hidden="true" />
+                Shipping Rules
+              </button>
               <button
                 type="button"
                 data-testid="couriers-bulk-rates-btn"
@@ -2276,6 +2477,34 @@ export function AdminCouriersPage() {
               </button>
             </>
           )}
+        </div>
+      </div>
+
+      {!canWrite && (
+        <StatusBadge tone="info">
+          Read-only view for Basic Admin — technical courier tier edits &amp; connections require Admin Manager or Developer.
+        </StatusBadge>
+      )}
+
+      {/* Logistics Config Strip (redesign_courier_page_1.jpeg) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3 text-[12.5px]">
+        <div>
+          <p className="text-[11px] font-semibold text-[var(--text-muted)]">Ship-From Warehouse</p>
+          <p className="font-semibold text-[var(--text-primary)]">Jakarta Warehouse</p>
+        </div>
+        <div>
+          <p className="text-[11px] font-semibold text-[var(--text-muted)]">Default Shoe Box</p>
+          <p className="font-semibold font-mono-num text-[var(--text-primary)]">1.2 kg · 32x22x12 cm</p>
+        </div>
+        <div>
+          <p className="text-[11px] font-semibold text-[var(--text-muted)]">Pricing Mode</p>
+          <p className="font-semibold text-[var(--status-success-ink)]">DB-Editable Live Rates</p>
+        </div>
+        <div>
+          <p className="text-[11px] font-semibold text-[var(--text-muted)]">Free Shipping Rule</p>
+          <p className="font-semibold font-mono-num text-[var(--text-primary)]">
+            Orders ≥ {formatIdr(shippingRules.freeShippingThresholdIdr)}
+          </p>
         </div>
       </div>
 
@@ -2368,39 +2597,57 @@ export function AdminCouriersPage() {
               className="w-full h-9 pl-9 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
             />
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
-            <select
-              aria-label="Filter by region"
-              value={regionFilter}
-              onChange={(e) => setRegionFilter(e.target.value)}
-              className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)]"
-            >
-              <option value="all">Region: All</option>
-              <option value="nationwide">Region: Nationwide</option>
-              <option value="java_bali">Region: Java &amp; Bali</option>
-              <option value="jabodetabek">Region: Jabodetabek</option>
-            </select>
-            <select
-              aria-label="Filter by tracking mode"
-              value={trackingFilter}
-              onChange={(e) => setTrackingFilter(e.target.value)}
-              className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)]"
-            >
-              <option value="all">Tracking: All</option>
-              <option value="auto_awb">Tracking: Auto-AWB</option>
-              <option value="manual_awb">Tracking: Manual</option>
-            </select>
-            <select
-              aria-label="Sort couriers"
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-              className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)]"
-            >
-              <option value="priority">Sort: Priority</option>
-              <option value="name">Sort: Name</option>
-              <option value="cheapest">Sort: Lowest Rate</option>
-            </select>
-          </div>
+          <FilterPopover
+            label="Filters"
+            testId="couriers-filter-btn"
+            activeCount={(regionFilter !== "all" ? 1 : 0) + (trackingFilter !== "all" ? 1 : 0) + (sortBy !== "priority" ? 1 : 0)}
+            onReset={() => {
+              setRegionFilter("all");
+              setTrackingFilter("all");
+              setSortBy("priority");
+            }}
+          >
+            <label className="block">
+              <span className="font-medium block mb-1">Coverage Region</span>
+              <select
+                aria-label="Filter by region"
+                value={regionFilter}
+                onChange={(e) => setRegionFilter(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              >
+                <option value="all">All Regions</option>
+                <option value="nationwide">Nationwide</option>
+                <option value="java_bali">Java &amp; Bali</option>
+                <option value="jabodetabek">Jabodetabek</option>
+              </select>
+            </label>
+            <label className="block">
+              <span className="font-medium block mb-1">Tracking Mode</span>
+              <select
+                aria-label="Filter by tracking mode"
+                value={trackingFilter}
+                onChange={(e) => setTrackingFilter(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              >
+                <option value="all">All Modes</option>
+                <option value="auto_awb">Auto-AWB</option>
+                <option value="manual_awb">Manual AWB</option>
+              </select>
+            </label>
+            <label className="block">
+              <span className="font-medium block mb-1">Sort By</span>
+              <select
+                aria-label="Sort couriers"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              >
+                <option value="priority">Priority</option>
+                <option value="name">Name</option>
+                <option value="cheapest">Lowest Rate</option>
+              </select>
+            </label>
+          </FilterPopover>
         </div>
       </div>
 
@@ -2564,6 +2811,63 @@ export function AdminCouriersPage() {
             })
           )}
         </div>
+      )}
+
+      {/* Customer Checkout Preview Panel (redesign_courier_page_1.jpeg) */}
+      {activeTab !== "rates" && (
+        <section
+          aria-label="Customer Checkout Preview"
+          className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3"
+        >
+          <div>
+            <h2 className="text-[15px] font-bold">Customer Checkout Preview</h2>
+            <p className="text-[12px] text-[var(--text-muted)]">
+              Live active courier tiers buyers see at checkout (1 pair shoe box · 1.2 kg).
+            </p>
+          </div>
+          {(() => {
+            const activeOptions = couriers
+              .filter((c) => c.isActive)
+              .flatMap((c) =>
+                c.serviceTiers
+                  .filter((t) => t.isActive)
+                  .map((t) => ({
+                    key: `${c.id}-${t.id}`,
+                    courierName: c.courierName,
+                    courierCode: c.courierCode,
+                    tierName: t.tierName,
+                    etaLabel: `${t.etaMinDays}–${t.etaMaxDays} days`,
+                    etaMinDays: t.etaMinDays,
+                    baseRateIdr: t.baseRateIdr,
+                  }))
+              )
+              .sort((a, b) => a.baseRateIdr - b.baseRateIdr);
+            const minRate = activeOptions[0]?.baseRateIdr ?? -1;
+            const minEta = activeOptions.reduce((m, o) => Math.min(m, o.etaMinDays), 99);
+            if (activeOptions.length === 0) {
+              return <p className="text-[12.5px] text-[var(--text-muted)]">No active shipping tiers enabled.</p>;
+            }
+            return (
+              <div className="divide-y divide-[var(--border-subtle)]">
+                {activeOptions.slice(0, 6).map((o) => (
+                  <div key={o.key} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-[13px]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        {o.courierName} {o.tierName}
+                      </span>
+                      <span className="text-[var(--text-muted)] font-mono-num text-[12px]">
+                        · {o.etaLabel} · {formatIdr(o.baseRateIdr)}
+                      </span>
+                      {o.baseRateIdr === minRate && <StatusBadge tone="success">Cheapest</StatusBadge>}
+                      {o.etaMinDays === minEta && <StatusBadge tone="info">Fastest</StatusBadge>}
+                    </div>
+                    <span className="font-mono text-[11px] text-[var(--text-muted)]">{o.courierCode}</span>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
+        </section>
       )}
 
       {/* Shipping Rules Modal */}

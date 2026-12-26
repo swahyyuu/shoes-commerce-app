@@ -1,0 +1,551 @@
+import {
+  ChevronLeft,
+  ChevronRight,
+  MoreHorizontal,
+  Plus,
+  Search,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import {
+  ACTIVITY_CATEGORIES,
+  ACTIVITY_CATEGORY_LABELS,
+} from "@aus/shared/contracts/common";
+import { StatusBadge, ValidationSummary } from "@common/components/States";
+import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
+import { InfoTooltip } from "@common/components/InfoTooltip";
+import { formatIdr } from "@common/format";
+import type { OpsProduct } from "../data/mockData";
+import { useOps } from "../context/OpsContext";
+import { archiveProductMock, createAuditEntry } from "../services/opsApi";
+import { opsLiveApi } from "../services/liveClient";
+import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
+import { FilterPopover } from "../components/FilterPopover";
+import { getProductStockSummary } from "../utils/opsHelpers";
+
+type ProductTab = "all" | "low" | "out" | "drafts";
+
+export function AdminProductsPage() {
+  const navigate = useNavigate();
+  const {
+    role,
+    staffUser,
+    products,
+    upsertProduct,
+    updateProductDraft,
+    liveMode,
+    refreshProducts,
+  } = useOps();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const q = searchParams.get("q") || "";
+  const origin = searchParams.get("origin") || "";
+  const genderFilter = searchParams.get("gender") || "";
+  const categoryFilter = searchParams.get("activityCategory") || "";
+  const stockStatus = searchParams.get("stockStatus") || "";
+
+  const activeTab: ProductTab =
+    stockStatus === "low" || stockStatus === "out" || stockStatus === "drafts"
+      ? stockStatus
+      : "all";
+
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const [rowsPerPage, setRowsPerPage] = useState(10);
+  const [confirmMode, setConfirmMode] = useState<{ kind: "archive"; product: OpsProduct } | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPage(1);
+  }, [q, origin, genderFilter, categoryFilter, stockStatus, rowsPerPage]);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenuId(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [openMenuId]);
+
+  const setParam = (key: string, val: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (val) next.set(key, val);
+    else next.delete(key);
+    setSearchParams(next, { replace: true });
+  };
+
+  const visibleProducts = products.filter((p) => !p.deletedAt);
+  const counts = {
+    all: visibleProducts.length,
+    active: visibleProducts.filter((p) => !p.isDraft && !p.archivedAt).length,
+    low: visibleProducts.filter(
+      (p) => !p.isDraft && getProductStockSummary(p.variants).status === "low"
+    ).length,
+    out: visibleProducts.filter(
+      (p) => !p.isDraft && getProductStockSummary(p.variants).status === "out"
+    ).length,
+    drafts: visibleProducts.filter((p) => Boolean(p.isDraft)).length,
+  };
+
+  const filtered = visibleProducts.filter((p) => {
+    if (origin && p.brandOrigin !== origin) return false;
+    if (genderFilter && p.gender !== genderFilter) return false;
+    if (categoryFilter && p.activityCategory !== categoryFilter) return false;
+    const stockSum = getProductStockSummary(p.variants);
+    if (stockStatus === "low" && (p.isDraft || stockSum.status !== "low")) return false;
+    if (stockStatus === "out" && (p.isDraft || stockSum.status !== "out")) return false;
+    if (stockStatus === "drafts" && !p.isDraft) return false;
+    if (stockStatus === "archived" && !p.archivedAt) return false;
+    if (
+      q.trim() &&
+      !p.name.toLowerCase().includes(q.toLowerCase()) &&
+      !p.brand.toLowerCase().includes(q.toLowerCase()) &&
+      !p.skuBaseCode.toLowerCase().includes(q.toLowerCase())
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / rowsPerPage));
+  const safePage = Math.min(page, totalPages);
+  const pageStart = (safePage - 1) * rowsPerPage;
+  const pageRows = filtered.slice(pageStart, pageStart + rowsPerPage);
+
+  const canWrite = role !== "developer";
+  const activeFilterCount =
+    (origin ? 1 : 0) +
+    (genderFilter ? 1 : 0) +
+    (categoryFilter ? 1 : 0) +
+    (stockStatus ? 1 : 0);
+
+  const handleToggleDraft = async (p: OpsProduct) => {
+    setOpenMenuId(null);
+    const nextDraft = !p.isDraft;
+    if (liveMode) {
+      try {
+        await opsLiveApi.updateProduct(p.id, { isDraft: nextDraft }, p.skuBaseCode);
+        await refreshProducts();
+        setToast(`${p.skuBaseCode} moved to ${nextDraft ? "Drafts" : "Published"}.`);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Draft status update failed.");
+      }
+      return;
+    }
+    if (!staffUser) return;
+    upsertProduct(
+      { ...p, isDraft: nextDraft },
+      createAuditEntry(
+        "products",
+        nextDraft ? "PRODUCT_MOVED_TO_DRAFT" : "PRODUCT_PUBLISHED",
+        staffUser,
+        p.skuBaseCode,
+        p.isDraft ? "draft" : "active",
+        nextDraft ? "draft" : "active"
+      )
+    );
+    setToast(`${p.skuBaseCode} moved to ${nextDraft ? "Drafts" : "Published"}.`);
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="font-display text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">
+            Products &amp; Inventory
+          </h1>
+          <p className="text-[13px] text-[var(--text-secondary)]">
+            Master catalog management, soft-delete, draft controls, and live low-stock alerts (≤ 5 pairs).
+          </p>
+        </div>
+        {canWrite && (
+          <Link
+            to="/admin/products/new"
+            data-testid="products-add-link"
+            className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5"
+          >
+            <Plus className="w-4 h-4" aria-hidden="true" />
+            Add Product
+          </Link>
+        )}
+      </div>
+
+      {/* Prominent Top KPI Summary Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5" data-testid="products-kpi-grid">
+        {[
+          { label: "Total Products", value: counts.all, sub: "Non-deleted SKUs", desc: "All catalog models not soft-deleted.", formula: "COUNT(products WHERE deleted_at IS NULL)" },
+          { label: "Active Products", value: counts.active, sub: "Live on storefront", desc: "Published models visible to shoppers.", formula: "COUNT(products WHERE NOT is_draft AND archived_at IS NULL)" },
+          { label: "Low Stock", value: counts.low, sub: "≤ 5 pairs left", desc: "Active models with at least one size at or below threshold.", formula: "COUNT(active WHERE 0 < stock <= threshold)", tone: "text-[var(--status-warning-ink)]" },
+          { label: "Out of Stock", value: counts.out, sub: "0 pairs left", desc: "Active models needing immediate restock.", formula: "COUNT(active WHERE SUM(stock) = 0)", tone: "text-[var(--status-danger-ink)]" },
+          { label: "Drafts", value: counts.drafts, sub: "Hidden from buyers", desc: "Unpublished products awaiting review.", formula: "COUNT(products WHERE is_draft = TRUE)" },
+        ].map((k) => (
+          <div key={k.label} className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 space-y-1">
+            <div className="flex items-center justify-between gap-1">
+              <p className="text-[12px] font-semibold text-[var(--text-secondary)]">{k.label}</p>
+              <InfoTooltip title={k.label} description={k.desc} formula={k.formula} />
+            </div>
+            <p className={`text-[26px] font-bold font-mono-num tracking-[-0.02em] ${k.tone ?? ""}`}>
+              {k.value}
+            </p>
+            <p className="text-[11.5px] text-[var(--text-muted)]">{k.sub}</p>
+          </div>
+        ))}
+      </div>
+
+      {/* 4 Live-Counted Status Tabs */}
+      <div
+        role="tablist"
+        aria-label="Product inventory tabs"
+        className="flex flex-wrap gap-5 border-b border-[var(--border-subtle)]"
+      >
+        {(
+          [
+            { id: "all", label: "All Products", count: counts.all },
+            { id: "low", label: "Low Stock Alerts", count: counts.low },
+            { id: "out", label: "Out of Stock", count: counts.out },
+            { id: "drafts", label: "Drafts", count: counts.drafts },
+          ] as const
+        ).map((tab) => {
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              data-testid={`products-tab-${tab.id}`}
+              onClick={() => setParam("stockStatus", tab.id === "all" ? "" : tab.id)}
+              className={`pb-2.5 text-[13px] font-semibold border-b-2 transition-colors cursor-pointer font-mono-num ${
+                isActive
+                  ? "border-[var(--brand-primary-aa)] text-[var(--brand-link-aa)]"
+                  : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {tab.label} ({tab.count})
+            </button>
+          );
+        })}
+      </div>
+
+      {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
+      {errorMsg && <ValidationSummary errors={[errorMsg]} />}
+
+      {/* Simplified Search + Single Filter Popover */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="relative flex-1 min-w-[200px] max-w-[380px]">
+          <Search
+            className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            aria-label="Search SKU or product name"
+            value={q}
+            onChange={(e) => setParam("q", e.target.value)}
+            placeholder="Search SKU, product name, or brand..."
+            className="w-full h-9 pl-9 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
+          />
+        </div>
+        <FilterPopover
+          label="Filters"
+          testId="products-filter-btn"
+          activeCount={activeFilterCount}
+          onReset={() => setSearchParams({}, { replace: true })}
+        >
+          <label className="block">
+            <span className="font-medium block mb-1">Origin</span>
+            <select
+              aria-label="Filter product origin"
+              value={origin}
+              onChange={(e) => setParam("origin", e.target.value)}
+              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+            >
+              <option value="">All Origins</option>
+              <option value="local">Local Indonesian</option>
+              <option value="imported">Imported Global</option>
+            </select>
+          </label>
+          <label className="block">
+            <span className="font-medium block mb-1">Fit</span>
+            <select
+              aria-label="Filter product gender"
+              value={genderFilter}
+              onChange={(e) => setParam("gender", e.target.value)}
+              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+            >
+              <option value="">All Fits</option>
+              <option value="men">Men</option>
+              <option value="women">Women</option>
+              <option value="unisex">Unisex</option>
+              <option value="kids">Kids</option>
+            </select>
+          </label>
+          <label className="block">
+            <span className="font-medium block mb-1">Category</span>
+            <select
+              aria-label="Filter product category"
+              value={categoryFilter}
+              onChange={(e) => setParam("activityCategory", e.target.value)}
+              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+            >
+              <option value="">All Categories</option>
+              {ACTIVITY_CATEGORIES.map((c) => (
+                <option key={c.value} value={c.value}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block">
+            <span className="font-medium block mb-1">Stock Level / Status</span>
+            <select
+              aria-label="Filter stock alert"
+              value={stockStatus}
+              onChange={(e) => setParam("stockStatus", e.target.value)}
+              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+            >
+              <option value="">All Stock</option>
+              <option value="low">Low Stock (≤ 5)</option>
+              <option value="out">Out of Stock</option>
+              <option value="drafts">Drafts</option>
+              <option value="archived">Archived</option>
+            </select>
+          </label>
+        </FilterPopover>
+      </div>
+
+      {pageRows.length === 0 ? (
+        <SneakerEmptyState
+          title="No products match filters"
+          description="Reset search, tab, or facet filters to view catalog items."
+        />
+      ) : (
+        <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
+          <div tabIndex={0} role="region" aria-label="Products inventory table" className="overflow-x-auto">
+            <table className="w-full text-[13px]">
+              <thead className="bg-[var(--bg-peach-soft)] text-[var(--text-secondary)] text-left border-b border-[var(--border-subtle)]">
+                <tr>
+                  <th className="py-3 px-4 font-semibold">SKU</th>
+                  <th className="py-3 px-4 font-semibold">Model</th>
+                  <th className="py-3 px-4 font-semibold">Origin / Fit / Category</th>
+                  <th className="py-3 px-4 font-semibold text-right">Base Price</th>
+                  <th className="py-3 px-4 font-semibold">Stock Alert</th>
+                  {canWrite && <th className="py-3 px-4 font-semibold text-right">Actions</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {pageRows.map((p) => {
+                  const stockSum = getProductStockSummary(p.variants);
+                  const menuOpen = openMenuId === p.id;
+                  return (
+                    <tr key={p.id} className="h-[58px] hover:bg-[var(--bg-surface)]">
+                      <td className="px-4 font-mono text-[12px] font-semibold whitespace-nowrap">
+                        {p.skuBaseCode}
+                      </td>
+                      <td className="px-4">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <img
+                            src={p.images[0]}
+                            alt=""
+                            width={36}
+                            height={36}
+                            className="w-9 h-9 rounded-[var(--radius-sm)] shoe-mat object-contain p-0.5 border border-[var(--border-subtle)] shrink-0"
+                          />
+                          <span className="font-medium truncate max-w-[230px]">
+                            {p.name}
+                          </span>
+                          {p.isDraft && <StatusBadge tone="neutral">Draft</StatusBadge>}
+                          {p.archivedAt && <StatusBadge tone="neutral">Archived</StatusBadge>}
+                        </div>
+                      </td>
+                      <td className="px-4 text-[var(--text-secondary)] whitespace-nowrap">
+                        <span className="capitalize">
+                          {p.brandOrigin} · {p.gender}
+                        </span>
+                        <span className="block text-[11px] text-[var(--text-muted)]">
+                          {ACTIVITY_CATEGORY_LABELS[p.activityCategory] ?? p.activityCategory}
+                        </span>
+                      </td>
+                      <td className="px-4 font-mono-num text-right whitespace-nowrap font-semibold">
+                        {formatIdr(p.variants[0]?.priceIdr ?? 0)}
+                      </td>
+                      <td className="px-4 whitespace-nowrap">
+                        <StatusBadge tone={stockSum.tone}>{stockSum.label}</StatusBadge>
+                      </td>
+                      {canWrite && (
+                        <td className="px-4 text-right whitespace-nowrap relative">
+                          <button
+                            type="button"
+                            aria-label={`Actions for ${p.skuBaseCode}`}
+                            aria-expanded={menuOpen}
+                            data-testid={`product-actions-${p.skuBaseCode}`}
+                            onClick={() => setOpenMenuId(menuOpen ? null : p.id)}
+                            className="w-8 h-8 rounded-[var(--radius-md)] hover:bg-[var(--bg-muted)] inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                          {menuOpen && (
+                            <div
+                              role="menu"
+                              className="absolute right-4 top-12 w-44 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 z-30 text-left text-[12.5px]"
+                              style={{ boxShadow: "var(--shadow-float)" }}
+                            >
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  const v0 = p.variants[0];
+                                  updateProductDraft({
+                                    editingProductId: p.id,
+                                    name: p.name,
+                                    brand: p.brand,
+                                    brandOrigin: p.brandOrigin,
+                                    gender: p.gender,
+                                    activityCategory: p.activityCategory,
+                                    skuBaseCode: p.skuBaseCode,
+                                    description: p.description,
+                                    weightGrams: String(p.weightGrams),
+                                    colorway: v0?.colorway ?? "",
+                                    sizeEu: String(v0?.sizeEu ?? 42),
+                                    priceIdr: String(v0?.priceIdr ?? ""),
+                                    stockAvailable: String(v0?.stockAvailable ?? 0),
+                                    lowStockThreshold: String(v0?.lowStockThreshold ?? 5),
+                                    isDraft: Boolean(p.isDraft),
+                                  });
+                                  navigate("/admin/products/new");
+                                }}
+                                className="w-full text-left px-3 py-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] font-medium cursor-pointer"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => void handleToggleDraft(p)}
+                                className="w-full text-left px-3 py-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] font-medium cursor-pointer"
+                              >
+                                {p.isDraft ? "Publish Product" : "Move to Draft"}
+                              </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  setConfirmMode({ kind: "archive", product: p });
+                                }}
+                                className="w-full text-left px-3 py-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] font-semibold text-[var(--status-danger-ink)] cursor-pointer"
+                              >
+                                {p.archivedAt ? "Restore" : "Soft-Delete"}
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-3 text-[12px] text-[var(--text-secondary)]">
+            <span className="font-mono-num">
+              Showing {pageStart + 1}–{Math.min(pageStart + rowsPerPage, filtered.length)} of{" "}
+              {filtered.length} products
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                aria-label="Previous page"
+                className="w-8 h-8 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] flex items-center justify-center disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+              </button>
+              <span className="font-mono-num font-semibold px-2">
+                {safePage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                aria-label="Next page"
+                className="w-8 h-8 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] flex items-center justify-center disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+            <label className="inline-flex items-center gap-2">
+              <span>Rows per page:</span>
+              <select
+                value={rowsPerPage}
+                onChange={(e) => setRowsPerPage(Number(e.target.value))}
+                aria-label="Rows per page"
+                className="h-8 px-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono-num"
+              >
+                <option value={10}>10</option>
+                <option value={20}>20</option>
+                <option value={50}>50</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      )}
+
+      {confirmMode?.kind === "archive" && (
+        <TypedConfirmCrudModal
+          open
+          onClose={() => setConfirmMode(null)}
+          title={`${confirmMode.product.archivedAt ? "Restore" : "Soft-Delete"} ${confirmMode.product.skuBaseCode}`}
+          description="Ordered products are soft-deleted only; historical receipts remain intact."
+          expectedToken={confirmMode.product.skuBaseCode}
+          risk="destructive"
+          diffs={[
+            {
+              field: "visibility",
+              before: confirmMode.product.archivedAt ? "soft-deleted" : "active",
+              after: confirmMode.product.archivedAt ? "active" : "soft-deleted (hidden)",
+            },
+          ]}
+          onConfirm={async (typedToken) => {
+            if (liveMode) {
+              try {
+                await opsLiveApi.archiveProduct(
+                  confirmMode.product.id,
+                  typedToken,
+                  Boolean(confirmMode.product.archivedAt)
+                );
+                await refreshProducts();
+                setToast(`Updated ${confirmMode.product.skuBaseCode}.`);
+              } catch (err) {
+                setErrorMsg(err instanceof Error ? err.message : "Archive action failed.");
+              }
+              return;
+            }
+            if (!staffUser) return;
+            const res = archiveProductMock({
+              product: confirmMode.product,
+              typedConfirmationToken: typedToken,
+              actor: staffUser,
+            });
+            if (!res.ok) {
+              setErrorMsg(res.error);
+              return;
+            }
+            upsertProduct(
+              {
+                ...res.product,
+                deletedAt: res.product.archivedAt ? res.product.archivedAt : null,
+              },
+              res.audit
+            );
+            setToast(`Updated ${res.product.skuBaseCode} (${res.audit.action}).`);
+          }}
+        />
+      )}
+    </div>
+  );
+}

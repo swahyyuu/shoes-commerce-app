@@ -489,8 +489,40 @@ export async function registerProductsRoutes(
       params
     );
 
+    const allProdRes = await deps.pool.query<ProductRow>(
+      "SELECT p.* FROM commerce.products p WHERE p.deleted_at IS NULL AND p.archived_at IS NULL"
+    );
+    const allProdIds = allProdRes.rows.map((p) => p.id);
+    const allVarsByProd = new Map<string, VariantRow[]>();
+    if (allProdIds.length > 0) {
+      const allVarRes = await deps.pool.query<VariantRow>(
+        "SELECT * FROM commerce.product_variants WHERE product_id = ANY($1::text[])",
+        [allProdIds]
+      );
+      for (const v of allVarRes.rows) {
+        const list = allVarsByProd.get(v.product_id) ?? [];
+        list.push(v);
+        allVarsByProd.set(v.product_id, list);
+      }
+    }
+    const kpis = {
+      total: allProdRes.rows.length,
+      active: allProdRes.rows.filter((p) => !p.is_draft).length,
+      drafts: allProdRes.rows.filter((p) => Boolean(p.is_draft)).length,
+      lowStock: allProdRes.rows.filter((p) => {
+        if (p.is_draft) return false;
+        const vs = allVarsByProd.get(p.id) ?? [];
+        return vs.some((v) => v.stock_available > 0 && v.stock_available <= v.low_stock_threshold);
+      }).length,
+      outOfStock: allProdRes.rows.filter((p) => {
+        if (p.is_draft) return false;
+        const vs = allVarsByProd.get(p.id) ?? [];
+        return vs.reduce((sum, v) => sum + v.stock_available, 0) === 0;
+      }).length,
+    };
+
     if (prodRes.rows.length === 0) {
-      return { products: [] };
+      return { products: [], kpis };
     }
 
     const productIds = prodRes.rows.map((p) => p.id);
@@ -525,7 +557,7 @@ export async function registerProductsRoutes(
       formatted = formatted.filter((p) => p.isDraft);
     }
 
-    return { products: formatted };
+    return { products: formatted, kpis };
   });
 
   app.post("/api/ops/products", async (req, reply) => {

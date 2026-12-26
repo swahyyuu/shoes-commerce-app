@@ -110,25 +110,19 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await navigateViaSidebar(page, "Order Audit");
     await expect(page.getByText("ORDER_PII_VIEWED").first()).toBeVisible();
 
-    // Products refresh-safe draft & Bulk CSV dry-run + TypedConfirmCrudModal
+    // Products refresh-safe draft on dedicated /admin/products/new screen (v1.7.0 W4: Import CSV removed)
     await navigateViaSidebar(page, "Products");
+    await expect(page.getByRole("button", { name: "Import CSV" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Export Catalog" })).toHaveCount(0);
     await ops.openAddProductForm();
+    await expect(page).toHaveURL(/\/admin\/products\/new$/);
     await ops.fillProductDraftName("Draft Runner Pro", "DRF-RUN-01");
     await page.reload();
     await expect(page.getByTestId("product-draft-name")).toHaveValue(
       "Draft Runner Pro"
     );
-
-    await ops.openBulkCsv();
-    const commitBtn = page.getByRole("button", {
-      name: /Commit Valid Rows/i,
-    });
-    await expect(commitBtn).toBeDisabled(); // malformed sample loaded by default
-    await ops.loadValidCsvSample();
-    await expect(commitBtn).toBeEnabled();
-    await commitBtn.click();
-    await ops.verifyTypedModalBlocksAndCommits("WRONG-CSV", "IMPORT-CSV");
-    await expect(page.getByText(/Imported 1 SKU/i)).toBeVisible();
+    await page.getByRole("button", { name: /Cancel & Clear Draft/i }).click();
+    await expect(page).toHaveURL(/\/admin\/products$/);
   });
 
   test("J-09 @mock Manager Online Staff, 10 Analytics charts, Reports export, and ordinary_admin-only /admin/staff", async ({
@@ -380,9 +374,11 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await page.keyboard.press("Escape");
     await expect(drawer).toBeHidden();
 
-    // Products & Inventory: 4 tabs incl. Drafts & Export Catalog
+    // Products & Inventory: KPI cards, 4 tabs, simplified FilterPopover, Export Catalog & Import CSV removed (v1.7.0 W4)
     await navigateViaSidebar(page, "Products");
-    await expect(page.getByTestId("products-export-csv-btn")).toBeVisible();
+    await expect(page.getByTestId("products-kpi-grid")).toBeVisible();
+    await expect(page.getByTestId("products-export-csv-btn")).toHaveCount(0);
+    await expect(page.getByTestId("products-filter-btn")).toBeVisible();
     await expect(page.getByTestId("products-tab-all")).toBeVisible();
     await expect(page.getByTestId("products-tab-low")).toBeVisible();
     await expect(page.getByTestId("products-tab-out")).toBeVisible();
@@ -488,21 +484,22 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByText("Open Tickets")).toBeVisible();
     await expect(page.getByText("Avg. First Response")).toBeVisible();
 
-    // 3. Analytics (actions + 10 charts + WebP thumbnails)
+    // 3. Analytics (v1.7.0 W4: sparklines/Metric Config/View Live Reports removed, unified FilterPopover + multi-format export menu)
     await navigateViaSidebar(page, "Analytics");
     await expect(page.getByRole("heading", { name: "Full E-Commerce Analytics" })).toBeVisible();
-    await expect(page.getByTestId("analytics-export-csv-btn")).toBeVisible();
-    await expect(page.getByTestId("analytics-print-pdf-btn")).toBeVisible();
-    await expect(page.getByTestId("analytics-config-btn")).toBeVisible();
-    await expect(page.getByRole("link", { name: "View Live Reports" })).toBeVisible();
+    await expect(page.getByTestId("analytics-filter-btn")).toBeVisible();
+    await expect(page.getByTestId("analytics-generate-export-btn")).toBeVisible();
+    await expect(page.getByTestId("analytics-config-btn")).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "View Live Reports" })).toHaveCount(0);
+    await expect(page.getByTestId("analytics-kpi-net-revenue").locator('svg[viewBox="0 0 60 16"]')).toHaveCount(0);
     await expect(page.getByText(/UI State:/i)).toHaveCount(0);
 
-    // 4. Reports (distinct KPIs, charts, Reconciled Transactions table)
+    // 4. Reports (v1.7.0 W4: unified FilterPopover + multi-format Generate Report menu)
     await navigateViaSidebar(page, "Reports");
     await expect(page.getByRole("heading", { name: "Date-Range Sales Reports" })).toBeVisible();
-    await expect(page.getByTestId("reports-config-btn")).toBeVisible();
-    await expect(page.getByTestId("export-report-csv")).toBeVisible();
-    await expect(page.getByTestId("export-report-pdf")).toBeVisible();
+    await expect(page.getByTestId("reports-filter-btn")).toBeVisible();
+    await expect(page.getByTestId("reports-generate-export-btn")).toBeVisible();
+    await expect(page.getByTestId("reports-config-btn")).toHaveCount(0);
     await expect(page.getByText("Collected PPN")).toBeVisible();
     await expect(page.getByText("Service Fees")).toBeVisible();
     await expect(page.getByRole("region", { name: "Reconciled transactions table" })).toBeVisible();
@@ -757,6 +754,88 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByRole("heading", { name: "Chat Audit History" })).toBeVisible();
     await expect(page.getByText("CHAT_FOCUSED")).toBeVisible();
     await page.screenshot({ path: `../tmp/v170-w3/ops-chat-audit-${tag}.png`, fullPage: true });
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+  });
+
+  test("J-17 @mock v1.7.0 Wave 4 Couriers, Flash Sales, Products (+ /new), Coupons, Analytics & Reports + screenshots", async ({
+    page,
+  }) => {
+    const isDesktop = (page.viewportSize()?.width ?? 1440) >= 1024;
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    // 1. Couriers
+    await navigateViaSidebar(page, "Couriers");
+    await expect(page.getByRole("heading", { name: "Indonesian Shipping Couriers" })).toBeVisible();
+    await expect(page.getByTestId("couriers-filter-btn")).toBeVisible();
+    await expect(page.getByRole("region", { name: "Customer Checkout Preview" })).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v170-w4/ops-couriers-desktop.png", fullPage: true });
+    }
+
+    // 2. Flash Sales
+    await navigateViaSidebar(page, "Flash Sales");
+    await expect(page.getByRole("heading", { name: /Scheduled Flash Sales/i })).toBeVisible();
+    await expect(page.getByTestId("flash-filter-btn")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v170-w4/ops-flash-sales-desktop.png", fullPage: true });
+    }
+
+    // 3. Products + Separate /admin/products/new
+    await navigateViaSidebar(page, "Products");
+    await expect(page.getByTestId("products-kpi-grid")).toBeVisible();
+    await expect(page.getByTestId("products-filter-btn")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v170-w4/ops-products-desktop.png", fullPage: true });
+    }
+    await page.getByTestId("products-add-link").click();
+    await expect(page).toHaveURL(/\/admin\/products\/new$/);
+    await expect(page.getByTestId("admin-product-new-page")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v170-w4/ops-product-new-desktop.png", fullPage: true });
+    }
+
+    // 4. Coupons
+    await navigateViaSidebar(page, "Coupons");
+    await expect(page.getByRole("heading", { name: "Discount Coupons" })).toBeVisible();
+    await expect(page.getByTestId("coupons-filter-btn")).toBeVisible();
+    await expect(page.getByRole("complementary", { name: "Active Coupon Inspection" })).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v170-w4/ops-coupons-desktop.png", fullPage: true });
+    }
+
+    // 5. Analytics + multi-format export menu
+    await navigateViaSidebar(page, "Analytics");
+    await expect(page.getByRole("heading", { name: "Full E-Commerce Analytics" })).toBeVisible();
+    await expect(page.getByTestId("analytics-kpi-net-revenue").locator('svg[viewBox="0 0 60 16"]')).toHaveCount(0);
+    await page.getByTestId("analytics-generate-export-btn").click();
+    await expect(page.getByTestId("analytics-generate-export-btn-pdf")).toBeVisible();
+    await expect(page.getByTestId("analytics-generate-export-btn-csv")).toBeVisible();
+    await expect(page.getByTestId("analytics-generate-export-btn-html")).toBeVisible();
+    await page.keyboard.press("Escape");
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v170-w4/ops-analytics-desktop.png", fullPage: true });
+    }
+
+    // 6. Reports + multi-format export menu
+    await navigateViaSidebar(page, "Reports");
+    await expect(page.getByRole("heading", { name: "Date-Range Sales Reports" })).toBeVisible();
+    await page.getByTestId("reports-generate-export-btn").click();
+    await expect(page.getByTestId("reports-generate-export-btn-pdf")).toBeVisible();
+    await expect(page.getByTestId("reports-generate-export-btn-csv")).toBeVisible();
+    await expect(page.getByTestId("reports-generate-export-btn-html")).toBeVisible();
+    await page.keyboard.press("Escape");
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v170-w4/ops-reports-desktop.png", fullPage: true });
+    } else {
+      await page.screenshot({ path: "../tmp/v170-w4/ops-wave4-mobile.png", fullPage: true });
+    }
 
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth

@@ -399,7 +399,18 @@ describe("v1.6.0 Wave 2: Coupons drafts/CSV/settings, Flash Sales pause/rules & 
     });
     expect(badBulk.statusCode).toBe(422);
 
-    // Developer forbidden on bulk-rates & shipping_rules
+    // v1.7.0 FR-add-13: Developer allowed on courier technical config; Basic Admin forbidden (403)
+    const staffBulk = await opsCtx.app.inject({
+      method: "PATCH",
+      url: "/api/ops/couriers/bulk-rates",
+      headers: { cookie: staffCookie },
+      payload: {
+        updates: [{ tierId, baseRateIdr: 18000 }],
+        typedConfirmationToken: "BULK-RATES",
+      },
+    });
+    expect(staffBulk.statusCode).toBe(403);
+
     const devBulk = await opsCtx.app.inject({
       method: "PATCH",
       url: "/api/ops/couriers/bulk-rates",
@@ -409,7 +420,7 @@ describe("v1.6.0 Wave 2: Coupons drafts/CSV/settings, Flash Sales pause/rules & 
         typedConfirmationToken: "BULK-RATES",
       },
     });
-    expect(devBulk.statusCode).toBe(403);
+    expect(devBulk.statusCode).toBe(200);
 
     // Valid integer IDR bulk rate update
     const okBulk = await opsCtx.app.inject({
@@ -454,7 +465,21 @@ describe("v1.6.0 Wave 2: Coupons drafts/CSV/settings, Flash Sales pause/rules & 
     ).couriers.find((c) => c.id === createdCrr.id);
     expect(matchedCourier).toBeUndefined();
 
-    // Shipping rules settings RBAC
+    // Shipping rules settings RBAC (v1.7.0 FR-add-13: Admin Manager & Developer allowed; Basic Admin -> 403)
+    const staffShipRules = await opsCtx.app.inject({
+      method: "PATCH",
+      url: "/api/ops/couriers/settings",
+      headers: { cookie: staffCookie },
+      payload: {
+        defaultRegion: "nationwide",
+        autoAwbEnabled: true,
+        freeShippingThresholdIdr: 1000000,
+        insuranceRequiredAboveIdr: 2000000,
+        typedConfirmationToken: "SHIPPING-RULES",
+      },
+    });
+    expect(staffShipRules.statusCode).toBe(403);
+
     const devShipRules = await opsCtx.app.inject({
       method: "PATCH",
       url: "/api/ops/couriers/settings",
@@ -467,7 +492,7 @@ describe("v1.6.0 Wave 2: Coupons drafts/CSV/settings, Flash Sales pause/rules & 
         typedConfirmationToken: "SHIPPING-RULES",
       },
     });
-    expect(devShipRules.statusCode).toBe(403);
+    expect(devShipRules.statusCode).toBe(200);
 
     const mgrShipRules = await opsCtx.app.inject({
       method: "PATCH",
