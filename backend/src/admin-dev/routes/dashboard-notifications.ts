@@ -4,9 +4,10 @@ import { z } from "zod";
 import {
   MarkNotificationReadSchema,
   NotificationCategorySchema,
+  OrderStatusSchema,
   type NotificationCategory,
 } from "@aus/shared/contracts/common";
-import { formatDateWib } from "@aus/shared/utils/format";
+import { formatDateLongWib, formatDateWib } from "@aus/shared/utils/format";
 import { escapeLike, parseOrThrow } from "../../common/index.js";
 import type { StaffAuthRealm } from "../auth-realm.js";
 import {
@@ -30,10 +31,17 @@ const DashboardBucketSchema = z.enum([
   "cancelled",
 ]);
 
+const YmdDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
 const DashboardQuerySchema = z.object({
   bucket: DashboardBucketSchema.default("active_all"),
   q: z.string().trim().max(80).optional(),
   range: z.enum(["7d", "8d", "14d", "30d"]).default("14d"),
+  dateFrom: YmdDateSchema.optional(),
+  dateTo: YmdDateSchema.optional(),
+  status: OrderStatusSchema.optional(),
+  orderDateFrom: YmdDateSchema.optional(),
+  orderDateTo: YmdDateSchema.optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(50).default(8),
 });
@@ -62,6 +70,31 @@ export async function registerDashboardAndNotificationRoutes(
     const query = parseOrThrow(DashboardQuerySchema, req.query ?? {});
 
     const rangeDays = Number(query.range.replace("d", "")) || 14;
+    const hasCustomRevenueRange = Boolean(query.dateFrom && query.dateTo && query.dateFrom <= query.dateTo);
+    const revenueSeriesQuery = hasCustomRevenueRange
+      ? deps.pool.query<{ day_ymd: string; net_idr: string }>(
+          `SELECT
+             TO_CHAR((created_at AT TIME ZONE 'Asia/Jakarta')::date, 'YYYY-MM-DD') AS day_ymd,
+             COALESCE(SUM(net_merchandise_idr + service_charge_amount_idr + tax_amount_idr), 0)::bigint::text AS net_idr
+           FROM commerce.orders
+           WHERE status IN ('paid','packing','shipped','delivered')
+             AND (created_at AT TIME ZONE 'Asia/Jakarta')::date >= $1::date
+             AND (created_at AT TIME ZONE 'Asia/Jakarta')::date <= $2::date
+           GROUP BY day_ymd
+           ORDER BY day_ymd ASC`,
+          [query.dateFrom, query.dateTo]
+        )
+      : deps.pool.query<{ day_ymd: string; net_idr: string }>(
+          `SELECT
+             TO_CHAR((created_at AT TIME ZONE 'Asia/Jakarta')::date, 'YYYY-MM-DD') AS day_ymd,
+             COALESCE(SUM(net_merchandise_idr + service_charge_amount_idr + tax_amount_idr), 0)::bigint::text AS net_idr
+           FROM commerce.orders
+           WHERE status IN ('paid','packing','shipped','delivered')
+             AND (created_at AT TIME ZONE 'Asia/Jakarta')::date >= (NOW() AT TIME ZONE 'Asia/Jakarta')::date - ($1::int - 1)
+           GROUP BY day_ymd
+           ORDER BY day_ymd ASC`,
+          [rangeDays]
+        );
     const [
       statusCountsRes,
       activeReturnOrdersRes,
@@ -78,7 +111,7 @@ export async function registerDashboardAndNotificationRoutes(
       ),
       deps.pool.query<{ order_id: string }>(
         `SELECT DISTINCT order_id FROM commerce.return_exchange_requests
-         WHERE status NOT IN ('rejected','completed','refunded')`
+         WHERE status NOT IN ('rejected','completed','refunded','delivered','exchanged')`
       ),
       deps.pool.query<{ count: number }>(
         `SELECT COUNT(*)::int AS count FROM commerce.orders
@@ -91,19 +124,9 @@ export async function registerDashboardAndNotificationRoutes(
            COALESCE(SUM(net_merchandise_idr + service_charge_amount_idr + tax_amount_idr)
              FILTER (WHERE (created_at AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date - 1), 0)::bigint::text AS yesterday_net
          FROM commerce.orders
-         WHERE status IN ('paid','packing','shipped','delivered','exchanged')`
+         WHERE status IN ('paid','packing','shipped','delivered')`
       ),
-      deps.pool.query<{ day_ymd: string; net_idr: string }>(
-        `SELECT
-           TO_CHAR((created_at AT TIME ZONE 'Asia/Jakarta')::date, 'YYYY-MM-DD') AS day_ymd,
-           COALESCE(SUM(net_merchandise_idr + service_charge_amount_idr + tax_amount_idr), 0)::bigint::text AS net_idr
-         FROM commerce.orders
-         WHERE status IN ('paid','packing','shipped','delivered','exchanged')
-           AND (created_at AT TIME ZONE 'Asia/Jakarta')::date >= (NOW() AT TIME ZONE 'Asia/Jakarta')::date - ($1::int - 1)
-         GROUP BY day_ymd
-         ORDER BY day_ymd ASC`,
-        [rangeDays]
-      ),
+      revenueSeriesQuery,
       deps.pool.query<{ bucket: string; units: number; net_idr: string }>(
         `SELECT
            CASE
@@ -115,7 +138,7 @@ export async function registerDashboardAndNotificationRoutes(
            COALESCE(SUM(oi.unit_price_idr * oi.quantity), 0)::bigint::text AS net_idr
          FROM commerce.order_items oi
          JOIN commerce.orders o ON o.id = oi.order_id
-         WHERE o.status IN ('paid','packing','shipped','delivered','exchanged')
+         WHERE o.status IN ('paid','packing','shipped','delivered')
          GROUP BY bucket`
       ),
       deps.pool.query<{ count: number }>(
@@ -180,7 +203,10 @@ export async function registerDashboardAndNotificationRoutes(
     const params: unknown[] = [];
     const where: string[] = [];
 
-    if (query.bucket === "active_all") {
+    if (query.status) {
+      params.push(query.status);
+      where.push(`o.status = $${params.length}`);
+    } else if (query.bucket === "active_all") {
       where.push("o.status IN ('pending_payment','paid','packing','shipped')");
     } else if (query.bucket === "not_processed") {
       where.push("o.status = 'paid'");
@@ -201,6 +227,15 @@ export async function registerDashboardAndNotificationRoutes(
       where.push("o.status = 'delivered'");
     } else if (query.bucket === "cancelled") {
       where.push("o.status IN ('cancelled','refunded')");
+    }
+
+    if (query.orderDateFrom) {
+      params.push(query.orderDateFrom);
+      where.push(`(o.created_at AT TIME ZONE 'Asia/Jakarta')::date >= $${params.length}::date`);
+    }
+    if (query.orderDateTo) {
+      params.push(query.orderDateTo);
+      where.push(`(o.created_at AT TIME ZONE 'Asia/Jakarta')::date <= $${params.length}::date`);
     }
 
     if (query.q && query.q.length > 0) {
@@ -266,6 +301,7 @@ export async function registerDashboardAndNotificationRoutes(
       bucket: query.bucket,
       range: query.range,
       asOfWib: formatDateWib(new Date(), true),
+      asOfDateWib: formatDateLongWib(new Date()),
       bucketCounts,
       pagination: {
         page: safePage,

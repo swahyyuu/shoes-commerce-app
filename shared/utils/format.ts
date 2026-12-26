@@ -69,6 +69,40 @@ export function formatDateWib(
   return `${day} ${month} ${year}, ${hour}:${minute} WIB`;
 }
 
+const MONTHS_LONG = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+] as const;
+
+/** Format a date strictly in Asia/Jakarta (WIB) as `27 December 2026`. */
+export function formatDateLongWib(input: Date | string | number): string {
+  const date = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(date.getTime())) {
+    throw new RangeError(`Invalid date input: ${String(input)}`);
+  }
+  const parts = WIB_FORMATTER.formatToParts(date);
+  const get = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((p) => p.type === type)?.value ?? "";
+  const day = String(Number(get("day")));
+  const monthIdx = Number(get("month")) - 1;
+  const month = MONTHS_LONG[monthIdx];
+  const year = get("year");
+  if (!day || !month || !year) {
+    throw new Error("Failed to format long WIB date parts");
+  }
+  return `${day} ${month} ${year}`;
+}
+
 /** Normalize a display title into a URL-safe lowercase hyphenated slug. */
 export function slugify(value: string, fallback = "sneaker-model"): string {
   return (

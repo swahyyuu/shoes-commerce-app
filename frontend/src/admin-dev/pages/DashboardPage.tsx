@@ -1,33 +1,27 @@
 import {
+  Area,
+  AreaChart,
   CartesianGrid,
-  Cell,
-  Line,
-  LineChart,
-  Pie,
-  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
-import { ArrowUpRight, ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import {
-  formatOrderStatusLabel,
-  type PiiAccessScope,
-} from "@aus/shared/contracts/common";
+import { formatOrderStatusLabel } from "@aus/shared/contracts/common";
 import { InfoTooltip } from "@common/components/InfoTooltip";
-import { StatusBadge, ValidationSummary } from "@common/components/States";
+import { StatusBadge } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
-import { formatDateWib, formatIdr } from "@common/format";
+import { formatDateLongWib, formatDateWib, formatIdr } from "@common/format";
 import {
   ANALYTICS_TOP_PRODUCTS,
   SEED_ANALYTICS_30_DAYS,
-  SEED_CUSTOMER_PERSONAS,
 } from "../data/mockData";
 import { useOps } from "../context/OpsContext";
 import { opsLiveApi } from "../services/liveClient";
+import { FilterPopover } from "../components/FilterPopover";
 import {
   formatStaffRoleLabel,
   getStaffInitials,
@@ -37,8 +31,6 @@ import {
   OPS_CHART_TOOLTIP_LABEL_STYLE,
   OPS_CHART_TOOLTIP_STYLE,
 } from "../utils/opsHelpers";
-
-const GENDER_COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-5)"];
 
 const TRACKER_TABS = [
   { id: "active_all", label: "Active Orders" },
@@ -75,16 +67,31 @@ export function DashboardPage() {
     products,
     chatThreads,
     staffList,
-    submitPiiRequest,
-    refreshPiiGrants,
   } = useOps();
   const [searchParams, setSearchParams] = useSearchParams();
   const bucket = searchParams.get("bucket") || "active_all";
-  const [revenueRange, setRevenueRange] = useState<"7d" | "14d" | "30d">("14d");
   const [trackerPage, setTrackerPage] = useState(1);
+
+  // Net Revenue chart Apply-gated date range (preset OR custom dateFrom/dateTo)
+  const [revenueFilter, setRevenueFilter] = useState<{
+    range: "7d" | "14d" | "30d";
+    dateFrom: string;
+    dateTo: string;
+  }>({ range: "14d", dateFrom: "", dateTo: "" });
+  const [draftRevenueFilter, setDraftRevenueFilter] = useState(revenueFilter);
+
+  // Recent Incoming Orders Apply-gated filter
+  const [orderFilter, setOrderFilter] = useState({
+    status: "",
+    q: "",
+    dateFrom: "",
+    dateTo: "",
+  });
+  const [draftOrderFilter, setDraftOrderFilter] = useState(orderFilter);
 
   // Live API overview snapshot (only fetched when liveMode=true)
   const [liveOverview, setLiveOverview] = useState<{
+    asOfDateWib?: string;
     todayNetRevenueIdr: number;
     yesterdayNetRevenueIdr: number;
     revenueDeltaPercent: number | null;
@@ -93,24 +100,20 @@ export function DashboardPage() {
     unreadChatsCount: number;
     unprocessedOrdersCount: number;
     revenueSeries: Array<{ date: string; label: string; netRevenueIdr: number }>;
-    genderBreakdown: Array<{ gender: string; label: string; units: number; netIdr: number }>;
+    orders?: Array<Record<string, unknown>>;
     pagination?: { page: number; pageSize: number; total: number; totalPages: number };
   } | null>(null);
   const [liveOnlineStaff, setLiveOnlineStaff] = useState<OnlineStaffRow[] | null>(null);
 
-  // Manager PII break-glass request inline panel state
-  const [piiReqOpen, setPiiReqOpen] = useState(false);
-  const [piiScope, setPiiScope] = useState<PiiAccessScope>("single_customer");
-  const [piiTarget, setPiiTarget] = useState(SEED_CUSTOMER_PERSONAS[0]!.id);
-  const [piiReason, setPiiReason] = useState("");
-  const [piiDuration, setPiiDuration] = useState(60);
-  const [piiFeedback, setPiiFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
-
   const isManagerOrDev = role === "admin_manager" || role === "developer";
+  const liveDateLabel = useMemo(
+    () => (liveMode && liveOverview?.asOfDateWib ? liveOverview.asOfDateWib : formatDateLongWib(new Date())),
+    [liveMode, liveOverview?.asOfDateWib]
+  );
 
   useEffect(() => {
     setTrackerPage(1);
-  }, [bucket]);
+  }, [bucket, orderFilter.status, orderFilter.q, orderFilter.dateFrom, orderFilter.dateTo]);
 
   useEffect(() => {
     if (!liveMode) return;
@@ -118,13 +121,20 @@ export function DashboardPage() {
     opsLiveApi
       .getDashboard({
         bucket,
-        range: revenueRange,
+        range: revenueFilter.range,
+        dateFrom: revenueFilter.dateFrom || undefined,
+        dateTo: revenueFilter.dateTo || undefined,
+        status: orderFilter.status || undefined,
+        q: orderFilter.q || undefined,
+        orderDateFrom: orderFilter.dateFrom || undefined,
+        orderDateTo: orderFilter.dateTo || undefined,
         page: trackerPage,
         pageSize: TRACKER_PAGE_SIZE,
       })
       .then((res) => {
         if (!active) return;
         setLiveOverview({
+          asOfDateWib: res.asOfDateWib,
           todayNetRevenueIdr: res.summary?.todayNetRevenueIdr ?? 0,
           yesterdayNetRevenueIdr: res.summary?.yesterdayNetRevenueIdr ?? 0,
           revenueDeltaPercent: res.summary?.revenueDeltaPercent ?? null,
@@ -133,7 +143,7 @@ export function DashboardPage() {
           unreadChatsCount: res.summary?.unreadChatsCount ?? 0,
           unprocessedOrdersCount: res.summary?.unprocessedOrdersCount ?? 0,
           revenueSeries: res.revenueSeries ?? [],
-          genderBreakdown: res.genderBreakdown ?? [],
+          orders: res.orders ?? [],
           pagination: res.pagination,
         });
       })
@@ -141,7 +151,7 @@ export function DashboardPage() {
     return () => {
       active = false;
     };
-  }, [liveMode, bucket, revenueRange, trackerPage]);
+  }, [liveMode, bucket, revenueFilter, orderFilter, trackerPage]);
 
   useEffect(() => {
     if (!liveMode || !isManagerOrDev) return;
@@ -161,7 +171,6 @@ export function DashboardPage() {
               lastSeenAt: s.lastSeenAt,
             }));
           const next = sortStaffDeterministically(mapped);
-          // Stable reconciliation to prevent unnecessary re-render flicker (BUG-170-01)
           setLiveOnlineStaff((prev) => {
             if (
               prev &&
@@ -185,27 +194,34 @@ export function DashboardPage() {
     };
   }, [liveMode, isManagerOrDev]);
 
-  const rangeDays = revenueRange === "7d" ? 7 : revenueRange === "30d" ? 30 : 14;
+  const rangeDays = revenueFilter.range === "7d" ? 7 : revenueFilter.range === "30d" ? 30 : 14;
 
-  const lineData = useMemo(() => {
+  const revenueData = useMemo(() => {
     if (liveMode && liveOverview && liveOverview.revenueSeries.length > 0) {
       return liveOverview.revenueSeries.map((d) => ({
         label: d.label,
-        revenueM: Number((d.netRevenueIdr / 1_000_000).toFixed(2)),
+        netM: Number((d.netRevenueIdr / 1_000_000).toFixed(2)),
       }));
     }
-    return SEED_ANALYTICS_30_DAYS.slice(-rangeDays).map((d) => ({
+    const base =
+      revenueFilter.dateFrom && revenueFilter.dateTo
+        ? SEED_ANALYTICS_30_DAYS.filter(
+            (d) =>
+              d.dateIso.slice(0, 10) >= revenueFilter.dateFrom &&
+              d.dateIso.slice(0, 10) <= revenueFilter.dateTo
+          )
+        : SEED_ANALYTICS_30_DAYS.slice(-rangeDays);
+    return base.map((d) => ({
       label: formatDateWib(d.dateIso).slice(0, 6),
-      revenueM: Number((d.netRevenueIdr / 1_000_000).toFixed(2)),
+      netM: Number((d.netRevenueIdr / 1_000_000).toFixed(2)),
     }));
-  }, [liveMode, liveOverview, rangeDays]);
+  }, [liveMode, liveOverview, revenueFilter, rangeDays]);
 
   const totalRangeM = useMemo(
-    () => lineData.reduce((sum, d) => sum + d.revenueM, 0),
-    [lineData]
+    () => revenueData.reduce((sum, d) => sum + d.netM, 0),
+    [revenueData]
   );
 
-  // Real Today vs Yesterday revenue delta
   const todayRevenueIdr =
     liveMode && liveOverview
       ? liveOverview.todayNetRevenueIdr
@@ -223,42 +239,6 @@ export function DashboardPage() {
           ? 100
           : 0;
 
-  // Gender Category breakdown donut (Mens / Womens / Kids)
-  const genderData = useMemo(() => {
-    if (liveMode && liveOverview && liveOverview.genderBreakdown.length > 0) {
-      return liveOverview.genderBreakdown;
-    }
-    const counts: Record<"Mens" | "Womens" | "Kids", { units: number; netIdr: number }> = {
-      Mens: { units: 0, netIdr: 0 },
-      Womens: { units: 0, netIdr: 0 },
-      Kids: { units: 0, netIdr: 0 },
-    };
-    for (const ord of orders) {
-      if (ord.status === "cancelled" || ord.status === "refunded") continue;
-      const matched = products.find((p) => p.skuBaseCode === ord.skuBaseCode);
-      const bucketLabel: "Mens" | "Womens" | "Kids" =
-        matched?.gender === "women"
-          ? "Womens"
-          : matched?.gender === "kids"
-            ? "Kids"
-            : "Mens";
-      counts[bucketLabel].units += ord.qty;
-      counts[bucketLabel].netIdr += ord.subtotalIdr;
-    }
-    return (["Mens", "Womens", "Kids"] as const).map((label) => ({
-      gender: label === "Mens" ? "men" : label === "Womens" ? "women" : "kids",
-      label,
-      units: counts[label].units,
-      netIdr: counts[label].netIdr,
-    }));
-  }, [liveMode, liveOverview, orders, products]);
-
-  const totalGenderUnits = useMemo(
-    () => genderData.reduce((sum, g) => sum + g.units, 0),
-    [genderData]
-  );
-
-  // Deterministic online staff only (BUG-170-01)
   const onlineStaff = useMemo(() => {
     if (liveMode && liveOnlineStaff) return liveOnlineStaff;
     const onlyOnline: OnlineStaffRow[] = staffList
@@ -287,15 +267,31 @@ export function DashboardPage() {
             : o.bucket === id
     ).length;
 
-  const filteredQueueOrders = orders.filter((o) =>
-    bucket === "all"
-      ? true
-      : bucket === "active_all"
-        ? o.bucket !== "delivered" && o.bucket !== "cancelled"
-        : bucket === "shipping"
-          ? o.status === "shipped"
-          : o.bucket === bucket
-  );
+  const filteredQueueOrders = useMemo(() => {
+    const qLower = orderFilter.q.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (orderFilter.status) {
+        if (o.status !== orderFilter.status) return false;
+      } else {
+        const matchesBucket =
+          bucket === "all"
+            ? true
+            : bucket === "active_all"
+              ? o.bucket !== "delivered" && o.bucket !== "cancelled"
+              : bucket === "shipping"
+                ? o.status === "shipped"
+                : o.bucket === bucket;
+        if (!matchesBucket) return false;
+      }
+      if (qLower && !o.lookupCode.toLowerCase().includes(qLower) && !o.productName.toLowerCase().includes(qLower)) {
+        return false;
+      }
+      if (orderFilter.dateFrom && o.createdAt.slice(0, 10) < orderFilter.dateFrom) return false;
+      if (orderFilter.dateTo && o.createdAt.slice(0, 10) > orderFilter.dateTo) return false;
+      return true;
+    });
+  }, [orders, bucket, orderFilter]);
+
   const trackerTotalPages = Math.max(
     1,
     Math.ceil(filteredQueueOrders.length / TRACKER_PAGE_SIZE)
@@ -316,11 +312,10 @@ export function DashboardPage() {
               .length,
           0
         );
-  const unprocessedOrders = orders.filter((o) => o.status === "paid");
   const unprocessedCount =
     liveMode && liveOverview
       ? liveOverview.unprocessedOrdersCount
-      : unprocessedOrders.length;
+      : orders.filter((o) => o.status === "paid").length;
   const unreadChatCount =
     liveMode && liveOverview
       ? liveOverview.unreadChatsCount
@@ -333,161 +328,32 @@ export function DashboardPage() {
     setSearchParams(next, { replace: true });
   };
 
+  const revenueActiveCount =
+    revenueFilter.dateFrom || revenueFilter.dateTo
+      ? 1
+      : revenueFilter.range !== "14d"
+        ? 1
+        : 0;
+  const orderFilterActiveCount =
+    (orderFilter.status ? 1 : 0) +
+    (orderFilter.q ? 1 : 0) +
+    (orderFilter.dateFrom || orderFilter.dateTo ? 1 : 0);
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
-            Operations Overview
-          </h1>
-          <div className="flex flex-wrap items-center gap-2 mt-1 text-[13px] text-[var(--text-secondary)]">
-            <span className="font-mono-num">
-              {formatDateWib("2026-12-20T12:00:00.000Z", true)}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Live fulfillment KPIs, footwear revenue trends, and active team presence.
-            </span>
-            <span
-              data-testid="ops-live-connection-pill"
-              className="inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full bg-[var(--status-success-bg)] text-[var(--status-success-ink)] text-[11px] font-semibold"
-            >
-              <span
-                className="w-1.5 h-1.5 rounded-full bg-[var(--status-success-ink)]"
-                aria-hidden="true"
-              />
-              Live Connection
-            </span>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {role === "admin_manager" && (
-            <button
-              type="button"
-              data-testid="request-pii-access-btn"
-              onClick={() => {
-                setPiiReqOpen((v) => !v);
-                setPiiFeedback(null);
-              }}
-              className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px] font-semibold cursor-pointer hover:bg-[var(--bg-surface)]"
-            >
-              Request PII Access
-            </button>
-          )}
-        </div>
+      <div>
+        <h1 className="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
+          Operations Overview
+        </h1>
+        <p
+          data-testid="dashboard-live-date"
+          className="mt-1 text-[13px] text-[var(--text-secondary)]"
+        >
+          {liveDateLabel}
+        </p>
       </div>
 
-      {piiReqOpen && role === "admin_manager" && (
-        <section className="rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 space-y-3 text-[13px]">
-          <h2 className="text-[15px] font-bold">Request Break-Glass PII Vault Access</h2>
-          <p className="text-[12px] text-[var(--text-secondary)]">
-            Submits a logged request to Developer. Access only unlocks after Developer approves and grants a timed session.
-          </p>
-          {piiFeedback && !piiFeedback.ok && <ValidationSummary errors={[piiFeedback.msg]} />}
-          {piiFeedback && piiFeedback.ok && <StatusBadge tone="success">{piiFeedback.msg}</StatusBadge>}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <select
-              value={piiScope}
-              aria-label="PII request scope"
-              onChange={(e) => {
-                const s = e.target.value as PiiAccessScope;
-                setPiiScope(s);
-                setPiiDuration(s === "single_customer" ? 60 : 240);
-              }}
-              className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            >
-              <option value="single_customer">Single Customer (60m default)</option>
-              <option value="full_directory">Full Directory (max 240m)</option>
-            </select>
-            {piiScope === "single_customer" && (
-              <select
-                value={piiTarget}
-                aria-label="Target customer"
-                onChange={(e) => setPiiTarget(e.target.value)}
-                className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              >
-                {SEED_CUSTOMER_PERSONAS.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.fullName} ({c.emailMasked})
-                  </option>
-                ))}
-              </select>
-            )}
-            <input
-              type="number"
-              min={15}
-              max={240}
-              aria-label="Duration minutes"
-              value={piiDuration}
-              onChange={(e) => setPiiDuration(Number(e.target.value))}
-              className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-            />
-          </div>
-          <textarea
-            rows={2}
-            value={piiReason}
-            onChange={(e) => setPiiReason(e.target.value)}
-            placeholder="Operational justification (min. 15 characters)..."
-            className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-          />
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setPiiReqOpen(false)}
-              className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] cursor-pointer"
-            >
-              Close
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                if (liveMode) {
-                  try {
-                    await opsLiveApi.requestPiiAccess({
-                      scope: piiScope,
-                      targetCustomerId: piiScope === "single_customer" ? piiTarget : undefined,
-                      reason: piiReason,
-                      durationMinutes: piiDuration,
-                    });
-                    await refreshPiiGrants();
-                    setPiiReason("");
-                    setPiiFeedback({
-                      ok: true,
-                      msg: "Request submitted to Developer & PII_ACCESS_REQUESTED logged.",
-                    });
-                  } catch (err) {
-                    setPiiFeedback({
-                      ok: false,
-                      msg: err instanceof Error ? err.message : "PII request failed.",
-                    });
-                  }
-                  return;
-                }
-                const res = submitPiiRequest({
-                  scope: piiScope,
-                  targetCustomerId: piiScope === "single_customer" ? piiTarget : undefined,
-                  reason: piiReason,
-                  durationMinutes: piiDuration,
-                });
-                if (!res.ok) {
-                  setPiiFeedback({ ok: false, msg: res.error });
-                  return;
-                }
-                setPiiReason("");
-                setPiiFeedback({
-                  ok: true,
-                  msg: "Request submitted to Developer & PII_ACCESS_REQUESTED logged.",
-                });
-              }}
-              className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold cursor-pointer"
-            >
-              Submit Request
-            </button>
-          </div>
-        </section>
-      )}
-
-      {/* 4 KPI Cards — no sparkline on Today's Net Revenue, Pack Now clipping fixed */}
+      {/* 4 KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div
           data-testid="kpi-today-revenue"
@@ -602,83 +468,159 @@ export function DashboardPage() {
         </div>
       </div>
 
-      {/* Analytics Row: Smooth Rounded Line Chart (Net Revenue) + Top Models + Gender Category Donut */}
+      {/* Analytics Row: Enlarged Revenue Growth-style AreaChart + Top Models (Gender Category removed) */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        <div className="xl:col-span-6">
+        <div className="xl:col-span-8">
           <section
             data-testid="dashboard-net-revenue-chart"
-            className="h-[348px] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 flex flex-col"
+            className="h-[388px] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 flex flex-col"
           >
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-              <h2 className="text-[15px] font-semibold flex items-center gap-1.5">
-                Net Revenue (Rp Juta)
-                <InfoTooltip
-                  title="Net Revenue Trend"
-                  description="Daily net paid revenue smoothed across the selected calendar window."
-                />
-              </h2>
+              <div>
+                <h2 className="text-[16px] font-semibold flex items-center gap-1.5">
+                  Net Revenue (Rp Juta)
+                  <InfoTooltip
+                    title="Net Revenue"
+                    description="Daily net paid revenue plotted across your selected date range."
+                  />
+                </h2>
+                <p className="text-[11.5px] text-[var(--text-muted)]">
+                  {revenueFilter.dateFrom && revenueFilter.dateTo
+                    ? `${revenueFilter.dateFrom} to ${revenueFilter.dateTo}`
+                    : `Last ${rangeDays} days`}
+                </p>
+              </div>
               <div className="flex items-center gap-2">
-                <span className="h-7 px-2.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] font-mono-num font-semibold text-[var(--text-secondary)] inline-flex items-center whitespace-nowrap">
+                <span className="h-8 px-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px] font-mono-num font-semibold text-[var(--text-secondary)] inline-flex items-center whitespace-nowrap">
                   Rp {totalRangeM.toFixed(1)}M
                 </span>
-                <select
-                  aria-label="Net revenue date range"
-                  data-testid="dashboard-revenue-range-select"
-                  value={revenueRange}
-                  onChange={(e) => setRevenueRange(e.target.value as "7d" | "14d" | "30d")}
-                  className="h-7 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[11.5px] font-semibold"
+                <FilterPopover
+                  variant="kebab"
+                  label="Net revenue date range options"
+                  title="Net Revenue Date Range"
+                  testId="dashboard-revenue-kebab-btn"
+                  activeCount={revenueActiveCount}
+                  hasDraftChanges={
+                    draftRevenueFilter.range !== revenueFilter.range ||
+                    draftRevenueFilter.dateFrom !== revenueFilter.dateFrom ||
+                    draftRevenueFilter.dateTo !== revenueFilter.dateTo
+                  }
+                  onOpen={() => setDraftRevenueFilter(revenueFilter)}
+                  onApply={() => setRevenueFilter(draftRevenueFilter)}
+                  onReset={() => {
+                    const resetVal = { range: "14d" as const, dateFrom: "", dateTo: "" };
+                    setDraftRevenueFilter(resetVal);
+                    setRevenueFilter(resetVal);
+                  }}
                 >
-                  <option value="7d">Last 7 Days</option>
-                  <option value="14d">Last 14 Days</option>
-                  <option value="30d">Last 30 Days</option>
-                </select>
+                  <div className="space-y-2">
+                    <span className="font-medium block">Quick Range</span>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(["7d", "14d", "30d"] as const).map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() =>
+                            setDraftRevenueFilter({ range: preset, dateFrom: "", dateTo: "" })
+                          }
+                          className={`h-8 rounded-[var(--radius-sm)] border text-[12px] font-semibold cursor-pointer ${
+                            !draftRevenueFilter.dateFrom &&
+                            !draftRevenueFilter.dateTo &&
+                            draftRevenueFilter.range === preset
+                              ? "border-[var(--brand-primary-aa)] bg-[var(--bg-peach-soft)] text-[var(--brand-link-aa)]"
+                              : "border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+                          }`}
+                        >
+                          {preset.toUpperCase()}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block">
+                      <span className="font-medium block mb-1">From Date</span>
+                      <input
+                        type="date"
+                        aria-label="Net revenue from date"
+                        value={draftRevenueFilter.dateFrom}
+                        onChange={(e) =>
+                          setDraftRevenueFilter((d) => ({ ...d, dateFrom: e.target.value }))
+                        }
+                        className="w-full h-9 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[11.5px]"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="font-medium block mb-1">To Date</span>
+                      <input
+                        type="date"
+                        aria-label="Net revenue to date"
+                        value={draftRevenueFilter.dateTo}
+                        onChange={(e) =>
+                          setDraftRevenueFilter((d) => ({ ...d, dateTo: e.target.value }))
+                        }
+                        className="w-full h-9 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[11.5px]"
+                      />
+                    </label>
+                  </div>
+                </FilterPopover>
               </div>
             </div>
             <div className="flex-1 min-h-0" aria-hidden="true">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={lineData} margin={{ top: 8, right: 12, left: 0, bottom: 2 }} accessibilityLayer={false}>
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    stroke="var(--border-subtle)"
-                    vertical={false}
-                  />
-                  <XAxis
-                    dataKey="label"
-                    interval="preserveStartEnd"
-                    tick={OPS_CHART_AXIS_TICK_SM}
-                    tickMargin={6}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    tick={OPS_CHART_AXIS_TICK}
-                    axisLine={false}
-                    tickLine={false}
-                    width={36}
-                  />
-                  <Tooltip
-                    formatter={(val: unknown) => [`Rp ${String(val)}M`, "Net Revenue"]}
-                    contentStyle={OPS_CHART_TOOLTIP_STYLE}
-                    itemStyle={OPS_CHART_TOOLTIP_ITEM_STYLE}
-                    labelStyle={OPS_CHART_TOOLTIP_LABEL_STYLE}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="revenueM"
-                    stroke="var(--chart-1)"
-                    strokeWidth={3}
-                    strokeLinecap="round"
-                    dot={false}
-                    activeDot={{ r: 5, fill: "var(--chart-1)" }}
-                    isAnimationActive={false}
-                  />
-                </LineChart>
-              </ResponsiveContainer>
+              {revenueData.length === 0 ? (
+                <div className="h-full flex items-center justify-center text-[12.5px] text-[var(--text-muted)]">
+                  No revenue data for the selected date range.
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart
+                    data={revenueData}
+                    margin={{ top: 8, right: 14, left: 0, bottom: 2 }}
+                    accessibilityLayer={false}
+                  >
+                    <CartesianGrid
+                      strokeDasharray="3 3"
+                      stroke="var(--border-subtle)"
+                      vertical={false}
+                    />
+                    <XAxis
+                      dataKey="label"
+                      interval="preserveStartEnd"
+                      tick={OPS_CHART_AXIS_TICK_SM}
+                      tickMargin={6}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      tick={OPS_CHART_AXIS_TICK}
+                      axisLine={false}
+                      tickLine={false}
+                      width={38}
+                    />
+                    <Tooltip
+                      formatter={(val: unknown) => [`Rp ${String(val)}M`, "Net Revenue"]}
+                      contentStyle={OPS_CHART_TOOLTIP_STYLE}
+                      itemStyle={OPS_CHART_TOOLTIP_ITEM_STYLE}
+                      labelStyle={OPS_CHART_TOOLTIP_LABEL_STYLE}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="netM"
+                      name="Net Revenue (M)"
+                      stroke="var(--chart-1)"
+                      strokeWidth={2.5}
+                      fill="var(--chart-1)"
+                      fillOpacity={0.22}
+                      activeDot={{ r: 5, fill: "var(--chart-1)" }}
+                      isAnimationActive={false}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              )}
             </div>
           </section>
         </div>
 
-        <div className="xl:col-span-3 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 h-[348px] flex flex-col">
+        <div className="xl:col-span-4 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 h-[388px] flex flex-col">
           <h2 className="text-[15px] font-semibold mb-3 flex items-center gap-1.5">
             Top Footwear Models
             <InfoTooltip
@@ -719,83 +661,9 @@ export function DashboardPage() {
             ))}
           </div>
         </div>
-
-        <div className="xl:col-span-3">
-          <section
-            data-testid="dashboard-gender-donut"
-            className="h-[348px] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 flex flex-col"
-          >
-            <h2 className="text-[15px] font-semibold mb-2 flex items-center gap-1.5">
-              Gender Category
-              <InfoTooltip
-                title="Gender Category Breakdown"
-                description="Share of footwear pairs ordered across Mens, Womens, and Kids."
-              />
-            </h2>
-            <div className="relative flex-1 min-h-0" aria-hidden="true">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart accessibilityLayer={false}>
-                  <Pie
-                    data={genderData}
-                    dataKey="units"
-                    nameKey="label"
-                    innerRadius={54}
-                    outerRadius={80}
-                    paddingAngle={3}
-                    rootTabIndex={-1}
-                    isAnimationActive={false}
-                  >
-                    {genderData.map((_, i) => (
-                      <Cell key={i} fill={GENDER_COLORS[i % GENDER_COLORS.length]} />
-                    ))}
-                  </Pie>
-                  <Tooltip
-                    formatter={(val: unknown, name: unknown) => [`${String(val)} pairs`, String(name)]}
-                    contentStyle={OPS_CHART_TOOLTIP_STYLE}
-                    itemStyle={OPS_CHART_TOOLTIP_ITEM_STYLE}
-                    labelStyle={OPS_CHART_TOOLTIP_LABEL_STYLE}
-                  />
-                </PieChart>
-              </ResponsiveContainer>
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
-                <span className="font-mono-num text-[16px] font-extrabold text-[var(--text-primary)]">
-                  {totalGenderUnits}
-                </span>
-                <span className="text-[10.5px] text-[var(--text-muted)]">
-                  Total Pairs
-                </span>
-              </div>
-            </div>
-            <div className="grid grid-cols-1 gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
-              {genderData.map((g, i) => {
-                const pct =
-                  totalGenderUnits > 0
-                    ? Math.round((g.units / totalGenderUnits) * 100)
-                    : 0;
-                return (
-                  <span
-                    key={g.label}
-                    className="flex items-center justify-between gap-2 font-mono-num"
-                  >
-                    <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: GENDER_COLORS[i % GENDER_COLORS.length] }}
-                      />
-                      {g.label}
-                    </span>
-                    <span className="shrink-0 text-[var(--text-muted)]">
-                      {pct}% · {g.units}
-                    </span>
-                  </span>
-                );
-              })}
-            </div>
-          </section>
-        </div>
       </div>
 
-      {/* Order Status Quick-Tracker (paginated + filtered) + Real Online Staff & Admins */}
+      {/* Recent Incoming Orders + Real Online Staff & Admins */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
         <section
           className={`${
@@ -805,30 +673,110 @@ export function DashboardPage() {
           <div className="px-5 pt-4 pb-3 border-b border-[var(--border-subtle)] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-[16px] font-bold">Order Status Quick-Tracker</h2>
+                <h2 className="text-[16px] font-bold">Recent Incoming Orders</h2>
                 <p className="text-[12px] text-[var(--text-muted)]">
-                  Filter active queues and jump directly to Product Orders detail.
+                  Track incoming orders and open Order Details directly.
                 </p>
               </div>
-              <Link
-                to="/admin/orders"
-                className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold inline-flex items-center gap-1"
+              <FilterPopover
+                variant="kebab"
+                label="Filter recent incoming orders"
+                title="Filter Recent Orders"
+                testId="recent-orders-kebab-btn"
+                activeCount={orderFilterActiveCount}
+                hasDraftChanges={
+                  draftOrderFilter.status !== orderFilter.status ||
+                  draftOrderFilter.q !== orderFilter.q ||
+                  draftOrderFilter.dateFrom !== orderFilter.dateFrom ||
+                  draftOrderFilter.dateTo !== orderFilter.dateTo
+                }
+                onOpen={() => setDraftOrderFilter(orderFilter)}
+                onApply={() => setOrderFilter(draftOrderFilter)}
+                onReset={() => {
+                  const empty = { status: "", q: "", dateFrom: "", dateTo: "" };
+                  setDraftOrderFilter(empty);
+                  setOrderFilter(empty);
+                }}
               >
-                Product Orders
-                <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
-              </Link>
+                <label className="block">
+                  <span className="font-medium block mb-1">Order Code</span>
+                  <input
+                    type="search"
+                    aria-label="Filter recent orders by code"
+                    placeholder="e.g., AUS-9L2M7Q"
+                    value={draftOrderFilter.q}
+                    onChange={(e) =>
+                      setDraftOrderFilter((d) => ({ ...d, q: e.target.value }))
+                    }
+                    className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[12px]"
+                  />
+                </label>
+                <label className="block">
+                  <span className="font-medium block mb-1">Status</span>
+                  <select
+                    aria-label="Filter recent orders by status"
+                    value={draftOrderFilter.status}
+                    onChange={(e) =>
+                      setDraftOrderFilter((d) => ({ ...d, status: e.target.value }))
+                    }
+                    className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                  >
+                    <option value="">All Statuses</option>
+                    <option value="pending_payment">Pending Payment</option>
+                    <option value="paid">Awaiting Packing</option>
+                    <option value="packing">Packing</option>
+                    <option value="shipped">Shipping</option>
+                    <option value="delivered">Delivered</option>
+                    <option value="cancelled">Cancelled</option>
+                    <option value="refunded">Refunded</option>
+                  </select>
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block">
+                    <span className="font-medium block mb-1">From Date</span>
+                    <input
+                      type="date"
+                      aria-label="Recent orders from date"
+                      value={draftOrderFilter.dateFrom}
+                      onChange={(e) =>
+                        setDraftOrderFilter((d) => ({ ...d, dateFrom: e.target.value }))
+                      }
+                      className="w-full h-9 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[11.5px]"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="font-medium block mb-1">To Date</span>
+                    <input
+                      type="date"
+                      aria-label="Recent orders to date"
+                      value={draftOrderFilter.dateTo}
+                      onChange={(e) =>
+                        setDraftOrderFilter((d) => ({ ...d, dateTo: e.target.value }))
+                      }
+                      className="w-full h-9 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[11.5px]"
+                    />
+                  </label>
+                </div>
+              </FilterPopover>
             </div>
 
-            <div role="tablist" aria-label="Order quick-tracker tabs" className="flex flex-wrap gap-4 border-t border-[var(--border-subtle)] pt-2">
+            <div
+              role="tablist"
+              aria-label="Recent incoming orders tabs"
+              className="flex flex-wrap gap-4 border-t border-[var(--border-subtle)] pt-2"
+            >
               {TRACKER_TABS.map((t) => {
-                const active = bucket === t.id;
+                const active = !orderFilter.status && bucket === t.id;
                 return (
                   <button
                     key={t.id}
                     type="button"
                     role="tab"
                     aria-selected={active}
-                    onClick={() => setBucket(t.id)}
+                    onClick={() => {
+                      setOrderFilter((f) => ({ ...f, status: "" }));
+                      setBucket(t.id);
+                    }}
                     className={`pb-1.5 text-[12.5px] font-semibold border-b-2 transition-colors cursor-pointer ${
                       active
                         ? "border-[var(--brand-primary-aa)] text-[var(--brand-link-aa)]"
@@ -845,8 +793,8 @@ export function DashboardPage() {
           {queueOrders.length === 0 ? (
             <div className="p-6">
               <SneakerEmptyState
-                title="No orders in selected bucket"
-                description="Switch the Order Status Quick-Tracker tab to view another operational queue."
+                title="No orders match the current view"
+                description="Reset the filter menu or switch tabs to inspect another order queue."
               />
             </div>
           ) : (
@@ -854,49 +802,45 @@ export function DashboardPage() {
               <div
                 tabIndex={0}
                 role="region"
-                aria-label="Order status quick-tracker table"
+                aria-label="Recent incoming orders table"
                 className="overflow-x-auto"
               >
-                <table className="w-full text-[12.5px]">
+                <table className="w-full text-[12px]">
                   <thead className="bg-[var(--bg-peach-soft)] text-[var(--text-secondary)] text-left border-b border-[var(--border-subtle)]">
                     <tr>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Order Code</th>
-                      <th className="py-2.5 px-3 font-semibold">Footwear</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Placed (WIB)</th>
-                      <th className="py-2.5 px-3 font-semibold text-right whitespace-nowrap">Total</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Status</th>
+                      <th className="py-2.5 px-2.5 font-semibold whitespace-nowrap">Order Code</th>
+                      <th className="py-2.5 px-2.5 font-semibold">Footwear</th>
+                      <th className="py-2.5 px-2.5 font-semibold whitespace-nowrap">Placed</th>
+                      <th className="py-2.5 px-2.5 font-semibold text-right whitespace-nowrap">Total</th>
+                      <th className="py-2.5 px-2.5 font-semibold whitespace-nowrap">Status</th>
+                      <th className="py-2.5 px-2.5 font-semibold text-right whitespace-nowrap">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-subtle)]">
                     {queueOrders.map((o) => (
                       <tr key={o.orderToken} className="h-[52px] hover:bg-[var(--bg-surface)]">
-                        <td className="px-3 font-mono-num font-semibold whitespace-nowrap">
-                          <Link
-                            to={`/admin/orders/${o.orderToken}`}
-                            className="brand-link hover:underline"
-                          >
-                            {o.lookupCode}
-                          </Link>
+                        <td className="px-2.5 font-mono-num font-semibold whitespace-nowrap">
+                          {o.lookupCode}
                         </td>
-                        <td className="px-3">
+                        <td className="px-2.5">
                           <div className="flex items-center gap-2 min-w-0">
                             <img
                               src={o.image}
                               alt=""
-                              width={30}
-                              height={30}
-                              className="w-7.5 h-7.5 rounded-[var(--radius-sm)] shoe-mat object-contain p-0.5 border border-[var(--border-subtle)] shrink-0"
+                              width={28}
+                              height={28}
+                              className="w-7 h-7 rounded-[var(--radius-sm)] shoe-mat object-contain p-0.5 border border-[var(--border-subtle)] shrink-0"
                             />
-                            <span className="truncate max-w-[140px]">{o.productName}</span>
+                            <span className="truncate max-w-[125px]">{o.productName}</span>
                           </div>
                         </td>
-                        <td className="px-3 font-mono text-[11px] text-[var(--text-muted)] whitespace-nowrap">
-                          {formatDateWib(o.createdAt, true)}
+                        <td className="px-2.5 font-mono text-[11px] text-[var(--text-muted)] whitespace-nowrap">
+                          {formatDateWib(o.createdAt, false)}
                         </td>
-                        <td className="px-3 font-mono-num text-right whitespace-nowrap">
+                        <td className="px-2.5 font-mono-num text-right whitespace-nowrap">
                           {formatIdr(o.totalIdr)}
                         </td>
-                        <td className="px-3 whitespace-nowrap">
+                        <td className="px-2.5 whitespace-nowrap">
                           <StatusBadge
                             tone={
                               o.status === "delivered" || o.status === "paid"
@@ -910,6 +854,15 @@ export function DashboardPage() {
                           >
                             {formatOrderStatusLabel(o.status)}
                           </StatusBadge>
+                        </td>
+                        <td className="px-2.5 text-right whitespace-nowrap">
+                          <Link
+                            to={`/admin/orders/${o.orderToken}`}
+                            data-testid={`recent-order-details-${o.lookupCode}`}
+                            className="inline-flex items-center h-7 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[11.5px] font-semibold text-[var(--brand-link-aa)]"
+                          >
+                            Order Details
+                          </Link>
                         </td>
                       </tr>
                     ))}

@@ -2,13 +2,11 @@ import {
   ArrowRight,
   ChevronLeft,
   ChevronRight,
-  Columns3,
   Eye,
   Lock,
   MapPin,
   Printer,
   Search,
-  SlidersHorizontal,
   X,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
@@ -16,8 +14,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   ORDER_STATUS_RANK,
-  VALID_ORDER_TRANSITIONS as NEXT_STATUS_OPTIONS,
   formatOrderStatusLabel,
+  formatTicketSourceBadge,
   type OrderStatus,
 } from "@aus/shared/contracts/common";
 import { InfoTooltip } from "@common/components/InfoTooltip";
@@ -28,6 +26,7 @@ import type { OpsOrder } from "../data/mockData";
 import { useOps } from "../context/OpsContext";
 import { transitionOrderStatusMock } from "../services/opsApi";
 import { opsLiveApi } from "../services/liveClient";
+import { FilterPopover } from "../components/FilterPopover";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 
 const ORDER_TONE: Record<OrderStatus, "warning" | "success" | "info" | "danger"> = {
@@ -38,7 +37,6 @@ const ORDER_TONE: Record<OrderStatus, "warning" | "success" | "info" | "danger">
   delivered: "success",
   cancelled: "danger",
   refunded: "danger",
-  exchanged: "info",
 };
 
 const ORDERS_PAGE_SIZE = 8;
@@ -51,12 +49,60 @@ const FORWARD_STEPS: Array<{ key: OrderStatus; label: string }> = [
   { key: "delivered", label: "Delivered" },
 ];
 
-function ForwardOrderProgressBar({ status }: { status: OrderStatus }) {
-  const isTerminalAlt =
-    status === "cancelled" || status === "refunded" || status === "exchanged";
+type OrdersTab = "storefront" | "ticket_review";
+type TicketFlag = "all" | "storefront_only" | "ticket_return" | "ticket_size_exchange";
+
+function TicketSourceBadge({
+  linkedReturnType,
+}: {
+  linkedReturnType?: "return" | "size_exchange" | null;
+}) {
+  const label = formatTicketSourceBadge(linkedReturnType);
+  if (!label) return null;
+  return (
+    <StatusBadge tone={linkedReturnType === "size_exchange" ? "info" : "warning"}>
+      {label}
+    </StatusBadge>
+  );
+}
+
+/** 3A: Single forward-only Next-Step action mapping (no dropdown). */
+function getOrderNextAction(order: {
+  status: OrderStatus;
+  canRefundViaTicket?: boolean;
+}): { targetStatus: OrderStatus; label: string } | null {
+  switch (order.status) {
+    case "pending_payment":
+      return { targetStatus: "paid", label: "Mark as Paid →" };
+    case "paid":
+      return { targetStatus: "packing", label: "Start Packing →" };
+    case "packing":
+      return { targetStatus: "shipped", label: "Mark as Shipping →" };
+    case "shipped":
+      return { targetStatus: "delivered", label: "Mark as Delivered →" };
+    case "delivered":
+      return order.canRefundViaTicket
+        ? { targetStatus: "refunded", label: "Mark as Refunded →" }
+        : null;
+    case "cancelled":
+    case "refunded":
+    default:
+      return null;
+  }
+}
+
+function getTerminalLabel(status: OrderStatus): string | null {
+  if (status === "cancelled") return "Cancelled — Final";
+  if (status === "refunded") return "Refunded — Final";
+  if (status === "delivered") return "Delivered — Final";
+  return null;
+}
+
+function OrderProgressBar({ status }: { status: OrderStatus }) {
+  const isTerminalAlt = status === "cancelled" || status === "refunded";
   const steps = isTerminalAlt
     ? [
-        ...FORWARD_STEPS.slice(0, status === "exchanged" ? 4 : 2),
+        ...FORWARD_STEPS.slice(0, status === "refunded" ? 4 : 2),
         { key: status, label: formatOrderStatusLabel(status) },
       ]
     : FORWARD_STEPS;
@@ -67,13 +113,10 @@ function ForwardOrderProgressBar({ status }: { status: OrderStatus }) {
       data-testid="forward-order-progress"
       className="space-y-2.5"
       role="region"
-      aria-label="Order fulfillment progress (forward only)"
+      aria-label="Order progress"
     >
       <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider">
         <span>Order Progress</span>
-        <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 normal-case tracking-normal">
-          Forward only
-        </span>
       </div>
       <ol className="flex items-start justify-between gap-0.5 pb-1">
         {steps.map((st, idx) => {
@@ -137,15 +180,33 @@ export function AdminOrdersPage() {
   } = useOps();
   const [searchParams, setSearchParams] = useSearchParams();
 
+  const tab: OrdersTab =
+    searchParams.get("tab") === "ticket_review" ? "ticket_review" : "storefront";
   const q = searchParams.get("q") || "";
   const statusFilter = searchParams.get("status") || "";
-  const paymentFilter = searchParams.get("payment") || "";
-  const courierFilter = searchParams.get("courier") || "";
+  const ticketFlag = (searchParams.get("ticketFlag") || "all") as TicketFlag;
+  const dateFrom = searchParams.get("dateFrom") || "";
+  const dateTo = searchParams.get("dateTo") || "";
   const sortOrder = (searchParams.get("sort") === "oldest" ? "oldest" : "newest") as
     | "newest"
     | "oldest";
-  const dateRangeFilter = searchParams.get("range") || "all";
   const [page, setPage] = useState(1);
+
+  const [visibleCols, setVisibleCols] = useState({
+    payment: false,
+    courier: false,
+    notes: false,
+  });
+
+  // Draft state for Apply-gated "More Filters" popover
+  const [draftFilters, setDraftFilters] = useState({
+    status: statusFilter,
+    dateFrom,
+    dateTo,
+    sort: sortOrder,
+    ticketFlag,
+    cols: visibleCols,
+  });
 
   const [drawerOrderToken, setDrawerOrderToken] = useState<string | null>(null);
   const [revealedToken, setRevealedToken] = useState<string | null>(null);
@@ -157,20 +218,12 @@ export function AdminOrdersPage() {
   } | null>(null);
   const [revealConfirmOrder, setRevealConfirmOrder] = useState<OpsOrder | null>(null);
 
-  const [columnMenuOpen, setColumnMenuOpen] = useState(false);
-  const [visibleCols, setVisibleCols] = useState({
-    payment: false,
-    courier: false,
-    notes: false,
-  });
-  const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
   const [confirmTarget, setConfirmTarget] = useState<{
     order: OpsOrder;
     nextStatus: OrderStatus;
     awb: string;
   } | null>(null);
   const [awbInput, setAwbInput] = useState("");
-  const [targetStatus, setTargetStatus] = useState<OrderStatus>("packing");
   const [toast, setToast] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
@@ -181,12 +234,10 @@ export function AdminOrdersPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [q, statusFilter, paymentFilter, courierFilter, dateRangeFilter, sortOrder]);
+  }, [tab, q, statusFilter, ticketFlag, dateFrom, dateTo, sortOrder]);
 
   useEffect(() => {
     if (drawerOrder) {
-      const nextChoices = NEXT_STATUS_OPTIONS[drawerOrder.status] ?? [];
-      setTargetStatus(nextChoices[0] ?? drawerOrder.status);
       setAwbInput(drawerOrder.awb ?? "");
       if (revealedToken !== drawerOrder.orderToken) {
         setRevealedContact(null);
@@ -208,12 +259,26 @@ export function AdminOrdersPage() {
 
   const setParam = (key: string, val: string) => {
     const next = new URLSearchParams(searchParams);
-    if (val) next.set(key, val);
+    if (val && val !== "all" && !(key === "tab" && val === "storefront")) next.set(key, val);
     else next.delete(key);
     setSearchParams(next, { replace: true });
   };
 
-  const resetFilters = () => setSearchParams({}, { replace: true });
+  const resetAllFilters = () => {
+    const next = new URLSearchParams();
+    if (tab === "ticket_review") next.set("tab", "ticket_review");
+    setSearchParams(next, { replace: true });
+    const resetCols = { payment: false, courier: false, notes: false };
+    setVisibleCols(resetCols);
+    setDraftFilters({
+      status: "",
+      dateFrom: "",
+      dateTo: "",
+      sort: "newest",
+      ticketFlag: "all",
+      cols: resetCols,
+    });
+  };
 
   const performRevealInformation = async (order: OpsOrder) => {
     if (liveMode) {
@@ -234,7 +299,7 @@ export function AdminOrdersPage() {
           address: detail.shippingContact?.address ?? order.address,
         });
         setRevealedToken(order.orderToken);
-        setToast(`ORDER_PII_VIEWED logged for ${order.lookupCode}.`);
+        setToast(`Customer contact details revealed for ${order.lookupCode}.`);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : "Failed to reveal information.");
       }
@@ -248,30 +313,31 @@ export function AdminOrdersPage() {
       address: order.address,
     });
     setRevealedToken(order.orderToken);
-    setToast(`ORDER_PII_VIEWED logged for ${order.lookupCode}.`);
+    setToast(`Customer contact details revealed for ${order.lookupCode}.`);
   };
+
+  const storefrontCount = useMemo(
+    () => orders.filter((o) => !o.hasActiveTicketReview).length,
+    [orders]
+  );
+  const ticketReviewCount = useMemo(
+    () => orders.filter((o) => Boolean(o.hasActiveTicketReview)).length,
+    [orders]
+  );
 
   const filtered = useMemo(() => {
     const queryLower = q.trim().toLowerCase();
     const list = orders.filter((o) => {
+      if (tab === "ticket_review" && !o.hasActiveTicketReview) return false;
+      if (tab === "storefront" && o.hasActiveTicketReview) return false;
       if (statusFilter && o.status !== statusFilter) return false;
-      if (
-        paymentFilter &&
-        o.paymentChannel.toLowerCase() !== paymentFilter.toLowerCase()
-      ) {
+      if (ticketFlag === "storefront_only" && o.linkedReturnType) return false;
+      if (ticketFlag === "ticket_return" && o.linkedReturnType !== "return") return false;
+      if (ticketFlag === "ticket_size_exchange" && o.linkedReturnType !== "size_exchange") {
         return false;
       }
-      if (
-        courierFilter &&
-        o.courierName.toLowerCase() !== courierFilter.toLowerCase()
-      ) {
-        return false;
-      }
-      if (dateRangeFilter !== "all") {
-        const days = dateRangeFilter === "7d" ? 7 : 30;
-        const cutoff = new Date("2026-12-24T00:00:00Z").getTime() - days * 86_400_000;
-        if (Date.parse(o.createdAt) < cutoff) return false;
-      }
+      if (dateFrom && o.createdAt.slice(0, 10) < dateFrom) return false;
+      if (dateTo && o.createdAt.slice(0, 10) > dateTo) return false;
       if (
         queryLower &&
         !o.lookupCode.toLowerCase().includes(queryLower) &&
@@ -279,7 +345,9 @@ export function AdminOrdersPage() {
         !o.skuBaseCode.toLowerCase().includes(queryLower) &&
         !o.province.toLowerCase().includes(queryLower) &&
         !o.courierName.toLowerCase().includes(queryLower) &&
-        !(o.awb ?? "").toLowerCase().includes(queryLower)
+        !(o.awb ?? "").toLowerCase().includes(queryLower) &&
+        !(o.linkedReturnCode ?? "").toLowerCase().includes(queryLower) &&
+        !(o.linkedTicketCode ?? "").toLowerCase().includes(queryLower)
       ) {
         return false;
       }
@@ -289,7 +357,7 @@ export function AdminOrdersPage() {
       const diff = Date.parse(a.createdAt) - Date.parse(b.createdAt);
       return sortOrder === "oldest" ? diff : -diff;
     });
-  }, [orders, q, statusFilter, paymentFilter, courierFilter, dateRangeFilter, sortOrder]);
+  }, [orders, tab, q, statusFilter, ticketFlag, dateFrom, dateTo, sortOrder]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / ORDERS_PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -298,80 +366,43 @@ export function AdminOrdersPage() {
     safePage * ORDERS_PAGE_SIZE
   );
 
-  const hasFilters = Boolean(
-    q || statusFilter || paymentFilter || courierFilter || dateRangeFilter !== "all" || sortOrder === "oldest"
-  );
-  const paymentChannels = Array.from(new Set(orders.map((o) => o.paymentChannel)));
-  const couriers = Array.from(new Set(orders.map((o) => o.courierName)));
+  const activeMoreFilterCount =
+    (statusFilter ? 1 : 0) +
+    (dateFrom || dateTo ? 1 : 0) +
+    (sortOrder === "oldest" ? 1 : 0) +
+    (ticketFlag !== "all" ? 1 : 0) +
+    (visibleCols.payment || visibleCols.courier || visibleCols.notes ? 1 : 0);
+
+  const hasDraftChanges =
+    draftFilters.status !== statusFilter ||
+    draftFilters.dateFrom !== dateFrom ||
+    draftFilters.dateTo !== dateTo ||
+    draftFilters.sort !== sortOrder ||
+    draftFilters.ticketFlag !== ticketFlag ||
+    draftFilters.cols.payment !== visibleCols.payment ||
+    draftFilters.cols.courier !== visibleCols.courier ||
+    draftFilters.cols.notes !== visibleCols.notes;
+
   const isContactRevealed =
     drawerOrder && revealedToken === drawerOrder.orderToken && revealedContact;
+  const drawerNextAction = drawerOrder ? getOrderNextAction(drawerOrder) : null;
+  const drawerTerminalLabel = drawerOrder ? getTerminalLabel(drawerOrder.status) : null;
 
   return (
     <div className="space-y-5">
-      {/* Header — strictly omits "+ Create Order" (C1) and "Export via Reports" */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 max-w-3xl">
-          <h1 className="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">
-            Product Orders
-          </h1>
-          <p className="text-[13px] text-[var(--text-secondary)]">
-            Track incoming footwear orders, inspect courier readiness, and advance fulfillment forward-only. Revealing customer info requires typed CONFIRM and logs ORDER_PII_VIEWED.
-          </p>
-        </div>
-        <div className="relative flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            data-testid="orders-column-view-toggle"
-            aria-expanded={columnMenuOpen}
-            onClick={() => setColumnMenuOpen((v) => !v)}
-            className={`h-9 px-3.5 rounded-[var(--radius-md)] border text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
-              columnMenuOpen || visibleCols.payment || visibleCols.courier || visibleCols.notes
-                ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)] text-[var(--brand-link-aa)]"
-                : "border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[var(--text-primary)]"
-            }`}
-          >
-            <Columns3 className="w-4 h-4" aria-hidden="true" />
-            Column View
-          </button>
-          {columnMenuOpen && (
-            <div
-              role="menu"
-              aria-label="Column view options"
-              className="absolute right-0 top-full mt-1.5 z-30 w-52 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-2.5 space-y-2 text-[12.5px]"
-              style={{ boxShadow: "var(--shadow-float)" }}
-            >
-              {(
-                [
-                  ["payment", "Payment Channel"],
-                  ["courier", "Courier & AWB"],
-                  ["notes", "Customer Notes"],
-                ] as const
-              ).map(([key, label]) => (
-                <label key={key} className="flex items-center gap-2 cursor-pointer px-1">
-                  <input
-                    type="checkbox"
-                    checked={visibleCols[key]}
-                    onChange={(e) =>
-                      setVisibleCols((prev) => ({ ...prev, [key]: e.target.checked }))
-                    }
-                    className="accent-[var(--brand-primary-aa)]"
-                  />
-                  <span>{label}</span>
-                </label>
-              ))}
-            </div>
-          )}
-        </div>
+      <div className="min-w-0 max-w-3xl">
+        <h1 className="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">
+          Product Orders
+        </h1>
+        <p className="text-[13px] text-[var(--text-secondary)]">
+          Manage storefront orders and support-ticket review orders in one workspace. Customer contact details stay protected until you confirm to reveal them.
+        </p>
       </div>
 
       {/* 4 KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {[
-          {
-            t: "Total Orders",
-            v: String(orders.length),
-            badge: null,
-          },
+          { t: "Total Orders", v: String(orders.length), badge: null },
           {
             t: "Awaiting Packing",
             v: String(orders.filter((o) => o.status === "paid").length),
@@ -408,119 +439,210 @@ export function AdminOrdersPage() {
         ))}
       </div>
 
-      {/* Search & Filter Bar */}
-      <div className="space-y-1.5">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative flex-1 min-w-[220px]">
-            <Search
-              className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              aria-label="Search product orders"
-              value={q}
-              onChange={(e) => setParam("q", e.target.value)}
-              placeholder="Search order code, SKU, sneaker, AWB, courier, or province..."
-              className="w-full h-10 pl-9 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
-            />
-          </div>
-          <select
-            value={statusFilter}
-            onChange={(e) => setParam("status", e.target.value)}
-            aria-label="Filter order status"
-            className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
-          >
-            <option value="">All Statuses</option>
-            <option value="pending_payment">Pending Payment</option>
-            <option value="paid">Awaiting Packing</option>
-            <option value="packing">Packing</option>
-            <option value="shipped">Shipping</option>
-            <option value="delivered">Delivered</option>
-            <option value="cancelled">Cancelled</option>
-            <option value="refunded">Refunded</option>
-            <option value="exchanged">Exchanged</option>
-          </select>
-          <select
-            value={dateRangeFilter}
-            onChange={(e) => setParam("range", e.target.value === "all" ? "" : e.target.value)}
-            aria-label="Filter date range"
-            className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
-          >
-            <option value="all">All Dates</option>
-            <option value="7d">Last 7 Days</option>
-            <option value="30d">Last 30 Days</option>
-          </select>
-          <select
-            value={sortOrder}
-            onChange={(e) => setParam("sort", e.target.value === "newest" ? "" : e.target.value)}
-            aria-label="Sort incoming orders"
-            data-testid="orders-sort-select"
-            className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
-          >
-            <option value="newest">Newest Incoming</option>
-            <option value="oldest">Oldest Incoming</option>
-          </select>
-          <button
-            type="button"
-            aria-expanded={moreFiltersOpen}
-            onClick={() => setMoreFiltersOpen((v) => !v)}
-            className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-            More Filters
-          </button>
-          {hasFilters && (
-            <button
-              type="button"
-              onClick={resetFilters}
-              className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] text-[12px] font-semibold cursor-pointer"
-            >
-              Reset Filters
-            </button>
-          )}
-        </div>
-        <p className="text-[11.5px] text-[var(--text-muted)]">
-          Searchable fields: order code (e.g. AUS-8K4P2M), SKU base code, product name, customer masked region/province, AWB tracking number, or courier name.
-        </p>
+      {/* 2 Isolated Tabs: Storefront Orders vs Ticket Review Orders */}
+      <div
+        role="tablist"
+        aria-label="Order source tabs"
+        className="flex items-center gap-5 overflow-x-auto flex-nowrap whitespace-nowrap border-b border-[var(--border-subtle)]"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "storefront"}
+          data-testid="orders-tab-storefront"
+          onClick={() => setParam("tab", "storefront")}
+          className={`pb-2.5 text-[13px] font-semibold border-b-2 transition-colors cursor-pointer shrink-0 font-mono-num ${
+            tab === "storefront"
+              ? "border-[var(--brand-primary-aa)] text-[var(--brand-link-aa)]"
+              : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          Storefront Orders ({storefrontCount})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "ticket_review"}
+          data-testid="orders-tab-ticket-review"
+          onClick={() => setParam("tab", "ticket_review")}
+          className={`pb-2.5 text-[13px] font-semibold border-b-2 transition-colors cursor-pointer shrink-0 font-mono-num ${
+            tab === "ticket_review"
+              ? "border-[var(--brand-primary-aa)] text-[var(--brand-link-aa)]"
+              : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          Ticket Review Orders ({ticketReviewCount})
+        </button>
       </div>
 
-      {moreFiltersOpen && (
-        <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 flex flex-wrap items-center gap-4 text-[13px]">
-          <label className="flex items-center gap-2 font-medium">
-            <span className="text-[12px] text-[var(--text-secondary)]">Payment</span>
-            <select
-              value={paymentFilter}
-              onChange={(e) => setParam("payment", e.target.value)}
-              aria-label="Filter payment channel"
-              className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
-            >
-              <option value="">All Payments</option>
-              {paymentChannels.map((ch) => (
-                <option key={ch} value={ch}>
-                  {ch}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="flex items-center gap-2 font-medium">
-            <span className="text-[12px] text-[var(--text-secondary)]">Courier</span>
-            <select
-              value={courierFilter}
-              onChange={(e) => setParam("courier", e.target.value)}
-              aria-label="Filter courier"
-              className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
-            >
-              <option value="">All Couriers</option>
-              {couriers.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-          </label>
+      {/* Search + Smooth Apply-Gated "More Filters" Popover */}
+      <div className="flex flex-wrap items-center gap-2.5">
+        <div className="relative flex-1 min-w-[220px]">
+          <Search
+            className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            aria-label="Search product orders"
+            value={q}
+            onChange={(e) => setParam("q", e.target.value)}
+            placeholder="Search order code, sneaker, SKU, courier, AWB, or ticket code..."
+            className="w-full h-9 pl-9 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
+          />
         </div>
-      )}
+
+        <FilterPopover
+          label="More Filters"
+          title="More Filters"
+          testId="orders-more-filters-btn"
+          activeCount={activeMoreFilterCount}
+          hasDraftChanges={hasDraftChanges}
+          onOpen={() =>
+            setDraftFilters({
+              status: statusFilter,
+              dateFrom,
+              dateTo,
+              sort: sortOrder,
+              ticketFlag,
+              cols: visibleCols,
+            })
+          }
+          onApply={() => {
+            const next = new URLSearchParams(searchParams);
+            const entries: Array<[string, string]> = [
+              ["status", draftFilters.status],
+              ["dateFrom", draftFilters.dateFrom],
+              ["dateTo", draftFilters.dateTo],
+              ["sort", draftFilters.sort === "oldest" ? "oldest" : ""],
+              ["ticketFlag", draftFilters.ticketFlag === "all" ? "" : draftFilters.ticketFlag],
+            ];
+            for (const [k, v] of entries) {
+              if (v) next.set(k, v);
+              else next.delete(k);
+            }
+            setSearchParams(next, { replace: true });
+            setVisibleCols(draftFilters.cols);
+          }}
+          onReset={resetAllFilters}
+        >
+          <fieldset className="space-y-1.5">
+            <legend className="font-medium block mb-1">Column View</legend>
+            <div className="space-y-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5">
+              {(
+                [
+                  ["payment", "Payment Channel"],
+                  ["courier", "Courier & AWB"],
+                  ["notes", "Customer Notes"],
+                ] as const
+              ).map(([key, label]) => (
+                <label key={key} className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draftFilters.cols[key]}
+                    onChange={(e) =>
+                      setDraftFilters((d) => ({
+                        ...d,
+                        cols: { ...d.cols, [key]: e.target.checked },
+                      }))
+                    }
+                    className="accent-[var(--brand-primary-aa)]"
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+
+          <label className="block">
+            <span className="font-medium block mb-1">Order Status</span>
+            <select
+              value={draftFilters.status}
+              onChange={(e) =>
+                setDraftFilters((d) => ({ ...d, status: e.target.value }))
+              }
+              aria-label="Filter order status"
+              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+            >
+              <option value="">All Statuses</option>
+              <option value="pending_payment">Pending Payment</option>
+              <option value="paid">Awaiting Packing</option>
+              <option value="packing">Packing</option>
+              <option value="shipped">Shipping</option>
+              <option value="delivered">Delivered</option>
+              <option value="cancelled">Cancelled</option>
+              <option value="refunded">Refunded</option>
+            </select>
+          </label>
+
+          <div className="grid grid-cols-2 gap-2">
+            <label className="block">
+              <span className="font-medium block mb-1">From Date</span>
+              <input
+                type="date"
+                aria-label="Filter orders from date"
+                value={draftFilters.dateFrom}
+                onChange={(e) =>
+                  setDraftFilters((d) => ({ ...d, dateFrom: e.target.value }))
+                }
+                className="w-full h-9 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[11.5px]"
+              />
+            </label>
+            <label className="block">
+              <span className="font-medium block mb-1">To Date</span>
+              <input
+                type="date"
+                aria-label="Filter orders to date"
+                value={draftFilters.dateTo}
+                onChange={(e) =>
+                  setDraftFilters((d) => ({ ...d, dateTo: e.target.value }))
+                }
+                className="w-full h-9 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[11.5px]"
+              />
+            </label>
+          </div>
+
+          <label className="block">
+            <span className="font-medium block mb-1">Sort Order</span>
+            <select
+              value={draftFilters.sort}
+              onChange={(e) =>
+                setDraftFilters((d) => ({
+                  ...d,
+                  sort: e.target.value === "oldest" ? "oldest" : "newest",
+                }))
+              }
+              aria-label="Sort incoming orders"
+              data-testid="orders-sort-select"
+              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+            >
+              <option value="newest">Newest First</option>
+              <option value="oldest">Oldest First</option>
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="font-medium block mb-1">Order Source / Ticket Flag</span>
+            <select
+              value={draftFilters.ticketFlag}
+              onChange={(e) =>
+                setDraftFilters((d) => ({
+                  ...d,
+                  ticketFlag: e.target.value as TicketFlag,
+                }))
+              }
+              aria-label="Filter order source ticket flag"
+              data-testid="orders-ticket-flag-select"
+              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+            >
+              <option value="all">All Sources</option>
+              <option value="storefront_only">Standard Storefront</option>
+              <option value="ticket_return">Via Support Ticket (Return)</option>
+              <option value="ticket_size_exchange">Via Support Ticket (Size Exchange)</option>
+            </select>
+          </label>
+        </FilterPopover>
+      </div>
 
       {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
       {errorMsg && <ValidationSummary errors={[errorMsg]} />}
@@ -528,12 +650,12 @@ export function AdminOrdersPage() {
       {pagedOrders.length === 0 ? (
         <SneakerEmptyState
           title="No orders match filters"
-          description="Clear search or status filters to inspect placed orders."
+          description="Clear search or filter options to inspect orders in this tab."
           action={
-            hasFilters ? (
+            activeMoreFilterCount > 0 || q ? (
               <button
                 type="button"
-                onClick={resetFilters}
+                onClick={resetAllFilters}
                 className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] text-[13px] font-semibold cursor-pointer"
               >
                 Reset Filters
@@ -566,7 +688,7 @@ export function AdminOrdersPage() {
                   )}
                   <th className="py-3 px-4 font-semibold">Date (WIB)</th>
                   <th className="py-3 px-4 font-semibold text-right">Total</th>
-                  <th className="py-3 px-4 font-semibold">Status</th>
+                  <th className="py-3 px-4 font-semibold">Status &amp; Source</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -575,7 +697,7 @@ export function AdminOrdersPage() {
                     key={o.orderToken}
                     data-testid={`order-row-${o.lookupCode}`}
                     onClick={() => setDrawerOrderToken(o.orderToken)}
-                    className={`h-[60px] cursor-pointer transition-colors ${
+                    className={`h-[64px] cursor-pointer transition-colors ${
                       drawerOrder?.orderToken === o.orderToken
                         ? "bg-[var(--brand-soft)]/70"
                         : "hover:bg-[var(--bg-surface)]"
@@ -632,9 +754,12 @@ export function AdminOrdersPage() {
                       {formatIdr(o.totalIdr)}
                     </td>
                     <td className="px-4 whitespace-nowrap">
-                      <StatusBadge tone={ORDER_TONE[o.status]}>
-                        {formatOrderStatusLabel(o.status)}
-                      </StatusBadge>
+                      <div className="flex flex-col items-start gap-1">
+                        <StatusBadge tone={ORDER_TONE[o.status]}>
+                          {formatOrderStatusLabel(o.status)}
+                        </StatusBadge>
+                        <TicketSourceBadge linkedReturnType={o.linkedReturnType} />
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -701,14 +826,15 @@ export function AdminOrdersPage() {
               style={{ boxShadow: "var(--shadow-modal)" }}
             >
               <div className="px-5 py-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-2">
-                <div>
-                  <div className="flex items-center gap-2">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
                     <h2 className="font-mono-num text-[18px] font-bold">
                       {drawerOrder.lookupCode}
                     </h2>
                     <StatusBadge tone={ORDER_TONE[drawerOrder.status]}>
                       {formatOrderStatusLabel(drawerOrder.status)}
                     </StatusBadge>
+                    <TicketSourceBadge linkedReturnType={drawerOrder.linkedReturnType} />
                   </div>
                   <p className="text-[12px] font-mono text-[var(--text-muted)]">
                     {formatDateWib(drawerOrder.createdAt, true)}
@@ -726,7 +852,6 @@ export function AdminOrdersPage() {
               </div>
 
               <div className="flex-1 overflow-y-auto p-5 space-y-5 text-[13px]">
-                {/* Reveal Information cleanly ABOVE Courier section */}
                 <section className="space-y-3 pb-4 border-b border-[var(--border-subtle)]">
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-[11px] uppercase tracking-wider font-bold text-[var(--text-muted)] flex items-center gap-1.5">
@@ -772,7 +897,6 @@ export function AdminOrdersPage() {
                   </div>
                 </section>
 
-                {/* Courier section cleanly BELOW Reveal Information */}
                 <section className="space-y-1.5 pb-4 border-b border-[var(--border-subtle)]">
                   <p className="text-[11px] uppercase tracking-wider font-bold text-[var(--text-muted)]">
                     Courier
@@ -785,7 +909,6 @@ export function AdminOrdersPage() {
                   </p>
                 </section>
 
-                {/* Items + Customer Notes directly below Items */}
                 <section className="space-y-3 pb-4 border-b border-[var(--border-subtle)]">
                   <p className="text-[11px] uppercase tracking-wider font-bold text-[var(--text-muted)]">
                     Items (Read-Only)
@@ -819,34 +942,24 @@ export function AdminOrdersPage() {
                 </section>
 
                 <section className="space-y-3 pb-4 border-b border-[var(--border-subtle)]">
-                  <ForwardOrderProgressBar status={drawerOrder.status} />
-                  {role !== "developer" &&
-                    (NEXT_STATUS_OPTIONS[drawerOrder.status]?.length ?? 0) > 0 && (
-                      <div className="space-y-2 pt-1">
-                        <select
-                          aria-label="Next order status"
-                          value={targetStatus}
-                          onChange={(e) => setTargetStatus(e.target.value as OrderStatus)}
-                          className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
-                        >
-                          {NEXT_STATUS_OPTIONS[drawerOrder.status].map((st) => (
-                            <option key={st} value={st}>
-                              {formatOrderStatusLabel(st)}
-                            </option>
-                          ))}
-                        </select>
-                        {targetStatus === "shipped" && (
-                          <input
-                            type="text"
-                            aria-label="AWB tracking number"
-                            value={awbInput}
-                            onChange={(e) => setAwbInput(e.target.value.toUpperCase())}
-                            placeholder="e.g., JNE0084927164ID"
-                            className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[12px]"
-                          />
-                        )}
-                      </div>
-                    )}
+                  <OrderProgressBar status={drawerOrder.status} />
+                  {role !== "developer" && drawerNextAction?.targetStatus === "shipped" && (
+                    <input
+                      type="text"
+                      aria-label="AWB tracking number"
+                      value={awbInput}
+                      onChange={(e) => setAwbInput(e.target.value.toUpperCase())}
+                      placeholder="Enter AWB/resi (e.g., JNE0084927164ID)"
+                      className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[12px]"
+                    />
+                  )}
+                  {drawerTerminalLabel && !drawerNextAction && (
+                    <StatusBadge
+                      tone={drawerOrder.status === "delivered" ? "success" : "danger"}
+                    >
+                      {drawerTerminalLabel}
+                    </StatusBadge>
+                  )}
                 </section>
 
                 <section className="space-y-2.5">
@@ -875,25 +988,25 @@ export function AdminOrdersPage() {
               </div>
 
               <div className="p-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-2">
-                {role !== "developer" &&
-                (NEXT_STATUS_OPTIONS[drawerOrder.status]?.length ?? 0) > 0 ? (
+                {role !== "developer" && drawerNextAction ? (
                   <button
                     type="button"
+                    data-testid="drawer-next-step-btn"
                     onClick={() => {
                       setErrorMsg(null);
                       setConfirmTarget({
                         order: drawerOrder,
-                        nextStatus: targetStatus,
+                        nextStatus: drawerNextAction.targetStatus,
                         awb: awbInput,
                       });
                     }}
                     className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] font-semibold cursor-pointer"
                   >
-                    Update Status
+                    {drawerNextAction.label}
                   </button>
                 ) : (
                   <span className="text-[12px] text-[var(--text-muted)] font-medium">
-                    Read-only view
+                    {drawerTerminalLabel ?? "Read-only view"}
                   </span>
                 )}
                 <Link
@@ -909,13 +1022,12 @@ export function AdminOrdersPage() {
         )}
       </AnimatePresence>
 
-      {/* Auto-CAPSLOCK CONFIRM Modal for Reveal Information */}
       {revealConfirmOrder && (
         <TypedConfirmCrudModal
           open
           onClose={() => setRevealConfirmOrder(null)}
           title={`Reveal Information · ${revealConfirmOrder.lookupCode}`}
-          description="Unmasking recipient contact details logs ORDER_PII_VIEWED with your name, role, and timestamp in the immutable audit trail."
+          description="Revealing recipient contact details will be recorded in the order audit history."
           expectedToken="CONFIRM"
           risk="standard"
           diffs={[
@@ -938,7 +1050,7 @@ export function AdminOrdersPage() {
           open
           onClose={() => setConfirmTarget(null)}
           title={`Update Status · ${confirmTarget.order.lookupCode}`}
-          description="Every order status update requires typed confirmation and logs an immutable audit entry."
+          description="Every order status update requires typed confirmation and records an audit entry."
           expectedToken={confirmTarget.order.lookupCode}
           risk={confirmTarget.nextStatus === "cancelled" ? "destructive" : "standard"}
           diffs={[
@@ -998,7 +1110,7 @@ export function AdminOrdersPage() {
             setErrorMsg(null);
             replaceOrder(res.order, res.audit);
             setToast(
-              `Updated ${res.order.lookupCode} to ${formatOrderStatusLabel(res.order.status)} & logged ${res.audit.action}.`
+              `Updated ${res.order.lookupCode} to ${formatOrderStatusLabel(res.order.status)}.`
             );
           }}
         />
@@ -1007,7 +1119,7 @@ export function AdminOrdersPage() {
   );
 }
 
-/** Dedicated 2-Column Product Order Detail Page (per specific_order_page + specific_order_page_2). */
+/** Dedicated 2-Column Product Order Detail Page (3A single Next-Step Action Button). */
 export function AdminOrderDetailPage() {
   const { orderToken } = useParams();
   const {
@@ -1021,7 +1133,7 @@ export function AdminOrderDetailPage() {
   } = useOps();
   const order = orders.find((o) => o.orderToken === orderToken);
   const [labelOpen, setLabelOpen] = useState(false);
-  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [confirmTargetStatus, setConfirmTargetStatus] = useState<OrderStatus | null>(null);
   const [revealConfirmOpen, setRevealConfirmOpen] = useState(false);
   const [revealedContact, setRevealedContact] = useState<{
     name: string;
@@ -1033,18 +1145,23 @@ export function AdminOrderDetailPage() {
     Array<{ label: string; actor: string; at: string }> | null
   >(null);
   const [liveCustomerNotes, setLiveCustomerNotes] = useState<string | null>(null);
+  const [liveTicketMeta, setLiveTicketMeta] = useState<{
+    linkedReturnCode?: string | null;
+    linkedReturnType?: "return" | "size_exchange" | null;
+    linkedReturnStatus?: string | null;
+    linkedTicketCode?: string | null;
+    canRefundViaTicket?: boolean;
+  } | null>(null);
 
-  const [nextStatus, setNextStatus] = useState<OrderStatus>("packing");
   const [awb, setAwb] = useState("");
   const [toast, setToast] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!order) return;
-    const choices = NEXT_STATUS_OPTIONS[order.status] ?? [];
-    setNextStatus(choices[0] ?? order.status);
     setAwb(order.awb ?? "");
     setRevealedContact(null);
+    setLiveTicketMeta(null);
     if (liveMode) {
       opsLiveApi
         .getOrderDetail(order.orderToken, false)
@@ -1052,9 +1169,21 @@ export function AdminOrderDetailPage() {
           const detail = res.order as {
             customerNotes?: string | null;
             timeline?: Array<{ label: string; actor: string; at: string }>;
+            linkedReturnCode?: string | null;
+            linkedReturnType?: "return" | "size_exchange" | null;
+            linkedReturnStatus?: string | null;
+            linkedTicketCode?: string | null;
+            canRefundViaTicket?: boolean;
           };
           setLiveCustomerNotes(detail.customerNotes ?? null);
           if (Array.isArray(detail.timeline)) setLiveTimeline(detail.timeline);
+          setLiveTicketMeta({
+            linkedReturnCode: detail.linkedReturnCode ?? null,
+            linkedReturnType: detail.linkedReturnType ?? null,
+            linkedReturnStatus: detail.linkedReturnStatus ?? null,
+            linkedTicketCode: detail.linkedTicketCode ?? null,
+            canRefundViaTicket: Boolean(detail.canRefundViaTicket),
+          });
         })
         .catch(() => undefined);
     }
@@ -1064,7 +1193,7 @@ export function AdminOrderDetailPage() {
     return (
       <SneakerEmptyState
         title="Order not found (HTTP 404)"
-        description="The non-sequential order token does not match any active record."
+        description="The order token does not match any active record."
         action={
           <Link
             to="/admin/orders"
@@ -1077,7 +1206,12 @@ export function AdminOrderDetailPage() {
     );
   }
 
-  const transitions = NEXT_STATUS_OPTIONS[order.status] ?? [];
+  const effectiveReturnType = liveTicketMeta?.linkedReturnType ?? order.linkedReturnType ?? null;
+  const effectiveReturnCode = liveTicketMeta?.linkedReturnCode ?? order.linkedReturnCode ?? null;
+  const effectiveTicketCode = liveTicketMeta?.linkedTicketCode ?? order.linkedTicketCode ?? null;
+  const canRefundViaTicket = liveTicketMeta?.canRefundViaTicket ?? Boolean(order.canRefundViaTicket);
+  const nextAction = getOrderNextAction({ status: order.status, canRefundViaTicket });
+  const terminalLabel = getTerminalLabel(order.status);
   const timelineEntries = liveTimeline ?? order.timeline;
   const customerNotes = liveCustomerNotes ?? order.notes;
 
@@ -1102,7 +1236,7 @@ export function AdminOrderDetailPage() {
           address: detail.shippingContact?.address ?? order.address,
         });
         if (Array.isArray(detail.timeline)) setLiveTimeline(detail.timeline);
-        setToast(`ORDER_PII_VIEWED logged for ${order.lookupCode}.`);
+        setToast(`Customer contact details revealed for ${order.lookupCode}.`);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : "Failed to reveal information.");
       }
@@ -1115,7 +1249,7 @@ export function AdminOrderDetailPage() {
       phone: order.customerPhone,
       address: order.address,
     });
-    setToast(`ORDER_PII_VIEWED logged for ${order.lookupCode}.`);
+    setToast(`Customer contact details revealed for ${order.lookupCode}.`);
   };
 
   return (
@@ -1133,10 +1267,12 @@ export function AdminOrderDetailPage() {
             <StatusBadge tone={ORDER_TONE[order.status]}>
               {formatOrderStatusLabel(order.status)}
             </StatusBadge>
-            <StatusBadge tone="neutral">Audit Logged</StatusBadge>
+            <TicketSourceBadge linkedReturnType={effectiveReturnType} />
           </div>
           <p className="text-[12px] font-mono text-[var(--text-muted)]">
             {formatDateWib(order.createdAt, true)} · {order.paymentChannel}
+            {effectiveReturnCode ? ` · Return ${effectiveReturnCode}` : ""}
+            {effectiveTicketCode ? ` · Ticket ${effectiveTicketCode}` : ""}
           </p>
         </div>
         <button
@@ -1201,7 +1337,6 @@ export function AdminOrderDetailPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         <div className="lg:col-span-8 space-y-5">
-          {/* Items + Customer Notes directly below Items */}
           <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-4">
             <h2 className="text-[16px] font-bold">Order Items (Immutable Snapshot)</h2>
             <div className="flex items-center gap-4 pt-1">
@@ -1239,7 +1374,6 @@ export function AdminOrderDetailPage() {
             </div>
           </section>
 
-          {/* Reveal Information cleanly ABOVE Courier & Shipping Details */}
           <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3 text-[13px]">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-[15px] font-bold flex items-center gap-1.5">
@@ -1270,7 +1404,7 @@ export function AdminOrderDetailPage() {
               <div data-testid="detail-masked-contact" className="text-[var(--text-secondary)]">
                 <p>Name / Phone / Email: Protected</p>
                 <p className="text-[var(--text-muted)] text-[12px] mt-0.5">
-                  Delivery Area: {order.province} · Revealing logs ORDER_PII_VIEWED.
+                  Delivery Area: {order.province} · Confirm to reveal full delivery details.
                 </p>
               </div>
             )}
@@ -1332,26 +1466,19 @@ export function AdminOrderDetailPage() {
         </div>
 
         <aside className="lg:col-span-4 space-y-4">
-          {/* Forward-Only Progress Bar + Update Status */}
-          <section className="no-print rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 space-y-4">
-            <ForwardOrderProgressBar status={order.status} />
-            {role !== "developer" && transitions.length > 0 && (
+          {/* 3A: Order Progress card — zero status dropdown, zero "Forward Only", single Next-Step Action Button */}
+          <section
+            data-testid="order-progress-card"
+            className="no-print rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 space-y-4"
+          >
+            <OrderProgressBar status={order.status} />
+
+            {role !== "developer" && nextAction ? (
               <div className="space-y-2.5 pt-2 border-t border-[var(--border-subtle)]">
-                <select
-                  value={nextStatus}
-                  onChange={(e) => setNextStatus(e.target.value as OrderStatus)}
-                  aria-label="Next order status"
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
-                >
-                  {transitions.map((st) => (
-                    <option key={st} value={st}>
-                      {formatOrderStatusLabel(st)}
-                    </option>
-                  ))}
-                </select>
-                {nextStatus === "shipped" && (
+                {nextAction.targetStatus === "shipped" && (
                   <input
                     type="text"
+                    aria-label="AWB tracking number"
                     value={awb}
                     onChange={(e) => setAwb(e.target.value.toUpperCase())}
                     placeholder="AWB/Resi (e.g., SCP123456789)"
@@ -1360,12 +1487,33 @@ export function AdminOrderDetailPage() {
                 )}
                 <button
                   type="button"
-                  data-testid="detail-update-status-btn"
-                  onClick={() => setConfirmOpen(true)}
+                  data-testid="detail-next-step-btn"
+                  onClick={() => setConfirmTargetStatus(nextAction.targetStatus)}
                   className="w-full h-10 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
                 >
-                  Update Status
+                  {nextAction.label}
                 </button>
+                {order.status === "pending_payment" && (
+                  <button
+                    type="button"
+                    data-testid="detail-cancel-order-btn"
+                    onClick={() => setConfirmTargetStatus("cancelled")}
+                    className="w-full h-9 px-4 rounded-[var(--radius-md)] border border-[var(--status-danger-ink)]/40 text-[var(--status-danger-ink)] text-[12.5px] font-semibold cursor-pointer hover:bg-[var(--status-danger-bg)]/50"
+                  >
+                    Cancel Order
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-wrap items-center gap-2">
+                {terminalLabel && (
+                  <StatusBadge
+                    tone={order.status === "delivered" ? "success" : "danger"}
+                  >
+                    {terminalLabel}
+                  </StatusBadge>
+                )}
+                <TicketSourceBadge linkedReturnType={effectiveReturnType} />
               </div>
             )}
           </section>
@@ -1404,7 +1552,7 @@ export function AdminOrderDetailPage() {
         open={revealConfirmOpen}
         onClose={() => setRevealConfirmOpen(false)}
         title={`Reveal Information · ${order.lookupCode}`}
-        description="Unmasking customer delivery PII requires typed CONFIRM and writes ORDER_PII_VIEWED to ops.audit_logs."
+        description="Confirming reveals the recipient delivery contact details and records this view."
         expectedToken="CONFIRM"
         risk="standard"
         diffs={[
@@ -1413,56 +1561,60 @@ export function AdminOrderDetailPage() {
         onConfirm={handleConfirmReveal}
       />
 
-      <TypedConfirmCrudModal
-        open={confirmOpen}
-        onClose={() => setConfirmOpen(false)}
-        title={`Update Status · ${order.lookupCode}`}
-        description="Confirms forward-only status update and appends an immutable audit log record."
-        expectedToken={order.lookupCode}
-        risk={nextStatus === "cancelled" ? "destructive" : "standard"}
-        diffs={[
-          {
-            field: "status",
-            before: formatOrderStatusLabel(order.status),
-            after: formatOrderStatusLabel(nextStatus),
-          },
-          ...(nextStatus === "shipped"
-            ? [{ field: "awb", before: order.awb ?? "—", after: awb || "REQUIRED" }]
-            : []),
-        ]}
-        onConfirm={async (typedToken) => {
-          if (liveMode) {
-            try {
-              await opsLiveApi.transitionOrderStatus(order.orderToken, {
-                targetStatus: nextStatus,
-                trackingNumber: nextStatus === "shipped" ? awb : undefined,
-                typedConfirmationToken: typedToken,
-              });
-              await refreshOrders();
-              setErrorMsg(null);
-              setToast(`Order ${order.lookupCode} updated to ${formatOrderStatusLabel(nextStatus)}.`);
-            } catch (err) {
-              setErrorMsg(err instanceof Error ? err.message : "Order update failed.");
+      {confirmTargetStatus && (
+        <TypedConfirmCrudModal
+          open
+          onClose={() => setConfirmTargetStatus(null)}
+          title={`Update Status · ${order.lookupCode}`}
+          description="Confirming advances the order status and appends an audit history record."
+          expectedToken={order.lookupCode}
+          risk={confirmTargetStatus === "cancelled" ? "destructive" : "standard"}
+          diffs={[
+            {
+              field: "status",
+              before: formatOrderStatusLabel(order.status),
+              after: formatOrderStatusLabel(confirmTargetStatus),
+            },
+            ...(confirmTargetStatus === "shipped"
+              ? [{ field: "awb", before: order.awb ?? "—", after: awb || "REQUIRED" }]
+              : []),
+          ]}
+          onConfirm={async (typedToken) => {
+            const target = confirmTargetStatus;
+            setConfirmTargetStatus(null);
+            if (liveMode) {
+              try {
+                await opsLiveApi.transitionOrderStatus(order.orderToken, {
+                  targetStatus: target,
+                  trackingNumber: target === "shipped" ? awb : undefined,
+                  typedConfirmationToken: typedToken,
+                });
+                await refreshOrders();
+                setErrorMsg(null);
+                setToast(`Order ${order.lookupCode} updated to ${formatOrderStatusLabel(target)}.`);
+              } catch (err) {
+                setErrorMsg(err instanceof Error ? err.message : "Order update failed.");
+              }
+              return;
             }
-            return;
-          }
-          if (!staffUser) return;
-          const res = transitionOrderStatusMock({
-            order,
-            targetStatus: nextStatus,
-            trackingNumber: awb,
-            typedConfirmationToken: typedToken,
-            actor: staffUser,
-          });
-          if (!res.ok) {
-            setErrorMsg(res.error);
-            return;
-          }
-          setErrorMsg(null);
-          replaceOrder(res.order, res.audit);
-          setToast(`Order ${res.order.lookupCode} updated to ${formatOrderStatusLabel(res.order.status)}.`);
-        }}
-      />
+            if (!staffUser) return;
+            const res = transitionOrderStatusMock({
+              order,
+              targetStatus: target,
+              trackingNumber: awb,
+              typedConfirmationToken: typedToken,
+              actor: staffUser,
+            });
+            if (!res.ok) {
+              setErrorMsg(res.error);
+              return;
+            }
+            setErrorMsg(null);
+            replaceOrder(res.order, res.audit);
+            setToast(`Order ${res.order.lookupCode} updated to ${formatOrderStatusLabel(res.order.status)}.`);
+          }}
+        />
+      )}
     </div>
   );
 }

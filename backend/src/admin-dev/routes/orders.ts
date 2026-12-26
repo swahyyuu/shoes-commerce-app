@@ -2,10 +2,13 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { z } from "zod";
 import {
+  ACTIVE_RETURN_REVIEW_STATUSES,
   OrderStatusSchema,
   PaymentChannelSchema,
+  REFUND_APPROVED_RETURN_STATUSES,
   isBackwardOrderTransition,
   isValidForwardOrderTransition,
+  normalizeReturnStatus,
   type OrderStatus,
 } from "@aus/shared/contracts/common";
 import { formatDateWib } from "@aus/shared/utils/format";
@@ -67,6 +70,51 @@ interface OpsOrderRow {
   cancel_reason: string | null;
   created_at: Date;
   updated_at: Date;
+  linked_return_code?: string | null;
+  linked_return_type?: "refund" | "size_exchange" | null;
+  linked_return_status?: string | null;
+  linked_source_ticket_id?: string | null;
+  linked_ticket_code?: string | null;
+}
+
+const ACTIVE_REVIEW_SQL = ACTIVE_RETURN_REVIEW_STATUSES.map((s) => `'${s}'`).join(",");
+const REFUND_APPROVED_SQL = REFUND_APPROVED_RETURN_STATUSES.map((s) => `'${s}'`).join(",");
+
+function deriveOrderTicketLink(row: {
+  linked_return_code?: string | null;
+  linked_return_type?: string | null;
+  linked_return_status?: string | null;
+  linked_source_ticket_id?: string | null;
+  linked_ticket_code?: string | null;
+}) {
+  const hasReturn = Boolean(row.linked_return_code);
+  const normStatus = row.linked_return_status ? normalizeReturnStatus(row.linked_return_status) : null;
+  const isTicketLinked = Boolean(row.linked_source_ticket_id);
+  const linkedReturnType: "return" | "size_exchange" | null = hasReturn
+    ? row.linked_return_type === "size_exchange"
+      ? "size_exchange"
+      : "return"
+    : null;
+  const hasActiveTicketReview =
+    hasReturn &&
+    normStatus !== null &&
+    normStatus !== "refunded" &&
+    normStatus !== "delivered" &&
+    normStatus !== "rejected";
+  const canRefundViaTicket =
+    isTicketLinked &&
+    row.linked_return_type === "refund" &&
+    normStatus !== null &&
+    (normStatus === "done_review" || normStatus === "packing" || normStatus === "shipping");
+
+  return {
+    linkedReturnCode: row.linked_return_code ?? null,
+    linkedReturnType,
+    linkedReturnStatus: normStatus,
+    linkedTicketCode: row.linked_ticket_code ?? null,
+    hasActiveTicketReview,
+    canRefundViaTicket,
+  };
 }
 
 interface OpsOrderItemRow {
@@ -87,6 +135,10 @@ interface OpsOrderItemRow {
 
 const OrdersListQuerySchema = z.object({
   status: OrderStatusSchema.optional(),
+  tab: z.enum(["all", "storefront", "ticket_review"]).default("all"),
+  ticketFlag: z
+    .enum(["all", "storefront_only", "ticket_return", "ticket_size_exchange"])
+    .default("all"),
   paymentChannel: PaymentChannelSchema.optional(),
   courier: z.string().trim().max(60).optional(),
   dateFrom: z.string().optional(),
@@ -134,6 +186,50 @@ export async function registerOrdersRoutes(
       params.push(query.status);
       where.push(`o.status = $${params.length}`);
     }
+    if (query.tab === "ticket_review") {
+      where.push(
+        `EXISTS (
+           SELECT 1 FROM commerce.return_exchange_requests r_tab
+           WHERE r_tab.order_id = o.id
+             AND r_tab.status IN (${ACTIVE_REVIEW_SQL})
+         )`
+      );
+    } else if (query.tab === "storefront") {
+      where.push(
+        `NOT EXISTS (
+           SELECT 1 FROM commerce.return_exchange_requests r_tab
+           WHERE r_tab.order_id = o.id
+             AND r_tab.status IN (${ACTIVE_REVIEW_SQL})
+         )`
+      );
+    }
+    if (query.ticketFlag === "storefront_only") {
+      where.push(
+        `NOT EXISTS (
+           SELECT 1 FROM commerce.return_exchange_requests r_flag
+           WHERE r_flag.order_id = o.id
+             AND r_flag.source_ticket_id IS NOT NULL
+         )`
+      );
+    } else if (query.ticketFlag === "ticket_return") {
+      where.push(
+        `EXISTS (
+           SELECT 1 FROM commerce.return_exchange_requests r_flag
+           WHERE r_flag.order_id = o.id
+             AND r_flag.source_ticket_id IS NOT NULL
+             AND r_flag.request_type = 'refund'
+         )`
+      );
+    } else if (query.ticketFlag === "ticket_size_exchange") {
+      where.push(
+        `EXISTS (
+           SELECT 1 FROM commerce.return_exchange_requests r_flag
+           WHERE r_flag.order_id = o.id
+             AND r_flag.source_ticket_id IS NOT NULL
+             AND r_flag.request_type = 'size_exchange'
+         )`
+      );
+    }
     if (query.paymentChannel) {
       params.push(query.paymentChannel);
       where.push(`o.payment_channel = $${params.length}`);
@@ -147,7 +243,10 @@ export async function registerOrdersRoutes(
       where.push(`o.created_at >= $${params.length}::timestamptz`);
     }
     if (query.dateTo && !Number.isNaN(Date.parse(query.dateTo))) {
-      params.push(new Date(query.dateTo).toISOString());
+      const toVal = /^\d{4}-\d{2}-\d{2}$/.test(query.dateTo)
+        ? `${query.dateTo}T23:59:59.999+07:00`
+        : query.dateTo;
+      params.push(new Date(toVal).toISOString());
       where.push(`o.created_at <= $${params.length}::timestamptz`);
     }
     if (query.q) {
@@ -171,13 +270,31 @@ export async function registerOrdersRoutes(
     const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
     const orderDir = query.sort === "oldest" ? "ASC" : "DESC";
 
-    const [countRes, kpiRes] = await Promise.all([
+    const [countRes, kpiRes, tabCountsRes] = await Promise.all([
       deps.pool.query<{ total: number }>(
         `SELECT COUNT(*)::int AS total FROM commerce.orders o ${whereSql}`,
         params
       ),
       deps.pool.query<{ status: string; count: number }>(
         "SELECT status, COUNT(*)::int AS count FROM commerce.orders GROUP BY status"
+      ),
+      deps.pool.query<{ ticket_review: number; storefront: number }>(
+        `SELECT
+           COUNT(*) FILTER (
+             WHERE EXISTS (
+               SELECT 1 FROM commerce.return_exchange_requests r_c
+               WHERE r_c.order_id = o.id
+                 AND r_c.status IN (${ACTIVE_REVIEW_SQL})
+             )
+           )::int AS ticket_review,
+           COUNT(*) FILTER (
+             WHERE NOT EXISTS (
+               SELECT 1 FROM commerce.return_exchange_requests r_c
+               WHERE r_c.order_id = o.id
+                 AND r_c.status IN (${ACTIVE_REVIEW_SQL})
+             )
+           )::int AS storefront
+         FROM commerce.orders o`
       ),
     ]);
 
@@ -194,8 +311,22 @@ export async function registerOrdersRoutes(
     const offset = (safePage - 1) * query.pageSize;
 
     const res = await deps.pool.query<OpsOrderRow>(
-      `SELECT o.*
+      `SELECT o.*,
+              lr.return_code AS linked_return_code,
+              lr.request_type AS linked_return_type,
+              lr.status AS linked_return_status,
+              lr.source_ticket_id AS linked_source_ticket_id,
+              st.ticket_code AS linked_ticket_code
        FROM commerce.orders o
+       LEFT JOIN LATERAL (
+         SELECT COALESCE(r.return_code, r.request_code) AS return_code,
+                r.request_type, r.status, r.source_ticket_id
+         FROM commerce.return_exchange_requests r
+         WHERE r.order_id = o.id
+         ORDER BY r.created_at DESC
+         LIMIT 1
+       ) lr ON TRUE
+       LEFT JOIN commerce.support_tickets st ON st.id = lr.source_ticket_id
        ${whereSql}
        ORDER BY o.created_at ${orderDir}, o.id ASC
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
@@ -210,6 +341,10 @@ export async function registerOrdersRoutes(
       total,
       totalPages,
       awaitingPackingCount: awaitingPacking,
+      tabCounts: {
+        storefront: tabCountsRes.rows[0]?.storefront ?? 0,
+        ticketReview: tabCountsRes.rows[0]?.ticket_review ?? 0,
+      },
       kpis: {
         totalOrders,
         awaitingPacking,
@@ -218,23 +353,27 @@ export async function registerOrdersRoutes(
         pendingPayment: statusCounts.get("pending_payment") ?? 0,
         cancelled: (statusCounts.get("cancelled") ?? 0) + (statusCounts.get("refunded") ?? 0),
       },
-      orders: res.rows.map((o) => ({
-        id: o.id,
-        orderToken: o.order_token,
-        lookupCode: o.lookup_code,
-        status: o.status,
-        paymentMethod: o.payment_method ?? null,
-        paymentChannel: o.payment_channel,
-        paymentStatus: o.payment_status,
-        totalPaymentIdr: Number(o.total_payment_idr),
-        courierName: o.courier_name_snapshot,
-        courierTier: o.courier_tier_snapshot,
-        awb: o.awb_tracking_number,
-        shippingProvince: o.shipping_province,
-        customerNotes: o.customer_notes ?? o.order_notes ?? null,
-        createdAt: new Date(o.created_at).toISOString(),
-        createdAtWib: formatDateWib(o.created_at, false),
-      })),
+      orders: res.rows.map((o) => {
+        const ticketLink = deriveOrderTicketLink(o);
+        return {
+          id: o.id,
+          orderToken: o.order_token,
+          lookupCode: o.lookup_code,
+          status: o.status,
+          paymentMethod: o.payment_method ?? null,
+          paymentChannel: o.payment_channel,
+          paymentStatus: o.payment_status,
+          totalPaymentIdr: Number(o.total_payment_idr),
+          courierName: o.courier_name_snapshot,
+          courierTier: o.courier_tier_snapshot,
+          awb: o.awb_tracking_number,
+          shippingProvince: o.shipping_province,
+          customerNotes: o.customer_notes ?? o.order_notes ?? null,
+          createdAt: new Date(o.created_at).toISOString(),
+          createdAtWib: formatDateWib(o.created_at, false),
+          ...ticketLink,
+        };
+      }),
     };
   });
 
@@ -243,7 +382,24 @@ export async function registerOrdersRoutes(
     async (req, reply) => {
       const { staff } = await deps.realm.requireStaffSession(req, reply);
       const orderRes = await deps.pool.query<OpsOrderRow>(
-        "SELECT * FROM commerce.orders WHERE order_token = $1 LIMIT 1",
+        `SELECT o.*,
+                lr.return_code AS linked_return_code,
+                lr.request_type AS linked_return_type,
+                lr.status AS linked_return_status,
+                lr.source_ticket_id AS linked_source_ticket_id,
+                st.ticket_code AS linked_ticket_code
+         FROM commerce.orders o
+         LEFT JOIN LATERAL (
+           SELECT COALESCE(r.return_code, r.request_code) AS return_code,
+                  r.request_type, r.status, r.source_ticket_id
+           FROM commerce.return_exchange_requests r
+           WHERE r.order_id = o.id
+           ORDER BY r.created_at DESC
+           LIMIT 1
+         ) lr ON TRUE
+         LEFT JOIN commerce.support_tickets st ON st.id = lr.source_ticket_id
+         WHERE o.order_token = $1
+         LIMIT 1`,
         [req.params.orderToken]
       );
       const order = orderRes.rows[0];
@@ -336,6 +492,7 @@ export async function registerOrdersRoutes(
           createdAtWib: formatDateWib(order.created_at, true),
           paidAtWib: order.paid_at ? formatDateWib(order.paid_at, true) : null,
           deliveredAtWib: order.delivered_at ? formatDateWib(order.delivered_at, true) : null,
+          ...deriveOrderTicketLink(order),
           shippingContact,
           timeline: [
             {
@@ -453,12 +610,39 @@ export async function registerOrdersRoutes(
         [preOrder.id]
       );
       const locked = lockedRes.rows[0]!;
+      // v1.8.0 FR-180-05: Cancelled and Refunded are strictly terminal (422 on any transition out)
+      if (locked.status === "cancelled" || locked.status === "refunded") {
+        throw new AppError(
+          422,
+          "ORDER_STATUS_TERMINAL",
+          `Order status "${locked.status}" is terminal and cannot transition to "${body.targetStatus}"`
+        );
+      }
       if (isBackwardOrderTransition(locked.status, body.targetStatus)) {
         throw new AppError(
           422,
           "BACKWARD_ORDER_TRANSITION",
           `Backward order transition from "${locked.status}" to "${body.targetStatus}" is forbidden`
         );
+      }
+      // v1.8.0 FR-180-05: Refunded is allowed ONLY when a linked support-ticket return reached done_review+
+      if (body.targetStatus === "refunded") {
+        const retCheck = await client.query<{ id: string }>(
+          `SELECT id FROM commerce.return_exchange_requests
+           WHERE order_id = $1
+             AND source_ticket_id IS NOT NULL
+             AND request_type = 'refund'
+             AND status IN (${REFUND_APPROVED_SQL})
+           LIMIT 1`,
+          [locked.id]
+        );
+        if (!retCheck.rows[0]) {
+          throw new AppError(
+            422,
+            "REFUND_REQUIRES_APPROVED_TICKET_REVIEW",
+            "Order can only be marked Refunded after a linked support-ticket return request reaches Done Review."
+          );
+        }
       }
       if (!isValidForwardOrderTransition(locked.status, body.targetStatus)) {
         throw new AppError(
@@ -611,7 +795,24 @@ export async function registerOrdersRoutes(
     async (req, reply) => {
       const { staff } = await deps.realm.requireStaffSession(req, reply);
       const orderRes = await deps.pool.query<OpsOrderRow>(
-        "SELECT * FROM commerce.orders WHERE order_token = $1 LIMIT 1",
+        `SELECT o.*,
+                lr.return_code AS linked_return_code,
+                lr.request_type AS linked_return_type,
+                lr.status AS linked_return_status,
+                lr.source_ticket_id AS linked_source_ticket_id,
+                st.ticket_code AS linked_ticket_code
+         FROM commerce.orders o
+         LEFT JOIN LATERAL (
+           SELECT COALESCE(r.return_code, r.request_code) AS return_code,
+                  r.request_type, r.status, r.source_ticket_id
+           FROM commerce.return_exchange_requests r
+           WHERE r.order_id = o.id
+           ORDER BY r.created_at DESC
+           LIMIT 1
+         ) lr ON TRUE
+         LEFT JOIN commerce.support_tickets st ON st.id = lr.source_ticket_id
+         WHERE o.order_token = $1
+         LIMIT 1`,
         [req.params.orderToken]
       );
       const order = orderRes.rows[0];

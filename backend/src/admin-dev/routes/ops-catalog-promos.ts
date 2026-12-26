@@ -221,7 +221,7 @@ const ReturnDecisionSchema = z.object({
   status: z
     .enum([
       "pending_review",
-      "on_going",
+      "reviewing",
       "done_review",
       "packing",
       "shipping",
@@ -232,7 +232,7 @@ const ReturnDecisionSchema = z.object({
       "replacement_shipped",
       "completed",
       "refunded",
-      "exchanged",
+      "delivered",
     ])
     .optional(),
   reviewNotes: z.string().trim().max(2000).nullable().optional(),
@@ -1367,12 +1367,12 @@ export async function registerOpsCatalogPromosRoutes(
     const kpis = {
       total: allMapped.length,
       pendingReview: allMapped.filter((r) => r.status === "pending_review").length,
-      onGoing: allMapped.filter((r) => r.status === "on_going").length,
+      reviewing: allMapped.filter((r) => r.status === "reviewing").length,
       doneReview: allMapped.filter((r) => r.status === "done_review").length,
       packing: allMapped.filter((r) => r.status === "packing").length,
       shipping: allMapped.filter((r) => r.status === "shipping").length,
       refunded: allMapped.filter((r) => r.status === "refunded").length,
-      exchanged: allMapped.filter((r) => r.status === "exchanged").length,
+      delivered: allMapped.filter((r) => r.status === "delivered").length,
       rejected: allMapped.filter((r) => r.status === "rejected").length,
     };
 
@@ -1635,7 +1635,7 @@ export async function registerOpsCatalogPromosRoutes(
 
         const nextDbStatus = isStatusChanging ? nextNorm : locked.status;
         const resolutionStatus =
-          nextNorm === "refunded" || nextNorm === "exchanged" || nextNorm === "rejected"
+          nextNorm === "refunded" || nextNorm === "delivered" || nextNorm === "rejected"
             ? nextNorm
             : locked.resolution_status ?? null;
 
@@ -1666,15 +1666,15 @@ export async function registerOpsCatalogPromosRoutes(
         );
         const updated = upd.rows[0]!;
 
-        // 4A: Sync parent order status at terminal Refunded / Exchanged
+        // 5A+: Sync parent order status at terminal Refunded / Delivered (Size Exchange)
         if (isStatusChanging && nextNorm === "refunded") {
           await client.query(
             "UPDATE commerce.orders SET status = 'refunded', payment_status = 'refunded', updated_at = NOW() WHERE id = $1",
             [locked.order_id]
           );
-        } else if (isStatusChanging && nextNorm === "exchanged") {
+        } else if (isStatusChanging && nextNorm === "delivered") {
           await client.query(
-            "UPDATE commerce.orders SET status = 'exchanged', updated_at = NOW() WHERE id = $1",
+            "UPDATE commerce.orders SET status = 'delivered', delivered_at = COALESCE(delivered_at, NOW()), updated_at = NOW() WHERE id = $1",
             [locked.order_id]
           );
         }

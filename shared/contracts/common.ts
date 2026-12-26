@@ -176,7 +176,6 @@ export const OrderStatusSchema = z.enum([
   "delivered",
   "cancelled",
   "refunded",
-  "exchanged",
 ]);
 export const DiscountTypeSchema = z.enum(["percentage", "fixed_idr"]);
 export const PiiAccessScopeSchema = /* @__PURE__ */ z.enum(["single_customer", "full_directory"]);
@@ -186,10 +185,9 @@ export const VALID_ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   paid: ["packing", "cancelled"],
   packing: ["shipped", "cancelled"],
   shipped: ["delivered"],
-  delivered: [],
-  cancelled: ["refunded"],
+  delivered: ["refunded"],
+  cancelled: [],
   refunded: [],
-  exchanged: [],
 };
 
 export const ORDER_STATUS_RANK: Record<OrderStatus, number> = {
@@ -198,9 +196,8 @@ export const ORDER_STATUS_RANK: Record<OrderStatus, number> = {
   packing: 2,
   shipped: 3,
   delivered: 4,
-  cancelled: 5,
-  refunded: 6,
-  exchanged: 7,
+  refunded: 5,
+  cancelled: 6,
 };
 
 export function formatOrderStatusLabel(status: string): string {
@@ -214,13 +211,12 @@ export function formatOrderStatusLabel(status: string): string {
     case "shipped":
       return "Shipping";
     case "delivered":
+    case "exchanged":
       return "Delivered";
     case "cancelled":
       return "Cancelled";
     case "refunded":
       return "Refunded";
-    case "exchanged":
-      return "Exchanged";
     default:
       return status.replace(/_/g, " ");
   }
@@ -284,15 +280,16 @@ export type OrderStatus = z.infer<typeof OrderStatusSchema>;
 export type DiscountType = z.infer<typeof DiscountTypeSchema>;
 export type PiiAccessScope = z.infer<typeof PiiAccessScopeSchema>;
 
-// v1.7.0 Wave 3: Ticket-Driven Returns & Size Product Exchange lifecycle (4A)
+// v1.8.0 Wave 2 (5A+): Ticket-Driven Returns & Size Product Exchange lifecycle
+// 'on_going' -> 'reviewing'; Size Exchanges terminate at 'delivered' (removing 'exchanged').
 export const RETURN_LIFECYCLE_STATUSES = [
   "pending_review",
-  "on_going",
+  "reviewing",
   "done_review",
   "packing",
   "shipping",
   "refunded",
-  "exchanged",
+  "delivered",
   "rejected",
 ] as const;
 
@@ -302,18 +299,20 @@ export type ReturnLifecycleStatus = z.infer<typeof ReturnLifecycleStatusSchema>;
 export const RETURN_STATUS_LABELS: Record<string, string> = {
   requested: "Pending Review",
   pending_review: "Pending Review",
-  on_going: "On-Going",
+  on_going: "Reviewing",
+  reviewing: "Reviewing",
   approved: "Done Review",
   done_review: "Done Review",
   packing: "Packing",
   return_shipped: "Shipping",
-  return_received: "On-Going",
+  return_received: "Reviewing",
   replacement_shipped: "Shipping",
   in_transit: "Shipping",
   shipping: "Shipping",
   completed: "Refunded",
   refunded: "Refunded",
-  exchanged: "Exchanged",
+  exchanged: "Delivered",
+  delivered: "Delivered",
   rejected: "Rejected",
 };
 
@@ -327,8 +326,9 @@ export function normalizeReturnStatus(status: string): ReturnLifecycleStatus {
     case "pending_review":
       return "pending_review";
     case "on_going":
+    case "reviewing":
     case "return_received":
-      return "on_going";
+      return "reviewing";
     case "approved":
     case "done_review":
       return "done_review";
@@ -340,7 +340,8 @@ export function normalizeReturnStatus(status: string): ReturnLifecycleStatus {
     case "shipping":
       return "shipping";
     case "exchanged":
-      return "exchanged";
+    case "delivered":
+      return "delivered";
     case "rejected":
       return "rejected";
     case "completed":
@@ -356,22 +357,55 @@ export function isValidForwardReturnTransition(
   requestType: "refund" | "size_exchange"
 ): boolean {
   const from = normalizeReturnStatus(fromRaw);
-  if (from === "refunded" || from === "exchanged" || from === "rejected") return false;
+  if (from === "refunded" || from === "delivered" || from === "rejected") return false;
   switch (from) {
     case "pending_review":
-      return to === "on_going" || to === "rejected";
-    case "on_going":
+      return to === "reviewing" || to === "rejected";
+    case "reviewing":
       return to === "done_review" || to === "rejected";
     case "done_review":
       return to === "packing";
     case "packing":
       return to === "shipping";
     case "shipping":
-      return requestType === "size_exchange" ? to === "exchanged" : to === "refunded";
+      return requestType === "size_exchange" ? to === "delivered" : to === "refunded";
     default:
       return false;
   }
 }
+
+export type TicketSourceType = "return" | "size_exchange" | null;
+
+export function formatTicketSourceBadge(source: TicketSourceType | undefined): string | null {
+  if (source === "size_exchange") return "Via Ticket · Size Exchange";
+  if (source === "return") return "Via Ticket · Return";
+  return null;
+}
+
+export const ACTIVE_RETURN_REVIEW_STATUSES = [
+  "requested",
+  "approved",
+  "return_shipped",
+  "return_received",
+  "replacement_shipped",
+  "pending_review",
+  "on_going",
+  "reviewing",
+  "done_review",
+  "packing",
+  "shipping",
+] as const;
+
+export const REFUND_APPROVED_RETURN_STATUSES = [
+  "approved",
+  "done_review",
+  "packing",
+  "return_shipped",
+  "replacement_shipped",
+  "shipping",
+  "completed",
+  "refunded",
+] as const;
 
 export const RETURN_EVIDENCE_CHECKLIST_ITEMS = [
   { id: "box_intact", label: "Original shoebox intact & undamaged" },

@@ -73,6 +73,12 @@ export interface OpsOrder {
   createdAt: string;
   notes: string;
   timeline: Array<{ actor: string; label: string; at: string }>;
+  linkedReturnCode?: string | null;
+  linkedReturnType?: "return" | "size_exchange" | null;
+  linkedReturnStatus?: string | null;
+  linkedTicketCode?: string | null;
+  hasActiveTicketReview?: boolean;
+  canRefundViaTicket?: boolean;
 }
 
 export const OPS_ORDERS: OpsOrder[] = [
@@ -105,6 +111,12 @@ export const OPS_ORDERS: OpsOrder[] = [
     totalIdr: 399340,
     createdAt: "2026-12-18T03:15:00.000Z",
     notes: "Double-box requested for gift.",
+    linkedReturnCode: "RET-3N8X9K",
+    linkedReturnType: "size_exchange",
+    linkedReturnStatus: "shipping",
+    linkedTicketCode: "TKT-3N8X9K",
+    hasActiveTicketReview: true,
+    canRefundViaTicket: false,
     timeline: [
       { actor: "System", label: "Order placed (30m stock hold)", at: "2026-12-18T03:15:00.000Z" },
       { actor: "GoPay Sandbox", label: "Payment confirmed", at: "2026-12-18T03:18:00.000Z" },
@@ -175,6 +187,12 @@ export const OPS_ORDERS: OpsOrder[] = [
     totalIdr: 2625890,
     createdAt: "2026-12-19T14:25:00.000Z",
     notes: "Include EU size exchange slip.",
+    linkedReturnCode: "RET-2K1X3Y",
+    linkedReturnType: "return",
+    linkedReturnStatus: "refunded",
+    linkedTicketCode: "TKT-2K1X3Y",
+    hasActiveTicketReview: false,
+    canRefundViaTicket: false,
     timeline: [
       { actor: "System", label: "Order placed", at: "2026-12-19T14:25:00.000Z" },
       { actor: "BCA VA Sandbox", label: "Payment confirmed", at: "2026-12-19T14:31:00.000Z" },
@@ -210,6 +228,12 @@ export const OPS_ORDERS: OpsOrder[] = [
     totalIdr: 1583390,
     createdAt: "2026-12-12T06:20:00.000Z",
     notes: "",
+    linkedReturnCode: "RET-5N9Q1X",
+    linkedReturnType: "size_exchange",
+    linkedReturnStatus: "pending_review",
+    linkedTicketCode: "TKT-7P2M9K",
+    hasActiveTicketReview: true,
+    canRefundViaTicket: false,
     timeline: [
       { actor: "System", label: "Order placed", at: "2026-12-12T06:20:00.000Z" },
       { actor: "Budi Santoso", label: "Shipped via SiCepat BEST", at: "2026-12-13T04:00:00.000Z" },
@@ -278,6 +302,12 @@ export const OPS_ORDERS: OpsOrder[] = [
     totalIdr: 383690,
     createdAt: "2026-12-09T09:10:00.000Z",
     notes: "Unpaid 30m auto-expire.",
+    linkedReturnCode: "RET-1J9W5V",
+    linkedReturnType: "size_exchange",
+    linkedReturnStatus: "delivered",
+    linkedTicketCode: "TKT-1J9W5V",
+    hasActiveTicketReview: false,
+    canRefundViaTicket: false,
     timeline: [
       { actor: "System", label: "Order placed", at: "2026-12-09T09:10:00.000Z" },
       { actor: "Worker Cron", label: "Auto-cancelled (30m unpaid); stock restored", at: "2026-12-09T09:40:00.000Z" },
@@ -334,7 +364,18 @@ export interface OpsReturn {
   item: string;
   image?: string;
   reason: string;
-  status: "pending_review" | "approved" | "in_transit" | "rejected" | "completed";
+  status:
+    | "pending_review"
+    | "reviewing"
+    | "done_review"
+    | "packing"
+    | "shipping"
+    | "approved"
+    | "in_transit"
+    | "rejected"
+    | "completed"
+    | "refunded"
+    | "delivered";
   customerReturnAwb?: string | null;
   replacementAwb?: string | null;
   createdAt: string;
@@ -364,7 +405,7 @@ export const OPS_RETURNS: OpsReturn[] = [
     item: "Adidas Samba OG Cloud White (EU 38)",
     image: "/shoes-catalog/adidas-superstar/01-hero.webp",
     reason: "Ordered duplicate colorway by mistake.",
-    status: "approved",
+    status: "reviewing",
     createdAt: "2026-12-19T03:30:00.000Z",
   },
   {
@@ -404,7 +445,7 @@ export const OPS_RETURNS: OpsReturn[] = [
     item: "Reebok Club C 85 Chalk White (EU 40 → EU 41)",
     image: "/shoes-catalog/reebok-club-c-85/01-hero.webp",
     reason: "Exchanging for EU 41.",
-    status: "rejected",
+    status: "delivered",
     createdAt: "2026-12-15T02:15:00.000Z",
   },
 ];

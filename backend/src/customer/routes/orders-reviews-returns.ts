@@ -62,6 +62,12 @@ const ACTIVE_RETURN_STATUSES = new Set([
   "return_shipped",
   "return_received",
   "replacement_shipped",
+  "pending_review",
+  "on_going",
+  "reviewing",
+  "done_review",
+  "packing",
+  "shipping",
 ]);
 
 interface OrderRow {
@@ -69,7 +75,7 @@ interface OrderRow {
   order_token: string;
   lookup_code: string;
   user_id: string;
-  status: "pending_payment" | "paid" | "packing" | "shipped" | "delivered" | "cancelled" | "refunded" | "exchanged";
+  status: "pending_payment" | "paid" | "packing" | "shipped" | "delivered" | "cancelled" | "refunded";
   payment_method?: string | null;
   payment_channel: string;
   payment_status: "unpaid" | "paid" | "expired" | "refunded";
@@ -143,8 +149,8 @@ function orderBucket(
   _hasActiveReturn: boolean
 ): "ongoing" | "succeed" | "cancelled" {
   if (status === "cancelled" || status === "refunded") return "cancelled";
-  // v1.4.0 W1 (#4): delivered/exchanged orders are NEVER included under "ongoing"
-  if (status === "delivered" || status === "exchanged") return "succeed";
+  // v1.4.0 W1 (#4): delivered orders are NEVER included under "ongoing"
+  if (status === "delivered") return "succeed";
   return "ongoing";
 }
 
@@ -188,7 +194,7 @@ function buildTimeline(order: OrderRow) {
       done: true,
     });
   }
-  if (order.status === "packing" || order.status === "shipped" || order.status === "delivered" || order.status === "exchanged") {
+  if (order.status === "packing" || order.status === "shipped" || order.status === "delivered") {
     events.push({
       label: "Packing",
       detail: `Preparing shipment with ${order.courier_name_snapshot} ${order.courier_tier_snapshot}`,
@@ -196,7 +202,7 @@ function buildTimeline(order: OrderRow) {
       done: true,
     });
   }
-  if (order.status === "shipped" || order.status === "delivered" || order.status === "exchanged") {
+  if (order.status === "shipped" || order.status === "delivered") {
     events.push({
       label: "Shipping",
       detail: order.awb_tracking_number
@@ -206,19 +212,11 @@ function buildTimeline(order: OrderRow) {
       done: true,
     });
   }
-  if ((order.status === "delivered" || order.status === "exchanged") && order.delivered_at) {
+  if (order.status === "delivered" && order.delivered_at) {
     events.push({
       label: "Delivered",
       detail: "Package delivered — 7-day return & verified review unlocked",
       at: order.delivered_at.toISOString(),
-      done: true,
-    });
-  }
-  if (order.status === "exchanged") {
-    events.push({
-      label: "Exchanged",
-      detail: "Size exchange completed",
-      at: order.updated_at.toISOString(),
       done: true,
     });
   }

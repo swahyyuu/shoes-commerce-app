@@ -13,6 +13,7 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   RETURN_EVIDENCE_CHECKLIST_ITEMS,
   formatReturnStatusLabel,
+  formatTicketSourceBadge,
   normalizeReturnStatus,
   type ReturnLifecycleStatus,
 } from "@aus/shared/contracts/common";
@@ -20,17 +21,18 @@ import { StatusBadge } from "@common/components/States";
 import { formatDateWib, formatIdr } from "@common/format";
 import { useOps } from "../context/OpsContext";
 import { opsLiveApi } from "../services/liveClient";
+import { FilterPopover } from "../components/FilterPopover";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 
 type ReturnTab =
   | "all"
   | "pending_review"
-  | "on_going"
+  | "reviewing"
   | "done_review"
   | "packing"
   | "shipping"
   | "refunded"
-  | "exchanged"
+  | "delivered"
   | "rejected";
 
 interface DisplayReturn {
@@ -48,14 +50,38 @@ interface DisplayReturn {
   createdAt: string;
 }
 
+interface ReturnDetailState {
+  id: string;
+  returnCode: string;
+  sourceTicketCode: string | null;
+  orderToken: string;
+  orderLookupCode: string;
+  orderTotalIdr: number;
+  customerName: string;
+  customerEmailMasked: string;
+  productName: string;
+  productImage: string | null;
+  sizeEu: number | null;
+  requestedSizeEu: number | null;
+  requestType: "refund" | "size_exchange";
+  reason: string;
+  reviewNotes: string;
+  evidenceChecklist: Record<string, boolean>;
+  status: ReturnLifecycleStatus;
+  replacementAwb: string | null;
+  evidenceAttachments: Array<{ id: string; name: string; url: string }>;
+  timeline: Array<{ eventType: string; actor: string; atWib: string }>;
+  createdAtWib: string;
+}
+
 const BADGE_TONE: Record<ReturnLifecycleStatus, "warning" | "info" | "success" | "danger" | "neutral"> = {
   pending_review: "warning",
-  on_going: "info",
+  reviewing: "info",
   done_review: "info",
   packing: "info",
   shipping: "info",
   refunded: "success",
-  exchanged: "success",
+  delivered: "success",
   rejected: "danger",
 };
 
@@ -63,28 +89,44 @@ const NEXT_STEP: Record<
   ReturnLifecycleStatus,
   (type: "refund" | "size_exchange") => { status: ReturnLifecycleStatus; label: string } | null
 > = {
-  pending_review: () => ({ status: "on_going", label: "Start Examination (On-Going)" }),
-  on_going: () => ({ status: "done_review", label: "Complete Review (Done Review)" }),
+  pending_review: () => ({ status: "reviewing", label: "Start Review (Reviewing)" }),
+  reviewing: () => ({ status: "done_review", label: "Complete Review (Done Review)" }),
   done_review: () => ({ status: "packing", label: "Move to Packing" }),
   packing: () => ({ status: "shipping", label: "Dispatch (Shipping)" }),
   shipping: (t) =>
     t === "size_exchange"
-      ? { status: "exchanged", label: "Complete as Exchanged" }
+      ? { status: "delivered", label: "Complete as Delivered" }
       : { status: "refunded", label: "Complete as Refunded" },
   refunded: () => null,
-  exchanged: () => null,
+  delivered: () => null,
   rejected: () => null,
 };
+
+function ReturnTicketBadge({ type }: { type: "refund" | "size_exchange" }) {
+  const sourceType = type === "size_exchange" ? "size_exchange" : "return";
+  return (
+    <StatusBadge tone={type === "size_exchange" ? "info" : "warning"}>
+      {formatTicketSourceBadge(sourceType)}
+    </StatusBadge>
+  );
+}
 
 export function AdminReturnsPage() {
   const { liveMode, returns: mockReturns } = useOps();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const q = searchParams.get("q") || "";
-  const statusFilter = (searchParams.get("status") || "all") as ReturnTab;
+  const rawStatusParam = searchParams.get("status") || "all";
+  const statusFilter: ReturnTab =
+    rawStatusParam === "all" ? "all" : normalizeReturnStatus(rawStatusParam);
   const typeFilter = searchParams.get("type") || "all";
-  const dateFrom = searchParams.get("dateFrom") || "";
   const sortOrder = (searchParams.get("sort") === "oldest" ? "oldest" : "newest") as "newest" | "oldest";
+
+  const [draftFilters, setDraftFilters] = useState({
+    status: statusFilter,
+    type: typeFilter,
+    sort: sortOrder,
+  });
 
   const [columnView, setColumnView] = useState<"full" | "compact">("full");
   const [page, setPage] = useState(1);
@@ -93,18 +135,18 @@ export function AdminReturnsPage() {
   const [liveKpis, setLiveKpis] = useState({
     total: 0,
     pendingReview: 0,
-    onGoing: 0,
+    reviewing: 0,
     doneReview: 0,
     packing: 0,
     shipping: 0,
     refunded: 0,
-    exchanged: 0,
+    delivered: 0,
     rejected: 0,
   });
 
   const setParam = (key: string, val: string) => {
     const next = new URLSearchParams(searchParams);
-    if (val && val !== "all") next.set(key, val);
+    if (val && val !== "all" && !(key === "sort" && val === "newest")) next.set(key, val);
     else next.delete(key);
     setSearchParams(next, { replace: true });
     setPage(1);
@@ -118,7 +160,6 @@ export function AdminReturnsPage() {
         status: statusFilter,
         type: typeFilter,
         q: q || undefined,
-        dateFrom: dateFrom || undefined,
         sort: sortOrder,
         page,
         pageSize,
@@ -137,7 +178,10 @@ export function AdminReturnsPage() {
             item: r.sizeEu
               ? `${String(r.productName ?? "Order Item")} (EU ${String(r.sizeEu)})`
               : String(r.productName ?? "Order Item"),
-            image: typeof r.productImage === "string" ? r.productImage : "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+            image:
+              typeof r.productImage === "string"
+                ? r.productImage
+                : "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
             reason: String(r.reason ?? ""),
             province: String(r.shippingProvince ?? "Indonesia"),
             status: normalizeReturnStatus(String(r.status ?? "pending_review")),
@@ -149,7 +193,7 @@ export function AdminReturnsPage() {
     return () => {
       active = false;
     };
-  }, [liveMode, statusFilter, typeFilter, q, dateFrom, sortOrder, page, pageSize]);
+  }, [liveMode, statusFilter, typeFilter, q, sortOrder, page, pageSize]);
 
   const mockNormalized: DisplayReturn[] = useMemo(
     () =>
@@ -174,12 +218,12 @@ export function AdminReturnsPage() {
     return {
       total: mockNormalized.length,
       pendingReview: mockNormalized.filter((r) => r.status === "pending_review").length,
-      onGoing: mockNormalized.filter((r) => r.status === "on_going").length,
+      reviewing: mockNormalized.filter((r) => r.status === "reviewing").length,
       doneReview: mockNormalized.filter((r) => r.status === "done_review").length,
       packing: mockNormalized.filter((r) => r.status === "packing").length,
       shipping: mockNormalized.filter((r) => r.status === "shipping").length,
       refunded: mockNormalized.filter((r) => r.status === "refunded").length,
-      exchanged: mockNormalized.filter((r) => r.status === "exchanged").length,
+      delivered: mockNormalized.filter((r) => r.status === "delivered").length,
       rejected: mockNormalized.filter((r) => r.status === "rejected").length,
     };
   }, [liveMode, liveKpis, mockNormalized]);
@@ -191,12 +235,12 @@ export function AdminReturnsPage() {
       .filter((r) => {
         if (statusFilter !== "all" && r.status !== statusFilter) return false;
         if (typeFilter !== "all" && r.type !== typeFilter) return false;
-        if (dateFrom && Date.parse(r.createdAt) < Date.parse(dateFrom)) return false;
         if (
           needle &&
           !r.code.toLowerCase().includes(needle) &&
           !r.orderCode.toLowerCase().includes(needle) &&
-          !r.item.toLowerCase().includes(needle)
+          !r.item.toLowerCase().includes(needle) &&
+          !(r.sourceTicketCode ?? "").toLowerCase().includes(needle)
         ) {
           return false;
         }
@@ -207,37 +251,43 @@ export function AdminReturnsPage() {
           ? Date.parse(a.createdAt) - Date.parse(b.createdAt)
           : Date.parse(b.createdAt) - Date.parse(a.createdAt)
       );
-  }, [liveMode, liveRows, mockNormalized, statusFilter, typeFilter, dateFrom, q, sortOrder]);
+  }, [liveMode, liveRows, mockNormalized, statusFilter, typeFilter, q, sortOrder]);
 
   const totalPages = Math.max(1, Math.ceil(displayRows.length / pageSize));
   const safePage = Math.min(page, totalPages);
-  const pageRows = liveMode ? displayRows : displayRows.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const pageRows = liveMode
+    ? displayRows
+    : displayRows.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   const tabs: Array<{ id: ReturnTab; label: string; count: number }> = [
     { id: "all", label: "All Requests", count: kpis.total },
     { id: "pending_review", label: "Pending Review", count: kpis.pendingReview },
-    { id: "on_going", label: "On-Going", count: kpis.onGoing },
+    { id: "reviewing", label: "Reviewing", count: kpis.reviewing },
     { id: "done_review", label: "Done Review", count: kpis.doneReview },
     { id: "packing", label: "Packing", count: kpis.packing },
     { id: "shipping", label: "Shipping", count: kpis.shipping },
     { id: "refunded", label: "Refunded", count: kpis.refunded },
-    { id: "exchanged", label: "Exchanged", count: kpis.exchanged },
+    { id: "delivered", label: "Delivered", count: kpis.delivered },
     { id: "rejected", label: "Rejected", count: kpis.rejected },
   ];
 
+  const activeFilterCount =
+    (statusFilter !== "all" ? 1 : 0) +
+    (typeFilter !== "all" ? 1 : 0) +
+    (sortOrder === "oldest" ? 1 : 0);
+
   return (
     <div className="space-y-5" data-testid="ops-returns-page">
-      {/* Header — Policy, Export, and manual "+ Process New Return" REMOVED per v1.7.0 FR-add-11 */}
       <div className="space-y-1">
         <h1 className="font-display text-[26px] sm:text-[30px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
           Returns &amp; Size Product Exchange
         </h1>
         <p className="text-[13px] text-[var(--text-secondary)]">
-          Ticket-driven workflow. Requests appear here only after an admin approves and escalates a Product Defect or Size Exchange ticket.
+          Ticket-driven workflow. Requests appear here after an admin approves and escalates a Product Defect or Size Exchange ticket.
         </p>
       </div>
 
-      {/* 4 KPI Cards from real DB data */}
+      {/* 4 KPI Cards */}
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
         <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4">
           <div className="flex items-center justify-between gap-2 text-[12px] font-semibold text-[var(--text-secondary)]">
@@ -249,13 +299,13 @@ export function AdminReturnsPage() {
         </div>
         <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4">
           <div className="flex items-center justify-between gap-2 text-[12px] font-semibold text-[var(--text-secondary)]">
-            <span>On-Going / Packing</span>
+            <span>Reviewing / Packing</span>
             <StatusBadge tone="info">Review</StatusBadge>
           </div>
           <p className="font-mono-num text-[24px] font-extrabold mt-1">
-            {kpis.onGoing + kpis.doneReview + kpis.packing}
+            {kpis.reviewing + kpis.doneReview + kpis.packing}
           </p>
-          <p className="text-[11.5px] text-[var(--text-muted)]">Examining or packing</p>
+          <p className="text-[11.5px] text-[var(--text-muted)]">Inspecting or packing</p>
         </div>
         <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4">
           <div className="flex items-center justify-between gap-2 text-[12px] font-semibold text-[var(--text-secondary)]">
@@ -267,13 +317,13 @@ export function AdminReturnsPage() {
         </div>
         <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4">
           <div className="flex items-center justify-between gap-2 text-[12px] font-semibold text-[var(--text-secondary)]">
-            <span>Refunded / Exchanged</span>
+            <span>Refunded / Delivered</span>
             <StatusBadge tone="success">Done</StatusBadge>
           </div>
           <p className="font-mono-num text-[24px] font-extrabold mt-1">
-            {kpis.refunded + kpis.exchanged}
+            {kpis.refunded + kpis.delivered}
           </p>
-          <p className="text-[11.5px] text-[var(--text-muted)]">Terminal resolutions</p>
+          <p className="text-[11.5px] text-[var(--text-muted)]">Completed resolutions</p>
         </div>
       </div>
 
@@ -305,10 +355,13 @@ export function AdminReturnsPage() {
         })}
       </div>
 
-      {/* Filters */}
+      {/* Search + Compact Apply-Gated FilterPopover */}
       <div className="flex flex-wrap items-center gap-2.5">
         <div className="relative flex-1 min-w-[200px]">
-          <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+          <Search
+            className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2"
+            aria-hidden="true"
+          />
           <input
             type="search"
             aria-label="Search return code, order ID, or item"
@@ -318,32 +371,94 @@ export function AdminReturnsPage() {
             className="w-full h-9 pl-9 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
           />
         </div>
-        <select
-          aria-label="Filter return type"
-          value={typeFilter}
-          onChange={(e) => setParam("type", e.target.value)}
-          className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
+        <FilterPopover
+          label="Filters"
+          title="Filter Returns"
+          testId="returns-filter-btn"
+          activeCount={activeFilterCount}
+          hasDraftChanges={
+            draftFilters.status !== statusFilter ||
+            draftFilters.type !== typeFilter ||
+            draftFilters.sort !== sortOrder
+          }
+          onOpen={() =>
+            setDraftFilters({
+              status: statusFilter,
+              type: typeFilter,
+              sort: sortOrder,
+            })
+          }
+          onApply={() => {
+            const next = new URLSearchParams(searchParams);
+            if (draftFilters.status !== "all") next.set("status", draftFilters.status);
+            else next.delete("status");
+            if (draftFilters.type !== "all") next.set("type", draftFilters.type);
+            else next.delete("type");
+            if (draftFilters.sort === "oldest") next.set("sort", "oldest");
+            else next.delete("sort");
+            setSearchParams(next, { replace: true });
+            setPage(1);
+          }}
+          onReset={() => {
+            setDraftFilters({ status: "all", type: "all", sort: "newest" });
+            const next = new URLSearchParams();
+            if (q) next.set("q", q);
+            setSearchParams(next, { replace: true });
+            setPage(1);
+          }}
         >
-          <option value="all">Type: All</option>
-          <option value="size_exchange">Size Exchange</option>
-          <option value="refund">Return / Refund</option>
-        </select>
-        <input
-          type="date"
-          aria-label="Filter from date"
-          value={dateFrom}
-          onChange={(e) => setParam("dateFrom", e.target.value)}
-          className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
-        />
-        <select
-          aria-label="Sort return requests"
-          value={sortOrder}
-          onChange={(e) => setParam("sort", e.target.value)}
-          className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
-        >
-          <option value="newest">Newest Incoming</option>
-          <option value="oldest">Oldest Incoming</option>
-        </select>
+          <label className="block">
+            <span className="font-medium block mb-1">Status</span>
+            <select
+              aria-label="Filter return status"
+              value={draftFilters.status}
+              onChange={(e) =>
+                setDraftFilters((d) => ({ ...d, status: e.target.value as ReturnTab }))
+              }
+              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+            >
+              <option value="all">All Statuses</option>
+              <option value="pending_review">Pending Review</option>
+              <option value="reviewing">Reviewing</option>
+              <option value="done_review">Done Review</option>
+              <option value="packing">Packing</option>
+              <option value="shipping">Shipping</option>
+              <option value="refunded">Refunded</option>
+              <option value="delivered">Delivered</option>
+              <option value="rejected">Rejected</option>
+            </select>
+          </label>
+          <label className="block">
+            <span className="font-medium block mb-1">Category / Type</span>
+            <select
+              aria-label="Filter return type"
+              value={draftFilters.type}
+              onChange={(e) => setDraftFilters((d) => ({ ...d, type: e.target.value }))}
+              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+            >
+              <option value="all">All Categories</option>
+              <option value="refund">Return (Refund)</option>
+              <option value="size_exchange">Size Exchange</option>
+            </select>
+          </label>
+          <label className="block">
+            <span className="font-medium block mb-1">Sort Order</span>
+            <select
+              aria-label="Sort return requests"
+              value={draftFilters.sort}
+              onChange={(e) =>
+                setDraftFilters((d) => ({
+                  ...d,
+                  sort: e.target.value === "oldest" ? "oldest" : "newest",
+                }))
+              }
+              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+            >
+              <option value="newest">Newest First</option>
+              <option value="oldest">Oldest First</option>
+            </select>
+          </label>
+        </FilterPopover>
         <button
           type="button"
           onClick={() => setColumnView((v) => (v === "full" ? "compact" : "full"))}
@@ -356,15 +471,24 @@ export function AdminReturnsPage() {
 
       {/* Returns Table */}
       <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
-        <div tabIndex={0} role="region" aria-label="Returns and size exchanges table" className="overflow-x-auto">
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label="Returns and size exchanges table"
+          className="overflow-x-auto"
+        >
           <table className="w-full text-[12.5px]">
             <thead className="bg-[var(--bg-peach-soft)] text-[var(--text-secondary)] text-left border-b border-[var(--border-subtle)]">
               <tr>
                 <th className="py-3 px-3 font-semibold whitespace-nowrap">Return Code</th>
                 <th className="py-3 px-3 font-semibold whitespace-nowrap">Order Code</th>
                 <th className="py-3 px-3 font-semibold">Type &amp; Item</th>
-                {columnView === "full" && <th className="py-3 px-3 font-semibold">Source Ticket &amp; Reason</th>}
-                {columnView === "full" && <th className="py-3 px-3 font-semibold whitespace-nowrap">Requested</th>}
+                {columnView === "full" && (
+                  <th className="py-3 px-3 font-semibold">Source Ticket &amp; Reason</th>
+                )}
+                {columnView === "full" && (
+                  <th className="py-3 px-3 font-semibold whitespace-nowrap">Requested</th>
+                )}
                 <th className="py-3 px-3 font-semibold whitespace-nowrap">Status</th>
                 <th className="py-3 px-3 font-semibold text-right whitespace-nowrap">Action</th>
               </tr>
@@ -378,11 +502,11 @@ export function AdminReturnsPage() {
                 </tr>
               ) : (
                 pageRows.map((r) => (
-                  <tr key={r.id} className="h-[60px] hover:bg-[var(--bg-surface)]">
+                  <tr key={r.id} className="h-[64px] hover:bg-[var(--bg-surface)]">
                     <td className="px-3 font-mono font-bold whitespace-nowrap">{r.code}</td>
                     <td className="px-3 font-mono whitespace-nowrap">{r.orderCode}</td>
                     <td className="px-3">
-                      <div className="flex items-center gap-2 max-w-[220px]">
+                      <div className="flex items-center gap-2 max-w-[240px]">
                         <img
                           src={r.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp"}
                           alt=""
@@ -390,10 +514,8 @@ export function AdminReturnsPage() {
                           height={34}
                           className="w-8.5 h-8.5 rounded-[var(--radius-sm)] shoe-mat object-contain p-0.5 border border-[var(--border-subtle)] shrink-0"
                         />
-                        <div className="min-w-0">
-                          <p className="font-semibold leading-tight">
-                            {r.type === "size_exchange" ? "Size Exchange" : "Return / Refund"}
-                          </p>
+                        <div className="min-w-0 space-y-0.5">
+                          <ReturnTicketBadge type={r.type} />
                           <p className="text-[11px] text-[var(--text-muted)] truncate">{r.item}</p>
                         </div>
                       </div>
@@ -420,7 +542,7 @@ export function AdminReturnsPage() {
                     </td>
                     <td className="px-3 text-right whitespace-nowrap">
                       <Link
-                        to={`/admin/returns/${r.code}`}
+                        to={`/admin/returns/${encodeURIComponent(r.code)}`}
                         data-testid={`return-review-link-${r.code}`}
                         className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[11.5px] font-semibold inline-flex items-center"
                       >
@@ -464,92 +586,102 @@ export function AdminReturnsPage() {
   );
 }
 
+function mapMockReturnToDetail(
+  mockReturns: ReturnType<typeof useOps>["returns"],
+  orders: ReturnType<typeof useOps>["orders"],
+  codeParam: string
+): ReturnDetailState | null {
+  const normalizedCode = codeParam.trim().toUpperCase();
+  const m = mockReturns.find(
+    (r) => r.code.toUpperCase() === normalizedCode || r.id === codeParam
+  );
+  if (!m) return null;
+  const linkedOrder = orders.find((o) => o.lookupCode === m.orderCode);
+  return {
+    id: m.id,
+    returnCode: m.code,
+    sourceTicketCode: linkedOrder?.linkedTicketCode ?? "TKT-7P2M9K",
+    orderToken: linkedOrder?.orderToken ?? "ord_tkn_B4nQ8yWrM3kP6vCx", // gitleaks:allow
+    orderLookupCode: m.orderCode,
+    orderTotalIdr: linkedOrder?.totalIdr ?? 1850000,
+    customerName: "Protected",
+    customerEmailMasked: "b***@aus.local",
+    productName: m.item,
+    productImage: m.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+    sizeEu: linkedOrder?.sizeEu ?? 42,
+    requestedSizeEu: m.type === "size_exchange" ? (linkedOrder?.sizeEu ?? 42) + 1 : null,
+    requestType: m.type,
+    reason: m.reason,
+    reviewNotes: "",
+    evidenceChecklist: {},
+    status: normalizeReturnStatus(m.status),
+    replacementAwb: m.replacementAwb ?? null,
+    evidenceAttachments: [],
+    timeline: [
+      {
+        eventType: "RETURN_ESCALATED_FROM_TICKET",
+        actor: "Dewi Kartika (admin_manager)",
+        atWib: formatDateWib(m.createdAt, true),
+      },
+    ],
+    createdAtWib: formatDateWib(m.createdAt, true),
+  };
+}
+
 export function AdminReturnDetailPage() {
-  const { returnCode = "" } = useParams();
-  const { liveMode, role, returns: mockReturns } = useOps();
+  const { returnCode: rawReturnCode = "" } = useParams();
+  const returnCode = useMemo(() => {
+    try {
+      return decodeURIComponent(rawReturnCode);
+    } catch {
+      return rawReturnCode;
+    }
+  }, [rawReturnCode]);
+
+  const { liveMode, role, returns: mockReturns, orders } = useOps();
   const canMutate = role !== "developer";
 
-  const [loading, setLoading] = useState(liveMode);
-  const [detail, setDetail] = useState<{
-    id: string;
-    returnCode: string;
-    sourceTicketCode: string | null;
-    orderToken: string;
-    orderLookupCode: string;
-    orderTotalIdr: number;
-    customerName: string;
-    customerEmailMasked: string;
-    productName: string;
-    productImage: string | null;
-    sizeEu: number | null;
-    requestedSizeEu: number | null;
-    requestType: "refund" | "size_exchange";
-    reason: string;
-    reviewNotes: string;
-    evidenceChecklist: Record<string, boolean>;
-    status: ReturnLifecycleStatus;
-    replacementAwb: string | null;
-    evidenceAttachments: Array<{ id: string; name: string; url: string }>;
-    timeline: Array<{ eventType: string; actor: string; atWib: string }>;
-    createdAtWib: string;
-  } | null>(null);
+  // BUG-180-01 fix: resolve mock return synchronously so first paint never flashes "not found"
+  const initialMock = useMemo(
+    () => (liveMode ? null : mapMockReturnToDetail(mockReturns, orders, returnCode)),
+    [liveMode, mockReturns, orders, returnCode]
+  );
 
-  const [notesDraft, setNotesDraft] = useState("");
-  const [checklist, setChecklist] = useState<Record<string, boolean>>({});
-  const [awbDraft, setAwbDraft] = useState("");
+  const [loading, setLoading] = useState(liveMode);
+  const [liveDetail, setLiveDetail] = useState<ReturnDetailState | null>(null);
+  const [mockOverrides, setMockOverrides] = useState<Partial<ReturnDetailState>>({});
+  const detail = liveMode ? liveDetail : initialMock ? { ...initialMock, ...mockOverrides } : null;
+
+  const [notesDraft, setNotesDraft] = useState(initialMock?.reviewNotes ?? "");
+  const [checklist, setChecklist] = useState<Record<string, boolean>>(initialMock?.evidenceChecklist ?? {});
+  const [awbDraft, setAwbDraft] = useState(initialMock?.replacementAwb ?? "");
   const [confirmNext, setConfirmNext] = useState<{ status: ReturnLifecycleStatus; label: string } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
+    setToast(null);
+    setErrorMsg(null);
+    setConfirmNext(null);
+    setMockOverrides({});
+
     if (!liveMode) {
-      const m = mockReturns.find((r) => r.code === returnCode) ?? mockReturns[0];
-      if (m) {
-        const mapped = {
-          id: m.id,
-          returnCode: m.code,
-          sourceTicketCode: "TKT-7P2M9K",
-          orderToken: "ord_tkn_B4nQ8yWrM3kP6vCx", // gitleaks:allow
-          orderLookupCode: m.orderCode,
-          orderTotalIdr: 1850000,
-          customerName: "Budi Hartono",
-          customerEmailMasked: "b***@aus.local",
-          productName: m.item,
-          productImage: m.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
-          sizeEu: 42,
-          requestedSizeEu: m.type === "size_exchange" ? 43 : null,
-          requestType: m.type,
-          reason: m.reason,
-          reviewNotes: "",
-          evidenceChecklist: {},
-          status: normalizeReturnStatus(m.status),
-          replacementAwb: m.replacementAwb ?? null,
-          evidenceAttachments: [],
-          timeline: [
-            {
-              eventType: "RETURN_ESCALATED_FROM_TICKET",
-              actor: "Dewi Kartika (admin_manager)",
-              atWib: formatDateWib(m.createdAt, true),
-            },
-          ],
-          createdAtWib: formatDateWib(m.createdAt, true),
-        };
-        setDetail(mapped);
-        setNotesDraft(mapped.reviewNotes);
-        setChecklist(mapped.evidenceChecklist);
-      }
+      setNotesDraft(initialMock?.reviewNotes ?? "");
+      setChecklist(initialMock?.evidenceChecklist ?? {});
+      setAwbDraft(initialMock?.replacementAwb ?? "");
       setLoading(false);
       return;
     }
 
     let active = true;
+    setLiveDetail(null);
     setLoading(true);
     opsLiveApi
       .getReturnDetail(returnCode)
       .then((res) => {
         if (!active) return;
         const r = res.returnRequest;
-        setDetail({
+        const mapped: ReturnDetailState = {
           id: r.id,
           returnCode: r.returnCode,
           sourceTicketCode: r.sourceTicketCode,
@@ -564,17 +696,18 @@ export function AdminReturnDetailPage() {
           requestedSizeEu: r.requestedSizeEu,
           requestType: r.requestType,
           reason: r.reason,
-          reviewNotes: r.reviewNotes,
+          reviewNotes: r.reviewNotes ?? "",
           evidenceChecklist: r.evidenceChecklist ?? {},
           status: normalizeReturnStatus(r.status),
           replacementAwb: r.replacementAwb,
           evidenceAttachments: r.evidenceAttachments ?? [],
           timeline: r.timeline.map((t) => ({ eventType: t.eventType, actor: t.actor, atWib: t.atWib })),
           createdAtWib: r.createdAtWib,
-        });
-        setNotesDraft(r.reviewNotes ?? "");
-        setChecklist(r.evidenceChecklist ?? {});
-        setAwbDraft(r.replacementAwb ?? "");
+        };
+        setLiveDetail(mapped);
+        setNotesDraft(mapped.reviewNotes);
+        setChecklist(mapped.evidenceChecklist);
+        setAwbDraft(mapped.replacementAwb ?? "");
       })
       .catch((err) => {
         if (active) setErrorMsg(err instanceof Error ? err.message : "Failed to load return detail.");
@@ -585,15 +718,31 @@ export function AdminReturnDetailPage() {
     return () => {
       active = false;
     };
-  }, [liveMode, returnCode, mockReturns]);
+  }, [liveMode, returnCode, initialMock]);
 
   if (loading) {
-    return <p className="text-[13px] text-[var(--text-muted)] p-6">Loading return review detail...</p>;
+    return (
+      <div
+        role="status"
+        aria-busy="true"
+        data-testid="return-detail-loading"
+        className="space-y-4 p-1"
+      >
+        <div className="h-8 w-56 rounded-[var(--radius-md)] skeleton-pulse" />
+        <div className="h-20 rounded-[var(--radius-lg)] skeleton-pulse" />
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div className="lg:col-span-7 h-64 rounded-[var(--radius-lg)] skeleton-pulse" />
+          <div className="lg:col-span-5 h-64 rounded-[var(--radius-lg)] skeleton-pulse" />
+        </div>
+      </div>
+    );
   }
+
   if (!detail) {
     return (
       <div className="space-y-3 p-6">
         <p className="text-[14px] font-semibold">Return request not found.</p>
+        {errorMsg && <p className="text-[12.5px] text-[var(--status-danger-ink)]">{errorMsg}</p>}
         <Link to="/admin/returns" className="text-[13px] brand-link underline">
           ← Back to Returns &amp; Size Product Exchange
         </Link>
@@ -601,10 +750,10 @@ export function AdminReturnDetailPage() {
     );
   }
 
-  const terminalStep: ReturnLifecycleStatus = detail.requestType === "size_exchange" ? "exchanged" : "refunded";
+  const terminalStep: ReturnLifecycleStatus = detail.requestType === "size_exchange" ? "delivered" : "refunded";
   const steps: ReturnLifecycleStatus[] = [
     "pending_review",
-    "on_going",
+    "reviewing",
     "done_review",
     "packing",
     "shipping",
@@ -612,7 +761,7 @@ export function AdminReturnDetailPage() {
   ];
   const currentIdx = steps.indexOf(detail.status);
   const nextStep = NEXT_STEP[detail.status](detail.requestType);
-  const canReject = canMutate && (detail.status === "pending_review" || detail.status === "on_going");
+  const canReject = canMutate && (detail.status === "pending_review" || detail.status === "reviewing");
 
   const handleSaveNotes = async () => {
     if (!canMutate) return;
@@ -629,7 +778,11 @@ export function AdminReturnDetailPage() {
         setErrorMsg(err instanceof Error ? err.message : "Failed to save notes.");
       }
     } else {
-      setDetail((prev) => (prev ? { ...prev, reviewNotes: notesDraft, evidenceChecklist: checklist } : prev));
+      setMockOverrides((prev) => ({
+        ...prev,
+        reviewNotes: notesDraft,
+        evidenceChecklist: checklist,
+      }));
       setToast("Review notes & evidence checklist saved.");
     }
   };
@@ -650,9 +803,7 @@ export function AdminReturnDetailPage() {
             <StatusBadge tone={BADGE_TONE[detail.status]}>
               {formatReturnStatusLabel(detail.status)}
             </StatusBadge>
-            <StatusBadge tone="neutral">
-              {detail.requestType === "size_exchange" ? "Size Exchange" : "Return / Refund"}
-            </StatusBadge>
+            <ReturnTicketBadge type={detail.requestType} />
           </div>
           <p className="text-[12.5px] text-[var(--text-secondary)]">
             Order{" "}
@@ -707,7 +858,7 @@ export function AdminReturnDetailPage() {
         </p>
       )}
 
-      {/* Forward-Only Lifecycle Stepper */}
+      {/* Lifecycle Stepper */}
       <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 overflow-x-auto">
         <ol className="flex items-center justify-between gap-2 min-w-[540px]">
           {steps.map((st, idx) => {
@@ -739,7 +890,6 @@ export function AdminReturnDetailPage() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Left: Checklist + Review Notes */}
         <div className="lg:col-span-7 space-y-4">
           <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
             <h2 className="text-[15px] font-bold">Evidence Verification Checklist</h2>
@@ -812,7 +962,6 @@ export function AdminReturnDetailPage() {
           )}
         </div>
 
-        {/* Right: Order Item + Unified Timeline */}
         <div className="lg:col-span-5 space-y-4">
           <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
             <div className="flex items-center justify-between">
@@ -887,7 +1036,7 @@ export function AdminReturnDetailPage() {
                 );
                 const refreshed = await opsLiveApi.getReturnDetail(detail.returnCode);
                 const r = refreshed.returnRequest;
-                setDetail((prev) =>
+                setLiveDetail((prev) =>
                   prev
                     ? {
                         ...prev,
@@ -901,18 +1050,18 @@ export function AdminReturnDetailPage() {
                 setErrorMsg(err instanceof Error ? err.message : "Failed to update return status.");
               }
             } else {
-              setDetail((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      status: target,
-                      timeline: [
-                        ...prev.timeline,
-                        { eventType: `RETURN_${target.toUpperCase()}`, actor: "Staff", atWib: formatDateWib(new Date().toISOString(), true) },
-                      ],
-                    }
-                  : prev
-              );
+              setMockOverrides((prev) => ({
+                ...prev,
+                status: target,
+                timeline: [
+                  ...detail.timeline,
+                  {
+                    eventType: `RETURN_${target.toUpperCase()}`,
+                    actor: "Staff",
+                    atWib: formatDateWib(new Date().toISOString(), true),
+                  },
+                ],
+              }));
               setToast(`${detail.returnCode} updated to ${formatReturnStatusLabel(target)}.`);
             }
           }}

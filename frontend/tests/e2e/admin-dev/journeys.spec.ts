@@ -333,8 +333,10 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(shell.roleBadge).toContainText("Developer");
     // Dynamic initials computed from Dimas Pratama (never hardcoded FH)
     await expect(page.getByTestId("ops-user-initials")).toHaveText("DP");
-    // Dashboard live pill & correctly spelled "pairs"
-    await expect(page.getByTestId("ops-live-connection-pill")).toBeVisible();
+    // Dashboard live date caption & correctly spelled "pairs"
+    await expect(page.getByTestId("dashboard-live-date")).toHaveText(
+      /^\d{1,2}\s+[A-Z][a-z]+\s+\d{4}$/
+    );
     await expect(page.locator("body")).not.toContainText("paits");
     await expect(page.getByRole("link", { name: "Pack Now" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Review SKUs" })).toBeVisible();
@@ -352,12 +354,14 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(opsToggle).toHaveAttribute("aria-expanded", "true");
     if (isMob) await page.getByRole("button", { name: "Close sidebar" }).click();
 
-    // Product Orders: C1 omits + Create Order, no Export via Reports, Column View, masked 480px drawer + CONFIRM Reveal Information
+    // Product Orders: C1 omits + Create Order, no Export via Reports, 2 tabs, More Filters, masked 480px drawer + CONFIRM Reveal Information
     await navigateViaSidebar(page, "Orders");
     await expect(page.getByRole("heading", { name: "Product Orders" })).toBeVisible();
     await expect(page.getByRole("link", { name: /Export via Reports/i })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Create Order/i })).toHaveCount(0);
-    await expect(page.getByTestId("orders-column-view-toggle")).toBeVisible();
+    await expect(page.getByTestId("orders-tab-storefront")).toBeVisible();
+    await expect(page.getByTestId("orders-tab-ticket-review")).toBeVisible();
+    await expect(page.getByTestId("orders-more-filters-btn")).toBeVisible();
     await page.getByTestId("order-row-AUS-9L2M7Q").click();
     const drawer = page.getByTestId("orders-preview-drawer");
     await expect(drawer).toBeVisible();
@@ -390,8 +394,10 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByTestId("returns-policy-btn")).toHaveCount(0);
     await expect(page.getByTestId("returns-export-btn")).toHaveCount(0);
     await expect(page.getByTestId("returns-new-btn")).toHaveCount(0);
+    await expect(page.getByTestId("returns-tab-reviewing")).toBeVisible();
     await expect(page.getByTestId("returns-tab-shipping")).toBeVisible();
-    await expect(page.getByTestId("returns-tab-exchanged")).toBeVisible();
+    await expect(page.getByTestId("returns-tab-delivered")).toBeVisible();
+    await expect(page.getByTestId("returns-tab-exchanged")).toHaveCount(0);
     await expect(page.getByTestId("returns-tab-refunded")).toBeVisible();
     await expect(page.getByTestId("returns-tab-rejected")).toBeVisible();
   });
@@ -659,11 +665,9 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(unprocessedCard.getByRole("link", { name: "Pack Now" })).toBeVisible();
 
     await expect(page.getByTestId("dashboard-net-revenue-chart")).toBeVisible();
-    await page.getByTestId("dashboard-revenue-range-select").selectOption("30d");
-    await expect(page.getByTestId("dashboard-gender-donut")).toBeVisible();
-    await expect(page.getByTestId("dashboard-gender-donut")).toContainText("Mens");
-    await expect(page.getByTestId("dashboard-gender-donut")).toContainText("Womens");
-    await expect(page.getByTestId("dashboard-gender-donut")).toContainText("Kids");
+    await expect(page.getByTestId("dashboard-revenue-kebab-btn")).toBeVisible();
+    await expect(page.getByTestId("dashboard-gender-donut")).toHaveCount(0);
+    await expect(page.getByTestId("request-pii-access-btn")).toHaveCount(0);
 
     const onlinePanel = page.getByTestId("online-staff-panel");
     await expect(onlinePanel).toBeVisible();
@@ -672,19 +676,22 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     const vp = page.viewportSize();
     const tag = vp && vp.width < 600 ? "mobile" : "desktop";
 
-    // 2. Product Orders redesign + search caption + sort + Shipping rename
+    // 2. Product Orders redesign + More Filters + 2 isolated tabs
     await page.goto(`${ADMIN_BASE_URL}/admin/orders`);
     await expect(page.getByRole("heading", { name: "Product Orders" })).toBeVisible();
     await expect(page.getByRole("link", { name: /Export via Reports/i })).toHaveCount(0);
-    await expect(page.getByText(/Searchable fields:/i)).toBeVisible();
-    await expect(page.getByTestId("orders-sort-select")).toBeVisible();
+    await expect(page.getByTestId("orders-tab-storefront")).toBeVisible();
+    await expect(page.getByTestId("orders-tab-ticket-review")).toBeVisible();
+    await expect(page.getByTestId("orders-more-filters-btn")).toBeVisible();
     await expect(page.getByTestId("orders-pagination")).toBeVisible();
 
-    // 3. Specific Order Detail page: Customer Notes below Items, Reveal Information + CONFIRM, forward-only bar, Update Status
+    // 3. Specific Order Detail page: Customer Notes below Items, Reveal Information + CONFIRM, 3A single Next-Step button (no dropdown / no "Forward Only")
     await page.goto(`${ADMIN_BASE_URL}/admin/orders/ord_tkn_K8mP2xLqR7vN4wTz`);
     await expect(page.getByTestId("order-customer-notes")).toBeVisible();
     await expect(page.getByTestId("detail-masked-contact")).toContainText("Protected");
     await expect(page.getByTestId("forward-order-progress")).toBeVisible();
+    await expect(page.getByTestId("order-progress-card").locator("select")).toHaveCount(0);
+    await expect(page.getByTestId("order-progress-card")).not.toContainText(/Forward only/i);
     await expect(page.getByTestId("ops-order-timeline")).toBeVisible();
     await expect(page.getByText(/Fulfillment Transition/i)).toHaveCount(0);
 
@@ -723,11 +730,13 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await page.getByTestId("ticket-escalate-confirm-btn").click();
     await expect(page.getByTestId("ticket-linked-return-link")).toBeVisible();
 
-    // 2. Returns & Size Product Exchange + dedicated Review Detail Page
+    // 2. Returns & Size Product Exchange + dedicated Review Detail Page (Reviewing / Delivered)
     await page.goto(`${ADMIN_BASE_URL}/admin/returns`);
     await expect(page.getByRole("heading", { name: "Returns & Size Product Exchange" })).toBeVisible();
+    await expect(page.getByTestId("returns-tab-reviewing")).toBeVisible();
     await expect(page.getByTestId("returns-tab-shipping")).toBeVisible();
-    await expect(page.getByTestId("returns-tab-exchanged")).toBeVisible();
+    await expect(page.getByTestId("returns-tab-delivered")).toBeVisible();
+    await expect(page.getByTestId("returns-tab-exchanged")).toHaveCount(0);
     await expect(page.getByTestId("returns-policy-btn")).toHaveCount(0);
     await expect(page.getByTestId("returns-new-btn")).toHaveCount(0);
 
@@ -995,6 +1004,118 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page).toHaveURL(/gender=women/);
 
     // Zero horizontal overflow
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+  });
+
+  test("O-14 @mock v1.8.0 Wave 2 Dashboard Overview, Product Orders tabs/More Filters/3A/5A+ & Returns Review Request fix + screenshots", async ({
+    page,
+  }) => {
+    const vp = page.viewportSize();
+    const isDesktop = !vp || vp.width >= 600;
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    // 1. Dashboard Overview (FR-180-04)
+    await expect(page.getByTestId("request-pii-access-btn")).toHaveCount(0);
+    await expect(page.getByTestId("dashboard-gender-donut")).toHaveCount(0);
+    await expect(page.getByTestId("dashboard-live-date")).toHaveText(
+      /^\d{1,2}\s+[A-Z][a-z]+\s+\d{4}$/
+    );
+    await expect(page.getByRole("heading", { name: "Recent Incoming Orders" })).toBeVisible();
+    await expect(page.getByText("Order Status Quick-Tracker")).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Product Orders" })).toHaveCount(0);
+
+    // Kebab Apply-gated Net Revenue date range
+    await page.getByTestId("dashboard-revenue-kebab-btn").click();
+    await page.getByRole("button", { name: "7D", exact: true }).click();
+    await expect(page.getByTestId("dashboard-net-revenue-chart")).toContainText("Last 14 days");
+    await page.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(page.getByTestId("dashboard-net-revenue-chart")).toContainText("Last 7 days");
+
+    // Kebab Apply-gated Recent Incoming Orders filter + clickable Order Details
+    await page.getByTestId("recent-orders-kebab-btn").click();
+    await page.getByLabel("Filter recent orders by code").fill("AUS-9L2M7Q");
+    await page.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(page.getByTestId("recent-order-details-AUS-9L2M7Q")).toBeVisible();
+
+    if (isDesktop) {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.waitForTimeout(100);
+      await page.screenshot({ path: "../tmp/v180-w2/ops-dashboard-desktop.png", fullPage: true });
+      await page.evaluate(() => {
+        window.localStorage.setItem("aus-theme", "dark");
+        document.documentElement.setAttribute("data-theme", "dark");
+        document.documentElement.style.colorScheme = "dark";
+        window.scrollTo(0, 0);
+      });
+      await page.waitForTimeout(150);
+      await page.screenshot({ path: "../tmp/v180-w2/ops-dashboard-dark.png", fullPage: true });
+      await page.evaluate(() => {
+        window.localStorage.setItem("aus-theme", "light");
+        document.documentElement.setAttribute("data-theme", "light");
+        document.documentElement.style.colorScheme = "light";
+      });
+    } else {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({ path: "../tmp/v180-w2/ops-w2-mobile.png", fullPage: true });
+    }
+
+    // 2. Product Orders 2 isolated tabs + Apply-gated More Filters + Ticket badges (FR-180-05)
+    await page.getByTestId("recent-order-details-AUS-9L2M7Q").click();
+    await expect(page).toHaveURL(/\/admin\/orders\/ord_tkn_/);
+    const progressCard = page.getByTestId("order-progress-card");
+    await expect(progressCard).not.toContainText(/Forward only/i);
+    await expect(progressCard.locator("select")).toHaveCount(0);
+    await expect(page.getByTestId("detail-next-step-btn")).toContainText("Start Packing");
+    if (isDesktop) {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({ path: "../tmp/v180-w2/ops-order-detail-3a.png", fullPage: true });
+    }
+
+    await page.goto(`${ADMIN_BASE_URL}/admin/orders`);
+    await expect(page.getByTestId("orders-tab-storefront")).toBeVisible();
+    await expect(page.getByTestId("orders-tab-ticket-review")).toBeVisible();
+    await page.getByTestId("orders-tab-ticket-review").click();
+    await expect(page.getByText("Via Ticket · Size Exchange").first()).toBeVisible();
+
+    await page.getByTestId("orders-tab-storefront").click();
+    await page.getByTestId("orders-more-filters-btn").click();
+    await page.getByTestId("orders-ticket-flag-select").selectOption("ticket_size_exchange");
+    // Must not apply before clicking Apply
+    await expect(page).not.toHaveURL(/ticketFlag=ticket_size_exchange/);
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v180-w2/ops-orders-tabs-filters.png" });
+    }
+    await page.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(page).toHaveURL(/ticketFlag=ticket_size_exchange/);
+    await expect(page.getByText("Via Ticket · Size Exchange").first()).toBeVisible();
+
+    // 3. Returns & Size Product Exchange: Reviewing / Delivered, zero Exchanged, clean Review Request open (BUG-180-01)
+    await page.goto(`${ADMIN_BASE_URL}/admin/returns`);
+    await expect(page.getByTestId("returns-tab-reviewing")).toBeVisible();
+    await expect(page.getByTestId("returns-tab-delivered")).toBeVisible();
+    await expect(page.getByTestId("returns-tab-exchanged")).toHaveCount(0);
+    await expect(page.getByTestId("returns-filter-btn")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v180-w2/ops-returns-desktop.png", fullPage: true });
+    }
+
+    const consoleErrors: string[] = [];
+    page.on("pageerror", (e) => consoleErrors.push(e.message));
+    await page.getByTestId("return-review-link-RET-8K2M4P").click();
+    await expect(page.getByTestId("ops-return-detail-page")).toBeVisible();
+    await expect(page.getByTestId("ops-return-detail-page")).toContainText("RET-8K2M4P");
+    await expect(page.getByText("Return request not found.")).toHaveCount(0);
+    expect(consoleErrors).toEqual([]);
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v180-w2/ops-return-review-open.png", fullPage: true });
+    }
+
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth
     );

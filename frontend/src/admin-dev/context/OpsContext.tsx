@@ -129,7 +129,16 @@ function mapLiveOrderRow(o: Record<string, unknown>): OpsOrder {
     taxIdr: Number(o.taxIdr ?? 0),
     totalIdr: total,
     createdAt: String(o.createdAt ?? new Date().toISOString()),
-    notes: String(o.notes ?? ""),
+    notes: String(o.customerNotes ?? o.notes ?? ""),
+    linkedReturnCode: typeof o.linkedReturnCode === "string" ? o.linkedReturnCode : null,
+    linkedReturnType:
+      o.linkedReturnType === "size_exchange" || o.linkedReturnType === "return"
+        ? o.linkedReturnType
+        : null,
+    linkedReturnStatus: typeof o.linkedReturnStatus === "string" ? o.linkedReturnStatus : null,
+    linkedTicketCode: typeof o.linkedTicketCode === "string" ? o.linkedTicketCode : null,
+    hasActiveTicketReview: Boolean(o.hasActiveTicketReview),
+    canRefundViaTicket: Boolean(o.canRefundViaTicket),
     timeline: [],
   };
 }

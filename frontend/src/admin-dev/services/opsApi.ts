@@ -328,7 +328,6 @@ const ORDER_STATUS_TO_BUCKET: Record<OrderStatus, OpsOrder["bucket"]> = {
   delivered: "delivered",
   cancelled: "cancelled",
   refunded: "cancelled",
-  exchanged: "delivered",
 };
 
 export function transitionOrderStatusMock(input: {
@@ -345,6 +344,21 @@ export function transitionOrderStatusMock(input: {
     input.order.lookupCode
   );
   if (!tokenCheck.ok) return tokenCheck;
+
+  if (input.order.status === "cancelled" || input.order.status === "refunded") {
+    return {
+      ok: false,
+      status: 422,
+      error: `Order status ${input.order.status} is terminal and cannot be changed.`,
+    };
+  }
+  if (input.targetStatus === "refunded" && !input.order.canRefundViaTicket) {
+    return {
+      ok: false,
+      status: 422,
+      error: "Order can only be marked Refunded after a linked support-ticket return request reaches Done Review.",
+    };
+  }
 
   const allowed = VALID_ORDER_TRANSITIONS[input.order.status];
   if (!allowed.includes(input.targetStatus)) {

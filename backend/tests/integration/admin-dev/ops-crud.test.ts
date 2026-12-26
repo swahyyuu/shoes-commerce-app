@@ -915,13 +915,13 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
     });
     expect(deactivateCpn.statusCode).toBe(200);
 
-    // 3. Returns & Size Exchanges: walk forward lifecycle (pending_review -> on_going -> done_review); out-of-stock -> 409, in-stock -> atomic reserve
+    // 3. Returns & Size Exchanges: walk forward lifecycle (pending_review -> reviewing -> done_review); out-of-stock -> 409, in-stock -> atomic reserve
     const startReview = await ctx.app.inject({
       method: "PATCH",
       url: `/api/ops/returns/${testExchangeReturnId}`,
       headers: { cookie: staffCookie },
       payload: {
-        status: "on_going",
+        status: "reviewing",
         typedConfirmationToken: testExchangeReturnCode,
       },
     });

@@ -1,6 +1,7 @@
 export {
   formatIdr,
   formatDateWib,
+  formatDateLongWib,
   buildProductPath,
   parseProductPathSlug,
   slugify,

@@ -862,7 +862,7 @@ export async function registerOpsTicketRoutes(
         const dupRes = await client.query(
           `SELECT id FROM commerce.return_exchange_requests
            WHERE order_item_id = $1
-             AND status NOT IN ('rejected', 'completed', 'refunded', 'exchanged')
+             AND status NOT IN ('rejected', 'completed', 'refunded', 'delivered', 'exchanged')
            LIMIT 1`,
           [orderItem.id]
         );

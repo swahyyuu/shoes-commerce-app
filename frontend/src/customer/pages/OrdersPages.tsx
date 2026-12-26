@@ -32,7 +32,6 @@ const TERMINAL_OR_DELIVERED_STATUSES = new Set([
   "cancelled",
   "returned",
   "refunded",
-  "exchanged",
 ]);
 
 function getPaymentWindowState(paymentExpiresAt?: string | null) {
@@ -51,10 +50,10 @@ function getPaymentWindowState(paymentExpiresAt?: string | null) {
 function OrderStepper({ status, courierName }: { status: string; courierName: string }) {
   const steps = [
     { key: "placed", label: "Pending Payment", done: true },
-    { key: "paid", label: "Awaiting Packing", done: ["paid", "packing", "shipped", "delivered", "exchanged"].includes(status) },
-    { key: "packing", label: "Packing", done: ["packing", "shipped", "delivered", "exchanged"].includes(status) },
-    { key: "shipped", label: `Shipping · ${courierName}`, done: ["shipped", "delivered", "exchanged"].includes(status) },
-    { key: "delivered", label: status === "exchanged" ? "Exchanged" : status === "refunded" ? "Refunded" : status === "cancelled" ? "Cancelled" : "Delivered", done: ["delivered", "exchanged", "refunded", "cancelled"].includes(status) },
+    { key: "paid", label: "Awaiting Packing", done: ["paid", "packing", "shipped", "delivered"].includes(status) },
+    { key: "packing", label: "Packing", done: ["packing", "shipped", "delivered"].includes(status) },
+    { key: "shipped", label: `Shipping · ${courierName}`, done: ["shipped", "delivered"].includes(status) },
+    { key: "delivered", label: status === "refunded" ? "Refunded" : status === "cancelled" ? "Cancelled" : "Delivered", done: ["delivered", "refunded", "cancelled"].includes(status) },
   ];
   return (
     <div
@@ -93,7 +92,7 @@ function OrderStepper({ status, courierName }: { status: string; courierName: st
   );
 }
 
-const STATUS_TONE = {
+const STATUS_TONE: Record<string, "warning" | "success" | "info" | "danger"> = {
   pending_payment: "warning",
   paid: "success",
   packing: "info",
@@ -101,8 +100,7 @@ const STATUS_TONE = {
   delivered: "success",
   cancelled: "danger",
   refunded: "danger",
-  exchanged: "info",
-} as const;
+};
 
 export function OrdersPage() {
   const { liveMode, orders, cancelUnpaidOrder } = useCustomer();
@@ -449,7 +447,7 @@ export function OrdersPage() {
                           <span className="font-mono text-[var(--text-muted)] whitespace-nowrap">
                             {formatDateWib(o.createdAt)}
                           </span>
-                          <StatusBadge tone={STATUS_TONE[o.status]}>
+                          <StatusBadge tone={STATUS_TONE[o.status] ?? "neutral"}>
                             {formatOrderStatusLabel(o.status)}
                           </StatusBadge>
                         </div>
@@ -863,7 +861,7 @@ export function OrderDetailPage() {
                 <h1 className="font-display text-[26px] sm:text-[30px] font-extrabold tracking-[-0.02em]">
                   Order <span className="font-mono-num">{order.lookupCode}</span>
                 </h1>
-                <StatusBadge tone={STATUS_TONE[order.status]}>
+                <StatusBadge tone={STATUS_TONE[order.status] ?? "neutral"}>
                   {formatOrderStatusLabel(order.status)}
                 </StatusBadge>
               </div>

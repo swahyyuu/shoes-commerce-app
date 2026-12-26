@@ -363,11 +363,27 @@ export const opsLiveApi = {
     ),
 
   // Dashboard Overview
-  getDashboard: (params: { bucket?: string; range?: "7d" | "8d" | "14d" | "30d"; page?: number; pageSize?: number } | string = "active_all") => {
+  getDashboard: (
+    params:
+      | {
+          bucket?: string;
+          range?: "7d" | "8d" | "14d" | "30d";
+          dateFrom?: string;
+          dateTo?: string;
+          status?: string;
+          q?: string;
+          orderDateFrom?: string;
+          orderDateTo?: string;
+          page?: number;
+          pageSize?: number;
+        }
+      | string = "active_all"
+  ) => {
     const q = typeof params === "string" ? { bucket: params } : params;
     return opsJson<{
       bucket: string;
       range?: string;
+      asOfDateWib?: string;
       bucketCounts: Record<string, number>;
       pagination?: { page: number; pageSize: number; total: number; totalPages: number };
       summary?: {
@@ -401,9 +417,11 @@ export const opsLiveApi = {
     }>(`/dashboard/overview${toQueryString(q)}`);
   },
 
-  // Orders (FR-10)
+  // Orders (FR-10 + v1.8.0 FR-180-05)
   listOrders: (params?: {
     bucket?: string;
+    tab?: "all" | "storefront" | "ticket_review";
+    ticketFlag?: "all" | "storefront_only" | "ticket_return" | "ticket_size_exchange";
     status?: string;
     paymentChannel?: string;
     courier?: string;
@@ -420,6 +438,10 @@ export const opsLiveApi = {
       total?: number;
       totalPages?: number;
       awaitingPackingCount?: number;
+      tabCounts?: {
+        storefront: number;
+        ticketReview: number;
+      };
       kpis?: {
         totalOrders: number;
         awaitingPacking: number;
@@ -608,12 +630,12 @@ export const opsLiveApi = {
       kpis?: {
         total: number;
         pendingReview: number;
-        onGoing: number;
+        reviewing: number;
         doneReview: number;
         packing: number;
         shipping: number;
         refunded: number;
-        exchanged: number;
+        delivered: number;
         rejected: number;
       };
       returns: Array<Record<string, unknown>>;

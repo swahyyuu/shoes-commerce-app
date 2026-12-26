@@ -366,11 +366,11 @@ describe("v1.7.0 Wave 3: tickets ownership & escalation, ticket-driven returns/e
         payload: { status, ...extra },
       });
 
-    // Forward-only refund lifecycle: pending_review -> on_going -> done_review -> packing -> shipping -> refunded
+    // Forward-only refund lifecycle: pending_review -> reviewing -> done_review -> packing -> shipping -> refunded
     expect((await step("done_review")).statusCode).toBe(422); // skip blocked
     expect(
       (
-        await step("on_going", {
+        await step("reviewing", {
           reviewNotes: "Received pair for QC inspection",
           evidenceChecklist: { box_intact: true, tags_attached: true, photos_verified: true },
         })
@@ -380,7 +380,8 @@ describe("v1.7.0 Wave 3: tickets ownership & escalation, ticket-driven returns/e
     expect((await step("pending_review")).statusCode).toBe(422); // backward blocked
     expect((await step("packing")).statusCode).toBe(200);
     expect((await step("shipping", { replacementAwb: "JNERET123456" })).statusCode).toBe(200);
-    expect((await step("exchanged")).statusCode).toBe(422); // refund must end at refunded, not exchanged
+    expect((await step("delivered")).statusCode).toBe(422); // refund must end at refunded, not delivered
+    expect((await step("exchanged")).statusCode).toBe(422); // legacy exchanged rejected
     const doneRes = await step("refunded");
     expect(doneRes.statusCode).toBe(200);
 
@@ -396,7 +397,7 @@ describe("v1.7.0 Wave 3: tickets ownership & escalation, ticket-driven returns/e
     expect(timelineLabels).toContain(returnCode);
   });
 
-  it("FR-add-11 (4A): Size Exchange ticket terminates at Exchanged & updates parent order status to exchanged", async () => {
+  it("FR-add-11 / FR-180-06 (5A+): Size Exchange ticket terminates at Delivered & keeps request_type='size_exchange'", async () => {
     const order = await seedDeliveredOrder("EXC002");
     const szTkt = await seedTicket({
       category: "sizing",
@@ -423,18 +424,19 @@ describe("v1.7.0 Wave 3: tickets ownership & escalation, ticket-driven returns/e
         payload: { status },
       });
 
-    expect((await step("on_going")).statusCode).toBe(200);
+    expect((await step("reviewing")).statusCode).toBe(200);
     expect((await step("done_review")).statusCode).toBe(200);
     expect((await step("packing")).statusCode).toBe(200);
     expect((await step("shipping")).statusCode).toBe(200);
-    expect((await step("refunded")).statusCode).toBe(422); // exchange must end at exchanged
-    expect((await step("exchanged")).statusCode).toBe(200);
+    expect((await step("refunded")).statusCode).toBe(422); // exchange must end at delivered
+    expect((await step("exchanged")).statusCode).toBe(422); // exchanged removed
+    expect((await step("delivered")).statusCode).toBe(200);
 
     const ordCheck = await migrator.query<{ status: string }>(
       "SELECT status FROM commerce.orders WHERE id = $1",
       [order.id]
     );
-    expect(ordCheck.rows[0]?.status).toBe("exchanged");
+    expect(ordCheck.rows[0]?.status).toBe("delivered");
   });
 
   it("FR-add-12: Customer Chats unanswered flag, Focus Mode, WebP product card & paginated Chat Audit (Basic Admin 403)", async () => {
