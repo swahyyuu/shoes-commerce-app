@@ -41,11 +41,13 @@ describe("v1.6.0 Wave 1: Products drafts/export/soft-delete, Returns policy/staf
   const createdProductIds: string[] = [];
   const createdOrderIds: string[] = [];
   const createdReturnIds: string[] = [];
+  const createdTicketIds: string[] = [];
   let deliveredOrderId = "";
   let deliveredOrderLookup = "";
   let deliveredOrderToken = "";
   let deliveredOrderItemId = "";
   let unpaidOrderLookup = "";
+  let customerId = "";
   let savedPolicyValue: unknown = null;
 
   beforeAll(async () => {
@@ -64,6 +66,7 @@ describe("v1.6.0 Wave 1: Products drafts/export/soft-delete, Returns policy/staf
     savedPolicyValue = polRes.rows[0]?.value_json ?? null;
 
     const budi = SEED_CUSTOMER_PERSONAS[0]!;
+    customerId = budi.id;
     const seedProd = SEED_PRODUCTS[0]!;
     const seedVar0 = seedProd.variants[0]!;
 
@@ -169,8 +172,17 @@ describe("v1.6.0 Wave 1: Products drafts/export/soft-delete, Returns policy/staf
         [JSON.stringify(savedPolicyValue)]
       );
     }
+    if (createdTicketIds.length > 0) {
+      await migrator.query(
+        "UPDATE commerce.support_tickets SET linked_return_id = NULL WHERE id = ANY($1::text[])",
+        [createdTicketIds]
+      );
+    }
     if (createdReturnIds.length > 0) {
       await migrator.query("DELETE FROM commerce.return_exchange_requests WHERE id = ANY($1::text[])", [createdReturnIds]);
+    }
+    if (createdTicketIds.length > 0) {
+      await migrator.query("DELETE FROM commerce.support_tickets WHERE id = ANY($1::text[])", [createdTicketIds]);
     }
     if (createdOrderIds.length > 0) {
       await migrator.query("DELETE FROM commerce.order_items WHERE order_id = ANY($1::text[])", [createdOrderIds]);
@@ -278,22 +290,32 @@ describe("v1.6.0 Wave 1: Products drafts/export/soft-delete, Returns policy/staf
     expect(updPol.statusCode).toBe(200);
     expect(updPol.json().policy.windowDays).toBe(14);
 
-    // Reject non-delivered order
-    const rejectUnpaid = await ctx.app.inject({
+    // v1.7.0 Wave 3 FR-add-11: manual staff-initiated POST /api/ops/returns is blocked (403 TICKET_REQUIRED)
+    const manualBypass = await ctx.app.inject({
       method: "POST",
       url: "/api/ops/returns",
       headers: { cookie: staffCookie, "x-typed-confirmation-token": unpaidOrderLookup },
       payload: { orderLookupCode: unpaidOrderLookup, requestType: "refund", reason: "Customer called before payment" },
     });
-    expect(rejectUnpaid.statusCode).toBe(422);
+    expect(manualBypass.statusCode).toBe(403);
+    expect(manualBypass.json().error).toBe("TICKET_REQUIRED");
 
-    // Staff-initiated return on delivered order succeeds & logs audit
+    // Ticket-driven return escalation on delivered order succeeds & logs audit
+    const tktId = `tkt_w1_${generateNonSequentialId(16)}`;
+    const tktCode = `TKT-${generateNonSequentialId(16).slice(0, 6).toUpperCase().replace(/[^A-Z0-9]/g, "W")}`;
+    await migrator.query(
+      `INSERT INTO commerce.support_tickets (
+         id, ticket_code, user_id, category, order_id, order_lookup_code, subject, message, status, priority
+       ) VALUES ($1,$2,$3,'product_quality',$4,$5,'Wave 1 export test ticket','Defective box reported via ticket','open','normal')`,
+      [tktId, tktCode, customerId, deliveredOrderId, deliveredOrderLookup]
+    );
+    createdTicketIds.push(tktId);
+
     const createRet = await ctx.app.inject({
       method: "POST",
-      url: "/api/ops/returns",
-      headers: { cookie: staffCookie, "x-typed-confirmation-token": deliveredOrderLookup },
+      url: `/api/ops/tickets/${tktCode}/escalate-return`,
+      headers: { cookie: staffCookie },
       payload: {
-        orderLookupCode: deliveredOrderLookup,
         orderItemId: deliveredOrderItemId,
         requestType: "refund",
         reason: "=SUM(1) Staff logged defective box",
@@ -302,13 +324,12 @@ describe("v1.6.0 Wave 1: Products drafts/export/soft-delete, Returns policy/staf
     expect(createRet.statusCode).toBe(201);
     createdReturnIds.push(createRet.json().returnRequest.id);
 
-    // Duplicate active return blocked
+    // Duplicate escalation blocked
     const dupRet = await ctx.app.inject({
       method: "POST",
-      url: "/api/ops/returns",
-      headers: { cookie: staffCookie, "x-typed-confirmation-token": deliveredOrderLookup },
+      url: `/api/ops/tickets/${tktCode}/escalate-return`,
+      headers: { cookie: staffCookie },
       payload: {
-        orderLookupCode: deliveredOrderLookup,
         orderItemId: deliveredOrderItemId,
         requestType: "refund",
         reason: "Duplicate claim attempt",
