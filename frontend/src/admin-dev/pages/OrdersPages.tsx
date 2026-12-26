@@ -370,25 +370,21 @@ export function AdminOrdersPage() {
           {
             t: "Total Orders",
             v: String(orders.length),
-            f: "COUNT(orders) active ledger",
             badge: null,
           },
           {
             t: "Awaiting Packing",
             v: String(orders.filter((o) => o.status === "paid").length),
-            f: "status = 'paid'",
             badge: { tone: "warning" as const, text: "Paid" },
           },
           {
             t: "Shipping",
             v: String(orders.filter((o) => o.status === "shipped").length),
-            f: "status = 'shipped'",
             badge: { tone: "info" as const, text: "In transit" },
           },
           {
             t: "Delivered",
             v: String(orders.filter((o) => o.status === "delivered").length),
-            f: "status = 'delivered'",
             badge: { tone: "success" as const, text: "Completed" },
           },
         ].map((k) => (
@@ -403,8 +399,7 @@ export function AdminOrdersPage() {
               ) : (
                 <InfoTooltip
                   title={k.t}
-                  description={`Live count for ${k.t}.`}
-                  formula={k.f}
+                  description="Total orders currently tracked in the active operations ledger."
                 />
               )}
             </div>

@@ -1,8 +1,8 @@
 import { ArrowLeft, Eye, EyeOff, ShieldCheck } from "lucide-react";
 import { useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { BrandMark } from "@common/components/BrandMark";
-import { StatusBadge, ValidationSummary } from "@common/components/States";
+import { ValidationSummary } from "@common/components/States";
 import { useOps } from "../context/OpsContext";
 import { sanitizeOpsNextPath } from "../components/RequireStaffRole";
 import { TotpQrSvg } from "../components/TotpQrSvg";
@@ -25,25 +25,38 @@ function SplitStaffAuth({
 }) {
   return (
     <div className="min-h-screen flex items-center justify-center p-4 bg-[var(--bg-canvas)]">
-      <div className="w-full max-w-[920px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] overflow-hidden grid grid-cols-1 md:grid-cols-2">
-        <div className="hidden md:flex flex-col justify-between p-8 bg-[var(--bg-surface)] border-r border-[var(--border-subtle)]">
-          <BrandMark subtitle="Operations" />
-          <div className="space-y-3">
-            <StatusBadge tone="brand">TOTP Required</StatusBadge>
-            <h2 className="text-[22px] font-bold leading-snug">
-              3-Tier Protected Operations &amp; Governance Console
+      <div className="w-full max-w-[960px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] overflow-hidden grid grid-cols-1 md:grid-cols-2 min-h-[540px]">
+        <div className="hidden md:flex relative flex-col justify-between p-8 overflow-hidden bg-[#1A1411]">
+          <img
+            src="/media/auth/login-hero.webp"
+            alt=""
+            width={1200}
+            height={1600}
+            decoding="async"
+            className="absolute inset-0 w-full h-full object-cover object-center"
+          />
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-gradient-to-b from-[#15110F]/80 via-[#15110F]/45 to-[#15110F]/90"
+          />
+          <div className="relative z-10">
+            <BrandMark subtitle="Operations" invertOnDarkScrim />
+          </div>
+          <div className="relative z-10 space-y-2.5">
+            <h2 className="font-display text-[26px] font-bold leading-tight text-[#FFFDF9]">
+              Alpha Operations Console
             </h2>
-            <p className="text-[13px] text-[var(--text-secondary)]">
-              Enforces Argon2id credentials, Google Authenticator TOTP, server idle timeouts (30m Staff/Manager · 15m Developer), and typed double-confirmation on every mutation.
+            <p className="text-[13.5px] leading-relaxed text-[#E7D8C9] max-w-[34ch]">
+              Manage orders, footwear inventory, customer support, and store governance from one calm workspace.
             </p>
           </div>
-          <p className="text-[11px] font-mono text-[var(--text-muted)]">
-            ops.localhost · SameSite=Strict Cookie Realm
-          </p>
         </div>
-        <div className="p-6 sm:p-8 flex flex-col justify-center">
-          <h1 className="text-[24px] font-bold">{title}</h1>
-          <p className="text-[13px] text-[var(--text-secondary)] mt-1">{subtitle}</p>
+        <div className="p-6 sm:p-10 flex flex-col justify-center">
+          <div className="md:hidden mb-6">
+            <BrandMark subtitle="Operations" />
+          </div>
+          <h1 className="font-display text-[26px] font-bold tracking-[-0.02em]">{title}</h1>
+          <p className="text-[13.5px] text-[var(--text-secondary)] mt-1">{subtitle}</p>
           <div className="mt-6">{children}</div>
         </div>
       </div>
@@ -275,14 +288,6 @@ export function AdminLoginPage() {
           >
             {submitting ? "Checking..." : "Continue"}
           </button>
-          <div className="flex items-center justify-between text-[12px]">
-            <Link to="/admin/verify" className="brand-link hover:underline">
-              First-time Email Verify
-            </Link>
-            <Link to="/admin/totp-setup" className="brand-link hover:underline">
-              Setup TOTP QR
-            </Link>
-          </div>
         </form>
       ) : (
         <form onSubmit={(e) => void handleStep2Submit(e)} className="space-y-4">

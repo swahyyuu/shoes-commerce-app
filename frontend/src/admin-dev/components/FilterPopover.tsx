@@ -4,6 +4,9 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 interface FilterPopoverProps {
   label?: string;
   activeCount: number;
+  hasDraftChanges?: boolean;
+  onOpen?: () => void;
+  onApply?: () => void;
   onReset?: () => void;
   testId?: string;
   children: ReactNode;
@@ -11,11 +14,14 @@ interface FilterPopoverProps {
 
 /**
  * Single simplified Filter button + accessible popover consolidating multi-dropdown bars.
- * Dismisses on Escape or outside pointer click; keeps 0px horizontal overflow on mobile.
+ * Draft changes commit ONLY when "Apply" is clicked; Escape/outside click discards unapplied edits.
  */
 export function FilterPopover({
   label = "Filters",
   activeCount,
+  hasDraftChanges = false,
+  onOpen,
+  onApply,
   onReset,
   testId,
   children,
@@ -41,6 +47,15 @@ export function FilterPopover({
     };
   }, [open]);
 
+  const toggleOpen = () => {
+    if (!open) {
+      onOpen?.();
+      setOpen(true);
+    } else {
+      setOpen(false);
+    }
+  };
+
   return (
     <div ref={containerRef} className="relative inline-block">
       <button
@@ -48,7 +63,7 @@ export function FilterPopover({
         data-testid={testId}
         aria-expanded={open}
         aria-haspopup="dialog"
-        onClick={() => setOpen((v) => !v)}
+        onClick={toggleOpen}
         className={`h-9 px-3.5 rounded-[var(--radius-md)] border text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
           activeCount > 0
             ? "border-[var(--brand-primary-aa)] bg-[var(--bg-peach-soft)] text-[var(--brand-link-aa)]"
@@ -87,9 +102,12 @@ export function FilterPopover({
             {onReset ? (
               <button
                 type="button"
-                onClick={onReset}
+                onClick={() => {
+                  onReset();
+                  setOpen(false);
+                }}
                 className="text-[12px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-40"
-                disabled={activeCount === 0}
+                disabled={activeCount === 0 && !hasDraftChanges}
               >
                 Reset
               </button>
@@ -98,8 +116,11 @@ export function FilterPopover({
             )}
             <button
               type="button"
-              onClick={() => setOpen(false)}
-              className="h-8 px-3 rounded-[var(--radius-sm)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12px] font-semibold cursor-pointer"
+              onClick={() => {
+                onApply?.();
+                setOpen(false);
+              }}
+              className="h-8 px-3 rounded-[var(--radius-sm)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12px] font-semibold cursor-pointer"
             >
               Apply
             </button>

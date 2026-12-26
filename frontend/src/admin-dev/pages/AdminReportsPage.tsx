@@ -31,8 +31,21 @@ import {
 } from "../utils/reportExport";
 import { FilterPopover } from "../components/FilterPopover";
 import { ExportFormatMenu, type ExportFormat } from "../components/ExportFormatMenu";
+import {
+  OPS_CHART_AXIS_TICK_SM,
+  OPS_CHART_TOOLTIP_ITEM_STYLE,
+  OPS_CHART_TOOLTIP_LABEL_STYLE,
+  OPS_CHART_TOOLTIP_STYLE,
+} from "../utils/opsHelpers";
 
-const DONUT_COLORS = ["#C41E30", "#DC6C54", "#E5987E", "#F0C4AE", "#7C3AED", "#0D9488"];
+const DONUT_COLORS = [
+  "var(--chart-1)",
+  "var(--chart-2)",
+  "var(--chart-3)",
+  "var(--chart-4)",
+  "var(--chart-5)",
+  "var(--chart-6)",
+];
 
 interface ReportOrderRow {
   id: string;
@@ -75,6 +88,13 @@ export function AdminReportsPage() {
   const [paymentFilter, setPaymentFilter] = useState("");
   const [courierFilter, setCourierFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [draftFilters, setDraftFilters] = useState({
+    startDate,
+    endDate,
+    payment: "",
+    courier: "",
+    status: "",
+  });
   const [rowsPerPage, setRowsPerPage] = useState(5);
   const [page, setPage] = useState(1);
 
@@ -270,13 +290,6 @@ export function AdminReportsPage() {
   const totalPages = Math.max(1, Math.ceil(filteredOrders.length / rowsPerPage));
   const pagedOrders = filteredOrders.slice((page - 1) * rowsPerPage, page * rowsPerPage);
 
-  const setParam = (key: string, val: string) => {
-    const next = new URLSearchParams(searchParams);
-    if (val) next.set(key, val);
-    else next.delete(key);
-    setSearchParams(next, { replace: true });
-  };
-
   const activeFilterCount =
     (paymentFilter ? 1 : 0) +
     (courierFilter ? 1 : 0) +
@@ -401,11 +414,47 @@ export function AdminReportsPage() {
             label="Filters"
             testId="reports-filter-btn"
             activeCount={activeFilterCount}
+            hasDraftChanges={
+              draftFilters.startDate !== startDate ||
+              draftFilters.endDate !== endDate ||
+              draftFilters.payment !== paymentFilter ||
+              draftFilters.courier !== courierFilter ||
+              draftFilters.status !== statusFilter
+            }
+            onOpen={() =>
+              setDraftFilters({
+                startDate,
+                endDate,
+                payment: paymentFilter,
+                courier: courierFilter,
+                status: statusFilter,
+              })
+            }
+            onApply={() => {
+              const next = new URLSearchParams(searchParams);
+              if (draftFilters.startDate) next.set("startDate", draftFilters.startDate);
+              else next.delete("startDate");
+              if (draftFilters.endDate) next.set("endDate", draftFilters.endDate);
+              else next.delete("endDate");
+              setSearchParams(next, { replace: true });
+              setPaymentFilter(draftFilters.payment);
+              setCourierFilter(draftFilters.courier);
+              setStatusFilter(draftFilters.status);
+              setPage(1);
+            }}
             onReset={() => {
+              setDraftFilters({
+                startDate: "2026-12-01",
+                endDate: "2026-12-20",
+                payment: "",
+                courier: "",
+                status: "",
+              });
               setPaymentFilter("");
               setCourierFilter("");
               setStatusFilter("");
               setSearchParams({}, { replace: true });
+              setPage(1);
             }}
           >
             <div className="grid grid-cols-2 gap-2">
@@ -414,8 +463,8 @@ export function AdminReportsPage() {
                 <input
                   type="date"
                   aria-label="Report start date"
-                  value={startDate}
-                  onChange={(e) => setParam("startDate", e.target.value)}
+                  value={draftFilters.startDate}
+                  onChange={(e) => setDraftFilters((d) => ({ ...d, startDate: e.target.value }))}
                   className="w-full h-9 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[11.5px]"
                 />
               </label>
@@ -424,8 +473,8 @@ export function AdminReportsPage() {
                 <input
                   type="date"
                   aria-label="Report end date"
-                  value={endDate}
-                  onChange={(e) => setParam("endDate", e.target.value)}
+                  value={draftFilters.endDate}
+                  onChange={(e) => setDraftFilters((d) => ({ ...d, endDate: e.target.value }))}
                   className="w-full h-9 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[11.5px]"
                 />
               </label>
@@ -434,8 +483,8 @@ export function AdminReportsPage() {
               <span className="font-medium block mb-1">Payment</span>
               <select
                 aria-label="Filter payment method"
-                value={paymentFilter}
-                onChange={(e) => setPaymentFilter(e.target.value)}
+                value={draftFilters.payment}
+                onChange={(e) => setDraftFilters((d) => ({ ...d, payment: e.target.value }))}
                 className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
               >
                 <option value="">All Payments</option>
@@ -448,8 +497,8 @@ export function AdminReportsPage() {
               <span className="font-medium block mb-1">Courier</span>
               <select
                 aria-label="Filter courier"
-                value={courierFilter}
-                onChange={(e) => setCourierFilter(e.target.value)}
+                value={draftFilters.courier}
+                onChange={(e) => setDraftFilters((d) => ({ ...d, courier: e.target.value }))}
                 className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
               >
                 <option value="">All Couriers</option>
@@ -462,8 +511,8 @@ export function AdminReportsPage() {
               <span className="font-medium block mb-1">Status</span>
               <select
                 aria-label="Filter status"
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
+                value={draftFilters.status}
+                onChange={(e) => setDraftFilters((d) => ({ ...d, status: e.target.value }))}
                 className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
               >
                 <option value="">All Statuses</option>
@@ -528,11 +577,11 @@ export function AdminReportsPage() {
             </h2>
             <div className="flex items-center gap-3 text-[11px] text-[var(--text-secondary)]">
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#DC6C54]" aria-hidden="true" />
+                <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: "var(--chart-2)" }} aria-hidden="true" />
                 GMV (Rp Juta)
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-0.5 bg-[#C41E30]" aria-hidden="true" />
+                <span className="w-2.5 h-0.5" style={{ backgroundColor: "var(--chart-1)" }} aria-hidden="true" />
                 Order Volume
               </span>
             </div>
@@ -546,19 +595,16 @@ export function AdminReportsPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <ComposedChart data={dailyChartData} accessibilityLayer={false}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
-                  <XAxis dataKey="label" tick={{ fill: "var(--text-muted)", fontSize: 10 }} tickMargin={6} />
-                  <YAxis yAxisId="left" tick={{ fill: "var(--text-muted)", fontSize: 10 }} width={34} />
-                  <YAxis yAxisId="right" orientation="right" tick={{ fill: "var(--text-muted)", fontSize: 10 }} width={28} />
+                  <XAxis dataKey="label" tick={OPS_CHART_AXIS_TICK_SM} tickMargin={6} />
+                  <YAxis yAxisId="left" tick={OPS_CHART_AXIS_TICK_SM} width={34} />
+                  <YAxis yAxisId="right" orientation="right" tick={OPS_CHART_AXIS_TICK_SM} width={28} />
                   <Tooltip
-                    contentStyle={{
-                      background: "var(--bg-elevated)",
-                      border: "1px solid var(--border-strong)",
-                      borderRadius: 8,
-                      fontSize: 12,
-                    }}
+                    contentStyle={OPS_CHART_TOOLTIP_STYLE}
+                    itemStyle={OPS_CHART_TOOLTIP_ITEM_STYLE}
+                    labelStyle={OPS_CHART_TOOLTIP_LABEL_STYLE}
                   />
-                  <Bar yAxisId="left" dataKey="gmvM" name="GMV (Rp M)" fill="#DC6C54" fillOpacity={0.85} radius={[4, 4, 0, 0]} isAnimationActive={false} />
-                  <Line yAxisId="right" type="monotone" dataKey="orders" name="Orders" stroke="#C41E30" strokeWidth={2} isAnimationActive={false} />
+                  <Bar yAxisId="left" dataKey="gmvM" name="GMV (Rp M)" fill="var(--chart-2)" fillOpacity={0.85} radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                  <Line yAxisId="right" type="monotone" dataKey="orders" name="Orders" stroke="var(--chart-1)" strokeWidth={2} isAnimationActive={false} />
                 </ComposedChart>
               </ResponsiveContainer>
             )}
@@ -587,12 +633,9 @@ export function AdminReportsPage() {
                   </Pie>
                   <Tooltip
                     formatter={(val: unknown) => formatIdr(Number(val))}
-                    contentStyle={{
-                      background: "var(--bg-elevated)",
-                      border: "1px solid var(--border-strong)",
-                      borderRadius: 8,
-                      fontSize: 12,
-                    }}
+                    contentStyle={OPS_CHART_TOOLTIP_STYLE}
+                    itemStyle={OPS_CHART_TOOLTIP_ITEM_STYLE}
+                    labelStyle={OPS_CHART_TOOLTIP_LABEL_STYLE}
                   />
                 </PieChart>
               </ResponsiveContainer>

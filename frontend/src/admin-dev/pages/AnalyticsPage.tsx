@@ -36,6 +36,12 @@ import {
 import { FilterPopover } from "../components/FilterPopover";
 import { ExportFormatMenu, type ExportFormat } from "../components/ExportFormatMenu";
 import {
+  OPS_CHART_AXIS_TICK_SM,
+  OPS_CHART_TOOLTIP_ITEM_STYLE,
+  OPS_CHART_TOOLTIP_LABEL_STYLE,
+  OPS_CHART_TOOLTIP_STYLE,
+} from "../utils/opsHelpers";
+import {
   ANALYTICS_COUPON_IMPACT,
   ANALYTICS_EU_SIZE_DEMAND,
   ANALYTICS_GENDER_FUNNEL,
@@ -61,13 +67,11 @@ const COLORS = [
 function ChartCard({
   title,
   desc,
-  formula,
   className = "",
   children,
 }: {
   title: string;
   desc: string;
-  formula: string;
   className?: string;
   children: React.ReactNode;
 }) {
@@ -78,7 +82,7 @@ function ChartCard({
       <div className="flex items-center justify-between gap-2 mb-3">
         <h2 className="text-[14px] sm:text-[15px] font-semibold flex items-center gap-1.5">
           <span>{title}</span>
-          <InfoTooltip title={title} description={desc} formula={formula} />
+          <InfoTooltip title={title} description={desc} />
         </h2>
       </div>
       <div className="flex-1 min-h-0" aria-hidden="true">{children}</div>
@@ -136,6 +140,15 @@ export function AnalyticsPage() {
   const province = searchParams.get("province") || "";
   const paymentChannel = searchParams.get("paymentChannel") || "";
 
+  const [draftFilters, setDraftFilters] = useState({
+    startDate,
+    endDate,
+    gender,
+    origin,
+    province,
+    paymentChannel,
+  });
+
   const retryLiveLoad = useCallback(() => {
     setLiveError(null);
     setReloadKey((k) => k + 1);
@@ -171,13 +184,6 @@ export function AnalyticsPage() {
       active = false;
     };
   }, [liveMode, startDate, endDate, gender, origin, province, paymentChannel, reloadKey]);
-
-  const setParam = (key: string, val: string) => {
-    const next = new URLSearchParams(searchParams);
-    if (val) next.set(key, val);
-    else next.delete(key);
-    setSearchParams(next, { replace: true });
-  };
 
   // Deterministic scale factor when filters narrow the preview dataset
   const scale =
@@ -313,12 +319,9 @@ export function AnalyticsPage() {
     : Math.round(SEED_ANALYTICS_30_DAYS.reduce((s, d) => s + d.impressionsCount, 0) * scale);
   const avgOrder = Math.round(totalNet / Math.max(totalOrders, 1));
 
-  const ttStyle = {
-    background: "var(--bg-elevated)",
-    border: "1px solid var(--border-strong)",
-    borderRadius: 8,
-    fontSize: 12,
-  };
+  const ttStyle = OPS_CHART_TOOLTIP_STYLE;
+  const ttItemStyle = OPS_CHART_TOOLTIP_ITEM_STYLE;
+  const ttLabelStyle = OPS_CHART_TOOLTIP_LABEL_STYLE;
 
   const activeFilterCount =
     (gender ? 1 : 0) +
@@ -419,7 +422,51 @@ export function AnalyticsPage() {
             label="Filters"
             testId="analytics-filter-btn"
             activeCount={activeFilterCount}
-            onReset={() => setSearchParams({}, { replace: true })}
+            hasDraftChanges={
+              draftFilters.startDate !== startDate ||
+              draftFilters.endDate !== endDate ||
+              draftFilters.gender !== gender ||
+              draftFilters.origin !== origin ||
+              draftFilters.province !== province ||
+              draftFilters.paymentChannel !== paymentChannel
+            }
+            onOpen={() =>
+              setDraftFilters({
+                startDate,
+                endDate,
+                gender,
+                origin,
+                province,
+                paymentChannel,
+              })
+            }
+            onApply={() => {
+              const next = new URLSearchParams(searchParams);
+              const entries: Array<[string, string]> = [
+                ["startDate", draftFilters.startDate],
+                ["endDate", draftFilters.endDate],
+                ["gender", draftFilters.gender],
+                ["origin", draftFilters.origin],
+                ["province", draftFilters.province],
+                ["paymentChannel", draftFilters.paymentChannel],
+              ];
+              for (const [k, v] of entries) {
+                if (v) next.set(k, v);
+                else next.delete(k);
+              }
+              setSearchParams(next, { replace: true });
+            }}
+            onReset={() => {
+              setDraftFilters({
+                startDate: "2026-11-21",
+                endDate: "2026-12-20",
+                gender: "",
+                origin: "",
+                province: "",
+                paymentChannel: "",
+              });
+              setSearchParams({}, { replace: true });
+            }}
           >
             <div className="grid grid-cols-2 gap-2">
               <label className="block">
@@ -427,8 +474,8 @@ export function AnalyticsPage() {
                 <input
                   type="date"
                   aria-label="Analytics start date"
-                  value={startDate}
-                  onChange={(e) => setParam("startDate", e.target.value)}
+                  value={draftFilters.startDate}
+                  onChange={(e) => setDraftFilters((d) => ({ ...d, startDate: e.target.value }))}
                   className="w-full h-9 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[11.5px]"
                 />
               </label>
@@ -437,8 +484,8 @@ export function AnalyticsPage() {
                 <input
                   type="date"
                   aria-label="Analytics end date"
-                  value={endDate}
-                  onChange={(e) => setParam("endDate", e.target.value)}
+                  value={draftFilters.endDate}
+                  onChange={(e) => setDraftFilters((d) => ({ ...d, endDate: e.target.value }))}
                   className="w-full h-9 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[11.5px]"
                 />
               </label>
@@ -447,8 +494,8 @@ export function AnalyticsPage() {
               <span className="font-medium block mb-1">Gender</span>
               <select
                 aria-label="Filter gender"
-                value={gender}
-                onChange={(e) => setParam("gender", e.target.value)}
+                value={draftFilters.gender}
+                onChange={(e) => setDraftFilters((d) => ({ ...d, gender: e.target.value }))}
                 className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
               >
                 <option value="">All Genders</option>
@@ -462,8 +509,8 @@ export function AnalyticsPage() {
               <span className="font-medium block mb-1">Origin</span>
               <select
                 aria-label="Filter origin"
-                value={origin}
-                onChange={(e) => setParam("origin", e.target.value)}
+                value={draftFilters.origin}
+                onChange={(e) => setDraftFilters((d) => ({ ...d, origin: e.target.value }))}
                 className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
               >
                 <option value="">All Origins</option>
@@ -475,8 +522,8 @@ export function AnalyticsPage() {
               <span className="font-medium block mb-1">Region (Province)</span>
               <select
                 aria-label="Filter province"
-                value={province}
-                onChange={(e) => setParam("province", e.target.value)}
+                value={draftFilters.province}
+                onChange={(e) => setDraftFilters((d) => ({ ...d, province: e.target.value }))}
                 className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
               >
                 <option value="">All Provinces</option>
@@ -489,8 +536,8 @@ export function AnalyticsPage() {
               <span className="font-medium block mb-1">Payment Channel</span>
               <select
                 aria-label="Filter payment channel"
-                value={paymentChannel}
-                onChange={(e) => setParam("paymentChannel", e.target.value)}
+                value={draftFilters.paymentChannel}
+                onChange={(e) => setDraftFilters((d) => ({ ...d, paymentChannel: e.target.value }))}
                 className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
               >
                 <option value="">All Payments</option>
@@ -517,20 +564,20 @@ export function AnalyticsPage() {
       {/* 4 Clean KPI Cards (sparklines intentionally removed in v1.7.0 Wave 4) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         {[
-          { t: "Net Revenue", v: formatIdr(totalNet), f: "SUM(subtotal - discount)", sub: "Filtered WIB total" },
-          { t: "Paid Orders", v: String(totalOrders), f: "COUNT(paid orders)", sub: "Completed payment orders" },
-          { t: "Avg Order Value", v: formatIdr(avgOrder), f: "totalNet / totalOrders", sub: "Per paid order" },
+          { t: "Net Revenue", v: formatIdr(totalNet), d: "Paid merchandise revenue after coupon discounts in the selected window.", sub: "Filtered WIB total" },
+          { t: "Paid Orders", v: String(totalOrders), d: "Completed paid orders matching your active filters.", sub: "Completed payment orders" },
+          { t: "Avg Order Value", v: formatIdr(avgOrder), d: "Average net merchandise value per paid order.", sub: "Per paid order" },
           {
             t: "Page Impressions",
             v: totalImpressions > 0 ? totalImpressions.toLocaleString("id-ID") : "—",
-            f: "COUNT(page_impressions)",
+            d: "Tracked storefront page views across the selected window.",
             sub: totalImpressions > 0 ? "Tracked storefront views" : "Untracked in selected window",
           },
         ].map((k) => (
           <div key={k.t} data-testid={`analytics-kpi-${k.t.toLowerCase().replace(/\s+/g, "-")}`} className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4 flex flex-col justify-between gap-1.5">
             <div className="flex items-center justify-between text-[12px] font-semibold text-[var(--text-secondary)]">
               <span>{k.t}</span>
-              <InfoTooltip title={k.t} description={`Filtered WIB metric for ${k.t}.`} formula={k.f} />
+              <InfoTooltip title={k.t} description={k.d} />
             </div>
             <p className="font-mono-num text-[22px] font-extrabold truncate">{k.v}</p>
             <span className="text-[11px] text-[var(--text-muted)]">{k.sub}</span>
@@ -556,7 +603,6 @@ export function AnalyticsPage() {
             className="lg:col-span-8"
             title="1. Revenue Growth (Gross vs Net IDR Juta)"
             desc="Daily gross order value vs. net revenue after coupons."
-            formula="grossRevenueIdr & netRevenueIdr (30d WIB)"
           >
             {dailySeries.length === 0 ? (
               <EmptyChartNotice />
@@ -564,12 +610,12 @@ export function AnalyticsPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={dailySeries} accessibilityLayer={false}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
-                  <XAxis dataKey="label" tick={{ fill: "var(--text-muted)", fontSize: 10 }} minTickGap={18} />
-                  <YAxis tick={{ fill: "var(--text-muted)", fontSize: 10 }} width={34} />
-                  <Tooltip contentStyle={ttStyle} />
+                  <XAxis dataKey="label" tick={OPS_CHART_AXIS_TICK_SM} minTickGap={18} />
+                  <YAxis tick={OPS_CHART_AXIS_TICK_SM} width={34} />
+                  <Tooltip contentStyle={ttStyle} itemStyle={ttItemStyle} labelStyle={ttLabelStyle} />
                   <Legend wrapperStyle={{ fontSize: 11 }} formatter={legendFormatter} />
-                  <Area type="monotone" dataKey="grossM" name="Gross (M)" stroke="var(--chart-2)" fill="var(--chart-2)" fillOpacity={0.14} isAnimationActive={false} />
-                  <Area type="monotone" dataKey="netM" name="Net (M)" stroke="var(--chart-1)" fill="var(--chart-1)" fillOpacity={0.22} isAnimationActive={false} />
+                  <Area type="monotone" dataKey="grossM" name="Gross (M)" stroke="var(--chart-2)" fill="var(--chart-2)" fillOpacity={0.18} isAnimationActive={false} />
+                  <Area type="monotone" dataKey="netM" name="Net (M)" stroke="var(--chart-1)" fill="var(--chart-1)" fillOpacity={0.26} isAnimationActive={false} />
                 </AreaChart>
               </ResponsiveContainer>
             )}
@@ -579,7 +625,6 @@ export function AnalyticsPage() {
             className="lg:col-span-4"
             title="2. Payment Methods Used"
             desc="Distribution across GoPay, QRIS, Bank VA, OVO, DANA, and Minimarket."
-            formula="COUNT(orders) GROUP BY payment_channel"
           >
             {paymentData.length === 0 ? (
               <EmptyChartNotice />
@@ -591,7 +636,7 @@ export function AnalyticsPage() {
                       <Cell key={i} fill={COLORS[i % COLORS.length]} />
                     ))}
                   </Pie>
-                  <Tooltip contentStyle={ttStyle} />
+                  <Tooltip contentStyle={ttStyle} itemStyle={ttItemStyle} labelStyle={ttLabelStyle} />
                   <Legend wrapperStyle={{ fontSize: 11 }} formatter={legendFormatter} />
                 </PieChart>
               </ResponsiveContainer>
@@ -602,7 +647,6 @@ export function AnalyticsPage() {
             className="lg:col-span-6"
             title="3. Regions Shipped (Top 10 Provinces)"
             desc="Orders fulfilled per Indonesian province."
-            formula="COUNT(orders) GROUP BY shipping_province"
           >
             {provincesData.length === 0 ? (
               <EmptyChartNotice />
@@ -615,9 +659,9 @@ export function AnalyticsPage() {
                   margin={{ left: 10 }}
                 >
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" horizontal={false} />
-                  <XAxis type="number" tick={{ fill: "var(--text-muted)", fontSize: 10 }} />
+                  <XAxis type="number" tick={OPS_CHART_AXIS_TICK_SM} />
                   <YAxis type="category" dataKey="province" width={104} tick={{ fill: "var(--text-secondary)", fontSize: 11 }} />
-                  <Tooltip contentStyle={ttStyle} />
+                  <Tooltip contentStyle={ttStyle} itemStyle={ttItemStyle} labelStyle={ttLabelStyle} />
                   <Bar dataKey="ordersCount" fill="var(--chart-1)" radius={[0, 4, 4, 0]} isAnimationActive={false} />
                 </BarChart>
               </ResponsiveContainer>
@@ -628,7 +672,6 @@ export function AnalyticsPage() {
             className="lg:col-span-6"
             title="4. Top Products (Pairs Sold)"
             desc="Best-selling models overall in active date span."
-            formula="SUM(order_items.qty) GROUP BY product_id"
           >
             {topProductsData.length === 0 ? (
               <EmptyChartNotice />
@@ -655,7 +698,7 @@ export function AnalyticsPage() {
                           className="h-full rounded-full"
                           style={{
                             width: `${Math.max(4, Math.round((p.units / maxTopUnits) * 100))}%`,
-                            backgroundColor: i === 0 ? "#C41E30" : "#DC6C54",
+                            backgroundColor: i === 0 ? "var(--chart-1)" : "var(--chart-2)",
                           }}
                         />
                       </div>
@@ -670,7 +713,6 @@ export function AnalyticsPage() {
             className="lg:col-span-7"
             title="5. Gender Interactions Funnel"
             desc="Views, Add-to-Cart, and Paid Orders by Men/Women/Unisex/Kids."
-            formula="page_impressions -> cart_adds -> paid_orders"
           >
             {genderFunnelData.length === 0 ? (
               <EmptyChartNotice />
@@ -678,9 +720,9 @@ export function AnalyticsPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart accessibilityLayer={false} data={genderFunnelData}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
-                  <XAxis dataKey="gender" tick={{ fill: "var(--text-muted)", fontSize: 11 }} />
-                  <YAxis tick={{ fill: "var(--text-muted)", fontSize: 10 }} />
-                  <Tooltip contentStyle={ttStyle} />
+                  <XAxis dataKey="gender" tick={OPS_CHART_AXIS_TICK_SM} />
+                  <YAxis tick={OPS_CHART_AXIS_TICK_SM} />
+                  <Tooltip contentStyle={ttStyle} itemStyle={ttItemStyle} labelStyle={ttLabelStyle} />
                   <Legend wrapperStyle={{ fontSize: 11 }} formatter={legendFormatter} />
                   <Bar dataKey="views" name="Views" fill="var(--chart-5)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                   <Bar dataKey="cart" name="Add to Cart" fill="var(--chart-3)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
@@ -694,7 +736,6 @@ export function AnalyticsPage() {
             className="lg:col-span-5"
             title="6. Gender Interaction Share (%)"
             desc="Share of catalog impressions by gender category."
-            formula="views(gender) / total_views * 100"
           >
             {genderShareData.length === 0 || genderShareData.every((g) => g.value === 0) ? (
               <EmptyChartNotice />
@@ -704,7 +745,7 @@ export function AnalyticsPage() {
                   <Pie data={genderShareData} dataKey="value" nameKey="name" innerRadius={48} outerRadius={80} rootTabIndex={-1} isAnimationActive={false}>
                     {genderShareData.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
                   </Pie>
-                  <Tooltip contentStyle={ttStyle} />
+                  <Tooltip contentStyle={ttStyle} itemStyle={ttItemStyle} labelStyle={ttLabelStyle} />
                   <Legend wrapperStyle={{ fontSize: 11 }} formatter={legendFormatter} />
                 </PieChart>
               </ResponsiveContainer>
@@ -715,7 +756,6 @@ export function AnalyticsPage() {
             className="lg:col-span-7"
             title="7. Impressions vs. Conversion Rate"
             desc="First-party daily impressions paired with conversion percentage."
-            formula="paid_orders / unique_visitors * 100"
           >
             {impressionsSeries.length === 0 ? (
               <EmptyChartNotice />
@@ -723,12 +763,12 @@ export function AnalyticsPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <ComposedChart data={impressionsSeries} accessibilityLayer={false}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
-                  <XAxis dataKey="label" tick={{ fill: "var(--text-muted)", fontSize: 10 }} />
-                  <YAxis yAxisId="left" tick={{ fill: "var(--text-muted)", fontSize: 10 }} width={40} />
-                  <YAxis yAxisId="right" orientation="right" tick={{ fill: "var(--text-muted)", fontSize: 10 }} width={34} />
-                  <Tooltip contentStyle={ttStyle} />
+                  <XAxis dataKey="label" tick={OPS_CHART_AXIS_TICK_SM} />
+                  <YAxis yAxisId="left" tick={OPS_CHART_AXIS_TICK_SM} width={40} />
+                  <YAxis yAxisId="right" orientation="right" tick={OPS_CHART_AXIS_TICK_SM} width={34} />
+                  <Tooltip contentStyle={ttStyle} itemStyle={ttItemStyle} labelStyle={ttLabelStyle} />
                   <Legend wrapperStyle={{ fontSize: 11 }} formatter={legendFormatter} />
-                  <Bar yAxisId="left" dataKey="impressions" name="Impressions" fill="var(--chart-2)" fillOpacity={0.55} isAnimationActive={false} />
+                  <Bar yAxisId="left" dataKey="impressions" name="Impressions" fill="var(--chart-2)" fillOpacity={0.62} isAnimationActive={false} />
                   <Line yAxisId="right" type="monotone" dataKey="convPct" name="Conv %" stroke="var(--chart-1)" strokeWidth={2} isAnimationActive={false} />
                 </ComposedChart>
               </ResponsiveContainer>
@@ -739,7 +779,6 @@ export function AnalyticsPage() {
             className="lg:col-span-5"
             title="8. Local vs. Imported Split (%)"
             desc="Indonesian local brands vs. imported global brands share."
-            formula="COUNT(order_items) GROUP BY brand_origin"
           >
             {originSplitData.length === 0 ? (
               <EmptyChartNotice />
@@ -750,7 +789,7 @@ export function AnalyticsPage() {
                     <Cell fill="var(--chart-1)" />
                     <Cell fill="var(--chart-4)" />
                   </Pie>
-                  <Tooltip contentStyle={ttStyle} />
+                  <Tooltip contentStyle={ttStyle} itemStyle={ttItemStyle} labelStyle={ttLabelStyle} />
                   <Legend wrapperStyle={{ fontSize: 11 }} formatter={legendFormatter} />
                 </PieChart>
               </ResponsiveContainer>
@@ -761,7 +800,6 @@ export function AnalyticsPage() {
             className="lg:col-span-4"
             title="9. EU Size Demand"
             desc="Pairs sold by EU size (EU 36–44)."
-            formula="SUM(qty) GROUP BY size_eu"
           >
             {euSizeData.length === 0 ? (
               <EmptyChartNotice />
@@ -769,9 +807,9 @@ export function AnalyticsPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={euSizeData} accessibilityLayer={false}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
-                  <XAxis dataKey="size" tick={{ fill: "var(--text-muted)", fontSize: 11 }} />
-                  <YAxis tick={{ fill: "var(--text-muted)", fontSize: 10 }} width={30} />
-                  <Tooltip contentStyle={ttStyle} />
+                  <XAxis dataKey="size" tick={OPS_CHART_AXIS_TICK_SM} />
+                  <YAxis tick={OPS_CHART_AXIS_TICK_SM} width={30} />
+                  <Tooltip contentStyle={ttStyle} itemStyle={ttItemStyle} labelStyle={ttLabelStyle} />
                   <Bar dataKey="pairs" fill="var(--chart-3)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                 </BarChart>
               </ResponsiveContainer>
@@ -782,7 +820,6 @@ export function AnalyticsPage() {
             className="lg:col-span-4"
             title="10a. Order & Return Health"
             desc="Weekly stacked fulfillment vs. return/cancellation volume."
-            formula="COUNT(orders/returns) by week WIB"
           >
             {orderHealthData.length === 0 ? (
               <EmptyChartNotice />
@@ -790,9 +827,9 @@ export function AnalyticsPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={orderHealthData} accessibilityLayer={false}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
-                  <XAxis dataKey="week" tick={{ fill: "var(--text-muted)", fontSize: 11 }} />
-                  <YAxis tick={{ fill: "var(--text-muted)", fontSize: 10 }} width={30} />
-                  <Tooltip contentStyle={ttStyle} />
+                  <XAxis dataKey="week" tick={OPS_CHART_AXIS_TICK_SM} />
+                  <YAxis tick={OPS_CHART_AXIS_TICK_SM} width={30} />
+                  <Tooltip contentStyle={ttStyle} itemStyle={ttItemStyle} labelStyle={ttLabelStyle} />
                   <Legend wrapperStyle={{ fontSize: 10 }} formatter={legendFormatter} />
                   <Bar dataKey="delivered" stackId="a" fill="var(--chart-4)" isAnimationActive={false} />
                   <Bar dataKey="active" stackId="a" fill="var(--chart-5)" isAnimationActive={false} />
@@ -807,7 +844,6 @@ export function AnalyticsPage() {
             className="lg:col-span-4"
             title="10b. Coupon AOV Impact"
             desc="Average Order Value with vs. without a single non-stackable coupon."
-            formula="AVG(total_idr) split by coupon_code IS NOT NULL"
           >
             {couponImpactData.length === 0 ? (
               <EmptyChartNotice />
@@ -815,15 +851,17 @@ export function AnalyticsPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={couponImpactData} accessibilityLayer={false}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
-                  <XAxis dataKey="label" tick={{ fill: "var(--text-muted)", fontSize: 11 }} />
+                  <XAxis dataKey="label" tick={OPS_CHART_AXIS_TICK_SM} />
                   <YAxis
-                    tick={{ fill: "var(--text-muted)", fontSize: 10 }}
+                    tick={OPS_CHART_AXIS_TICK_SM}
                     width={54}
                     tickFormatter={(v) => `${Math.round(Number(v) / 1000)}k`}
                   />
                   <Tooltip
                     formatter={(val) => formatIdr(Number(val))}
                     contentStyle={ttStyle}
+                    itemStyle={ttItemStyle}
+                    labelStyle={ttLabelStyle}
                   />
                   <Bar dataKey="aovIdr" name="Avg Order Value" fill="var(--chart-6)" radius={[6, 6, 0, 0]} isAnimationActive={false} />
                 </BarChart>

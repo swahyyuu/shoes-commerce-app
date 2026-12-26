@@ -7,6 +7,36 @@ export function formatStaffRoleLabel(role: StaffRole): string {
   return "Basic Admin";
 }
 
+/** Shared Light/Dark WCAG AA styling tokens for Recharts tooltips & axes. */
+export const OPS_CHART_TOOLTIP_STYLE = {
+  background: "var(--bg-elevated)",
+  border: "1px solid var(--border-strong)",
+  borderRadius: 8,
+  fontSize: 12,
+  color: "var(--text-primary)",
+  boxShadow: "var(--shadow-float)",
+};
+
+export const OPS_CHART_TOOLTIP_ITEM_STYLE = {
+  color: "var(--text-primary)",
+};
+
+export const OPS_CHART_TOOLTIP_LABEL_STYLE = {
+  color: "var(--text-secondary)",
+  fontWeight: 600,
+  marginBottom: 4,
+};
+
+export const OPS_CHART_AXIS_TICK = {
+  fill: "var(--text-secondary)",
+  fontSize: 11,
+};
+
+export const OPS_CHART_AXIS_TICK_SM = {
+  fill: "var(--text-secondary)",
+  fontSize: 10.5,
+};
+
 export interface StockVariantLike {
   stockAvailable: number;
   lowStockThreshold?: number;

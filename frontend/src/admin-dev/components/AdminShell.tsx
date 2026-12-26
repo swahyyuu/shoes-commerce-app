@@ -245,14 +245,15 @@ function findActiveGroupId(pathname: string): string {
 function AlphaOpsMark({ compact = false }: { compact?: boolean }) {
   return (
     <span className="inline-flex items-center gap-2.5 min-w-0">
-      <span
-        aria-hidden="true"
-        className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--brand-soft)] flex items-center justify-center shrink-0"
-      >
-        <svg viewBox="0 0 28 20" className="w-5 h-3.5 text-[var(--brand-primary-aa)]" fill="currentColor">
-          <path d="M2 14.5c0 .8.7 1.5 1.5 1.5h21a1.5 1.5 0 0 0 1.4-2c-.5-1.5-2.1-2.5-4.3-2.9l-3.7-.7L11.7 4a1.5 1.5 0 0 0-2.1-.1L7.3 6.1a1.5 1.5 0 0 0-.2 2l2.1 2.9L4.7 10a2.2 2.2 0 0 0-2.7 2.1v2.4Z" />
-        </svg>
-      </span>
+      <img
+        src="/media/brand/aus-logo.webp"
+        alt={compact ? "Alpha Operations" : ""}
+        aria-hidden={compact ? undefined : true}
+        width={560}
+        height={406}
+        decoding="async"
+        className="aus-logo-img h-7 w-auto shrink-0"
+      />
       {!compact && (
         <span className="leading-none min-w-0">
           <span className="block font-display text-[14px] font-extrabold tracking-[0.06em] text-[var(--text-primary)]">

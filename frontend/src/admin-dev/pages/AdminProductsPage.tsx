@@ -49,6 +49,12 @@ export function AdminProductsPage() {
       : "all";
 
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [draftFilters, setDraftFilters] = useState({
+    origin,
+    gender: genderFilter,
+    activityCategory: categoryFilter,
+    stockStatus,
+  });
   const [page, setPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(10);
   const [confirmMode, setConfirmMode] = useState<{ kind: "archive"; product: OpsProduct } | null>(null);
@@ -174,16 +180,16 @@ export function AdminProductsPage() {
       {/* Prominent Top KPI Summary Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5" data-testid="products-kpi-grid">
         {[
-          { label: "Total Products", value: counts.all, sub: "Non-deleted SKUs", desc: "All catalog models not soft-deleted.", formula: "COUNT(products WHERE deleted_at IS NULL)" },
-          { label: "Active Products", value: counts.active, sub: "Live on storefront", desc: "Published models visible to shoppers.", formula: "COUNT(products WHERE NOT is_draft AND archived_at IS NULL)" },
-          { label: "Low Stock", value: counts.low, sub: "≤ 5 pairs left", desc: "Active models with at least one size at or below threshold.", formula: "COUNT(active WHERE 0 < stock <= threshold)", tone: "text-[var(--status-warning-ink)]" },
-          { label: "Out of Stock", value: counts.out, sub: "0 pairs left", desc: "Active models needing immediate restock.", formula: "COUNT(active WHERE SUM(stock) = 0)", tone: "text-[var(--status-danger-ink)]" },
-          { label: "Drafts", value: counts.drafts, sub: "Hidden from buyers", desc: "Unpublished products awaiting review.", formula: "COUNT(products WHERE is_draft = TRUE)" },
+          { label: "Total Products", value: counts.all, sub: "Non-deleted SKUs", desc: "All active, draft, and archived footwear models in the catalog." },
+          { label: "Active Products", value: counts.active, sub: "Live on storefront", desc: "Published models currently visible to shoppers." },
+          { label: "Low Stock", value: counts.low, sub: "≤ 5 pairs left", desc: "Active models with at least one size at or below the low-stock threshold.", tone: "text-[var(--status-warning-ink)]" },
+          { label: "Out of Stock", value: counts.out, sub: "0 pairs left", desc: "Active models with no available stock needing restock.", tone: "text-[var(--status-danger-ink)]" },
+          { label: "Drafts", value: counts.drafts, sub: "Hidden from buyers", desc: "Unpublished products awaiting completion or review." },
         ].map((k) => (
           <div key={k.label} className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 space-y-1">
             <div className="flex items-center justify-between gap-1">
               <p className="text-[12px] font-semibold text-[var(--text-secondary)]">{k.label}</p>
-              <InfoTooltip title={k.label} description={k.desc} formula={k.formula} />
+              <InfoTooltip title={k.label} description={k.desc} />
             </div>
             <p className={`text-[26px] font-bold font-mono-num tracking-[-0.02em] ${k.tone ?? ""}`}>
               {k.value}
@@ -251,14 +257,43 @@ export function AdminProductsPage() {
           label="Filters"
           testId="products-filter-btn"
           activeCount={activeFilterCount}
-          onReset={() => setSearchParams({}, { replace: true })}
+          hasDraftChanges={
+            draftFilters.origin !== origin ||
+            draftFilters.gender !== genderFilter ||
+            draftFilters.activityCategory !== categoryFilter ||
+            draftFilters.stockStatus !== stockStatus
+          }
+          onOpen={() =>
+            setDraftFilters({
+              origin,
+              gender: genderFilter,
+              activityCategory: categoryFilter,
+              stockStatus,
+            })
+          }
+          onApply={() => {
+            const next = new URLSearchParams(searchParams);
+            if (draftFilters.origin) next.set("origin", draftFilters.origin);
+            else next.delete("origin");
+            if (draftFilters.gender) next.set("gender", draftFilters.gender);
+            else next.delete("gender");
+            if (draftFilters.activityCategory) next.set("activityCategory", draftFilters.activityCategory);
+            else next.delete("activityCategory");
+            if (draftFilters.stockStatus) next.set("stockStatus", draftFilters.stockStatus);
+            else next.delete("stockStatus");
+            setSearchParams(next, { replace: true });
+          }}
+          onReset={() => {
+            setDraftFilters({ origin: "", gender: "", activityCategory: "", stockStatus: "" });
+            setSearchParams({}, { replace: true });
+          }}
         >
           <label className="block">
             <span className="font-medium block mb-1">Origin</span>
             <select
               aria-label="Filter product origin"
-              value={origin}
-              onChange={(e) => setParam("origin", e.target.value)}
+              value={draftFilters.origin}
+              onChange={(e) => setDraftFilters((d) => ({ ...d, origin: e.target.value }))}
               className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
             >
               <option value="">All Origins</option>
@@ -270,8 +305,8 @@ export function AdminProductsPage() {
             <span className="font-medium block mb-1">Fit</span>
             <select
               aria-label="Filter product gender"
-              value={genderFilter}
-              onChange={(e) => setParam("gender", e.target.value)}
+              value={draftFilters.gender}
+              onChange={(e) => setDraftFilters((d) => ({ ...d, gender: e.target.value }))}
               className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
             >
               <option value="">All Fits</option>
@@ -285,8 +320,8 @@ export function AdminProductsPage() {
             <span className="font-medium block mb-1">Category</span>
             <select
               aria-label="Filter product category"
-              value={categoryFilter}
-              onChange={(e) => setParam("activityCategory", e.target.value)}
+              value={draftFilters.activityCategory}
+              onChange={(e) => setDraftFilters((d) => ({ ...d, activityCategory: e.target.value }))}
               className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
             >
               <option value="">All Categories</option>
@@ -301,8 +336,8 @@ export function AdminProductsPage() {
             <span className="font-medium block mb-1">Stock Level / Status</span>
             <select
               aria-label="Filter stock alert"
-              value={stockStatus}
-              onChange={(e) => setParam("stockStatus", e.target.value)}
+              value={draftFilters.stockStatus}
+              onChange={(e) => setDraftFilters((d) => ({ ...d, stockStatus: e.target.value }))}
               className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
             >
               <option value="">All Stock</option>

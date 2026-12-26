@@ -5,18 +5,16 @@ import { useEffect, useId, useRef, useState } from "react";
 interface InfoTooltipProps {
   title: string;
   description: string;
-  formula: string;
   scope?: string;
 }
 
 /**
  * Accessible (i) info tooltip for Analytics charts & Dashboard KPI cards (DESIGN.md 13A).
- * Opens on hover, keyboard focus (dismiss Escape), and click/tap (390px touch-friendly).
+ * Renders plain human-readable explanations only (zero raw SQL/syntax captions).
  */
 export function InfoTooltip({
   title,
   description,
-  formula,
   scope = "WIB (UTC+7) · Active filter scope",
 }: InfoTooltipProps) {
   const [open, setOpen] = useState(false);
@@ -101,11 +99,8 @@ export function InfoTooltip({
             }`}
             style={{ boxShadow: "var(--shadow-float)" }}
           >
-            <p className="text-[12px] font-semibold text-[var(--text-primary)] leading-snug">
+            <p className="text-[12px] font-medium text-[var(--text-primary)] leading-snug">
               {description}
-            </p>
-            <p className="text-[11px] font-mono text-[var(--text-secondary)] mt-1.5 leading-snug">
-              {formula}
             </p>
             <p className="text-[11px] text-[var(--text-muted)] mt-1.5 border-t border-[var(--border-subtle)] pt-1">
               {scope}

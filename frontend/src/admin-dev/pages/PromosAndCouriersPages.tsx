@@ -150,6 +150,11 @@ export function AdminCouponsPage() {
   const [typeFilter, setTypeFilter] = useState<"all" | "percentage" | "fixed_idr">("all");
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "scheduled" | "expired" | "draft">("all");
   const [sortBy, setSortBy] = useState<"newest" | "expiring" | "most_used">("newest");
+  const [draftCouponFilters, setDraftCouponFilters] = useState<{
+    type: "all" | "percentage" | "fixed_idr";
+    status: "all" | "active" | "scheduled" | "expired" | "draft";
+    sort: "newest" | "expiring" | "most_used";
+  }>({ type: "all", status: "all", sort: "newest" });
   const [page, setPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(10);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
@@ -575,18 +580,34 @@ export function AdminCouponsPage() {
             label="Filters"
             testId="coupons-filter-btn"
             activeCount={(typeFilter !== "all" ? 1 : 0) + (statusFilter !== "all" ? 1 : 0) + (sortBy !== "newest" ? 1 : 0)}
+            hasDraftChanges={
+              draftCouponFilters.type !== typeFilter ||
+              draftCouponFilters.status !== statusFilter ||
+              draftCouponFilters.sort !== sortBy
+            }
+            onOpen={() =>
+              setDraftCouponFilters({ type: typeFilter, status: statusFilter, sort: sortBy })
+            }
+            onApply={() => {
+              setTypeFilter(draftCouponFilters.type);
+              setStatusFilter(draftCouponFilters.status);
+              setSortBy(draftCouponFilters.sort);
+              setPage(1);
+            }}
             onReset={() => {
+              setDraftCouponFilters({ type: "all", status: "all", sort: "newest" });
               setTypeFilter("all");
               setStatusFilter("all");
               setSortBy("newest");
+              setPage(1);
             }}
           >
             <label className="block">
               <span className="font-medium block mb-1">Discount Type</span>
               <select
                 aria-label="Filter by discount type"
-                value={typeFilter}
-                onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}
+                value={draftCouponFilters.type}
+                onChange={(e) => setDraftCouponFilters((d) => ({ ...d, type: e.target.value as typeof typeFilter }))}
                 className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
               >
                 <option value="all">All Types</option>
@@ -598,8 +619,8 @@ export function AdminCouponsPage() {
               <span className="font-medium block mb-1">Status</span>
               <select
                 aria-label="Filter by coupon status"
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
+                value={draftCouponFilters.status}
+                onChange={(e) => setDraftCouponFilters((d) => ({ ...d, status: e.target.value as typeof statusFilter }))}
                 className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
               >
                 <option value="all">All Statuses</option>
@@ -613,8 +634,8 @@ export function AdminCouponsPage() {
               <span className="font-medium block mb-1">Sort By</span>
               <select
                 aria-label="Sort coupons"
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                value={draftCouponFilters.sort}
+                onChange={(e) => setDraftCouponFilters((d) => ({ ...d, sort: e.target.value as typeof sortBy }))}
                 className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
               >
                 <option value="newest">Newest Created</option>
@@ -1335,6 +1356,10 @@ export function AdminFlashSalesPage() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "scheduled" | "paused" | "ended">("all");
   const [typeFilter, setTypeFilter] = useState<"all" | "flash_sale" | "promo_banner" | "seasonal_drop">("all");
+  const [draftFlashFilters, setDraftFlashFilters] = useState<{
+    status: "all" | "active" | "scheduled" | "paused" | "ended";
+    type: "all" | "flash_sale" | "promo_banner" | "seasonal_drop";
+  }>({ status: "all", type: "all" });
 
   // Inline scheduler form
   const [newTitle, setNewTitle] = useState("");
@@ -1791,7 +1816,16 @@ export function AdminFlashSalesPage() {
             label="Filters"
             testId="flash-filter-btn"
             activeCount={(statusFilter !== "all" ? 1 : 0) + (typeFilter !== "all" ? 1 : 0)}
+            hasDraftChanges={
+              draftFlashFilters.status !== statusFilter || draftFlashFilters.type !== typeFilter
+            }
+            onOpen={() => setDraftFlashFilters({ status: statusFilter, type: typeFilter })}
+            onApply={() => {
+              setStatusFilter(draftFlashFilters.status);
+              setTypeFilter(draftFlashFilters.type);
+            }}
             onReset={() => {
+              setDraftFlashFilters({ status: "all", type: "all" });
               setStatusFilter("all");
               setTypeFilter("all");
             }}
@@ -1800,8 +1834,8 @@ export function AdminFlashSalesPage() {
               <span className="font-medium block mb-1">Status</span>
               <select
                 aria-label="Filter campaigns by status"
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
+                value={draftFlashFilters.status}
+                onChange={(e) => setDraftFlashFilters((d) => ({ ...d, status: e.target.value as typeof statusFilter }))}
                 className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
               >
                 <option value="all">All Statuses</option>
@@ -1815,8 +1849,8 @@ export function AdminFlashSalesPage() {
               <span className="font-medium block mb-1">Campaign Type</span>
               <select
                 aria-label="Filter campaigns by type"
-                value={typeFilter}
-                onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}
+                value={draftFlashFilters.type}
+                onChange={(e) => setDraftFlashFilters((d) => ({ ...d, type: e.target.value as typeof typeFilter }))}
                 className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
               >
                 <option value="all">All Types</option>
@@ -2311,6 +2345,11 @@ export function AdminCouriersPage() {
   const [regionFilter, setRegionFilter] = useState("all");
   const [trackingFilter, setTrackingFilter] = useState("all");
   const [sortBy, setSortBy] = useState<"priority" | "name" | "cheapest">("priority");
+  const [draftCourierFilters, setDraftCourierFilters] = useState<{
+    region: string;
+    tracking: string;
+    sort: "priority" | "name" | "cheapest";
+  }>({ region: "all", tracking: "all", sort: "priority" });
 
   const [rulesOpen, setRulesOpen] = useState(false);
   const [rulesDraft, setRulesDraft] = useState<ShippingRules>(shippingRules);
@@ -2601,7 +2640,21 @@ export function AdminCouriersPage() {
             label="Filters"
             testId="couriers-filter-btn"
             activeCount={(regionFilter !== "all" ? 1 : 0) + (trackingFilter !== "all" ? 1 : 0) + (sortBy !== "priority" ? 1 : 0)}
+            hasDraftChanges={
+              draftCourierFilters.region !== regionFilter ||
+              draftCourierFilters.tracking !== trackingFilter ||
+              draftCourierFilters.sort !== sortBy
+            }
+            onOpen={() =>
+              setDraftCourierFilters({ region: regionFilter, tracking: trackingFilter, sort: sortBy })
+            }
+            onApply={() => {
+              setRegionFilter(draftCourierFilters.region);
+              setTrackingFilter(draftCourierFilters.tracking);
+              setSortBy(draftCourierFilters.sort);
+            }}
             onReset={() => {
+              setDraftCourierFilters({ region: "all", tracking: "all", sort: "priority" });
               setRegionFilter("all");
               setTrackingFilter("all");
               setSortBy("priority");
@@ -2611,8 +2664,8 @@ export function AdminCouriersPage() {
               <span className="font-medium block mb-1">Coverage Region</span>
               <select
                 aria-label="Filter by region"
-                value={regionFilter}
-                onChange={(e) => setRegionFilter(e.target.value)}
+                value={draftCourierFilters.region}
+                onChange={(e) => setDraftCourierFilters((d) => ({ ...d, region: e.target.value }))}
                 className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
               >
                 <option value="all">All Regions</option>
@@ -2625,8 +2678,8 @@ export function AdminCouriersPage() {
               <span className="font-medium block mb-1">Tracking Mode</span>
               <select
                 aria-label="Filter by tracking mode"
-                value={trackingFilter}
-                onChange={(e) => setTrackingFilter(e.target.value)}
+                value={draftCourierFilters.tracking}
+                onChange={(e) => setDraftCourierFilters((d) => ({ ...d, tracking: e.target.value }))}
                 className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
               >
                 <option value="all">All Modes</option>
@@ -2638,8 +2691,8 @@ export function AdminCouriersPage() {
               <span className="font-medium block mb-1">Sort By</span>
               <select
                 aria-label="Sort couriers"
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                value={draftCourierFilters.sort}
+                onChange={(e) => setDraftCourierFilters((d) => ({ ...d, sort: e.target.value as typeof sortBy }))}
                 className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
               >
                 <option value="priority">Priority</option>

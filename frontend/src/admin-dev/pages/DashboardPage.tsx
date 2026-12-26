@@ -28,9 +28,17 @@ import {
 } from "../data/mockData";
 import { useOps } from "../context/OpsContext";
 import { opsLiveApi } from "../services/liveClient";
-import { formatStaffRoleLabel, getStaffInitials } from "../utils/opsHelpers";
+import {
+  formatStaffRoleLabel,
+  getStaffInitials,
+  OPS_CHART_AXIS_TICK,
+  OPS_CHART_AXIS_TICK_SM,
+  OPS_CHART_TOOLTIP_ITEM_STYLE,
+  OPS_CHART_TOOLTIP_LABEL_STYLE,
+  OPS_CHART_TOOLTIP_STYLE,
+} from "../utils/opsHelpers";
 
-const GENDER_COLORS = ["#C41E30", "#D95D39", "#2563EB"];
+const GENDER_COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-5)"];
 
 const TRACKER_TABS = [
   { id: "active_all", label: "Active Orders" },
@@ -491,8 +499,7 @@ export function DashboardPage() {
             </span>
             <InfoTooltip
               title="Today's Net Revenue"
-              description="Total paid merchandise & fees minus coupon discounts for today (WIB)."
-              formula="SUM(net_merchandise + service_charge + tax)"
+              description="Total paid merchandise and order fees minus coupon discounts for today."
             />
           </div>
           <p className="font-mono-num text-[22px] font-extrabold text-[var(--text-primary)] mt-1">
@@ -524,7 +531,6 @@ export function DashboardPage() {
             <InfoTooltip
               title="Unprocessed Paid Orders"
               description="Paid orders awaiting packing station assignment."
-              formula="COUNT(orders WHERE status = 'paid')"
             />
           </div>
           <p className="font-mono-num text-[24px] font-extrabold text-[var(--text-primary)] mt-1">
@@ -551,7 +557,6 @@ export function DashboardPage() {
             <InfoTooltip
               title="Low-Stock SKUs (≤ 5)"
               description="Active variants at or below the default low-stock threshold of 5 pairs."
-              formula="COUNT(variants WHERE stock_available <= low_stock_threshold)"
             />
           </div>
           <p className="font-mono-num text-[24px] font-extrabold text-[var(--text-primary)] mt-1">
@@ -577,8 +582,7 @@ export function DashboardPage() {
             </span>
             <InfoTooltip
               title="Unread Customer Chats"
-              description="Open shopper threads awaiting a reply, alongside real active online staff."
-              formula="COUNT(threads WHERE status = 'open')"
+              description="Open shopper threads awaiting a reply, alongside currently active staff."
             />
           </div>
           <p className="font-mono-num text-[24px] font-extrabold text-[var(--text-primary)] mt-1">
@@ -610,8 +614,7 @@ export function DashboardPage() {
                 Net Revenue (Rp Juta)
                 <InfoTooltip
                   title="Net Revenue Trend"
-                  description="Daily net paid revenue smoothed across the selected WIB calendar window."
-                  formula="netRevenueIdr / 1,000,000 (WIB day boundary)"
+                  description="Daily net paid revenue smoothed across the selected calendar window."
                 />
               </h2>
               <div className="flex items-center gap-2">
@@ -642,34 +645,31 @@ export function DashboardPage() {
                   <XAxis
                     dataKey="label"
                     interval="preserveStartEnd"
-                    tick={{ fill: "var(--text-muted)", fontSize: 10.5 }}
+                    tick={OPS_CHART_AXIS_TICK_SM}
                     tickMargin={6}
                     axisLine={false}
                     tickLine={false}
                   />
                   <YAxis
-                    tick={{ fill: "var(--text-muted)", fontSize: 11 }}
+                    tick={OPS_CHART_AXIS_TICK}
                     axisLine={false}
                     tickLine={false}
                     width={36}
                   />
                   <Tooltip
                     formatter={(val: unknown) => [`Rp ${String(val)}M`, "Net Revenue"]}
-                    contentStyle={{
-                      background: "var(--bg-elevated)",
-                      border: "1px solid var(--border-strong)",
-                      borderRadius: 8,
-                      fontSize: 12,
-                    }}
+                    contentStyle={OPS_CHART_TOOLTIP_STYLE}
+                    itemStyle={OPS_CHART_TOOLTIP_ITEM_STYLE}
+                    labelStyle={OPS_CHART_TOOLTIP_LABEL_STYLE}
                   />
                   <Line
                     type="monotone"
                     dataKey="revenueM"
-                    stroke="#C41E30"
+                    stroke="var(--chart-1)"
                     strokeWidth={3}
                     strokeLinecap="round"
                     dot={false}
-                    activeDot={{ r: 5, fill: "#C41E30" }}
+                    activeDot={{ r: 5, fill: "var(--chart-1)" }}
                     isAnimationActive={false}
                   />
                 </LineChart>
@@ -684,7 +684,6 @@ export function DashboardPage() {
             <InfoTooltip
               title="Top Footwear Models"
               description="Highest unit-volume sneaker models in the last 30 days."
-              formula="ORDER BY paid_units DESC LIMIT 5"
             />
           </h2>
           <div className="space-y-3.5 flex-1 overflow-y-auto">
@@ -711,7 +710,7 @@ export function DashboardPage() {
                       className="h-full rounded-full"
                       style={{
                         width: `${Math.round((p.units / topUnitsMax) * 100)}%`,
-                        backgroundColor: i === 0 ? "#C41E30" : "#DC6C54",
+                        backgroundColor: i === 0 ? "var(--chart-1)" : "var(--chart-2)",
                       }}
                     />
                   </div>
@@ -730,8 +729,7 @@ export function DashboardPage() {
               Gender Category
               <InfoTooltip
                 title="Gender Category Breakdown"
-                description="Share of footwear pairs ordered across Mens (incl. Unisex), Womens, and Kids."
-                formula="SUM(order_items.quantity) GROUP BY gender"
+                description="Share of footwear pairs ordered across Mens, Womens, and Kids."
               />
             </h2>
             <div className="relative flex-1 min-h-0" aria-hidden="true">
@@ -753,12 +751,9 @@ export function DashboardPage() {
                   </Pie>
                   <Tooltip
                     formatter={(val: unknown, name: unknown) => [`${String(val)} pairs`, String(name)]}
-                    contentStyle={{
-                      background: "var(--bg-elevated)",
-                      border: "1px solid var(--border-strong)",
-                      borderRadius: 8,
-                      fontSize: 12,
-                    }}
+                    contentStyle={OPS_CHART_TOOLTIP_STYLE}
+                    itemStyle={OPS_CHART_TOOLTIP_ITEM_STYLE}
+                    labelStyle={OPS_CHART_TOOLTIP_LABEL_STYLE}
                   />
                 </PieChart>
               </ResponsiveContainer>

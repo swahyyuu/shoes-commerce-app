@@ -371,6 +371,7 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
   const q = searchParams.get("q") || "";
   const [roleFilter, setRoleFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [draftStaffFilters, setDraftStaffFilters] = useState({ role: "", status: "" });
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [roleUpdateTarget, setRoleUpdateTarget] = useState<{ staff: OpsStaffMember; nextRole: StaffRole } | null>(null);
 
@@ -384,6 +385,12 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
   const [histRole, setHistRole] = useState("");
   const [histStartDate, setHistStartDate] = useState("");
   const [histEndDate, setHistEndDate] = useState("");
+  const [draftHistFilters, setDraftHistFilters] = useState({
+    category: "all",
+    role: "",
+    startDate: "",
+    endDate: "",
+  });
   const [histPage, setHistPage] = useState(1);
   const [liveAudit, setLiveAudit] = useState<LiveAuditEntry[]>([]);
   const [liveSummary, setLiveSummary] = useState<{
@@ -678,7 +685,16 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
                 label="Filters"
                 testId="staff-table-filter-btn"
                 activeCount={(roleFilter ? 1 : 0) + (statusFilter ? 1 : 0)}
+                hasDraftChanges={
+                  draftStaffFilters.role !== roleFilter || draftStaffFilters.status !== statusFilter
+                }
+                onOpen={() => setDraftStaffFilters({ role: roleFilter, status: statusFilter })}
+                onApply={() => {
+                  setRoleFilter(draftStaffFilters.role);
+                  setStatusFilter(draftStaffFilters.status);
+                }}
                 onReset={() => {
+                  setDraftStaffFilters({ role: "", status: "" });
                   setRoleFilter("");
                   setStatusFilter("");
                 }}
@@ -687,8 +703,8 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
                   <label className="block space-y-1">
                     <span className="font-medium text-[var(--text-secondary)]">Role Tier</span>
                     <select
-                      value={roleFilter}
-                      onChange={(e) => setRoleFilter(e.target.value)}
+                      value={draftStaffFilters.role}
+                      onChange={(e) => setDraftStaffFilters((d) => ({ ...d, role: e.target.value }))}
                       className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
                     >
                       <option value="">All Tiers</option>
@@ -701,8 +717,8 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
                 <label className="block space-y-1">
                   <span className="font-medium text-[var(--text-secondary)]">Account Status</span>
                   <select
-                    value={statusFilter}
-                    onChange={(e) => setStatusFilter(e.target.value)}
+                    value={draftStaffFilters.status}
+                    onChange={(e) => setDraftStaffFilters((d) => ({ ...d, status: e.target.value }))}
                     className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
                   >
                     <option value="">All Statuses</option>
@@ -942,7 +958,29 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
               label="Filters"
               testId="staff-history-filter-btn"
               activeCount={histFilterCount}
+              hasDraftChanges={
+                draftHistFilters.category !== histCategory ||
+                draftHistFilters.role !== histRole ||
+                draftHistFilters.startDate !== histStartDate ||
+                draftHistFilters.endDate !== histEndDate
+              }
+              onOpen={() =>
+                setDraftHistFilters({
+                  category: histCategory,
+                  role: histRole,
+                  startDate: histStartDate,
+                  endDate: histEndDate,
+                })
+              }
+              onApply={() => {
+                setHistCategory(draftHistFilters.category);
+                setHistRole(draftHistFilters.role);
+                setHistStartDate(draftHistFilters.startDate);
+                setHistEndDate(draftHistFilters.endDate);
+                setHistPage(1);
+              }}
               onReset={() => {
+                setDraftHistFilters({ category: "all", role: "", startDate: "", endDate: "" });
                 setHistCategory("all");
                 setHistRole("");
                 setHistStartDate("");
@@ -953,11 +991,8 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
               <label className="block space-y-1">
                 <span className="font-medium text-[var(--text-secondary)]">Action Type</span>
                 <select
-                  value={histCategory}
-                  onChange={(e) => {
-                    setHistCategory(e.target.value);
-                    setHistPage(1);
-                  }}
+                  value={draftHistFilters.category}
+                  onChange={(e) => setDraftHistFilters((d) => ({ ...d, category: e.target.value }))}
                   className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
                 >
                   <option value="all">All Actions</option>
@@ -970,11 +1005,8 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
               <label className="block space-y-1">
                 <span className="font-medium text-[var(--text-secondary)]">Actor Role Level</span>
                 <select
-                  value={histRole}
-                  onChange={(e) => {
-                    setHistRole(e.target.value);
-                    setHistPage(1);
-                  }}
+                  value={draftHistFilters.role}
+                  onChange={(e) => setDraftHistFilters((d) => ({ ...d, role: e.target.value }))}
                   className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
                 >
                   <option value="">All Roles</option>
@@ -988,11 +1020,8 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
                   <span className="font-medium text-[var(--text-secondary)]">From</span>
                   <input
                     type="date"
-                    value={histStartDate}
-                    onChange={(e) => {
-                      setHistStartDate(e.target.value);
-                      setHistPage(1);
-                    }}
+                    value={draftHistFilters.startDate}
+                    onChange={(e) => setDraftHistFilters((d) => ({ ...d, startDate: e.target.value }))}
                     className="w-full h-9 px-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
                   />
                 </label>
@@ -1000,11 +1029,8 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
                   <span className="font-medium text-[var(--text-secondary)]">To</span>
                   <input
                     type="date"
-                    value={histEndDate}
-                    onChange={(e) => {
-                      setHistEndDate(e.target.value);
-                      setHistPage(1);
-                    }}
+                    value={draftHistFilters.endDate}
+                    onChange={(e) => setDraftHistFilters((d) => ({ ...d, endDate: e.target.value }))}
                     className="w-full h-9 px-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
                   />
                 </label>
@@ -2309,6 +2335,13 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
   const eventType = searchParams.get("eventType") || "";
   const startDate = searchParams.get("startDate") || "";
   const endDate = searchParams.get("endDate") || "";
+  const [draftAuditFilters, setDraftAuditFilters] = useState({
+    role: roleFilter,
+    eventType,
+    scope: scopeFilter,
+    startDate,
+    endDate,
+  });
   const [page, setPage] = useState(1);
   const pageSize = 15;
   const [liveRows, setLiveRows] = useState<LiveAuditEntry[]>([]);
@@ -2445,14 +2478,49 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
             label="Filters"
             testId={`audit-filter-btn-${scope}`}
             activeCount={activeFilterCount}
-            onReset={resetFilters}
+            hasDraftChanges={
+              draftAuditFilters.role !== roleFilter ||
+              draftAuditFilters.eventType !== eventType ||
+              draftAuditFilters.scope !== scopeFilter ||
+              draftAuditFilters.startDate !== startDate ||
+              draftAuditFilters.endDate !== endDate
+            }
+            onOpen={() =>
+              setDraftAuditFilters({
+                role: roleFilter,
+                eventType,
+                scope: scopeFilter,
+                startDate,
+                endDate,
+              })
+            }
+            onApply={() => {
+              const next = new URLSearchParams(searchParams);
+              const entries: Array<[string, string]> = [
+                ["role", draftAuditFilters.role],
+                ["eventType", draftAuditFilters.eventType.trim()],
+                ["scope", draftAuditFilters.scope],
+                ["startDate", draftAuditFilters.startDate],
+                ["endDate", draftAuditFilters.endDate],
+              ];
+              for (const [k, v] of entries) {
+                if (v) next.set(k, v);
+                else next.delete(k);
+              }
+              setSearchParams(next, { replace: true });
+              setPage(1);
+            }}
+            onReset={() => {
+              setDraftAuditFilters({ role: "", eventType: "", scope: "", startDate: "", endDate: "" });
+              resetFilters();
+            }}
           >
             <label className="block space-y-1">
               <span className="font-medium text-[var(--text-secondary)]">Account Role Level</span>
               <select
-                value={roleFilter}
+                value={draftAuditFilters.role}
                 aria-label="Filter actor role"
-                onChange={(e) => setParam("role", e.target.value)}
+                onChange={(e) => setDraftAuditFilters((d) => ({ ...d, role: e.target.value }))}
                 className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
               >
                 <option value="">All Roles</option>
@@ -2464,8 +2532,8 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
             <label className="block space-y-1">
               <span className="font-medium text-[var(--text-secondary)]">Action / Status Change</span>
               <input
-                value={eventType}
-                onChange={(e) => setParam("eventType", e.target.value.toUpperCase())}
+                value={draftAuditFilters.eventType}
+                onChange={(e) => setDraftAuditFilters((d) => ({ ...d, eventType: e.target.value.toUpperCase() }))}
                 placeholder="e.g., ORDER_STATUS_UPDATED"
                 className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[12px]"
               />
@@ -2474,9 +2542,9 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
               <label className="block space-y-1">
                 <span className="font-medium text-[var(--text-secondary)]">Audit Scope</span>
                 <select
-                  value={scopeFilter}
+                  value={draftAuditFilters.scope}
                   aria-label="Filter audit scope"
-                  onChange={(e) => setParam("scope", e.target.value)}
+                  onChange={(e) => setDraftAuditFilters((d) => ({ ...d, scope: e.target.value }))}
                   className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
                 >
                   <option value="">All Scopes</option>
@@ -2494,8 +2562,8 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
                 <input
                   type="date"
                   aria-label="Audit start date"
-                  value={startDate}
-                  onChange={(e) => setParam("startDate", e.target.value)}
+                  value={draftAuditFilters.startDate}
+                  onChange={(e) => setDraftAuditFilters((d) => ({ ...d, startDate: e.target.value }))}
                   className="w-full h-9 px-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
                 />
               </label>
@@ -2504,8 +2572,8 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
                 <input
                   type="date"
                   aria-label="Audit end date"
-                  value={endDate}
-                  onChange={(e) => setParam("endDate", e.target.value)}
+                  value={draftAuditFilters.endDate}
+                  onChange={(e) => setDraftAuditFilters((d) => ({ ...d, endDate: e.target.value }))}
                   className="w-full h-9 px-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
                 />
               </label>
@@ -2577,6 +2645,7 @@ export function DevFeesPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [histQuery, setHistQuery] = useState("");
   const [histCat, setHistCat] = useState("all");
+  const [draftHistCat, setDraftHistCat] = useState("all");
   const [histPage, setHistPage] = useState(1);
   const [liveHist, setLiveHist] = useState<FeeHistoryItem[]>([]);
 
@@ -2797,14 +2866,21 @@ export function DevFeesPage() {
             <FilterPopover
               label="Filters"
               activeCount={histCat !== "all" ? 1 : 0}
+              hasDraftChanges={draftHistCat !== histCat}
+              onOpen={() => setDraftHistCat(histCat)}
+              onApply={() => {
+                setHistCat(draftHistCat);
+                setHistPage(1);
+              }}
               onReset={() => {
+                setDraftHistCat("all");
                 setHistCat("all");
                 setHistPage(1);
               }}
             >
               <label className="block space-y-1">
                 <span className="font-medium text-[var(--text-secondary)]">Change Category</span>
-                <select value={histCat} onChange={(e) => { setHistCat(e.target.value); setHistPage(1); }} className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]">
+                <select value={draftHistCat} onChange={(e) => setDraftHistCat(e.target.value)} className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]">
                   <option value="all">All Changes</option>
                   <option value="tax_updates">Tax Updates</option>
                   <option value="service_charges">Service Charges</option>
@@ -3252,6 +3328,12 @@ export function DevCustomersVaultPage() {
   const [histRole, setHistRole] = useState("");
   const [histStartDate, setHistStartDate] = useState("");
   const [histEndDate, setHistEndDate] = useState("");
+  const [draftPiiHistFilters, setDraftPiiHistFilters] = useState({
+    category: "all",
+    role: "",
+    startDate: "",
+    endDate: "",
+  });
   const [histPage, setHistPage] = useState(1);
 
   const [liveCustomers, setLiveCustomers] = useState<OpsCustomerPiiDetail[]>([]);
@@ -3959,7 +4041,29 @@ export function DevCustomersVaultPage() {
                 label="Filters"
                 testId="pii-history-filter-btn"
                 activeCount={histFilterCount}
+                hasDraftChanges={
+                  draftPiiHistFilters.category !== histCat ||
+                  draftPiiHistFilters.role !== histRole ||
+                  draftPiiHistFilters.startDate !== histStartDate ||
+                  draftPiiHistFilters.endDate !== histEndDate
+                }
+                onOpen={() =>
+                  setDraftPiiHistFilters({
+                    category: histCat,
+                    role: histRole,
+                    startDate: histStartDate,
+                    endDate: histEndDate,
+                  })
+                }
+                onApply={() => {
+                  setHistCat(draftPiiHistFilters.category);
+                  setHistRole(draftPiiHistFilters.role);
+                  setHistStartDate(draftPiiHistFilters.startDate);
+                  setHistEndDate(draftPiiHistFilters.endDate);
+                  setHistPage(1);
+                }}
                 onReset={() => {
+                  setDraftPiiHistFilters({ category: "all", role: "", startDate: "", endDate: "" });
                   setHistCat("all");
                   setHistRole("");
                   setHistStartDate("");
@@ -3970,11 +4074,8 @@ export function DevCustomersVaultPage() {
                 <label className="block space-y-1">
                   <span className="font-medium text-[var(--text-secondary)]">Event Type</span>
                   <select
-                    value={histCat}
-                    onChange={(e) => {
-                      setHistCat(e.target.value);
-                      setHistPage(1);
-                    }}
+                    value={draftPiiHistFilters.category}
+                    onChange={(e) => setDraftPiiHistFilters((d) => ({ ...d, category: e.target.value }))}
                     className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
                   >
                     <option value="all">All Events</option>
@@ -3987,11 +4088,8 @@ export function DevCustomersVaultPage() {
                 <label className="block space-y-1">
                   <span className="font-medium text-[var(--text-secondary)]">Actor Role Level</span>
                   <select
-                    value={histRole}
-                    onChange={(e) => {
-                      setHistRole(e.target.value);
-                      setHistPage(1);
-                    }}
+                    value={draftPiiHistFilters.role}
+                    onChange={(e) => setDraftPiiHistFilters((d) => ({ ...d, role: e.target.value }))}
                     className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
                   >
                     <option value="">All Roles</option>
@@ -4004,11 +4102,8 @@ export function DevCustomersVaultPage() {
                     <span className="font-medium text-[var(--text-secondary)]">From</span>
                     <input
                       type="date"
-                      value={histStartDate}
-                      onChange={(e) => {
-                        setHistStartDate(e.target.value);
-                        setHistPage(1);
-                      }}
+                      value={draftPiiHistFilters.startDate}
+                      onChange={(e) => setDraftPiiHistFilters((d) => ({ ...d, startDate: e.target.value }))}
                       className="w-full h-9 px-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
                     />
                   </label>
@@ -4016,11 +4111,8 @@ export function DevCustomersVaultPage() {
                     <span className="font-medium text-[var(--text-secondary)]">To</span>
                     <input
                       type="date"
-                      value={histEndDate}
-                      onChange={(e) => {
-                        setHistEndDate(e.target.value);
-                        setHistPage(1);
-                      }}
+                      value={draftPiiHistFilters.endDate}
+                      onChange={(e) => setDraftPiiHistFilters((d) => ({ ...d, endDate: e.target.value }))}
                       className="w-full h-9 px-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
                     />
                   </label>

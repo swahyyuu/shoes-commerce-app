@@ -757,7 +757,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     expect(overflow).toBeLessThanOrEqual(0);
   });
 
-  test("J-17 @mock v1.7.0 Wave 4 Couriers, Flash Sales, Products (+ /new), Coupons, Analytics & Reports + screenshots", async ({
+  test("O-12 @mock v1.7.0 Wave 4 Couriers, Flash Sales, Products (+ /new), Coupons, Analytics & Reports + screenshots", async ({
     page,
   }) => {
     const shell = new StaffAuthAndShellPage(page);
@@ -899,6 +899,102 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       await page.screenshot({ path: "../tmp/v170-w5/ops-wave5-mobile.png", fullPage: true });
     }
 
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+  });
+
+  test("O-13 @mock v1.8.0 Wave 1 WebP brand/login assets, split-screen login, Apply-gated FilterPopover, dark-mode graphs & clean tooltips", async ({
+    page,
+  }) => {
+    const vp = page.viewportSize();
+    const isDesktop = !vp || vp.width >= 600;
+    const shell = new StaffAuthAndShellPage(page);
+
+    // 1. Split-screen login: real WebP hero & AUS logo, onboarding links removed
+    await shell.gotoLogin();
+    await expect(page.getByRole("heading", { name: /Staff Sign In/i })).toBeVisible();
+    await expect(page.getByRole("link", { name: /First-time Email Verify/i })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /Setup TOTP QR/i })).toHaveCount(0);
+    const loginLogo = page.locator('img[src="/media/brand/aus-logo.webp"]:visible').first();
+    await expect(loginLogo).toBeVisible();
+    const logoLoaded = await loginLogo.evaluate(
+      (el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0
+    );
+    expect(logoLoaded).toBe(true);
+    if (isDesktop) {
+      const hero = page.locator('img[src="/media/auth/login-hero.webp"]').first();
+      await expect(hero).toBeVisible();
+      const heroLoaded = await hero.evaluate(
+        (el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0
+      );
+      expect(heroLoaded).toBe(true);
+      await page.screenshot({ path: "../tmp/v180-w1/login-light-desktop.png" });
+    }
+
+    // 2. Sign in as Manager to inspect Dashboard, Products, Analytics & dark mode
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+    if (isDesktop) {
+      await expect(page.locator('aside img[src="/media/brand/aus-logo.webp"]').first()).toBeVisible();
+    }
+
+    // Clean InfoTooltip: zero raw SQL/syntax captions
+    await page.getByRole("button", { name: /About Today's Net Revenue/i }).click();
+    const tipText = await page.getByRole("tooltip").innerText();
+    expect(tipText).not.toMatch(/COUNT\(|SUM\(|GROUP BY|WHERE |AVG\(|ORDER BY|LIMIT /i);
+    await page.keyboard.press("Escape");
+
+    // 3. Apply-gated FilterPopover on Products
+    await page.goto(`${ADMIN_BASE_URL}/admin/products`);
+    const urlBefore = page.url();
+    await page.getByTestId("products-filter-btn").click();
+    await page.getByLabel("Filter product origin").selectOption("local");
+    // Must NOT mutate URL before Apply
+    expect(page.url()).toBe(urlBefore);
+    // Escape discards draft without applying
+    await page.keyboard.press("Escape");
+    expect(page.url()).toBe(urlBefore);
+    // Re-open, select, and click Apply -> commits URL
+    await page.getByTestId("products-filter-btn").click();
+    await expect(page.getByLabel("Filter product origin")).toHaveValue("");
+    await page.getByLabel("Filter product origin").selectOption("local");
+    await page.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(page).toHaveURL(/origin=local/);
+    // Reset clears and closes popover
+    await page.getByTestId("products-filter-btn").click();
+    await page.getByRole("button", { name: "Reset", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "Filters" })).toHaveCount(0);
+    await expect(page).not.toHaveURL(/origin=local/);
+
+    // 4. Dark-mode graph contrast & clean tooltips on Analytics
+    await page.evaluate(() => {
+      window.localStorage.setItem("aus-theme", "dark");
+      document.documentElement.setAttribute("data-theme", "dark");
+      document.documentElement.style.colorScheme = "dark";
+    });
+    await page.goto(`${ADMIN_BASE_URL}/admin/analytics`);
+    await page.waitForLoadState("networkidle");
+    await page.getByRole("button", { name: /About 2\. Payment Methods Used/i }).click();
+    const analyticsTip = await page.getByRole("tooltip").innerText();
+    expect(analyticsTip).not.toMatch(/COUNT\(|SUM\(|GROUP BY|WHERE |AVG\(/i);
+    await page.keyboard.press("Escape");
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v180-w1/analytics-dark-desktop.png", fullPage: true });
+    } else {
+      await page.screenshot({ path: "../tmp/v180-w1/analytics-dark-mobile.png", fullPage: true });
+    }
+
+    // Apply-gated FilterPopover on Analytics
+    const analyticsUrlBefore = page.url();
+    await page.getByTestId("analytics-filter-btn").click();
+    await page.getByLabel("Filter gender").selectOption("women");
+    expect(page.url()).toBe(analyticsUrlBefore);
+    await page.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(page).toHaveURL(/gender=women/);
+
+    // Zero horizontal overflow
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth
     );
