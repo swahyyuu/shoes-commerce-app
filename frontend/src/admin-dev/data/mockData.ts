@@ -798,7 +798,10 @@ export interface PiiAccessRequest {
   targetCustomerId?: string;
   reason: string;
   durationMinutes: number;
-  status: "pending" | "approved" | "revoked";
+  status: "pending" | "approved" | "denied" | "revoked" | "expired";
+  reviewNote?: string;
+  reviewedByName?: string;
+  expiresAt?: string;
   createdAt: string;
 }
 

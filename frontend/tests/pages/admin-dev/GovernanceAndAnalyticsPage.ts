@@ -42,14 +42,17 @@ export class GovernanceAndAnalyticsPage {
   }
 
   async provisionOrdinaryAdmin(name: string, email: string): Promise<void> {
-    await this.page.getByPlaceholder("Full name").fill(name);
-    await this.page.getByPlaceholder("staff@aus.local").fill(email);
-    await this.page.getByRole("button", { name: "Provision Account" }).click();
+    await this.page.getByTestId("staff-add-link").click();
+    await expect(this.page).toHaveURL(/\/admin\/staff\/new$/);
+    await this.page.getByTestId("add-staff-name-input").fill(name);
+    await this.page.getByTestId("add-staff-email-input").fill(email);
+    await this.page.getByTestId("add-staff-submit-btn").click();
     await this.confirmInput.fill("wrong@aus.local");
     await expect(this.confirmSubmit).toBeDisabled();
     await this.confirmInput.fill(email.toLowerCase());
     await expect(this.confirmSubmit).toBeEnabled();
     await this.confirmSubmit.click();
+    await expect(this.page).toHaveURL(/\/admin\/staff$/);
   }
 
   async gotoAudit(scope: "orders" | "products" | "all"): Promise<void> {

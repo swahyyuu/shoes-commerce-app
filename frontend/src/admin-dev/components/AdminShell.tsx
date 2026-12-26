@@ -200,6 +200,12 @@ const NAV_GROUPS: NavGroup[] = [
         roles: ["developer"],
       },
       {
+        label: "PII Requests",
+        to: "/admin/pii-requests",
+        icon: Lock,
+        roles: ["admin_manager"],
+      },
+      {
         label: "PII Vault",
         to: "/dev/customers",
         icon: Lock,
@@ -221,6 +227,8 @@ function isRouteActive(pathname: string, to: string): boolean {
     pathname === to ||
     (to === "/admin/orders" && pathname.startsWith("/admin/orders/")) ||
     (to === "/admin/returns" && pathname.startsWith("/admin/returns/")) ||
+    (to === "/admin/staff" && pathname.startsWith("/admin/staff/")) ||
+    (to === "/dev/admins" && pathname.startsWith("/dev/admins/")) ||
     (to === "/dev/customers" && pathname.startsWith("/dev/customers/"))
   );
 }

@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import type { Redis } from "ioredis";
+import PDFDocument from "pdfkit";
 import { z } from "zod";
 import { StaffRoleSchema, type StaffRole } from "@aus/shared/contracts/common";
 import { FeeConfigSchema } from "@aus/shared/contracts/checkout";
@@ -23,12 +24,109 @@ import {
 import { appendAuditLog } from "../audit.js";
 import { emitOpsNotification } from "../notifications.js";
 import type { StaffAccountRow, StaffAuthRealm } from "../auth-realm.js";
-import { buildCsv } from "../csv.js";
+import { buildCsv, type CsvCellValue } from "../csv.js";
+import { buildPrintableHtmlReport } from "../report-export.js";
 import {
   assertTypedConfirmation,
   extractTypedConfirmationToken,
 } from "../typed-confirmation.js";
 import { verifyAndConsumeStaffTotp } from "./auth.js";
+
+const ExportFormatSchema = z.enum(["csv", "html", "pdf"]).default("csv");
+
+const ChatSettingsSchema = z.object({
+  autoCloseInactiveDays: z.number().int().min(1).max(365),
+  defaultAssignmentMode: z.enum(["manual", "round_robin"]),
+  requireProductContext: z.boolean(),
+  greetingMessage: z.string().trim().min(1).max(300),
+});
+
+const TicketSettingsSchema = z.object({
+  defaultPriority: z.enum(["low", "normal", "high", "urgent"]),
+  slaFirstResponseMinutes: z.number().int().min(5).max(1440),
+  slaResolutionHours: z.number().int().min(1).max(720),
+  allowCustomerAttachments: z.boolean(),
+});
+
+const ReturnPolicySchema = z.object({
+  windowDays: z.number().int().min(1).max(90),
+  eligibleConditions: z.array(z.string().trim().min(2).max(80)).min(1).max(12),
+  allowSizeExchange: z.boolean(),
+  allowRefund: z.boolean(),
+  restockingFeeIdr: z.number().int().min(0).max(500_000),
+});
+
+const CouponSettingsSchema = z.object({
+  allowStacking: z.literal(false).default(false),
+  defaultPerUserLimit: z.number().int().min(1).max(20),
+  expiringSoonDays: z.number().int().min(1).max(180),
+  defaultMinOrderIdr: z.number().int().min(0).max(50_000_000),
+});
+
+const PromoRulesSchema = z.object({
+  maxDiscountPercent: z.number().int().min(1).max(80),
+  maxConcurrentActive: z.number().int().min(1).max(20),
+  requireBannerPreview: z.boolean(),
+  allowCouponOverlap: z.boolean(),
+});
+
+const ShippingRulesSchema = z.object({
+  defaultRegion: z.enum(["nationwide", "java_bali", "jabodetabek"]),
+  autoAwbEnabled: z.boolean(),
+  freeShippingThresholdIdr: z.number().int().min(0).max(100_000_000),
+  insuranceRequiredAboveIdr: z.number().int().min(0).max(100_000_000),
+});
+
+const BreakGlassRequestCreateSchema = z.object({
+  reason: z.string().trim().min(10).max(500),
+  durationMinutes: z.coerce.number().int().min(5).max(60),
+  scope: z.enum(["single_customer", "full_directory"]).default("full_directory"),
+  targetCustomerId: z.string().min(8).max(64).optional(),
+});
+
+const BreakGlassApproveSchema = z.object({
+  reviewNote: z.string().trim().max(300).optional(),
+  scope: z.enum(["single_customer", "full_directory"]).optional(),
+  targetCustomerId: z.string().min(8).max(64).nullable().optional(),
+  totpCode: z.string().regex(/^\d{6}$/).optional(),
+});
+
+const BreakGlassDenySchema = z.object({
+  reviewNote: z.string().trim().min(3).max(300),
+});
+
+async function renderSimplePdfBuffer(
+  title: string,
+  subtitle: string,
+  headers: string[],
+  rows: CsvCellValue[][]
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const doc = new PDFDocument({ size: "A4", margin: 36, layout: "landscape" });
+    const chunks: Buffer[] = [];
+    doc.on("data", (chunk: Buffer) => chunks.push(chunk));
+    doc.on("end", () => resolve(Buffer.concat(chunks)));
+    doc.on("error", reject);
+
+    doc.fontSize(15).font("Helvetica-Bold").text(title);
+    doc.fontSize(9).font("Helvetica").text(`${subtitle} | Generated ${formatDateWib(new Date(), true)}`);
+    doc.moveDown(0.75);
+
+    doc.fontSize(8).font("Helvetica-Bold").text(headers.join(" | "));
+    doc.moveDown(0.3);
+    doc.font("Helvetica");
+    const limit = Math.min(rows.length, 300);
+    for (let i = 0; i < limit; i++) {
+      const line = rows[i]!.map((c) => (c === null || c === undefined ? "" : String(c))).join(" | ");
+      doc.text(line.slice(0, 260));
+      if (doc.y > 540) doc.addPage();
+    }
+    if (rows.length > limit) {
+      doc.moveDown(0.4).text(`Showing first ${limit} of ${rows.length} entries. Use CSV for full export.`);
+    }
+    doc.end();
+  });
+}
 
 const StaffAccessRulesSchema = z.object({
   requireTotpForNewStaff: z.boolean(),
@@ -350,16 +448,56 @@ export async function registerGovernanceAndPiiRoutes(
       );
     }
 
-    const res = await deps.pool.query<StaffAccountRow>(
-      `SELECT id, full_name, email, role, status, email_verified, totp_enabled,
-              presence_status, last_seen_at, created_at, updated_at
-       FROM auth_staff.staff_accounts
-       ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
-       ORDER BY last_seen_at DESC NULLS LAST, id ASC`,
-      params
-    );
+    const [res, allStatsRes, modCountRes] = await Promise.all([
+      deps.pool.query<StaffAccountRow>(
+        `SELECT id, full_name, email, role, status, email_verified, totp_enabled,
+                presence_status, last_seen_at, created_at, updated_at
+         FROM auth_staff.staff_accounts
+         ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
+         ORDER BY last_seen_at DESC NULLS LAST, id ASC`,
+        params
+      ),
+      deps.pool.query<{
+        total: number;
+        pending_onboarding: number;
+        totp_enabled: number;
+        online_count: number;
+        offline_count: number;
+        managers: number;
+        developers: number;
+        basic_admins: number;
+      }>(
+        `SELECT
+           COUNT(*)::int AS total,
+           COUNT(*) FILTER (WHERE status = 'pending_verification' OR (status = 'active' AND totp_enabled = FALSE))::int AS pending_onboarding,
+           COUNT(*) FILTER (WHERE totp_enabled = TRUE)::int AS totp_enabled,
+           COUNT(*) FILTER (WHERE status = 'active' AND presence_status = 'online')::int AS online_count,
+           COUNT(*) FILTER (WHERE status = 'active' AND presence_status <> 'online')::int AS offline_count,
+           COUNT(*) FILTER (WHERE role = 'admin_manager')::int AS managers,
+           COUNT(*) FILTER (WHERE role = 'developer')::int AS developers,
+           COUNT(*) FILTER (WHERE role = 'ordinary_admin')::int AS basic_admins
+         FROM auth_staff.staff_accounts`
+      ),
+      deps.pool.query<{ count: number }>(
+        "SELECT COUNT(*)::int AS count FROM ops.audit_logs WHERE target_type = 'staff_account'"
+      ),
+    ]);
 
-    return { staff: res.rows.map(formatSafeStaff) };
+    const s = allStatsRes.rows[0];
+    return {
+      staff: res.rows.map(formatSafeStaff),
+      summary: {
+        total: s?.total ?? res.rows.length,
+        pendingOnboarding: s?.pending_onboarding ?? 0,
+        totpEnabled: s?.totp_enabled ?? 0,
+        online: s?.online_count ?? 0,
+        offline: s?.offline_count ?? 0,
+        managers: s?.managers ?? 0,
+        developers: s?.developers ?? 0,
+        basicAdmins: s?.basic_admins ?? 0,
+        accountModifications: modCountRes.rows[0]?.count ?? 0,
+      },
+    };
   }
 
   async function handleCreateStaff(
@@ -793,33 +931,99 @@ export async function registerGovernanceAndPiiRoutes(
     return queryScopedAccountAudit(q.category, q.q, page, limit);
   });
 
+  async function sendFormattedAuditExport(
+    reply: FastifyReply,
+    opts: {
+      format: "csv" | "html" | "pdf";
+      baseFilename: string;
+      title: string;
+      subtitle: string;
+      headers: string[];
+      rows: CsvCellValue[][];
+      actor: StaffAccountRow;
+      auditEventType: string;
+      auditTargetType: string;
+      auditTargetPrefix: string;
+      ip: string;
+      linkPath: string;
+      footerNote?: string;
+    }
+  ) {
+    const ext = opts.format;
+    const filename = `${opts.baseFilename}.${ext}`;
+    await appendAuditLog(deps.pool, {
+      actorId: opts.actor.id,
+      actorRole: opts.actor.role,
+      eventType: opts.auditEventType,
+      targetType: opts.auditTargetType,
+      targetId: `${opts.auditTargetPrefix}_${generateNonSequentialId(16)}`,
+      afterJson: { format: ext, rows: opts.rows.length, rawPiiIncluded: false, secretsIncluded: false },
+      ipSummary: summarizeIp(opts.ip),
+    });
+
+    await emitOpsNotification(deps.pool, {
+      recipientScope: "role:staff_managers_devs",
+      category: "reports",
+      eventType: "REPORT_GENERATED",
+      title: `Audit Export Downloaded (${ext.toUpperCase()})`,
+      body: `${opts.actor.full_name} downloaded ${filename} (${opts.rows.length} rows).`,
+      linkPath: opts.linkPath,
+      metadata: { filename, format: ext, rowCount: opts.rows.length },
+    }).catch(() => undefined);
+
+    reply
+      .header("X-Content-Type-Options", "nosniff")
+      .header("Content-Disposition", `attachment; filename="${filename}"`);
+
+    if (ext === "html") {
+      const html = buildPrintableHtmlReport({
+        title: opts.title,
+        subtitle: opts.subtitle,
+        generatedAtWib: formatDateWib(new Date(), true),
+        summaryPairs: [
+          { label: "Total Records", value: opts.rows.length },
+          { label: "Format", value: "HTML (Escaped)" },
+          { label: "Secrets / Raw PII", value: "Excluded" },
+        ],
+        headers: opts.headers,
+        rows: opts.rows,
+        footerNote: opts.footerNote ?? "Sanitized audit metadata export. Zero credentials, hashes, or raw PII.",
+      });
+      return reply.header("Content-Type", "text/html; charset=utf-8").send(html);
+    }
+    if (ext === "pdf") {
+      const pdfBuf = await renderSimplePdfBuffer(opts.title, opts.subtitle, opts.headers, opts.rows);
+      return reply.header("Content-Type", "application/pdf").send(pdfBuf);
+    }
+    const csv = buildCsv(opts.headers, opts.rows);
+    return reply.header("Content-Type", "text/csv; charset=utf-8").send(csv);
+  }
+
   app.get("/api/ops/staff/audit/export", async (req, reply) => {
     const { staff } = await requireManagerOrDev(req, reply);
+    const format = parseOrThrow(ExportFormatSchema, (req.query as { format?: string } | undefined)?.format);
     const data = await queryScopedAccountAudit(undefined, undefined, 1, 200);
-    const csv = buildCsv(
-      ["occurred_at_wib", "actor_id", "actor_role", "event_type", "target_id", "reason"],
-      data.entries.map((e) => [
+    return sendFormattedAuditExport(reply, {
+      format,
+      baseFilename: "aus-staff-audit",
+      title: "Alpha Operations — Staff Audit Log",
+      subtitle: "Internal staff account changes, onboarding, suspensions & TOTP resets",
+      headers: ["occurred_at_wib", "actor_id", "actor_role", "event_type", "target_id", "reason"],
+      rows: data.entries.map((e) => [
         e.occurredAtWib,
         e.actorId,
         e.actorRole,
         e.eventType,
         e.targetId,
         e.reason ?? "",
-      ])
-    );
-    await appendAuditLog(deps.pool, {
-      actorId: staff.id,
-      actorRole: staff.role,
-      eventType: "STAFF_AUDIT_EXPORTED",
-      targetType: "audit_export",
-      targetId: `stf_exp_${generateNonSequentialId(16)}`,
-      afterJson: { rows: data.entries.length },
-      ipSummary: summarizeIp(req.ip),
+      ]),
+      actor: staff,
+      auditEventType: "STAFF_AUDIT_EXPORTED",
+      auditTargetType: "audit_export",
+      auditTargetPrefix: "stf_exp",
+      ip: req.ip,
+      linkPath: "/admin/staff",
     });
-    return reply
-      .header("Content-Type", "text/csv; charset=utf-8")
-      .header("Content-Disposition", 'attachment; filename="aus-staff-audit.csv"')
-      .send(csv);
   });
 
   async function queryAuditLogs(
@@ -947,6 +1151,43 @@ export async function registerGovernanceAndPiiRoutes(
     };
   });
 
+  const SETTING_REGISTRY: Record<
+    string,
+    {
+      schema: z.ZodTypeAny;
+      token: string;
+      eventType: string;
+      devOnly?: boolean;
+    }
+  > = {
+    chat_settings: { schema: ChatSettingsSchema, token: "CHAT-SETTINGS", eventType: "CHAT_SETTINGS_UPDATED" },
+    ticket_settings: { schema: TicketSettingsSchema, token: "TICKET-SETTINGS", eventType: "TICKET_SETTINGS_UPDATED" },
+    return_policy: { schema: ReturnPolicySchema, token: "RETURN-POLICY", eventType: "RETURN_POLICY_UPDATED" },
+    coupon_settings: { schema: CouponSettingsSchema, token: "COUPON-SETTINGS", eventType: "COUPON_SETTINGS_UPDATED" },
+    promo_rules: { schema: PromoRulesSchema, token: "PROMO-RULES", eventType: "PROMO_RULES_UPDATED" },
+    shipping_rules: { schema: ShippingRulesSchema, token: "SHIPPING-RULES", eventType: "SHIPPING_RULES_UPDATED" },
+    staff_access_rules: { schema: StaffAccessRulesSchema, token: "STAFF-ACCESS-RULES", eventType: "STAFF_ACCESS_RULES_UPDATED" },
+    admin_access_policies: { schema: AdminAccessPoliciesSchema, token: "ADMIN-ACCESS-POLICIES", eventType: "ADMIN_ACCESS_POLICIES_UPDATED", devOnly: true },
+    vault_policies: { schema: VaultPoliciesSchema, token: "VAULT-POLICIES", eventType: "PII_POLICY_UPDATED", devOnly: true },
+  };
+
+  // Centralized Settings mutation endpoint (Basic Admin 403; Developer-only keys 403 for Manager)
+  app.patch<{ Params: { key: string } }>("/api/ops/settings/:key", async (req, reply) => {
+    const { staff } = await requireManagerOrDev(req, reply);
+    const key = req.params.key;
+    const entry = SETTING_REGISTRY[key];
+    if (!entry) {
+      throw new AppError(404, "SETTING_NOT_FOUND", `Unknown setting key: ${key}`);
+    }
+    if (entry.devOnly && staff.role !== "developer") {
+      throw new AppError(403, "DEVELOPER_ONLY", `Setting "${key}" can only be updated by Developer`);
+    }
+    assertTypedConfirmation(extractTypedConfirmationToken(req), entry.token);
+    const nextValue = parseOrThrow(entry.schema, req.body);
+    const updatedAt = await upsertSetting(key, nextValue, staff, entry.eventType, req.ip);
+    return { key, value: nextValue, updatedAt };
+  });
+
   // =========================================================
   // Developer-Only Routes (403 for ordinary_admin & admin_manager)
   // =========================================================
@@ -996,31 +1237,29 @@ export async function registerGovernanceAndPiiRoutes(
 
   app.get("/api/ops/dev/admins/audit/export", async (req, reply) => {
     const { staff } = await requireDevOnly(req, reply);
+    const format = parseOrThrow(ExportFormatSchema, (req.query as { format?: string } | undefined)?.format);
     const data = await queryScopedAccountAudit(undefined, undefined, 1, 200);
-    const csv = buildCsv(
-      ["occurred_at_wib", "actor_id", "actor_role", "event_type", "target_id", "reason"],
-      data.entries.map((e) => [
+    return sendFormattedAuditExport(reply, {
+      format,
+      baseFilename: "aus-admin-audit",
+      title: "Alpha Operations — Admin & Developer Audit Log",
+      subtitle: "Privileged staff lifecycle, role tier changes, suspensions & TOTP resets",
+      headers: ["occurred_at_wib", "actor_id", "actor_role", "event_type", "target_id", "reason"],
+      rows: data.entries.map((e) => [
         e.occurredAtWib,
         e.actorId,
         e.actorRole,
         e.eventType,
         e.targetId,
         e.reason ?? "",
-      ])
-    );
-    await appendAuditLog(deps.pool, {
-      actorId: staff.id,
-      actorRole: staff.role,
-      eventType: "ADMIN_AUDIT_EXPORTED",
-      targetType: "audit_export",
-      targetId: `adm_exp_${generateNonSequentialId(16)}`,
-      afterJson: { rows: data.entries.length },
-      ipSummary: summarizeIp(req.ip),
+      ]),
+      actor: staff,
+      auditEventType: "ADMIN_AUDIT_EXPORTED",
+      auditTargetType: "audit_export",
+      auditTargetPrefix: "adm_exp",
+      ip: req.ip,
+      linkPath: "/dev/admins",
     });
-    return reply
-      .header("Content-Type", "text/csv; charset=utf-8")
-      .header("Content-Disposition", 'attachment; filename="aus-admin-audit.csv"')
-      .send(csv);
   });
 
   app.get("/api/ops/dev/fees", async (req, reply) => {
@@ -1855,13 +2094,18 @@ export async function registerGovernanceAndPiiRoutes(
     );
   });
 
-  // Strictly PII-free audit metadata CSV export (BUG-160-06: zero raw unmasked emails or phones)
+  // Strictly PII-free audit metadata export (csv/html/pdf, zero raw unmasked emails or phones)
   app.get("/api/ops/dev/pii/audit/export", async (req, reply) => {
     const { staff } = await requireDevOnly(req, reply);
+    const format = parseOrThrow(ExportFormatSchema, (req.query as { format?: string } | undefined)?.format);
     const data = await queryPiiVaultAudit("all", undefined, 1, 200);
-    const csv = buildCsv(
-      ["occurred_at_wib", "actor_id", "actor_role", "event_type", "target_type", "target_id", "reason"],
-      data.entries.map((e) => [
+    return sendFormattedAuditExport(reply, {
+      format,
+      baseFilename: "aus-pii-vault-access-log",
+      title: "Alpha Operations — PII Vault Access Audit Log",
+      subtitle: "Audit metadata only (zero raw unmasked emails, phones, or credentials)",
+      headers: ["occurred_at_wib", "actor_id", "actor_role", "event_type", "target_type", "target_id", "reason"],
+      rows: data.entries.map((e) => [
         e.occurredAtWib,
         e.actorId,
         e.actorRole,
@@ -1869,20 +2113,321 @@ export async function registerGovernanceAndPiiRoutes(
         e.targetType,
         e.targetId,
         e.reason ?? "",
-      ])
+      ]),
+      actor: staff,
+      auditEventType: "PII_AUDIT_EXPORTED",
+      auditTargetType: "customer_pii",
+      auditTargetPrefix: "pii_exp",
+      ip: req.ip,
+      linkPath: "/dev/customers",
+      footerNote: "Strict PII-free export: contains audit metadata only, zero unmasked emails, phones, or tokens.",
+    });
+  });
+
+  // =========================================================
+  // v1.7.0 Wave 5 (3A / FR-add-17): ops.pii_access_requests queue
+  // Admin Manager requests timed access -> Developer bell -> Approve/Deny/Revoke
+  // =========================================================
+  interface PiiAccessRequestRow {
+    id: string;
+    requester_staff_id: string;
+    requester_name?: string | null;
+    requester_email?: string | null;
+    reason: string;
+    duration_minutes: number;
+    status: "pending" | "approved" | "denied" | "revoked" | "expired";
+    reviewed_by_staff_id: string | null;
+    reviewer_name?: string | null;
+    review_note: string | null;
+    expires_at: Date | null;
+    created_at: Date;
+    updated_at: Date;
+  }
+
+  function formatAccessRequest(r: PiiAccessRequestRow) {
+    const expired =
+      r.status === "approved" && r.expires_at !== null && new Date(r.expires_at).getTime() <= Date.now();
+    return {
+      id: r.id,
+      requesterStaffId: r.requester_staff_id,
+      requesterName: r.requester_name ?? r.requester_staff_id,
+      requesterEmail: r.requester_email ?? null,
+      reason: r.reason,
+      durationMinutes: r.duration_minutes,
+      status: expired ? "expired" : r.status,
+      reviewedByStaffId: r.reviewed_by_staff_id,
+      reviewerName: r.reviewer_name ?? null,
+      reviewNote: r.review_note,
+      expiresAt: r.expires_at ? new Date(r.expires_at).toISOString() : null,
+      expiresAtWib: r.expires_at ? formatDateWib(r.expires_at, true) : null,
+      createdAt: new Date(r.created_at).toISOString(),
+      createdAtWib: formatDateWib(r.created_at, true),
+      updatedAt: new Date(r.updated_at).toISOString(),
+    };
+  }
+
+  app.get("/api/ops/pii/requests", async (req, reply) => {
+    const { staff } = await requireManagerOrDev(req, reply);
+    const params: unknown[] = [];
+    const whereSql = staff.role === "developer" ? "" : "WHERE r.requester_staff_id = $1";
+    if (staff.role !== "developer") params.push(staff.id);
+    const res = await deps.pool.query<PiiAccessRequestRow>(
+      `SELECT r.*, req_s.full_name AS requester_name, req_s.email AS requester_email,
+              rev_s.full_name AS reviewer_name
+       FROM ops.pii_access_requests r
+       LEFT JOIN auth_staff.staff_accounts req_s ON req_s.id = r.requester_staff_id
+       LEFT JOIN auth_staff.staff_accounts rev_s ON rev_s.id = r.reviewed_by_staff_id
+       ${whereSql}
+       ORDER BY r.created_at DESC
+       LIMIT 100`,
+      params
     );
+    return { requests: res.rows.map(formatAccessRequest) };
+  });
+
+  app.post("/api/ops/pii/requests", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["admin_manager"],
+    });
+    assertTypedConfirmation(extractTypedConfirmationToken(req), "REQUEST-PII-ACCESS");
+    const body = parseOrThrow(BreakGlassRequestCreateSchema, req.body);
+
+    const reqId = `preq_${generateNonSequentialId(16)}`;
+    const ins = await deps.pool.query<PiiAccessRequestRow>(
+      `INSERT INTO ops.pii_access_requests (
+         id, requester_staff_id, reason, duration_minutes, status
+       ) VALUES ($1,$2,$3,$4,'pending')
+       RETURNING *`,
+      [reqId, staff.id, body.reason, body.durationMinutes]
+    );
+
     await appendAuditLog(deps.pool, {
       actorId: staff.id,
       actorRole: staff.role,
-      eventType: "PII_AUDIT_EXPORTED",
-      targetType: "customer_pii",
-      targetId: `pii_exp_${generateNonSequentialId(16)}`,
-      afterJson: { rows: data.entries.length, rawPiiIncluded: false },
+      eventType: "PII_ACCESS_REQUESTED",
+      targetType: "pii_grant",
+      targetId: reqId,
+      afterJson: {
+        durationMinutes: body.durationMinutes,
+        scope: body.scope,
+        targetCustomerId: body.targetCustomerId ?? null,
+        status: "pending",
+      },
       ipSummary: summarizeIp(req.ip),
+      reason: body.reason,
     });
-    return reply
-      .header("Content-Type", "text/csv; charset=utf-8")
-      .header("Content-Disposition", 'attachment; filename="aus-pii-vault-access-log.csv"')
-      .send(csv);
+
+    await emitOpsNotification(deps.pool, {
+      recipientScope: "role:developer",
+      category: "pii_vault",
+      eventType: "PII_ACCESS_REQUESTED",
+      title: "PII Break-Glass Access Requested",
+      body: `${staff.full_name} requested ${body.durationMinutes}m read-only PII access.`,
+      linkPath: "/dev/customers",
+      metadata: { requestId: reqId, requesterStaffId: staff.id, durationMinutes: body.durationMinutes },
+    });
+
+    return reply.status(201).send({
+      request: formatAccessRequest({
+        ...ins.rows[0]!,
+        requester_name: staff.full_name,
+        requester_email: staff.email,
+      }),
+    });
+  });
+
+  app.post<{ Params: { id: string } }>("/api/ops/pii/requests/:id/approve", async (req, reply) => {
+    const { staff } = await requireDevOnly(req, reply);
+    assertTypedConfirmation(extractTypedConfirmationToken(req), "GRANT-PII-ACCESS");
+    const body = parseOrThrow(BreakGlassApproveSchema, req.body ?? {});
+    if (body.totpCode) {
+      await verifyAndConsumeStaffTotp(deps, staff, body.totpCode);
+    }
+
+    const client = await deps.pool.connect();
+    let updated: PiiAccessRequestRow;
+    try {
+      await client.query("BEGIN");
+      const existingRes = await client.query<PiiAccessRequestRow>(
+        "SELECT * FROM ops.pii_access_requests WHERE id = $1 FOR UPDATE",
+        [req.params.id]
+      );
+      const existing = existingRes.rows[0];
+      if (!existing) {
+        throw new AppError(404, "REQUEST_NOT_FOUND", "PII access request not found");
+      }
+      if (existing.status !== "pending") {
+        throw new AppError(409, "REQUEST_NOT_PENDING", `Cannot approve request in status "${existing.status}"`);
+      }
+
+      const upd = await client.query<PiiAccessRequestRow>(
+        `UPDATE ops.pii_access_requests
+         SET status = 'approved',
+             reviewed_by_staff_id = $2,
+             review_note = $3,
+             expires_at = NOW() + make_interval(mins => $4::int),
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING *`,
+        [existing.id, staff.id, body.reviewNote ?? "Approved by Developer", existing.duration_minutes]
+      );
+      updated = upd.rows[0]!;
+
+      const scope = body.scope === "single_customer" && body.targetCustomerId ? "single_customer" : "full_directory";
+      await client.query(
+        `INSERT INTO ops.pii_breakglass_grants (
+           id, requested_by_manager_id, approved_by_developer_id, scope, target_customer_id,
+           reason, status, granted_at, expires_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,'active',NOW(),$7)
+         ON CONFLICT (id) DO UPDATE SET
+           status = 'active',
+           approved_by_developer_id = EXCLUDED.approved_by_developer_id,
+           granted_at = NOW(),
+           expires_at = EXCLUDED.expires_at,
+           revoked_at = NULL`,
+        [
+          existing.id,
+          existing.requester_staff_id,
+          staff.id,
+          scope,
+          scope === "single_customer" ? body.targetCustomerId : null,
+          existing.reason,
+          updated.expires_at,
+        ]
+      );
+
+      await appendAuditLog(client, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "PII_ACCESS_GRANTED",
+        targetType: "pii_grant",
+        targetId: existing.id,
+        beforeJson: { status: "pending" },
+        afterJson: {
+          status: "approved",
+          requesterStaffId: existing.requester_staff_id,
+          durationMinutes: existing.duration_minutes,
+          scope,
+          expiresAt: updated.expires_at ? new Date(updated.expires_at).toISOString() : null,
+        },
+        ipSummary: summarizeIp(req.ip),
+        reason: body.reviewNote ?? existing.reason,
+      });
+
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    await emitOpsNotification(deps.pool, {
+      recipientScope: "staff",
+      recipientStaffId: updated.requester_staff_id,
+      category: "pii_vault",
+      eventType: "PII_ACCESS_GRANTED",
+      title: "PII Break-Glass Request Approved",
+      body: `Developer approved ${updated.duration_minutes}m timed read-only access.`,
+      linkPath: "/admin/pii-requests",
+      metadata: { requestId: updated.id, expiresAt: updated.expires_at },
+    }).catch(() => undefined);
+
+    return { request: formatAccessRequest({ ...updated, reviewer_name: staff.full_name }) };
+  });
+
+  app.post<{ Params: { id: string } }>("/api/ops/pii/requests/:id/deny", async (req, reply) => {
+    const { staff } = await requireDevOnly(req, reply);
+    const body = parseOrThrow(BreakGlassDenySchema, req.body);
+
+    const res = await deps.pool.query<PiiAccessRequestRow>(
+      `UPDATE ops.pii_access_requests
+       SET status = 'denied',
+           reviewed_by_staff_id = $2,
+           review_note = $3,
+           updated_at = NOW()
+       WHERE id = $1 AND status = 'pending'
+       RETURNING *`,
+      [req.params.id, staff.id, body.reviewNote]
+    );
+    const updated = res.rows[0];
+    if (!updated) {
+      throw new AppError(404, "REQUEST_NOT_FOUND", "Pending PII access request not found");
+    }
+
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "PII_ACCESS_DENIED",
+      targetType: "pii_grant",
+      targetId: updated.id,
+      beforeJson: { status: "pending" },
+      afterJson: { status: "denied", reviewNote: body.reviewNote },
+      ipSummary: summarizeIp(req.ip),
+      reason: body.reviewNote,
+    });
+
+    await emitOpsNotification(deps.pool, {
+      recipientScope: "staff",
+      recipientStaffId: updated.requester_staff_id,
+      category: "pii_vault",
+      eventType: "PII_ACCESS_DENIED",
+      title: "PII Break-Glass Request Denied",
+      body: `Developer denied request: ${body.reviewNote}`,
+      linkPath: "/admin/pii-requests",
+      metadata: { requestId: updated.id },
+    }).catch(() => undefined);
+
+    return { request: formatAccessRequest({ ...updated, reviewer_name: staff.full_name }) };
+  });
+
+  app.post<{ Params: { id: string } }>("/api/ops/pii/requests/:id/revoke", async (req, reply) => {
+    const { staff } = await requireDevOnly(req, reply);
+
+    const client = await deps.pool.connect();
+    let updated: PiiAccessRequestRow;
+    try {
+      await client.query("BEGIN");
+      const res = await client.query<PiiAccessRequestRow>(
+        `UPDATE ops.pii_access_requests
+         SET status = 'revoked',
+             reviewed_by_staff_id = $2,
+             updated_at = NOW()
+         WHERE id = $1 AND status IN ('pending', 'approved')
+         RETURNING *`,
+        [req.params.id, staff.id]
+      );
+      const row = res.rows[0];
+      if (!row) {
+        throw new AppError(404, "REQUEST_NOT_FOUND", "Pending or approved PII access request not found");
+      }
+      updated = row;
+
+      await client.query(
+        `UPDATE ops.pii_breakglass_grants
+         SET status = 'revoked', revoked_at = NOW()
+         WHERE id = $1 AND status IN ('pending', 'active')`,
+        [updated.id]
+      );
+
+      await appendAuditLog(client, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "PII_ACCESS_REVOKED",
+        targetType: "pii_grant",
+        targetId: updated.id,
+        afterJson: { status: "revoked" },
+        ipSummary: summarizeIp(req.ip),
+      });
+
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    return { request: formatAccessRequest({ ...updated, reviewer_name: staff.full_name }) };
   });
 }

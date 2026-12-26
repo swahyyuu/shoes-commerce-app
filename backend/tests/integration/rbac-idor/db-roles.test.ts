@@ -53,6 +53,7 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
     await expectPgDenied(customer, "SELECT * FROM auth_staff.staff_sessions LIMIT 1");
     await expectPgDenied(customer, "SELECT * FROM ops.audit_logs LIMIT 1");
     await expectPgDenied(customer, "SELECT * FROM ops.pii_breakglass_grants LIMIT 1");
+    await expectPgDenied(customer, "SELECT * FROM ops.pii_access_requests LIMIT 1");
     await expectPgDenied(customer, "SELECT * FROM ops.notifications LIMIT 1");
   });
 
@@ -118,6 +119,7 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
     await expectPgDenied(analyticsRo, "SELECT * FROM auth_customer.users LIMIT 1");
     await expectPgDenied(analyticsRo, "SELECT * FROM auth_staff.staff_accounts LIMIT 1");
     await expectPgDenied(analyticsRo, "SELECT * FROM ops.notifications LIMIT 1");
+    await expectPgDenied(analyticsRo, "SELECT * FROM ops.pii_access_requests LIMIT 1");
   });
 
   it("enforces append-only ops.audit_logs against ALL app DB roles (UPDATE, DELETE, TRUNCATE)", async () => {
@@ -141,6 +143,14 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
     }
 
     // Confirm ops & worker CAN append (rolled back so seeded DB stays clean)
+    await ops.query("BEGIN");
+    const reqCheck = await ops.query(
+      `INSERT INTO ops.pii_access_requests (
+         id, requester_staff_id, reason, duration_minutes, status
+       ) VALUES ('preq_role_check_01', (SELECT id FROM auth_staff.staff_accounts LIMIT 1), 'Least privilege check', 15, 'pending')`
+    );
+    expect(reqCheck.rowCount).toBe(1);
+    await ops.query("ROLLBACK");
     for (const [roleLabel, client] of [
       ["ops", ops],
       ["worker", worker],

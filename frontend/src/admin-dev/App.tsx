@@ -85,8 +85,14 @@ const AdminReportsPage = lazy(() =>
 const AdminStaffPage = lazy(() =>
   import("./pages/GovernancePages").then((m) => ({ default: m.AdminStaffPage }))
 );
+const AdminStaffNewPage = lazy(() =>
+  import("./pages/GovernancePages").then((m) => ({ default: m.AdminStaffNewPage }))
+);
 const AdminSettingsPage = lazy(() =>
   import("./pages/GovernancePages").then((m) => ({ default: m.AdminSettingsPage }))
+);
+const PiiRequestsPage = lazy(() =>
+  import("./pages/GovernancePages").then((m) => ({ default: m.PiiRequestsPage }))
 );
 const AuditLogPage = lazy(() =>
   import("./pages/GovernancePages").then((m) => ({ default: m.AuditLogPage }))
@@ -225,6 +231,30 @@ export function App() {
                       }
                     />
                     <Route
+                      path="/admin/staff/new"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["admin_manager", "developer"]}
+                          title="Staff Provisioning Restricted"
+                          message="Adding staff accounts is restricted to Admin Manager and Developer."
+                        >
+                          <AdminStaffNewPage />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
+                      path="/admin/pii-requests"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["admin_manager", "developer"]}
+                          title="PII Requests Restricted"
+                          message="Break-Glass PII access requests are restricted to Admin Manager and Developer."
+                        >
+                          <PiiRequestsPage />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
                       path="/admin/settings"
                       element={
                         <RequireStaffRole
@@ -283,6 +313,18 @@ export function App() {
                           message="Managing Admin Manager accounts is strictly restricted to the Developer role."
                         >
                           <AdminStaffPage devMode />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
+                      path="/dev/admins/new"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["developer"]}
+                          title="Developer Only (/dev/admins/new)"
+                          message="Provisioning Admin Manager or Developer accounts is strictly restricted to Developer."
+                        >
+                          <AdminStaffNewPage devMode />
                         </RequireStaffRole>
                       }
                     />

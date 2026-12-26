@@ -946,7 +946,20 @@ export const opsLiveApi = {
 
   // Staff Lifecycle, Audits, Fees & PII Break-Glass (FR-20, FR-24)
   listStaff: (devMode = false) =>
-    opsJson<{ staff: LiveStaffProfile[] }>(devMode ? "/dev/admins" : "/staff"),
+    opsJson<{
+      staff: LiveStaffProfile[];
+      summary?: {
+        total: number;
+        pendingOnboarding: number;
+        totpEnabled: number;
+        online: number;
+        offline: number;
+        managers: number;
+        developers: number;
+        basicAdmins: number;
+        accountModifications: number;
+      };
+    }>(devMode ? "/dev/admins" : "/staff"),
   createStaff: (
     payload: { fullName: string; email: string; role?: StaffRole; typedConfirmationToken: string },
     devMode = false
@@ -1017,6 +1030,36 @@ export const opsLiveApi = {
     if (!res.ok) throw new OpsApiError(`Audit export failed (${res.status})`, res.status);
     return res.text();
   },
+  exportStaffAuditBinary: async (format: "csv" | "html" | "pdf", devMode = false) => {
+    const path = `${devMode ? "/dev/admins/audit/export" : "/staff/audit/export"}?format=${format}`;
+    const res = await fetch(`${getOpsApiBase()}${path}`, {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!res.ok) throw new OpsApiError(`Audit export failed (${res.status})`, res.status);
+    const blob = await res.blob();
+    const cd = res.headers.get("content-disposition") ?? "";
+    const match = /filename="?([^"]+)"?/i.exec(cd);
+    return {
+      blob,
+      filename: match?.[1] ?? `${devMode ? "aus-admin-audit" : "aus-staff-audit"}.${format}`,
+    };
+  },
+  getPlatformSettings: () =>
+    opsJson<{ settings: Array<{ key: string; value: Record<string, unknown>; updatedAt: string }> }>("/settings"),
+  updatePlatformSetting: (
+    key: string,
+    value: Record<string, unknown>,
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{ key: string; value: Record<string, unknown>; updatedAt: string }>(
+      `/settings/${encodeURIComponent(key)}`,
+      {
+        method: "PATCH",
+        typedConfirmationToken,
+        body: JSON.stringify({ ...value, typedConfirmationToken }),
+      }
+    ),
   getAdminAccessPolicies: () =>
     opsJson<{
       policies: {
@@ -1214,6 +1257,65 @@ export const opsLiveApi = {
     if (!res.ok) throw new OpsApiError(`PII audit export failed (${res.status})`, res.status);
     return res.text();
   },
+  exportPiiAuditBinary: async (format: "csv" | "html" | "pdf") => {
+    const res = await fetch(`${getOpsApiBase()}/dev/pii/audit/export?format=${format}`, {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!res.ok) throw new OpsApiError(`PII audit export failed (${res.status})`, res.status);
+    const blob = await res.blob();
+    const cd = res.headers.get("content-disposition") ?? "";
+    const match = /filename="?([^"]+)"?/i.exec(cd);
+    return { blob, filename: match?.[1] ?? `aus-pii-vault-access-log.${format}` };
+  },
+  listBreakGlassRequests: () =>
+    opsJson<{
+      requests: Array<{
+        id: string;
+        requesterStaffId: string;
+        requesterName: string;
+        requesterEmail: string | null;
+        reason: string;
+        durationMinutes: number;
+        status: "pending" | "approved" | "denied" | "revoked" | "expired";
+        reviewedByStaffId: string | null;
+        reviewerName: string | null;
+        reviewNote: string | null;
+        expiresAt: string | null;
+        expiresAtWib: string | null;
+        createdAt: string;
+        createdAtWib: string;
+        updatedAt: string;
+      }>;
+    }>("/pii/requests"),
+  submitBreakGlassRequest: (
+    payload: { reason: string; durationMinutes: number; scope?: PiiAccessScope; targetCustomerId?: string },
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{ request: Record<string, unknown> }>("/pii/requests", {
+      method: "POST",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...payload, typedConfirmationToken }),
+    }),
+  approveBreakGlassRequest: (
+    id: string,
+    payload: { reviewNote?: string; scope?: PiiAccessScope; targetCustomerId?: string | null; totpCode?: string },
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{ request: Record<string, unknown> }>(`/pii/requests/${encodeURIComponent(id)}/approve`, {
+      method: "POST",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...payload, typedConfirmationToken }),
+    }),
+  denyBreakGlassRequest: (id: string, reviewNote: string) =>
+    opsJson<{ request: Record<string, unknown> }>(`/pii/requests/${encodeURIComponent(id)}/deny`, {
+      method: "POST",
+      body: JSON.stringify({ reviewNote }),
+    }),
+  revokeBreakGlassRequest: (id: string) =>
+    opsJson<{ request: Record<string, unknown> }>(`/pii/requests/${encodeURIComponent(id)}/revoke`, {
+      method: "POST",
+    }),
   getCustomerVaultDetail: (customerId: string) =>
     opsJson<{
       readOnly: boolean;

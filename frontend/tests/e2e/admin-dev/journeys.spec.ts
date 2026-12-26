@@ -174,7 +174,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(
       page
         .getByRole("region", { name: "Staff accounts table" })
-        .getByRole("cell", { name: "citra@aus.local", exact: true })
+        .getByText("citra@aus.local", { exact: true })
     ).toBeVisible();
   });
 
@@ -545,7 +545,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
 
     // 4. /dev/customers (masked default + PII-free access log export + history)
     await navigateViaSidebar(page, "PII Vault");
-    await expect(page.getByRole("heading", { name: /Customer PII Vault/i })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /PII Vault & Access Management/i })).toBeVisible();
     await expect(page.getByText("DEV GOVERNANCE")).toBeVisible();
     await expect(page.getByTestId("pii-export-log-btn")).toBeVisible();
     await expect(page.getByTestId("pii-policies-btn")).toBeVisible();
@@ -722,7 +722,6 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await page.getByTestId("ticket-escalate-return-btn").click();
     await page.getByTestId("ticket-escalate-confirm-btn").click();
     await expect(page.getByTestId("ticket-linked-return-link")).toBeVisible();
-    await page.screenshot({ path: `../tmp/v170-w3/ops-tickets-${tag}.png`, fullPage: true });
 
     // 2. Returns & Size Product Exchange + dedicated Review Detail Page
     await page.goto(`${ADMIN_BASE_URL}/admin/returns`);
@@ -731,14 +730,12 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByTestId("returns-tab-exchanged")).toBeVisible();
     await expect(page.getByTestId("returns-policy-btn")).toHaveCount(0);
     await expect(page.getByTestId("returns-new-btn")).toHaveCount(0);
-    await page.screenshot({ path: `../tmp/v170-w3/ops-returns-${tag}.png`, fullPage: true });
 
     const firstReviewLink = page.locator('[data-testid^="return-review-link-"]').first();
     await firstReviewLink.click();
     await expect(page.getByTestId("ops-return-detail-page")).toBeVisible();
     await page.getByTestId("return-review-notes").fill("Box intact, tags verified.");
     await page.getByTestId("return-save-notes-btn").click();
-    await page.screenshot({ path: `../tmp/v170-w3/ops-return-detail-${tag}.png`, fullPage: true });
 
     // 3. Customer Chats: clickable WebP product card, Unanswered badge, Focus Mode tab
     await page.goto(`${ADMIN_BASE_URL}/admin/chats`);
@@ -746,14 +743,13 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await page.getByTestId("chats-focus-toggle-btn").click();
     await page.getByTestId("chats-filter-focus").click();
     await expect(page.getByTestId("chats-focus-toggle-btn")).toContainText("Release Focus");
-    await page.screenshot({ path: `../tmp/v170-w3/ops-chats-${tag}.png`, fullPage: true });
 
     // 4. Chat Audit History with filters & pagination (SPA nav keeps mock audit log populated)
     await navigateViaSidebar(page, "Chat Audit");
     await expect(page.getByTestId("audit-page-chats")).toBeVisible();
     await expect(page.getByRole("heading", { name: "Chat Audit History" })).toBeVisible();
     await expect(page.getByText("CHAT_FOCUSED")).toBeVisible();
-    await page.screenshot({ path: `../tmp/v170-w3/ops-chat-audit-${tag}.png`, fullPage: true });
+    void tag;
 
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth
@@ -764,7 +760,6 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
   test("J-17 @mock v1.7.0 Wave 4 Couriers, Flash Sales, Products (+ /new), Coupons, Analytics & Reports + screenshots", async ({
     page,
   }) => {
-    const isDesktop = (page.viewportSize()?.width ?? 1440) >= 1024;
     const shell = new StaffAuthAndShellPage(page);
     await shell.gotoLogin();
     await shell.loginAs("manager@aus.local", "482917");
@@ -775,40 +770,25 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByRole("heading", { name: "Indonesian Shipping Couriers" })).toBeVisible();
     await expect(page.getByTestId("couriers-filter-btn")).toBeVisible();
     await expect(page.getByRole("region", { name: "Customer Checkout Preview" })).toBeVisible();
-    if (isDesktop) {
-      await page.screenshot({ path: "../tmp/v170-w4/ops-couriers-desktop.png", fullPage: true });
-    }
 
     // 2. Flash Sales
     await navigateViaSidebar(page, "Flash Sales");
     await expect(page.getByRole("heading", { name: /Scheduled Flash Sales/i })).toBeVisible();
     await expect(page.getByTestId("flash-filter-btn")).toBeVisible();
-    if (isDesktop) {
-      await page.screenshot({ path: "../tmp/v170-w4/ops-flash-sales-desktop.png", fullPage: true });
-    }
 
     // 3. Products + Separate /admin/products/new
     await navigateViaSidebar(page, "Products");
     await expect(page.getByTestId("products-kpi-grid")).toBeVisible();
     await expect(page.getByTestId("products-filter-btn")).toBeVisible();
-    if (isDesktop) {
-      await page.screenshot({ path: "../tmp/v170-w4/ops-products-desktop.png", fullPage: true });
-    }
     await page.getByTestId("products-add-link").click();
     await expect(page).toHaveURL(/\/admin\/products\/new$/);
     await expect(page.getByTestId("admin-product-new-page")).toBeVisible();
-    if (isDesktop) {
-      await page.screenshot({ path: "../tmp/v170-w4/ops-product-new-desktop.png", fullPage: true });
-    }
 
     // 4. Coupons
     await navigateViaSidebar(page, "Coupons");
     await expect(page.getByRole("heading", { name: "Discount Coupons" })).toBeVisible();
     await expect(page.getByTestId("coupons-filter-btn")).toBeVisible();
     await expect(page.getByRole("complementary", { name: "Active Coupon Inspection" })).toBeVisible();
-    if (isDesktop) {
-      await page.screenshot({ path: "../tmp/v170-w4/ops-coupons-desktop.png", fullPage: true });
-    }
 
     // 5. Analytics + multi-format export menu
     await navigateViaSidebar(page, "Analytics");
@@ -819,9 +799,6 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByTestId("analytics-generate-export-btn-csv")).toBeVisible();
     await expect(page.getByTestId("analytics-generate-export-btn-html")).toBeVisible();
     await page.keyboard.press("Escape");
-    if (isDesktop) {
-      await page.screenshot({ path: "../tmp/v170-w4/ops-analytics-desktop.png", fullPage: true });
-    }
 
     // 6. Reports + multi-format export menu
     await navigateViaSidebar(page, "Reports");
@@ -831,10 +808,95 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByTestId("reports-generate-export-btn-csv")).toBeVisible();
     await expect(page.getByTestId("reports-generate-export-btn-html")).toBeVisible();
     await page.keyboard.press("Escape");
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+  });
+
+  test("J-18 @mock v1.7.0 Wave 5 Staff redesign, Add Staff screen, Settings, Audit History, PII Vault 3A flow & Basic Admin 403 + screenshots", async ({
+    page,
+  }) => {
+    const isDesktop = (page.viewportSize()?.width ?? 1440) >= 1024;
+    const shell = new StaffAuthAndShellPage(page);
+
+    // 1. Basic Admin blocked (403) on Settings, Staff, PII Requests & Audit History
+    await shell.gotoLogin();
+    await shell.loginAs("staff1@aus.local", "482917");
+    for (const blocked of ["/admin/settings", "/admin/staff", "/admin/staff/new", "/admin/pii-requests", "/admin/audit/orders"]) {
+      await page.goto(`${ADMIN_BASE_URL}${blocked}`);
+      await expect(page.getByTestId("staff-permission-guard-403")).toBeVisible();
+    }
+
+    // 2. Admin Manager: Centralized Settings + Break-Glass request submission (3A)
+    await shell.switchRole("admin_manager", "/admin/settings");
+    await expect(page.getByTestId("admin-settings-page")).toBeVisible();
+    await expect(page.getByTestId("settings-tab-chats")).toBeVisible();
+    await expect(page.getByTestId("settings-tab-couriers")).toBeVisible();
+    await expect(page.getByTestId("settings-tab-policies")).toBeVisible();
+    await expect(page.getByTestId("settings-tab-vault")).toBeVisible();
     if (isDesktop) {
-      await page.screenshot({ path: "../tmp/v170-w4/ops-reports-desktop.png", fullPage: true });
+      await page.screenshot({ path: "../tmp/v170-w5/ops-settings-desktop.png", fullPage: true });
+    }
+
+    await page.goto(`${ADMIN_BASE_URL}/admin/pii-requests`);
+    await expect(page.getByTestId("pii-requests-page")).toBeVisible();
+    await page.getByTestId("pii-req-reason-input").fill("W5 dispute check for shipping pin verification");
+    await page.getByTestId("pii-req-duration-input").fill("30");
+    await page.getByTestId("pii-req-submit-btn").click();
+    await page.getByTestId("typed-confirm-input").fill("request-pii-access");
+    await expect(page.getByTestId("typed-confirm-input")).toHaveValue("REQUEST-PII-ACCESS");
+    await page.getByTestId("typed-confirm-submit").click();
+    await expect(page.getByTestId("typed-confirm-modal")).toBeHidden();
+    await expect(page.getByText(/W5 dispute check for shipping pin verification/i).first()).toBeVisible();
+
+    // 3. Developer: Staff Redesign + Generate Audit Log menu + Separate Add Staff screen
+    await shell.switchRole("developer", "/admin/staff");
+    await expect(page.getByRole("heading", { name: /Admin Staff Management/i })).toBeVisible();
+    await page.getByTestId("staff-export-audit-btn").click();
+    await expect(page.getByTestId("staff-export-audit-btn-pdf")).toBeVisible();
+    await expect(page.getByTestId("staff-export-audit-btn-csv")).toBeVisible();
+    await expect(page.getByTestId("staff-export-audit-btn-html")).toBeVisible();
+    await page.keyboard.press("Escape");
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v170-w5/ops-staff-desktop.png", fullPage: true });
+    }
+
+    await page.getByTestId("staff-add-link").click();
+    await expect(page).toHaveURL(/\/admin\/staff\/new$/);
+    await expect(page.getByTestId("admin-staff-new-page")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v170-w5/ops-staff-new-desktop.png", fullPage: true });
+    }
+
+    // 4. Standardized Audit History with FilterPopover + Pagination (SPA nav preserves @mock state)
+    await navigateViaSidebar(page, "Full Audit");
+    await expect(page).toHaveURL(/\/dev\/audit$/);
+    await expect(page.getByTestId("audit-page-all")).toBeVisible();
+    await expect(page.getByTestId("audit-filter-btn-all")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v170-w5/ops-audit-history-desktop.png", fullPage: true });
+    }
+
+    // 5. PII Vault & Access Management (masked default, zero tbody buttons, multi-format export, pending approvals)
+    await navigateViaSidebar(page, "PII Vault");
+    await expect(page).toHaveURL(/\/dev\/customers$/);
+    await expect(page.getByTestId("pii-vault-page")).toBeVisible();
+    await expect(page.getByRole("region", { name: "Customer PII vault table" }).locator("tbody button")).toHaveCount(0);
+    await page.getByTestId("pii-export-log-btn").click();
+    await expect(page.getByTestId("pii-export-log-btn-pdf")).toBeVisible();
+    await expect(page.getByTestId("pii-export-log-btn-csv")).toBeVisible();
+    await expect(page.getByTestId("pii-export-log-btn-html")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByTestId("pii-tab-approvals").click();
+    await expect(
+      page.getByText("W5 dispute check for shipping pin verification", { exact: true })
+    ).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v170-w5/ops-pii-vault-desktop.png", fullPage: true });
     } else {
-      await page.screenshot({ path: "../tmp/v170-w4/ops-wave4-mobile.png", fullPage: true });
+      await page.screenshot({ path: "../tmp/v170-w5/ops-wave5-mobile.png", fullPage: true });
     }
 
     const overflow = await page.evaluate(

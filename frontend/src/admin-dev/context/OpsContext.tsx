@@ -266,6 +266,8 @@ interface OpsContextValue {
     requestId?: string;
   }) => { ok: true } | { ok: false; error: string };
   revokePiiAccess: () => void;
+  denyPiiRequest: (requestId: string, reviewNote: string) => void;
+  revokePiiRequest: (requestId: string) => void;
   logPiiRecordViewed: (customerId: string, customerName: string) => void;
 
   // Append-only audit logs & role-scoped notifications
@@ -1369,6 +1371,53 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     );
   }, [staffUser, appendAudit]);
 
+  const denyPiiRequest = useCallback(
+    (requestId: string, reviewNote: string) => {
+      if (!staffUser || staffUser.role !== "developer") return;
+      setPiiRequests((prev) =>
+        prev.map((r) =>
+          r.id === requestId
+            ? { ...r, status: "denied", reviewNote, reviewedByName: staffUser.fullName }
+            : r
+        )
+      );
+      appendAudit(
+        createAuditEntry(
+          "governance",
+          "PII_ACCESS_DENIED",
+          staffUser,
+          requestId,
+          "status: pending",
+          `status: denied · ${reviewNote}`
+        )
+      );
+    },
+    [staffUser, appendAudit]
+  );
+
+  const revokePiiRequest = useCallback(
+    (requestId: string) => {
+      if (!staffUser || staffUser.role !== "developer") return;
+      setPiiRequests((prev) =>
+        prev.map((r) =>
+          r.id === requestId ? { ...r, status: "revoked", reviewedByName: staffUser.fullName } : r
+        )
+      );
+      setPiiGrant(null);
+      appendAudit(
+        createAuditEntry(
+          "governance",
+          "PII_ACCESS_REVOKED",
+          staffUser,
+          requestId,
+          "status: approved",
+          "status: revoked · instant re-mask"
+        )
+      );
+    },
+    [staffUser, appendAudit]
+  );
+
   const logPiiRecordViewed = useCallback(
     (customerId: string, customerName: string) => {
       if (!staffUser) return;
@@ -1498,6 +1547,8 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     submitPiiRequest,
     grantPiiAccess,
     revokePiiAccess,
+    denyPiiRequest,
+    revokePiiRequest,
     logPiiRecordViewed,
     auditLogs,
     appendAudit,

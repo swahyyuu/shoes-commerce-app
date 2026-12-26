@@ -1,4 +1,5 @@
 import {
+  ArrowLeft,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -8,11 +9,12 @@ import {
   Search,
   Settings2,
   ShieldAlert,
+  ShieldCheck,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useParams, useSearchParams } from "react-router-dom";
-import type { StaffRole } from "@aus/shared/contracts/common";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import type { PiiAccessScope, StaffRole } from "@aus/shared/contracts/common";
 import {
   PermissionGuardCard,
   StatusBadge,
@@ -20,8 +22,13 @@ import {
 } from "@common/components/States";
 import { formatDateWib, formatIdr } from "@common/format";
 import {
+  DEFAULT_COUPON_SETTINGS,
+  DEFAULT_PROMO_RULES,
+  DEFAULT_RETURN_POLICY,
+  DEFAULT_SHIPPING_RULES,
   OPS_CUSTOMER_PII_DETAILS,
   type ActivePiiGrant,
+  type OpsCourier,
   type OpsCustomerPiiDetail,
   type OpsStaffMember,
 } from "../data/mockData";
@@ -33,10 +40,17 @@ import {
   updateFeeConfigMock,
 } from "../services/opsApi";
 import { opsLiveApi, type LiveAuditEntry } from "../services/liveClient";
+import { ExportFormatMenu, type ExportFormat } from "../components/ExportFormatMenu";
+import { FilterPopover } from "../components/FilterPopover";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 import { PiiBreakGlassModal } from "../components/PiiBreakGlassModal";
 import { useDialogFocusTrap } from "../components/useDialogFocusTrap";
 import { buildCsv, downloadCsvFile } from "../utils/csv";
+import {
+  buildPrintableHtmlReport,
+  buildSimplePdfBlob,
+  downloadBlobFile,
+} from "../utils/reportExport";
 import {
   formatMinutesSeconds,
   getStaffInitials,
@@ -77,6 +91,20 @@ const DEFAULT_VAULT_POLICIES = {
   httpMutationPolicy: "405 Method Not Allowed" as const,
 };
 
+const DEFAULT_CHAT_SETTINGS = {
+  autoCloseInactiveDays: 30,
+  defaultAssignmentMode: "manual" as "manual" | "round_robin",
+  requireProductContext: true,
+  greetingMessage: "Hi! An Alpha Operations specialist will reply shortly.",
+};
+
+const DEFAULT_TICKET_SETTINGS = {
+  defaultPriority: "normal" as "low" | "normal" | "high" | "urgent",
+  slaFirstResponseMinutes: 30,
+  slaResolutionHours: 24,
+  allowCustomerAttachments: true,
+};
+
 interface FeeHistoryItem {
   id: string;
   occurredAt: string;
@@ -89,6 +117,21 @@ interface FeeHistoryItem {
   changeReason: string;
   authTokenTag: string;
   bucket: "tax_updates" | "service_charges" | "status_toggles";
+}
+
+interface BreakGlassRequestItem {
+  id: string;
+  requesterStaffId: string;
+  requesterName: string;
+  reason: string;
+  durationMinutes: number;
+  status: "pending" | "approved" | "denied" | "revoked" | "expired";
+  reviewerName: string | null;
+  reviewNote: string | null;
+  expiresAt: string | null;
+  createdAt: string;
+  scope?: PiiAccessScope;
+  targetCustomerId?: string;
 }
 
 function KpiCard({
@@ -111,7 +154,9 @@ function KpiCard({
   return (
     <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 sm:p-5">
       <p className="text-[12px] font-medium text-[var(--text-secondary)]">{label}</p>
-      <div className={`font-display text-[22px] sm:text-[24px] font-bold mt-1 font-mono-num flex flex-wrap items-center gap-2 ${valColor}`}>
+      <div
+        className={`font-display text-[22px] sm:text-[24px] font-bold mt-1 font-mono-num flex flex-wrap items-center gap-2 ${valColor}`}
+      >
         {value}
       </div>
       <p className="text-[11.5px] text-[var(--text-muted)] mt-1">{sub}</p>
@@ -191,7 +236,7 @@ function ModalShell({
           role="dialog"
           aria-modal="true"
           aria-label={title}
-          className="pointer-events-auto w-full max-w-[500px] max-h-[90vh] overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)]"
+          className="pointer-events-auto w-full max-w-[520px] max-h-[90vh] overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)]"
           style={{ boxShadow: "var(--shadow-modal)" }}
         >
           <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
@@ -216,7 +261,39 @@ function formatRoleLabel(role: string): string {
   if (role === "developer") return "Developer";
   if (role === "admin_manager") return "Admin Manager";
   if (role === "ordinary_admin") return "Basic Admin";
-  return role.replace("_", " ");
+  return role.replace(/_/g, " ");
+}
+
+function formatActorDisplay(raw: string): string {
+  return raw
+    .replace(/\(ordinary_admin\)/g, "(Basic Admin)")
+    .replace(/\(admin_manager\)/g, "(Admin Manager)")
+    .replace(/\(developer\)/g, "(Developer)");
+}
+
+function rolePermissions(role: StaffRole): Array<{ label: string; allowed: boolean }> {
+  if (role === "developer") {
+    return [
+      { label: "Full governance across Staff, Admins & Audit Trails", allowed: true },
+      { label: "Tax (PPN) & Service Charge configuration (CONFIRM-FEES)", allowed: true },
+      { label: "PII Vault Break-Glass approvals, deny & revoke", allowed: true },
+      { label: "Customer Chats & Support Tickets remain read-only", allowed: false },
+    ];
+  }
+  if (role === "admin_manager") {
+    return [
+      { label: "Manage Basic Admin staff & view scoped Audit Histories", allowed: true },
+      { label: "Access Insights (Analytics & multi-format Reports)", allowed: true },
+      { label: "Configure operational Settings & submit PII requests", allowed: true },
+      { label: "No Tax & Fees edits or self-approval on PII Vault", allowed: false },
+    ];
+  }
+  return [
+    { label: "Process Product Orders, Returns & Exchanges", allowed: true },
+    { label: "Reply to Customer Chats & Support Tickets", allowed: true },
+    { label: "Manage Products & Coupons catalog", allowed: true },
+    { label: "No Insights, Settings, Staff, or PII Vault access", allowed: false },
+  ];
 }
 
 function matchesAccountCategory(entry: { eventType: string }, cat: string): boolean {
@@ -234,6 +311,50 @@ function matchesAccountCategory(entry: { eventType: string }, cat: string): bool
   return true;
 }
 
+function triggerMockFormattedExport(
+  format: ExportFormat,
+  opts: {
+    baseFilename: string;
+    title: string;
+    subtitle: string;
+    headers: string[];
+    rows: Array<Array<string | number | boolean | null | undefined>>;
+    footerNote: string;
+  }
+) {
+  const filename = `${opts.baseFilename}.${format}`;
+  if (format === "csv") {
+    downloadCsvFile(filename, buildCsv(opts.headers, opts.rows));
+    return;
+  }
+  if (format === "html") {
+    const html = buildPrintableHtmlReport({
+      title: opts.title,
+      subtitle: opts.subtitle,
+      generatedAtWib: formatDateWib(new Date(), true),
+      summaryPairs: [
+        { label: "Total Records", value: opts.rows.length },
+        { label: "Format", value: "HTML (Escaped)" },
+        { label: "Secrets / Raw PII", value: "Excluded" },
+      ],
+      headers: opts.headers,
+      rows: opts.rows,
+      footerNote: opts.footerNote,
+    });
+    downloadBlobFile(filename, new Blob([html], { type: "text/html;charset=utf-8" }));
+    return;
+  }
+  const pdfLines = [
+    `${opts.subtitle} · Generated ${formatDateWib(new Date(), true)}`,
+    opts.headers.join(" | "),
+    ...opts.rows.slice(0, 35).map((r) => r.map((c) => String(c ?? "")).join(" | ").slice(0, 120)),
+  ];
+  downloadBlobFile(filename, buildSimplePdfBlob(opts.title, pdfLines));
+}
+
+// =====================================================================
+// 1. STAFF REDESIGN (/admin/staff & /dev/admins) — Separate Add Staff screen
+// =====================================================================
 export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
   const {
     liveMode,
@@ -247,12 +368,10 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
   } = useOps();
   const [searchParams, setSearchParams] = useSearchParams();
   const q = searchParams.get("q") || "";
-  const [newName, setNewName] = useState("");
-  const [newEmail, setNewEmail] = useState("");
-  const [newRole, setNewRole] = useState<StaffRole>("ordinary_admin");
+  const [roleFilter, setRoleFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [roleUpdateTarget, setRoleUpdateTarget] = useState<{ staff: OpsStaffMember; nextRole: StaffRole } | null>(null);
-  const nameInputRef = useRef<HTMLInputElement>(null);
 
   const [rulesOpen, setRulesOpen] = useState(false);
   const [staffRules, setStaffRules] = useState(DEFAULT_STAFF_RULES);
@@ -261,12 +380,26 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
 
   const [histQuery, setHistQuery] = useState("");
   const [histCategory, setHistCategory] = useState("all");
+  const [histRole, setHistRole] = useState("");
+  const [histStartDate, setHistStartDate] = useState("");
+  const [histEndDate, setHistEndDate] = useState("");
   const [histPage, setHistPage] = useState(1);
   const [liveAudit, setLiveAudit] = useState<LiveAuditEntry[]>([]);
+  const [liveSummary, setLiveSummary] = useState<{
+    total: number;
+    pendingOnboarding: number;
+    totpEnabled: number;
+    online: number;
+    offline: number;
+    managers: number;
+    developers: number;
+    basicAdmins: number;
+    accountModifications: number;
+  } | null>(null);
 
   const [confirmTarget, setConfirmTarget] = useState<{
-    action: "create" | "suspend" | "reactivate" | "reset_totp" | "resend_invite" | "role_change";
-    staffId?: string;
+    action: "suspend" | "reactivate" | "reset_totp" | "resend_invite" | "role_change";
+    staffId: string;
     targetEmail: string;
     targetRole: StaffRole;
     fullName?: string;
@@ -279,6 +412,12 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
   useEffect(() => {
     if (!liveMode || !allowed) return;
     let active = true;
+    opsLiveApi
+      .listStaff(devMode)
+      .then((res) => {
+        if (active && res.summary) setLiveSummary(res.summary);
+      })
+      .catch(() => undefined);
     const req = devMode
       ? opsLiveApi.getAdminAudit({ category: histCategory, q: histQuery, page: histPage, limit: 50 })
       : opsLiveApi.getStaffAudit({ category: histCategory, q: histQuery, page: histPage, limit: 50 });
@@ -298,27 +437,37 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
   }, [liveMode, allowed, devMode, histCategory, histQuery, histPage]);
 
   const scopedAll = devMode ? staffList : staffList.filter((s) => s.role === "ordinary_admin");
-  const rows = scopedAll.filter(
-    (s) =>
-      !q.trim() ||
-      s.fullName.toLowerCase().includes(q.toLowerCase()) ||
-      s.email.toLowerCase().includes(q.toLowerCase()) ||
-      s.role.toLowerCase().includes(q.toLowerCase())
-  );
+  const rows = scopedAll.filter((s) => {
+    if (roleFilter && s.role !== roleFilter) return false;
+    if (statusFilter === "active" && (s.suspended || !s.totpEnabled)) return false;
+    if (statusFilter === "pending" && (s.suspended || s.totpEnabled)) return false;
+    if (statusFilter === "suspended" && !s.suspended) return false;
+    if (
+      q.trim() &&
+      !s.fullName.toLowerCase().includes(q.toLowerCase()) &&
+      !s.email.toLowerCase().includes(q.toLowerCase()) &&
+      !formatRoleLabel(s.role).toLowerCase().includes(q.toLowerCase())
+    ) {
+      return false;
+    }
+    return true;
+  });
 
-  const onlineCount = scopedAll.filter((s) => !s.suspended && s.totpEnabled && s.presenceStatus === "online").length;
-  const offlineCount = scopedAll.filter((s) => !s.suspended && s.totpEnabled && s.presenceStatus !== "online").length;
-  const pendingCount = scopedAll.filter((s) => !s.suspended && !s.totpEnabled).length;
-  const totpEnabledCount = scopedAll.filter((s) => s.totpEnabled).length;
-  const mgrCount = staffList.filter((s) => s.role === "admin_manager").length;
-  const devCount = staffList.filter((s) => s.role === "developer").length;
-  const ordCount = staffList.filter((s) => s.role === "ordinary_admin").length;
+  const onlineCount = liveSummary?.online ?? scopedAll.filter((s) => !s.suspended && s.totpEnabled && s.presenceStatus === "online").length;
+  const offlineCount = liveSummary?.offline ?? scopedAll.filter((s) => !s.suspended && s.totpEnabled && s.presenceStatus !== "online").length;
+  const pendingCount = liveSummary?.pendingOnboarding ?? scopedAll.filter((s) => !s.suspended && !s.totpEnabled).length;
+  const totpEnabledCount = liveSummary?.totpEnabled ?? scopedAll.filter((s) => s.totpEnabled).length;
+  const totalCount = liveSummary?.total ?? scopedAll.length;
+  const mgrCount = liveSummary?.managers ?? staffList.filter((s) => s.role === "admin_manager").length;
+  const devCount = liveSummary?.developers ?? staffList.filter((s) => s.role === "developer").length;
+  const ordCount = liveSummary?.basicAdmins ?? staffList.filter((s) => s.role === "ordinary_admin").length;
 
   const accountHistory = useMemo(() => {
     const base = liveMode
       ? liveAudit.map((e) => ({
           id: e.id,
           actor: `${e.actorId} (${formatRoleLabel(e.actorRole)})`,
+          actorRole: e.actorRole,
           target: e.targetId,
           eventType: e.eventType,
           details: e.reason ?? (e.afterJson ? JSON.stringify(e.afterJson) : "Verified update"),
@@ -328,7 +477,12 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
           .filter((a) => a.scope === "accounts")
           .map((a) => ({
             id: a.id,
-            actor: a.actor,
+            actor: formatActorDisplay(a.actor),
+            actorRole: a.actor.toLowerCase().includes("developer")
+              ? "developer"
+              : a.actor.toLowerCase().includes("manager")
+                ? "admin_manager"
+                : "ordinary_admin",
             target: a.target,
             eventType: a.action,
             details: `${a.before} → ${a.after}`,
@@ -336,6 +490,9 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
           }));
     return base.filter((e) => {
       if (!matchesAccountCategory(e, histCategory)) return false;
+      if (histRole && e.actorRole !== histRole) return false;
+      if (histStartDate && Date.parse(e.at) < Date.parse(histStartDate)) return false;
+      if (histEndDate && Date.parse(e.at) > Date.parse(`${histEndDate}T23:59:59+07:00`)) return false;
       if (!histQuery.trim()) return true;
       const needle = histQuery.toLowerCase();
       return (
@@ -345,7 +502,7 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
         e.details.toLowerCase().includes(needle)
       );
     });
-  }, [liveMode, liveAudit, auditLogs, histCategory, histQuery]);
+  }, [liveMode, liveAudit, auditLogs, histCategory, histRole, histStartDate, histEndDate, histQuery]);
 
   if (!allowed) {
     return (
@@ -360,346 +517,407 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
 
   const pageSize = 5;
   const pagedHistory = accountHistory.slice((histPage - 1) * pageSize, histPage * pageSize);
+  const totpRate = totalCount > 0 ? Math.round((totpEnabledCount / totalCount) * 100) : 0;
+  const histFilterCount =
+    (histCategory !== "all" ? 1 : 0) +
+    (histRole ? 1 : 0) +
+    (histStartDate ? 1 : 0) +
+    (histEndDate ? 1 : 0);
 
-  const handleExportAudit = async () => {
+  const handleExportAudit = async (format: ExportFormat) => {
     try {
       if (liveMode) {
-        const csv = await opsLiveApi.exportStaffAuditCsv(devMode);
-        downloadCsvFile(devMode ? "aus-admin-audit.csv" : "aus-staff-audit.csv", csv);
+        const { blob, filename } = await opsLiveApi.exportStaffAuditBinary(format, devMode);
+        downloadBlobFile(filename, blob);
       } else {
-        const csv = buildCsv(
-          ["changed_by_actor", "target_account", "action", "details", "date_time_wib"],
-          accountHistory.map((e) => [e.actor, e.target, e.eventType, e.details, formatDateWib(e.at, true)])
-        );
-        downloadCsvFile(devMode ? "aus-admin-audit.csv" : "aus-staff-audit.csv", csv);
+        triggerMockFormattedExport(format, {
+          baseFilename: devMode ? "aus-admin-audit" : "aus-staff-audit",
+          title: devMode ? "Alpha Operations — Admin Audit Log" : "Alpha Operations — Staff Audit Log",
+          subtitle: "Sanitized internal account modification history",
+          headers: ["changed_by_actor", "target_account", "action", "details", "date_time_wib"],
+          rows: accountHistory.map((e) => [e.actor, e.target, e.eventType, e.details, formatDateWib(e.at, true)]),
+          footerNote: "Zero credentials, password hashes, or TOTP secrets included.",
+        });
         if (staffUser) {
           appendAudit(
-            createAuditEntry("accounts", devMode ? "ADMIN_AUDIT_EXPORTED" : "STAFF_AUDIT_EXPORTED", staffUser, "Audit Log CSV", "—", `Exported ${accountHistory.length} sanitized rows`)
+            createAuditEntry(
+              "accounts",
+              devMode ? "ADMIN_AUDIT_EXPORTED" : "STAFF_AUDIT_EXPORTED",
+              staffUser,
+              `Audit Log (${format.toUpperCase()})`,
+              "—",
+              `Exported ${accountHistory.length} sanitized rows`
+            )
           );
         }
       }
-      setToast("Sanitized audit log CSV exported (zero secrets/hashes).");
+      setToast(`Generated sanitized audit log (.${format.toUpperCase()}, zero secrets/hashes).`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Audit export failed.");
     }
   };
-
-  const filterPills = devMode
-    ? [
-        { id: "all", label: "All Events" },
-        { id: "created", label: "Created" },
-        { id: "suspended", label: "Suspended" },
-        { id: "totp_resets", label: "TOTP Resets" },
-        { id: "role_changes", label: "Role Changes" },
-      ]
-    : [
-        { id: "all", label: "All Actions" },
-        { id: "role_updates", label: "Role Updates" },
-        { id: "totp_resets", label: "TOTP Resets" },
-        { id: "suspensions", label: "Suspensions" },
-      ];
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h1 className="font-display text-[22px] sm:text-[26px] font-bold tracking-tight">
-            {devMode
-              ? "All Staff & Admin Tier Lifecycle (/dev/admins)"
-              : "Admin Staff Management (/admin/staff)"}
+            {devMode ? "All Staff & Admin Tier Lifecycle" : "Admin Staff Management"}
           </h1>
           <p className="text-[13px] text-[var(--text-secondary)] mt-0.5">
             {devMode
-              ? "Admin staff directory, provisioning, role tier management, TOTP configuration, and account modification history."
-              : "Manage internal staff accounts, provision permissions, configure TOTP/MFA, and audit account modification logs."}
+              ? "Admin staff directory, role tiers, TOTP compliance, and immutable account modification history."
+              : "Manage Basic Admin staff accounts, TOTP/MFA enrollment, and account modification logs."}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 xl:shrink-0">
-          <label className="relative">
-            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
-            <input
-              type="search"
-              aria-label="Search staff"
-              value={q}
-              onChange={(e) => {
-                const next = new URLSearchParams(searchParams);
-                if (e.target.value) next.set("q", e.target.value);
-                else next.delete("q");
-                setSearchParams(next, { replace: true });
-              }}
-              placeholder="Search name, email, or role..."
-              className="h-9 pl-8 pr-3 w-[200px] sm:w-[220px] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[12.5px]"
-            />
-          </label>
-          <button
-            type="button"
-            data-testid={devMode ? "admins-export-audit-btn" : "staff-export-audit-btn"}
-            onClick={() => void handleExportAudit()}
-            className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            Export Audit Log
-          </button>
+          <ExportFormatMenu
+            label="Generate Audit Log"
+            testId={devMode ? "admins-export-audit-btn" : "staff-export-audit-btn"}
+            onSelect={(fmt) => void handleExportAudit(fmt)}
+          />
           <button
             type="button"
             data-testid={devMode ? "admins-policies-btn" : "staff-rules-btn"}
+            title={devMode ? "Configure Developer access policies" : "Configure Basic Admin access rules"}
             onClick={() => setRulesOpen(true)}
             className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Settings2 className="w-3.5 h-3.5" aria-hidden="true" />
             {devMode ? "Access Policies" : "Access Rules"}
           </button>
-          <button
-            type="button"
-            onClick={() => nameInputRef.current?.focus()}
-            className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+          <Link
+            to={devMode ? "/dev/admins/new" : "/admin/staff/new"}
+            data-testid={devMode ? "admins-add-link" : "staff-add-link"}
+            title="Open separate staff provisioning screen"
+            className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-            {devMode ? "Provision Account" : "Provision Staff"}
-          </button>
+            Add Staff
+          </Link>
         </div>
       </div>
 
       {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
       {errorMsg && <ValidationSummary errors={[errorMsg]} />}
 
-      {/* 4 KPI Cards */}
+      {/* 4 KPI Cards wired to real DB aggregates */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
         {devMode ? (
           <>
-            <KpiCard label="Total Accounts" value={scopedAll.length} sub={`${totpEnabledCount} Active · ${pendingCount} Pending`} />
+            <KpiCard label="Total Staff Accounts" value={totalCount} sub={`${onlineCount} Online · ${offlineCount} Offline · ${pendingCount} Pending`} />
             <KpiCard label="Admin Managers" value={mgrCount} sub="Scoped staff & audit access" />
             <KpiCard label="Developers" value={devCount} sub="Governance, Tax & PII Vault" />
             <KpiCard label="Basic Admins" value={ordCount} sub="Orders, Catalog & Support" />
           </>
         ) : (
           <>
-            <KpiCard label="Total Staff Accounts" value={scopedAll.length} sub={`${onlineCount} Online · ${offlineCount} Offline · ${pendingCount} Pending`} />
-            <KpiCard label="Pending Onboarding" value={pendingCount} sub="Invitation sent" tone={pendingCount > 0 ? "warning" : "neutral"} />
-            <KpiCard label="TOTP / MFA Enabled" value={totpEnabledCount} sub="2FA active" tone="success" />
-            <KpiCard label="Account Modifications" value={accountHistory.length} sub="Audit verified" />
+            <KpiCard
+              label="Total Staff Accounts"
+              value={scopedAll.length}
+              sub={`${onlineCount} Online · ${offlineCount} Offline · ${pendingCount} Pending`}
+            />
+            <KpiCard
+              label="Pending Onboarding"
+              value={pendingCount}
+              sub="Invitation link active"
+              tone={pendingCount > 0 ? "warning" : "neutral"}
+            />
+            <KpiCard
+              label="TOTP / MFA Enabled"
+              value={
+                <>
+                  <span>{totpEnabledCount}</span>
+                  <StatusBadge tone="info">{totpRate}% Enrolled</StatusBadge>
+                </>
+              }
+              sub="2FA active protection"
+              tone="success"
+            />
+            <KpiCard
+              label="Account Modifications"
+              value={liveSummary?.accountModifications ?? accountHistory.length}
+              sub="Audit logged modifications"
+            />
           </>
         )}
       </div>
 
-      {/* Inline Provision Form */}
-      <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 sm:p-5 space-y-3">
-        <div>
-          <h2 className="text-[14.5px] font-bold">
-            {devMode ? "Provision Admin / Staff Account" : "Provision New Staff Account"}
-          </h2>
-          <p className="text-[12px] text-[var(--text-muted)]">
-            {devMode
-              ? "Issue credentials and assign access tier. Default permission templates apply."
-              : "Create access for a Basic Admin staff member. Default permissions apply."}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2.5 text-[13px]">
-          <input
-            ref={nameInputRef}
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            placeholder="Full name"
-            className="h-9 px-3 flex-1 min-w-[180px] rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-          />
-          <input
-            value={newEmail}
-            onChange={(e) => setNewEmail(e.target.value)}
-            placeholder="staff@aus.local"
-            className="h-9 px-3 flex-1 min-w-[200px] rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono"
-          />
-          {devMode ? (
-            <select
-              value={newRole}
-              onChange={(e) => setNewRole(e.target.value as StaffRole)}
-              aria-label="New staff role"
-              className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            >
-              <option value="ordinary_admin">Role Tier: Basic Admin</option>
-              <option value="admin_manager">Role Tier: Admin Manager</option>
-              <option value="developer">Role Tier: Developer</option>
-            </select>
-          ) : (
-            <span className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[12.5px] font-medium inline-flex items-center text-[var(--text-secondary)]">
-              Role Tier: Basic Admin
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              const targetRole: StaffRole = devMode ? newRole : "ordinary_admin";
-              if (!newEmail.trim().includes("@")) {
-                setErrorMsg("Enter a valid staff email address.");
-                return;
-              }
-              if (!canManageStaffTarget(role, targetRole) && !(devMode && role === "developer")) {
-                setErrorMsg(`HTTP 403: ${role} cannot create ${targetRole}.`);
-                return;
-              }
-              setErrorMsg(null);
-              setConfirmTarget({
-                action: "create",
-                targetEmail: newEmail.trim().toLowerCase(),
-                targetRole,
-                fullName: newName.trim() || "New Staff",
-              });
-            }}
-            className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold cursor-pointer"
-          >
-            Provision Account
-          </button>
-        </div>
-      </section>
+      {/* Main 2-column Staff Table + Security Compliance Card (inline provision moved to /admin/staff/new) */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        <section className="xl:col-span-9 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
+          <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2.5">
+            <div>
+              <h2 className="text-[14.5px] font-bold">
+                {devMode ? `Staff & Admin Directory (${rows.length})` : `Staff Members (${rows.length})`}
+              </h2>
+              <p className="text-[12px] text-[var(--text-muted)]">
+                Active internal accounts and role tier assignments. Self-actions are blocked server-side.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="relative">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
+                <input
+                  type="search"
+                  aria-label="Search staff"
+                  value={q}
+                  onChange={(e) => {
+                    const next = new URLSearchParams(searchParams);
+                    if (e.target.value) next.set("q", e.target.value);
+                    else next.delete("q");
+                    setSearchParams(next, { replace: true });
+                  }}
+                  placeholder="Search name, email, or role..."
+                  className="h-8 pl-8 pr-3 w-[195px] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]"
+                />
+              </label>
+              <FilterPopover
+                label="Filters"
+                testId="staff-table-filter-btn"
+                activeCount={(roleFilter ? 1 : 0) + (statusFilter ? 1 : 0)}
+                onReset={() => {
+                  setRoleFilter("");
+                  setStatusFilter("");
+                }}
+              >
+                {devMode && (
+                  <label className="block space-y-1">
+                    <span className="font-medium text-[var(--text-secondary)]">Role Tier</span>
+                    <select
+                      value={roleFilter}
+                      onChange={(e) => setRoleFilter(e.target.value)}
+                      className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                    >
+                      <option value="">All Tiers</option>
+                      <option value="ordinary_admin">Basic Admin</option>
+                      <option value="admin_manager">Admin Manager</option>
+                      <option value="developer">Developer</option>
+                    </select>
+                  </label>
+                )}
+                <label className="block space-y-1">
+                  <span className="font-medium text-[var(--text-secondary)]">Account Status</span>
+                  <select
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                  >
+                    <option value="">All Statuses</option>
+                    <option value="active">Active (TOTP Enabled)</option>
+                    <option value="pending">Pending Onboarding</option>
+                    <option value="suspended">Suspended</option>
+                  </select>
+                </label>
+              </FilterPopover>
+            </div>
+          </div>
 
-      {/* Staff / Admin Directory Table */}
-      <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
-        <div className="px-4 py-3 border-b border-[var(--border-subtle)]">
-          <h2 className="text-[14.5px] font-bold">
-            {devMode ? `Staff & Admin Directory (${rows.length})` : `Staff Members (${rows.length})`}
-          </h2>
-        </div>
-        <div tabIndex={0} role="region" aria-label="Staff accounts table" className="overflow-x-auto">
-          <table className="w-full text-[13px]">
-            <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left text-[12px]">
-              <tr>
-                <th className="py-2.5 px-4 font-medium">Name</th>
-                <th className="py-2.5 px-4 font-medium">Email</th>
-                <th className="py-2.5 px-4 font-medium">Role Tier</th>
-                <th className="py-2.5 px-4 font-medium">TOTP / Presence</th>
-                <th className="py-2.5 px-4 font-medium">Last Seen (WIB)</th>
-                <th className="py-2.5 px-4 font-medium text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border-subtle)]">
-              {rows.map((s: OpsStaffMember) => {
-                const isSelf = Boolean(staffUser && s.id === staffUser.id);
-                const canAct = !isSelf && canManageStaffTarget(role, s.role);
-                return (
-                  <tr key={s.id} className="h-[52px] hover:bg-[var(--bg-surface)]/50">
-                    <td className="px-4 font-semibold whitespace-nowrap">
-                      <span className="inline-flex items-center gap-2.5">
-                        <span className="w-7 h-7 rounded-full bg-[var(--brand-soft)] text-[var(--brand-link-aa)] text-[11px] font-bold inline-flex items-center justify-center shrink-0">
-                          {getStaffInitials(s.fullName)}
-                        </span>
-                        <span>{s.fullName}</span>
-                      </span>
-                    </td>
-                    <td className="px-4 font-mono text-[12px] whitespace-nowrap">{s.email}</td>
-                    <td className="px-4 whitespace-nowrap">{formatRoleLabel(s.role)}</td>
-                    <td className="px-4 whitespace-nowrap">
-                      <StatusBadge tone={s.suspended ? "danger" : s.totpEnabled ? "success" : "warning"}>
-                        {s.suspended ? "Suspended" : s.totpEnabled ? `TOTP · ${s.presenceStatus}` : "Pending Onboarding"}
-                      </StatusBadge>
-                    </td>
-                    <td className="px-4 font-mono text-[12px] text-[var(--text-muted)] whitespace-nowrap">
-                      {formatDateWib(s.lastSeenAt, true)}
-                    </td>
-                    <td className="px-4 text-right whitespace-nowrap relative">
-                      {isSelf ? (
-                        <span
-                          data-testid={`self-action-guard-${s.id}`}
-                          title="Self-action guard: cannot suspend, strip role, or reset own TOTP"
-                          className="text-[var(--text-muted)] font-mono px-2"
-                        >
-                          —
-                        </span>
-                      ) : canAct ? (
-                        <div className="inline-flex items-center gap-2.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmTarget({
-                                action: s.suspended ? "reactivate" : "suspend",
-                                staffId: s.id,
-                                targetEmail: s.email,
-                                targetRole: s.role,
-                              })
-                            }
-                            className="text-[12px] font-semibold text-[var(--status-danger-ink)] hover:underline cursor-pointer"
-                          >
-                            {s.suspended ? "Reactivate" : "Suspend"}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmTarget({
-                                action: "reset_totp",
-                                staffId: s.id,
-                                targetEmail: s.email,
-                                targetRole: s.role,
-                              })
-                            }
-                            className="text-[12px] font-semibold brand-link hover:underline cursor-pointer"
-                          >
-                            Reset TOTP
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`More actions for ${s.email}`}
-                            aria-expanded={menuOpenId === s.id}
-                            onClick={() => setMenuOpenId((prev) => (prev === s.id ? null : s.id))}
-                            className="w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-muted)] inline-flex items-center justify-center cursor-pointer"
-                          >
-                            <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
-                          </button>
-                          {menuOpenId === s.id && (
-                            <div
-                              className="absolute right-4 top-11 z-30 w-44 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 text-left"
-                              style={{ boxShadow: "var(--shadow-float)" }}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setMenuOpenId(null);
-                                  setConfirmTarget({
-                                    action: "resend_invite",
-                                    staffId: s.id,
-                                    targetEmail: s.email,
-                                    targetRole: s.role,
-                                  });
-                                }}
-                                className="w-full text-left px-2.5 py-1.5 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] text-[12px] font-medium cursor-pointer"
-                              >
-                                Resend Invite
-                              </button>
-                              {devMode && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setMenuOpenId(null);
-                                    setRoleUpdateTarget({
-                                      staff: s,
-                                      nextRole: s.role === "ordinary_admin" ? "admin_manager" : "ordinary_admin",
-                                    });
-                                  }}
-                                  className="w-full text-left px-2.5 py-1.5 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] text-[12px] font-medium cursor-pointer"
-                                >
-                                  Update Role Tier
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <span className="text-[var(--text-muted)] font-mono px-2">—</span>
-                      )}
+          <div tabIndex={0} role="region" aria-label="Staff accounts table" className="overflow-x-auto">
+            <table className="w-full text-[13px]">
+              <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left text-[12px]">
+                <tr>
+                  <th className="py-2.5 px-4 font-medium">Name</th>
+                  <th className="py-2.5 px-4 font-medium">Role Tier</th>
+                  <th className="py-2.5 px-4 font-medium">Authentication / Status</th>
+                  <th className="py-2.5 px-4 font-medium">Last Seen (WIB)</th>
+                  <th className="py-2.5 px-4 font-medium text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-8 text-center text-[var(--text-muted)]">
+                      No staff accounts match your filter.
                     </td>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                ) : (
+                  rows.map((s: OpsStaffMember) => {
+                    const isSelf = Boolean(staffUser && s.id === staffUser.id);
+                    const canAct = !isSelf && canManageStaffTarget(role, s.role);
+                    return (
+                      <tr key={s.id} className="h-[58px] hover:bg-[var(--bg-surface)]/50">
+                        <td className="px-4 whitespace-nowrap">
+                          <span className="inline-flex items-center gap-2.5">
+                            <span className="w-8 h-8 rounded-full bg-[var(--brand-soft)] text-[var(--brand-link-aa)] text-[11px] font-bold inline-flex items-center justify-center shrink-0">
+                              {getStaffInitials(s.fullName)}
+                            </span>
+                            <span className="leading-tight">
+                              <span className="block font-semibold text-[var(--text-primary)]">{s.fullName}</span>
+                              <span className="block font-mono text-[11.5px] text-[var(--text-muted)]">{s.email}</span>
+                            </span>
+                          </span>
+                        </td>
+                        <td className="px-4 whitespace-nowrap">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11.5px] font-medium text-[var(--text-secondary)]">
+                            {formatRoleLabel(s.role)}
+                          </span>
+                        </td>
+                        <td className="px-4 whitespace-nowrap">
+                          <StatusBadge tone={s.suspended ? "danger" : s.totpEnabled ? "success" : "warning"}>
+                            {s.suspended ? "Suspended" : s.totpEnabled ? `TOTP · ${s.presenceStatus}` : "Pending Onboarding"}
+                          </StatusBadge>
+                        </td>
+                        <td className="px-4 font-mono text-[12px] text-[var(--text-muted)] whitespace-nowrap">
+                          {formatDateWib(s.lastSeenAt, true)}
+                        </td>
+                        <td className="px-4 text-right whitespace-nowrap relative">
+                          {isSelf ? (
+                            <span
+                              data-testid={`self-action-guard-${s.id}`}
+                              title="Self-action guard: cannot suspend, modify own role, or reset own TOTP"
+                              className="text-[var(--text-muted)] font-mono px-2"
+                            >
+                              —
+                            </span>
+                          ) : canAct ? (
+                            <div className="inline-block text-left">
+                              <button
+                                type="button"
+                                data-testid={`staff-action-menu-${s.id}`}
+                                aria-label={`Action for ${s.email}`}
+                                aria-expanded={menuOpenId === s.id}
+                                aria-haspopup="menu"
+                                onClick={() => setMenuOpenId((prev) => (prev === s.id ? null : s.id))}
+                                className="h-8 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <span>Action</span>
+                                <MoreHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                              {menuOpenId === s.id && (
+                                <div
+                                  role="menu"
+                                  className="absolute right-4 top-12 z-30 w-48 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 text-left space-y-0.5"
+                                  style={{ boxShadow: "var(--shadow-float)" }}
+                                >
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setMenuOpenId(null);
+                                      setConfirmTarget({
+                                        action: s.suspended ? "reactivate" : "suspend",
+                                        staffId: s.id,
+                                        targetEmail: s.email,
+                                        targetRole: s.role,
+                                      });
+                                    }}
+                                    className="w-full text-left px-2.5 py-1.5 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold text-[var(--status-danger-ink)] cursor-pointer"
+                                  >
+                                    {s.suspended ? "Reactivate Account" : "Suspend Account"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setMenuOpenId(null);
+                                      setConfirmTarget({
+                                        action: "reset_totp",
+                                        staffId: s.id,
+                                        targetEmail: s.email,
+                                        targetRole: s.role,
+                                      });
+                                    }}
+                                    className="w-full text-left px-2.5 py-1.5 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] text-[12px] font-medium cursor-pointer"
+                                  >
+                                    Reset TOTP
+                                  </button>
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setMenuOpenId(null);
+                                      setConfirmTarget({
+                                        action: "resend_invite",
+                                        staffId: s.id,
+                                        targetEmail: s.email,
+                                        targetRole: s.role,
+                                      });
+                                    }}
+                                    className="w-full text-left px-2.5 py-1.5 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] text-[12px] font-medium cursor-pointer"
+                                  >
+                                    Resend Invite
+                                  </button>
+                                  {devMode && (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setMenuOpenId(null);
+                                        setRoleUpdateTarget({
+                                          staff: s,
+                                          nextRole:
+                                            s.role === "ordinary_admin" ? "admin_manager" : "ordinary_admin",
+                                        });
+                                      }}
+                                      className="w-full text-left px-2.5 py-1.5 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] text-[12px] font-medium cursor-pointer"
+                                    >
+                                      Change Role Tier
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-[var(--text-muted)] font-mono px-2">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* Right rail: Security & MFA Compliance */}
+        <aside className="xl:col-span-3 space-y-4">
+          <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 sm:p-5 space-y-3 text-[12.5px]">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-[var(--brand-primary-aa)]" aria-hidden="true" />
+              <h2 className="text-[14px] font-bold">Security &amp; MFA Compliance</h2>
+            </div>
+            <dl className="space-y-2.5 divide-y divide-[var(--border-subtle)]">
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <dt className="text-[var(--text-secondary)]">MFA Enforcement</dt>
+                <dd>
+                  <StatusBadge tone={staffRules.requireTotpForNewStaff ? "success" : "warning"}>
+                    {staffRules.requireTotpForNewStaff ? "Required" : "Recommended"}
+                  </StatusBadge>
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-2.5">
+                <dt className="text-[var(--text-secondary)]">Session Timeout</dt>
+                <dd className="font-mono-num font-semibold">
+                  {devMode ? `${adminPolicies.developerIdleTimeoutMinutes}m` : `${staffRules.idleTimeoutMinutes}m`} idle
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-2.5">
+                <dt className="text-[var(--text-secondary)]">Online Sessions</dt>
+                <dd className="font-mono-num font-semibold">{onlineCount} active</dd>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-2.5">
+                <dt className="text-[var(--text-secondary)]">Self-Action Guard</dt>
+                <dd className="font-mono text-[11px] font-semibold text-[var(--status-success-ink)]">HTTP 403</dd>
+              </div>
+            </dl>
+            <Link
+              to="/admin/settings"
+              className="inline-flex text-[12px] font-semibold brand-link hover:underline pt-1"
+            >
+              Configure Centralized Settings →
+            </Link>
+          </div>
+        </aside>
+      </div>
 
       {/* Account Change & Update History */}
       <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
         <div className="p-4 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-[14.5px] font-bold">
-              {devMode ? "Account Modification & Change History" : "Account Change & Update History"}
-            </h2>
+            <h2 className="text-[14.5px] font-bold">Account Change &amp; Update History</h2>
             <p className="text-[12px] text-[var(--text-muted)]">
               Comprehensive audit log of account creation, suspensions, role updates, and TOTP resets.
             </p>
@@ -716,38 +934,91 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
                   setHistPage(1);
                 }}
                 placeholder="Search actor or target..."
-                className="h-8 pl-8 pr-3 w-[190px] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]"
+                className="h-9 pl-8 pr-3 w-[195px] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]"
               />
             </label>
-            <div className="flex flex-wrap gap-1">
-              {filterPills.map((fp) => (
-                <button
-                  key={fp.id}
-                  type="button"
-                  onClick={() => {
-                    setHistCategory(fp.id);
+            <FilterPopover
+              label="Filters"
+              testId="staff-history-filter-btn"
+              activeCount={histFilterCount}
+              onReset={() => {
+                setHistCategory("all");
+                setHistRole("");
+                setHistStartDate("");
+                setHistEndDate("");
+                setHistPage(1);
+              }}
+            >
+              <label className="block space-y-1">
+                <span className="font-medium text-[var(--text-secondary)]">Action Type</span>
+                <select
+                  value={histCategory}
+                  onChange={(e) => {
+                    setHistCategory(e.target.value);
                     setHistPage(1);
                   }}
-                  className={`h-8 px-2.5 rounded-full text-[11.5px] font-semibold border cursor-pointer ${
-                    histCategory === fp.id
-                      ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] border-transparent"
-                      : "bg-[var(--bg-canvas)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--bg-surface)]"
-                  }`}
+                  className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
                 >
-                  {fp.label}
-                </button>
-              ))}
-            </div>
+                  <option value="all">All Actions</option>
+                  <option value="created">Account Created</option>
+                  <option value="role_updates">Role Updates</option>
+                  <option value="totp_resets">TOTP Resets</option>
+                  <option value="suspensions">Suspensions &amp; Guard Blocks</option>
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <span className="font-medium text-[var(--text-secondary)]">Actor Role Level</span>
+                <select
+                  value={histRole}
+                  onChange={(e) => {
+                    setHistRole(e.target.value);
+                    setHistPage(1);
+                  }}
+                  className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                >
+                  <option value="">All Roles</option>
+                  <option value="ordinary_admin">Basic Admin</option>
+                  <option value="admin_manager">Admin Manager</option>
+                  <option value="developer">Developer</option>
+                </select>
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block space-y-1">
+                  <span className="font-medium text-[var(--text-secondary)]">From</span>
+                  <input
+                    type="date"
+                    value={histStartDate}
+                    onChange={(e) => {
+                      setHistStartDate(e.target.value);
+                      setHistPage(1);
+                    }}
+                    className="w-full h-9 px-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-medium text-[var(--text-secondary)]">To</span>
+                  <input
+                    type="date"
+                    value={histEndDate}
+                    onChange={(e) => {
+                      setHistEndDate(e.target.value);
+                      setHistPage(1);
+                    }}
+                    className="w-full h-9 px-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                  />
+                </label>
+              </div>
+            </FilterPopover>
           </div>
         </div>
         <div tabIndex={0} role="region" aria-label="Account modification history" className="overflow-x-auto">
           <table className="w-full text-[12.5px]">
             <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left text-[12px]">
               <tr>
-                <th className="py-2.5 px-4 font-medium">Changed By (Actor)</th>
+                <th className="py-2.5 px-4 font-medium">Actor</th>
                 <th className="py-2.5 px-4 font-medium">Target Account</th>
                 <th className="py-2.5 px-4 font-medium">Action / Event</th>
-                <th className="py-2.5 px-4 font-medium">Details / Changes</th>
+                <th className="py-2.5 px-4 font-medium">Details</th>
                 <th className="py-2.5 px-4 font-medium">Date &amp; Time (WIB)</th>
               </tr>
             </thead>
@@ -764,7 +1035,7 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
                     <td className="px-4 font-medium whitespace-nowrap">{e.actor}</td>
                     <td className="px-4 font-mono text-[11.5px] whitespace-nowrap">{e.target}</td>
                     <td className="px-4 whitespace-nowrap font-semibold">{e.eventType}</td>
-                    <td className="px-4 text-[var(--text-secondary)]">{e.details}</td>
+                    <td className="px-4 text-[var(--text-secondary)] max-w-[340px] truncate">{e.details}</td>
                     <td className="px-4 font-mono text-[11.5px] text-[var(--text-muted)] whitespace-nowrap">
                       {formatDateWib(e.at, true)}
                     </td>
@@ -774,48 +1045,98 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
             </tbody>
           </table>
         </div>
-        <PaginationBar total={accountHistory.length} page={histPage} pageSize={pageSize} label="audit entries" onPage={setHistPage} />
+        <PaginationBar
+          total={accountHistory.length}
+          page={histPage}
+          pageSize={pageSize}
+          label="audit entries"
+          onPage={setHistPage}
+        />
       </section>
 
       {/* Access Rules / Policies Modal */}
-      <ModalShell open={rulesOpen} title={devMode ? "Admin Access Policies" : "Staff Access Rules"} onClose={() => setRulesOpen(false)}>
+      <ModalShell
+        open={rulesOpen}
+        title={devMode ? "Admin Access Policies" : "Staff Access Rules"}
+        onClose={() => setRulesOpen(false)}
+      >
         {devMode ? (
           <div className="space-y-3">
             <label className="flex items-center justify-between gap-2">
               <span>Block self-suspension (server-enforced)</span>
-              <input type="checkbox" checked={adminPolicies.blockSelfSuspension} onChange={(e) => setAdminPolicies({ ...adminPolicies, blockSelfSuspension: e.target.checked })} />
+              <input
+                type="checkbox"
+                checked={adminPolicies.blockSelfSuspension}
+                onChange={(e) => setAdminPolicies({ ...adminPolicies, blockSelfSuspension: e.target.checked })}
+              />
             </label>
             <label className="flex items-center justify-between gap-2">
               <span>Block self role-tier stripping</span>
-              <input type="checkbox" checked={adminPolicies.blockSelfRoleStrip} onChange={(e) => setAdminPolicies({ ...adminPolicies, blockSelfRoleStrip: e.target.checked })} />
+              <input
+                type="checkbox"
+                checked={adminPolicies.blockSelfRoleStrip}
+                onChange={(e) => setAdminPolicies({ ...adminPolicies, blockSelfRoleStrip: e.target.checked })}
+              />
             </label>
             <label className="flex items-center justify-between gap-2">
               <span>Revoke active sessions on TOTP reset</span>
-              <input type="checkbox" checked={adminPolicies.sessionRevokeOnTotpReset} onChange={(e) => setAdminPolicies({ ...adminPolicies, sessionRevokeOnTotpReset: e.target.checked })} />
+              <input
+                type="checkbox"
+                checked={adminPolicies.sessionRevokeOnTotpReset}
+                onChange={(e) => setAdminPolicies({ ...adminPolicies, sessionRevokeOnTotpReset: e.target.checked })}
+              />
             </label>
             <label className="block">
               <span className="text-[12px] font-medium block mb-1">Developer Idle Timeout (minutes)</span>
-              <input type="number" min={5} max={60} value={adminPolicies.developerIdleTimeoutMinutes} onChange={(e) => setAdminPolicies({ ...adminPolicies, developerIdleTimeoutMinutes: Number(e.target.value) })} className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num" />
+              <input
+                type="number"
+                min={5}
+                max={60}
+                value={adminPolicies.developerIdleTimeoutMinutes}
+                onChange={(e) =>
+                  setAdminPolicies({ ...adminPolicies, developerIdleTimeoutMinutes: Number(e.target.value) })
+                }
+                className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+              />
             </label>
           </div>
         ) : (
           <div className="space-y-3">
             <label className="flex items-center justify-between gap-2">
               <span>Require TOTP prompt for new staff</span>
-              <input type="checkbox" checked={staffRules.requireTotpForNewStaff} onChange={(e) => setStaffRules({ ...staffRules, requireTotpForNewStaff: e.target.checked })} />
+              <input
+                type="checkbox"
+                checked={staffRules.requireTotpForNewStaff}
+                onChange={(e) => setStaffRules({ ...staffRules, requireTotpForNewStaff: e.target.checked })}
+              />
             </label>
             <label className="flex items-center justify-between gap-2">
               <span>Allow Manager to suspend Basic Admin</span>
-              <input type="checkbox" checked={staffRules.allowManagerSuspendOrdinary} onChange={(e) => setStaffRules({ ...staffRules, allowManagerSuspendOrdinary: e.target.checked })} />
+              <input
+                type="checkbox"
+                checked={staffRules.allowManagerSuspendOrdinary}
+                onChange={(e) => setStaffRules({ ...staffRules, allowManagerSuspendOrdinary: e.target.checked })}
+              />
             </label>
             <label className="block">
               <span className="text-[12px] font-medium block mb-1">Invite Link Expiry (hours)</span>
-              <input type="number" min={1} max={168} value={staffRules.inviteExpiryHours} onChange={(e) => setStaffRules({ ...staffRules, inviteExpiryHours: Number(e.target.value) })} className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num" />
+              <input
+                type="number"
+                min={1}
+                max={168}
+                value={staffRules.inviteExpiryHours}
+                onChange={(e) => setStaffRules({ ...staffRules, inviteExpiryHours: Number(e.target.value) })}
+                className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+              />
             </label>
           </div>
         )}
         <div className="flex justify-end gap-2 pt-2">
-          <button type="button" onClick={() => setRulesOpen(false)} className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] cursor-pointer">
+          <button
+            type="button"
+            onClick={() => setRulesOpen(false)}
+            className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] cursor-pointer"
+          >
             Cancel
           </button>
           <button
@@ -839,8 +1160,14 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
         expectedToken={devMode ? "ADMIN-ACCESS-POLICIES" : "STAFF-ACCESS-RULES"}
         diffs={
           devMode
-            ? [{ field: "developerIdleTimeoutMinutes", before: "15m", after: `${adminPolicies.developerIdleTimeoutMinutes}m` }]
-            : [{ field: "inviteExpiryHours", before: "24h", after: `${staffRules.inviteExpiryHours}h` }]
+            ? [
+                {
+                  field: "developerIdleTimeoutMinutes",
+                  before: "previous",
+                  after: `${adminPolicies.developerIdleTimeoutMinutes}m`,
+                },
+              ]
+            : [{ field: "inviteExpiryHours", before: "previous", after: `${staffRules.inviteExpiryHours}h` }]
         }
         onConfirm={async (tok) => {
           try {
@@ -849,7 +1176,14 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
               else await opsLiveApi.updateStaffAccessRules(staffRules, tok);
             } else if (staffUser) {
               appendAudit(
-                createAuditEntry("accounts", devMode ? "ADMIN_ACCESS_POLICIES_UPDATED" : "STAFF_ACCESS_RULES_UPDATED", staffUser, devMode ? "admin_access_policies" : "staff_access_rules", "previous", "updated policy")
+                createAuditEntry(
+                  "accounts",
+                  devMode ? "ADMIN_ACCESS_POLICIES_UPDATED" : "STAFF_ACCESS_RULES_UPDATED",
+                  staffUser,
+                  devMode ? "admin_access_policies" : "staff_access_rules",
+                  "previous",
+                  "updated policy"
+                )
               );
             }
             setToast(devMode ? "Admin access policies updated." : "Staff access rules updated.");
@@ -860,16 +1194,23 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
       />
 
       {/* Update Role Tier Modal (Dev only) */}
-      <ModalShell open={Boolean(roleUpdateTarget)} title="Update Role Tier" onClose={() => setRoleUpdateTarget(null)}>
+      <ModalShell
+        open={Boolean(roleUpdateTarget)}
+        title="Change Role Tier"
+        onClose={() => setRoleUpdateTarget(null)}
+      >
         {roleUpdateTarget && (
           <>
             <p className="text-[var(--text-secondary)]">
-              Change role tier for <strong>{roleUpdateTarget.staff.fullName}</strong> ({roleUpdateTarget.staff.email}):
+              Change role tier for <strong>{roleUpdateTarget.staff.fullName}</strong> (
+              {roleUpdateTarget.staff.email}):
             </p>
             <select
               aria-label="Target role tier"
               value={roleUpdateTarget.nextRole}
-              onChange={(e) => setRoleUpdateTarget({ ...roleUpdateTarget, nextRole: e.target.value as StaffRole })}
+              onChange={(e) =>
+                setRoleUpdateTarget({ ...roleUpdateTarget, nextRole: e.target.value as StaffRole })
+              }
               className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
             >
               <option value="ordinary_admin">Basic Admin</option>
@@ -877,7 +1218,11 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
               <option value="developer">Developer</option>
             </select>
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setRoleUpdateTarget(null)} className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setRoleUpdateTarget(null)}
+                className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] cursor-pointer"
+              >
                 Cancel
               </button>
               <button
@@ -907,29 +1252,26 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
           open
           onClose={() => setConfirmTarget(null)}
           title={`Confirm ${confirmTarget.action.replace("_", " ")} · ${confirmTarget.targetEmail}`}
-          description="All staff lifecycle actions require typing target email and write to immutable Account Modification History."
+          description="All staff lifecycle actions require auto-CAPSLOCK confirmation and write to immutable Account Modification History."
           expectedToken={confirmTarget.targetEmail}
           risk={confirmTarget.action === "suspend" ? "destructive" : "standard"}
           diffs={[
             { field: "targetEmail", before: confirmTarget.targetEmail, after: confirmTarget.targetEmail },
-            { field: "action", before: "current", after: confirmTarget.action === "role_change" ? `ROLE -> ${confirmTarget.targetRole}` : confirmTarget.action.toUpperCase() },
+            {
+              field: "action",
+              before: "current",
+              after:
+                confirmTarget.action === "role_change"
+                  ? `ROLE -> ${confirmTarget.targetRole}`
+                  : confirmTarget.action.toUpperCase(),
+            },
           ]}
           onConfirm={async (typedToken) => {
             if (liveMode) {
               try {
-                if (confirmTarget.action === "create") {
-                  await opsLiveApi.createStaff(
-                    {
-                      fullName: confirmTarget.fullName || "New Staff",
-                      email: confirmTarget.targetEmail,
-                      role: devMode ? confirmTarget.targetRole : "ordinary_admin",
-                      typedConfirmationToken: typedToken,
-                    },
-                    devMode
-                  );
-                } else if (confirmTarget.action === "resend_invite" && confirmTarget.staffId) {
+                if (confirmTarget.action === "resend_invite") {
                   await opsLiveApi.resendStaffInvite(confirmTarget.staffId, typedToken, devMode);
-                } else if (confirmTarget.staffId) {
+                } else {
                   const payload =
                     confirmTarget.action === "suspend"
                       ? { status: "suspended" }
@@ -942,8 +1284,6 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
                 }
                 await refreshStaffList(devMode);
                 setErrorMsg(null);
-                setNewName("");
-                setNewEmail("");
                 setToast(`Executed ${confirmTarget.action} for ${confirmTarget.targetEmail}.`);
               } catch (err) {
                 setErrorMsg(err instanceof Error ? err.message : "Staff mutation failed.");
@@ -952,13 +1292,29 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
             }
             if (!staffUser) return;
             if (confirmTarget.action === "resend_invite") {
-              appendAudit(createAuditEntry("accounts", "ACCOUNT_INVITE_RESENT", staffUser, confirmTarget.targetEmail, "pending", "Onboarding invitation resent"));
+              appendAudit(
+                createAuditEntry(
+                  "accounts",
+                  "ACCOUNT_INVITE_RESENT",
+                  staffUser,
+                  confirmTarget.targetEmail,
+                  "pending",
+                  "Onboarding invitation resent"
+                )
+              );
               setToast(`Invitation resent to ${confirmTarget.targetEmail}.`);
               return;
             }
             if (confirmTarget.action === "role_change") {
               applyStaffMutation({
-                audit: createAuditEntry("accounts", "ACCOUNT_UPDATED", staffUser, confirmTarget.targetEmail, "previous tier", `Updated role to ${formatRoleLabel(confirmTarget.targetRole)}`),
+                audit: createAuditEntry(
+                  "accounts",
+                  "ACCOUNT_UPDATED",
+                  staffUser,
+                  confirmTarget.targetEmail,
+                  "previous tier",
+                  `Updated role to ${formatRoleLabel(confirmTarget.targetRole)}`
+                ),
                 targetEmail: confirmTarget.targetEmail,
                 patch: { role: confirmTarget.targetRole },
               });
@@ -979,19 +1335,14 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
             }
             applyStaffMutation({
               audit: res.audit,
-              createdStaff: res.staff,
               targetEmail: confirmTarget.targetEmail,
               patch:
                 confirmTarget.action === "suspend"
                   ? { suspended: true, presenceStatus: "offline" }
                   : confirmTarget.action === "reactivate"
                     ? { suspended: false }
-                    : confirmTarget.action === "reset_totp"
-                      ? { totpEnabled: false }
-                      : undefined,
+                    : { totpEnabled: false },
             });
-            setNewName("");
-            setNewEmail("");
             setToast(`Executed ${res.audit.action} for ${confirmTarget.targetEmail}.`);
           }}
         />
@@ -1000,9 +1351,290 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
   );
 }
 
+// =====================================================================
+// 2. SEPARATE ADD STAFF SCREEN (/admin/staff/new & /dev/admins/new)
+// =====================================================================
+export function AdminStaffNewPage({ devMode = false }: { devMode?: boolean }) {
+  const navigate = useNavigate();
+  const { liveMode, role, staffUser, applyStaffMutation, refreshStaffList } = useOps();
+  const [fullName, setFullName] = useState("");
+  const [email, setEmail] = useState("");
+  const [targetRole, setTargetRole] = useState<StaffRole>("ordinary_admin");
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const allowed = devMode ? role === "developer" : role !== "ordinary_admin";
+  if (!allowed) {
+    return (
+      <PermissionGuardCard
+        asPageHeading
+        code="403"
+        title="Staff Provisioning Restricted"
+        message="You do not have permission to provision staff accounts at this tier."
+      />
+    );
+  }
+
+  const effectiveRole: StaffRole = devMode ? targetRole : "ordinary_admin";
+  const backPath = devMode ? "/dev/admins" : "/admin/staff";
+  const perms = rolePermissions(effectiveRole);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedName = fullName.trim();
+    const normalizedEmail = email.trim().toLowerCase();
+    if (trimmedName.length < 2) {
+      setErrorMsg("Enter the staff member's full name (minimum 2 characters).");
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setErrorMsg("Enter a valid internal staff email address.");
+      return;
+    }
+    if (!canManageStaffTarget(role, effectiveRole) && !(devMode && role === "developer")) {
+      setErrorMsg(`HTTP 403: ${formatRoleLabel(role)} cannot create ${formatRoleLabel(effectiveRole)}.`);
+      return;
+    }
+    setErrorMsg(null);
+    setConfirmOpen(true);
+  };
+
+  return (
+    <div className="space-y-5 max-w-[780px]" data-testid="admin-staff-new-page">
+      <div className="space-y-2">
+        <Link
+          to={backPath}
+          className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+          Back to {devMode ? "Admins Directory" : "Staff Management"}
+        </Link>
+        <h1 className="font-display text-[24px] sm:text-[26px] font-bold tracking-tight">
+          {devMode ? "Add Admin / Staff Account" : "Add Staff Account"}
+        </h1>
+        <p className="text-[13px] text-[var(--text-secondary)]">
+          {devMode
+            ? "Provision a new internal account across Basic Admin, Admin Manager, or Developer tiers with onboarding verification."
+            : "Invite a new Basic Admin team member. An onboarding verification email expires after 24 hours."}
+        </p>
+      </div>
+
+      {errorMsg && <ValidationSummary errors={[errorMsg]} />}
+
+      <form
+        onSubmit={handleSubmit}
+        className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 sm:p-6 space-y-5"
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <label className="block space-y-1.5 sm:col-span-2">
+            <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">Full Name</span>
+            <input
+              data-testid="add-staff-name-input"
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              placeholder="e.g., Eka Putra"
+              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
+            />
+          </label>
+          <label className="block space-y-1.5">
+            <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">Staff Email</span>
+            <input
+              data-testid="add-staff-email-input"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="staff@aus.local"
+              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[13px]"
+            />
+          </label>
+          <label className="block space-y-1.5">
+            <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">Role Tier</span>
+            {devMode ? (
+              <select
+                data-testid="add-staff-role-select"
+                value={targetRole}
+                onChange={(e) => setTargetRole(e.target.value as StaffRole)}
+                className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
+              >
+                <option value="ordinary_admin">Basic Admin</option>
+                <option value="admin_manager">Admin Manager</option>
+                <option value="developer">Developer</option>
+              </select>
+            ) : (
+              <div className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[13px] font-medium flex items-center text-[var(--text-secondary)]">
+                Basic Admin (Staff tier)
+              </div>
+            )}
+          </label>
+        </div>
+
+        <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2">
+          <h2 className="text-[12.5px] font-bold text-[var(--text-primary)]">
+            Permissions Preview · {formatRoleLabel(effectiveRole)}
+          </h2>
+          <ul className="space-y-1.5 text-[12.5px]">
+            {perms.map((p) => (
+              <li
+                key={p.label}
+                className={p.allowed ? "text-[var(--status-success-ink)]" : "text-[var(--text-muted)]"}
+              >
+                {p.allowed ? "✓ " : "✕ "}
+                {p.label}
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
+          <Link
+            to={backPath}
+            className="h-10 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] font-semibold inline-flex items-center"
+          >
+            Cancel
+          </Link>
+          <button
+            type="submit"
+            data-testid="add-staff-submit-btn"
+            className="h-10 px-5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
+          >
+            Provision Account →
+          </button>
+        </div>
+      </form>
+
+      <TypedConfirmCrudModal
+        open={confirmOpen}
+        onClose={() => setConfirmOpen(false)}
+        title={`Confirm Provision · ${email.trim().toLowerCase()}`}
+        description="Provisioning sends a 24-hour onboarding link and records ACCOUNT_CREATED in immutable audit logs."
+        expectedToken={email.trim().toLowerCase()}
+        diffs={[
+          { field: "fullName", before: "—", after: fullName.trim() },
+          { field: "email", before: "—", after: email.trim().toLowerCase() },
+          { field: "roleTier", before: "—", after: formatRoleLabel(effectiveRole) },
+        ]}
+        onConfirm={async (typedToken) => {
+          const normalizedEmail = email.trim().toLowerCase();
+          if (liveMode) {
+            try {
+              await opsLiveApi.createStaff(
+                {
+                  fullName: fullName.trim(),
+                  email: normalizedEmail,
+                  role: effectiveRole,
+                  typedConfirmationToken: typedToken,
+                },
+                devMode
+              );
+              await refreshStaffList(devMode);
+              navigate(backPath);
+            } catch (err) {
+              setErrorMsg(err instanceof Error ? err.message : "Failed to provision staff account.");
+            }
+            return;
+          }
+          if (!staffUser) return;
+          const res = mutateStaffAccountMock({
+            actor: staffUser,
+            targetEmail: normalizedEmail,
+            targetRole: effectiveRole,
+            action: "create",
+            typedConfirmationToken: typedToken,
+            fullName: fullName.trim(),
+          });
+          if (!res.ok) {
+            setErrorMsg(res.error);
+            return;
+          }
+          applyStaffMutation({
+            audit: res.audit,
+            createdStaff: res.staff,
+            targetEmail: normalizedEmail,
+          });
+          navigate(backPath);
+        }}
+      />
+    </div>
+  );
+}
+
+// =====================================================================
+// 3. CENTRALIZED SETTINGS (/admin/settings) — Admin Manager + Developer Only
+// =====================================================================
 export function AdminSettingsPage() {
-  const { role } = useOps();
-  if (role === "ordinary_admin") {
+  const {
+    liveMode,
+    role,
+    staffUser,
+    couriers,
+    saveCourier,
+    shippingRules,
+    saveShippingRules,
+    returnPolicy,
+    saveReturnPolicy,
+    couponSettings,
+    saveCouponSettings,
+    promoRules,
+    savePromoRules,
+    refreshCouriers,
+    appendAudit,
+  } = useOps();
+
+  const [activeTab, setActiveTab] = useState<"chats" | "couriers" | "policies" | "vault">("chats");
+  const [chatCfg, setChatCfg] = useState(DEFAULT_CHAT_SETTINGS);
+  const [ticketCfg, setTicketCfg] = useState(DEFAULT_TICKET_SETTINGS);
+  const [retCfg, setRetCfg] = useState(returnPolicy ?? DEFAULT_RETURN_POLICY);
+  const [cpnCfg, setCpnCfg] = useState(couponSettings ?? DEFAULT_COUPON_SETTINGS);
+  const [prmCfg, setPrmCfg] = useState(promoRules ?? DEFAULT_PROMO_RULES);
+  const [shipCfg, setShipCfg] = useState(shippingRules ?? DEFAULT_SHIPPING_RULES);
+  const [vaultCfg, setVaultCfg] = useState(DEFAULT_VAULT_POLICIES);
+  const [toast, setToast] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [pendingSave, setPendingSave] = useState<{
+    key: string;
+    title: string;
+    token: string;
+    value: Record<string, unknown>;
+    diffs: Array<{ field: string; before: string; after: string }>;
+  } | null>(null);
+
+  const [connectCourierOpen, setConnectCourierOpen] = useState(false);
+  const [newCourierCode, setNewCourierCode] = useState("");
+  const [newCourierName, setNewCourierName] = useState("");
+  const [newTierName, setNewTierName] = useState("REG");
+  const [newTierRate, setNewTierRate] = useState("15000");
+  const [confirmCourier, setConfirmCourier] = useState<{
+    mode: "create" | "toggle";
+    courier?: OpsCourier;
+  } | null>(null);
+
+  const isDev = role === "developer";
+  const allowed = role === "admin_manager" || role === "developer";
+
+  useEffect(() => {
+    if (!liveMode || !allowed) return;
+    let active = true;
+    opsLiveApi
+      .getPlatformSettings()
+      .then(({ settings }) => {
+        if (!active) return;
+        const map = new Map(settings.map((s) => [s.key, s.value]));
+        if (map.has("chat_settings")) setChatCfg({ ...DEFAULT_CHAT_SETTINGS, ...(map.get("chat_settings") as object) });
+        if (map.has("ticket_settings")) setTicketCfg({ ...DEFAULT_TICKET_SETTINGS, ...(map.get("ticket_settings") as object) });
+        if (map.has("return_policy")) setRetCfg({ ...DEFAULT_RETURN_POLICY, ...(map.get("return_policy") as object) });
+        if (map.has("coupon_settings")) setCpnCfg({ ...DEFAULT_COUPON_SETTINGS, ...(map.get("coupon_settings") as object) });
+        if (map.has("promo_rules")) setPrmCfg({ ...DEFAULT_PROMO_RULES, ...(map.get("promo_rules") as object) });
+        if (map.has("shipping_rules")) setShipCfg({ ...DEFAULT_SHIPPING_RULES, ...(map.get("shipping_rules") as object) });
+        if (map.has("vault_policies")) setVaultCfg({ ...DEFAULT_VAULT_POLICIES, ...(map.get("vault_policies") as object) });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [liveMode, allowed]);
+
+  if (!allowed) {
     return (
       <PermissionGuardCard
         asPageHeading
@@ -1012,66 +1644,668 @@ export function AdminSettingsPage() {
       />
     );
   }
-  const sections = [
-    {
-      title: "Customer Chat & Ticket Policies",
-      caption: "Auto-close inactivity thresholds, assignment defaults, and response SLAs.",
-      href: "/admin/chats",
-    },
-    {
-      title: "Courier Tiers & Shipping Rules",
-      caption: "Service tier toggles, new courier connections, and shipping rules.",
-      href: "/admin/couriers",
-    },
-    {
-      title: "Return & Exchange Policy",
-      caption: "Return window rules, eligible item conditions, and exchange options.",
-      href: "/admin/returns",
-    },
-    {
-      title: "Coupons & Promo Rules",
-      caption: "Global coupon limits, draft guardrails, and flash sale scheduling defaults.",
-      href: "/admin/coupons",
-    },
+
+  const tabs: Array<{ id: typeof activeTab; label: string }> = [
+    { id: "chats", label: "Customer Chats" },
+    { id: "couriers", label: "Shipping Couriers" },
+    { id: "policies", label: "Store & Promo Policies" },
+    { id: "vault", label: "Tax & Vault Policies" },
   ];
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-5" data-testid="admin-settings-page">
       <div>
-        <h1 className="text-[26px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
-          Platform Settings
+        <h1 className="font-display text-[22px] sm:text-[26px] font-bold tracking-tight">
+          Centralized Platform Settings
         </h1>
-        <p className="text-[13px] text-[var(--text-secondary)] mt-1">
-          Centralized technical configuration hub for Admin Manager and Developer roles. Controls consolidate here across v1.7.0 Waves 3–5.
+        <p className="text-[13px] text-[var(--text-secondary)] mt-0.5">
+          All technical configurations live here for Admin Manager &amp; Developer roles. Every mutation requires auto-CAPSLOCK confirmation and records structured diffs in ops.audit_logs.
         </p>
       </div>
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {sections.map((s) => (
-          <div
-            key={s.title}
-            className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-2"
+
+      {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
+      {errorMsg && <ValidationSummary errors={[errorMsg]} />}
+
+      <div role="tablist" aria-label="Settings sections" className="flex flex-wrap gap-1.5 border-b border-[var(--border-subtle)] pb-2">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            data-testid={`settings-tab-${t.id}`}
+            aria-selected={activeTab === t.id}
+            onClick={() => setActiveTab(t.id)}
+            className={`h-9 px-3.5 rounded-[var(--radius-md)] text-[13px] font-semibold cursor-pointer ${
+              activeTab === t.id
+                ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
+            }`}
           >
-            <h2 className="text-[15px] font-bold text-[var(--text-primary)]">{s.title}</h2>
-            <p className="text-[12.5px] text-[var(--text-secondary)]">{s.caption}</p>
-            <a
-              href={s.href}
-              title={`Open ${s.title}`}
-              className="inline-flex text-[12px] font-semibold brand-link hover:underline pt-1"
-            >
-              Manage configuration →
-            </a>
-          </div>
+            {t.label}
+          </button>
         ))}
       </div>
+
+      {activeTab === "chats" && (
+        <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-4 max-w-[760px]">
+          <div>
+            <h2 className="text-[15px] font-bold">Customer Chats Configuration</h2>
+            <p className="text-[12px] text-[var(--text-muted)]">
+              Auto-close inactivity window, assignment mode, and automated greeting text.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13px]">
+            <label className="block space-y-1">
+              <span className="font-medium">Auto-Close Inactive Window (days)</span>
+              <input
+                type="number"
+                min={1}
+                max={365}
+                data-testid="settings-chat-autoclose-input"
+                value={chatCfg.autoCloseInactiveDays}
+                onChange={(e) => setChatCfg({ ...chatCfg, autoCloseInactiveDays: Number(e.target.value) })}
+                className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="font-medium">Default Assignment Mode</span>
+              <select
+                value={chatCfg.defaultAssignmentMode}
+                onChange={(e) =>
+                  setChatCfg({ ...chatCfg, defaultAssignmentMode: e.target.value as "manual" | "round_robin" })
+                }
+                className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              >
+                <option value="manual">Manual Claim</option>
+                <option value="round_robin">Round Robin</option>
+              </select>
+            </label>
+            <label className="block space-y-1 sm:col-span-2">
+              <span className="font-medium">Greeting Message</span>
+              <input
+                value={chatCfg.greetingMessage}
+                onChange={(e) => setChatCfg({ ...chatCfg, greetingMessage: e.target.value })}
+                className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              />
+            </label>
+            <label className="flex items-center gap-2 sm:col-span-2">
+              <input
+                type="checkbox"
+                checked={chatCfg.requireProductContext}
+                onChange={(e) => setChatCfg({ ...chatCfg, requireProductContext: e.target.checked })}
+              />
+              <span>Require attached product context on product inquiries</span>
+            </label>
+          </div>
+          <button
+            type="button"
+            data-testid="settings-save-chats-btn"
+            onClick={() =>
+              setPendingSave({
+                key: "chat_settings",
+                title: "Save Customer Chat Settings",
+                token: "CHAT-SETTINGS",
+                value: chatCfg as unknown as Record<string, unknown>,
+                diffs: [
+                  { field: "autoCloseInactiveDays", before: "current", after: `${chatCfg.autoCloseInactiveDays}d` },
+                  { field: "assignmentMode", before: "current", after: chatCfg.defaultAssignmentMode },
+                ],
+              })
+            }
+            className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
+          >
+            Save Chat Settings
+          </button>
+        </section>
+      )}
+
+      {activeTab === "couriers" && (
+        <div className="space-y-4">
+          <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-[15px] font-bold">Shipping Rules</h2>
+                <p className="text-[12px] text-[var(--text-muted)]">
+                  Default coverage region, automatic AWB mode, and free-shipping/insurance thresholds.
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="settings-connect-courier-btn"
+                onClick={() => setConnectCourierOpen(true)}
+                className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                Connect Courier
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-[13px]">
+              <label className="block space-y-1">
+                <span className="font-medium">Default Region</span>
+                <select
+                  value={shipCfg.defaultRegion}
+                  onChange={(e) =>
+                    setShipCfg({
+                      ...shipCfg,
+                      defaultRegion: e.target.value as "nationwide" | "java_bali" | "jabodetabek",
+                    })
+                  }
+                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                >
+                  <option value="nationwide">Nationwide</option>
+                  <option value="java_bali">Java &amp; Bali</option>
+                  <option value="jabodetabek">Jabodetabek</option>
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <span className="font-medium">Free Shipping Threshold (IDR)</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={shipCfg.freeShippingThresholdIdr}
+                  onChange={(e) => setShipCfg({ ...shipCfg, freeShippingThresholdIdr: Number(e.target.value) })}
+                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="font-medium">Insurance Above (IDR)</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={shipCfg.insuranceRequiredAboveIdr}
+                  onChange={(e) => setShipCfg({ ...shipCfg, insuranceRequiredAboveIdr: Number(e.target.value) })}
+                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+                />
+              </label>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setPendingSave({
+                  key: "shipping_rules",
+                  title: "Save Shipping Rules",
+                  token: "SHIPPING-RULES",
+                  value: shipCfg as unknown as Record<string, unknown>,
+                  diffs: [
+                    { field: "defaultRegion", before: "current", after: shipCfg.defaultRegion },
+                    { field: "freeShippingThresholdIdr", before: "current", after: formatIdr(shipCfg.freeShippingThresholdIdr) },
+                  ],
+                })
+              }
+              className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
+            >
+              Save Shipping Rules
+            </button>
+          </section>
+
+          <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
+            <div className="px-4 py-3 border-b border-[var(--border-subtle)]">
+              <h2 className="text-[14.5px] font-bold">Connected Courier Service Tiers ({couriers.length})</h2>
+            </div>
+            <div tabIndex={0} role="region" aria-label="Settings courier tiers" className="overflow-x-auto">
+              <table className="w-full text-[13px]">
+                <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left text-[12px]">
+                  <tr>
+                    <th className="py-2.5 px-4 font-medium">Courier</th>
+                    <th className="py-2.5 px-4 font-medium">Code</th>
+                    <th className="py-2.5 px-4 font-medium">Active Tiers</th>
+                    <th className="py-2.5 px-4 font-medium">Status</th>
+                    <th className="py-2.5 px-4 font-medium text-right">Toggle</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)]">
+                  {couriers.map((c) => (
+                    <tr key={c.id} className="h-[52px]">
+                      <td className="px-4 font-semibold">{c.courierName}</td>
+                      <td className="px-4 font-mono text-[12px]">{c.courierCode}</td>
+                      <td className="px-4 text-[12px] text-[var(--text-secondary)]">
+                        {c.serviceTiers.map((t) => `${t.tierName} (${formatIdr(t.baseRateIdr)})`).join(" · ")}
+                      </td>
+                      <td className="px-4">
+                        <StatusBadge tone={c.isActive ? "success" : "warning"}>
+                          {c.isActive ? "Active" : "Paused"}
+                        </StatusBadge>
+                      </td>
+                      <td className="px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmCourier({ mode: "toggle", courier: c })}
+                          className="h-8 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] text-[12px] font-semibold cursor-pointer"
+                        >
+                          {c.isActive ? "Pause" : "Enable"}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {activeTab === "policies" && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-[13px]">
+          <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
+            <h2 className="text-[15px] font-bold">Return Policy</h2>
+            <p className="text-[12px] text-[var(--text-muted)]">Return eligibility window and exchange toggles.</p>
+            <label className="block space-y-1">
+              <span className="font-medium">Return Window (days)</span>
+              <input
+                type="number"
+                min={1}
+                max={90}
+                value={retCfg.windowDays}
+                onChange={(e) => setRetCfg({ ...retCfg, windowDays: Number(e.target.value) })}
+                className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+              />
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={retCfg.allowSizeExchange}
+                onChange={(e) => setRetCfg({ ...retCfg, allowSizeExchange: e.target.checked })}
+              />
+              <span>Allow Size Exchange</span>
+            </label>
+            <button
+              type="button"
+              onClick={() =>
+                setPendingSave({
+                  key: "return_policy",
+                  title: "Save Return Policy",
+                  token: "RETURN-POLICY",
+                  value: retCfg as unknown as Record<string, unknown>,
+                  diffs: [{ field: "windowDays", before: "current", after: `${retCfg.windowDays}d` }],
+                })
+              }
+              className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12.5px] font-semibold cursor-pointer"
+            >
+              Save Return Policy
+            </button>
+          </section>
+
+          <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
+            <h2 className="text-[15px] font-bold">Coupon Settings</h2>
+            <p className="text-[12px] text-[var(--text-muted)]">Non-stacking coupon defaults and expiry alerts.</p>
+            <label className="block space-y-1">
+              <span className="font-medium">Expiring Soon Notice (days)</span>
+              <input
+                type="number"
+                min={1}
+                max={180}
+                value={cpnCfg.expiringSoonDays}
+                onChange={(e) => setCpnCfg({ ...cpnCfg, expiringSoonDays: Number(e.target.value) })}
+                className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="font-medium">Default Per-User Limit</span>
+              <input
+                type="number"
+                min={1}
+                max={20}
+                value={cpnCfg.defaultPerUserLimit}
+                onChange={(e) => setCpnCfg({ ...cpnCfg, defaultPerUserLimit: Number(e.target.value) })}
+                className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() =>
+                setPendingSave({
+                  key: "coupon_settings",
+                  title: "Save Coupon Settings",
+                  token: "COUPON-SETTINGS",
+                  value: cpnCfg as unknown as Record<string, unknown>,
+                  diffs: [{ field: "expiringSoonDays", before: "current", after: `${cpnCfg.expiringSoonDays}d` }],
+                })
+              }
+              className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12.5px] font-semibold cursor-pointer"
+            >
+              Save Coupon Settings
+            </button>
+          </section>
+
+          <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
+            <h2 className="text-[15px] font-bold">Flash Sale Promo Rules</h2>
+            <p className="text-[12px] text-[var(--text-muted)]">Guardrails for scheduled flash sale discounts.</p>
+            <label className="block space-y-1">
+              <span className="font-medium">Max Discount Percent (%)</span>
+              <input
+                type="number"
+                min={1}
+                max={80}
+                value={prmCfg.maxDiscountPercent}
+                onChange={(e) => setPrmCfg({ ...prmCfg, maxDiscountPercent: Number(e.target.value) })}
+                className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+              />
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={prmCfg.allowCouponOverlap}
+                onChange={(e) => setPrmCfg({ ...prmCfg, allowCouponOverlap: e.target.checked })}
+              />
+              <span>Allow coupon overlap during active flash sales</span>
+            </label>
+            <button
+              type="button"
+              onClick={() =>
+                setPendingSave({
+                  key: "promo_rules",
+                  title: "Save Promo Rules",
+                  token: "PROMO-RULES",
+                  value: prmCfg as unknown as Record<string, unknown>,
+                  diffs: [{ field: "maxDiscountPercent", before: "current", after: `${prmCfg.maxDiscountPercent}%` }],
+                })
+              }
+              className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12.5px] font-semibold cursor-pointer"
+            >
+              Save Promo Rules
+            </button>
+          </section>
+
+          <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
+            <h2 className="text-[15px] font-bold">Support Ticket Settings</h2>
+            <p className="text-[12px] text-[var(--text-muted)]">Response SLA targets and evidence attachment rules.</p>
+            <label className="block space-y-1">
+              <span className="font-medium">First Response SLA (minutes)</span>
+              <input
+                type="number"
+                min={5}
+                max={1440}
+                value={ticketCfg.slaFirstResponseMinutes}
+                onChange={(e) => setTicketCfg({ ...ticketCfg, slaFirstResponseMinutes: Number(e.target.value) })}
+                className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+              />
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={ticketCfg.allowCustomerAttachments}
+                onChange={(e) => setTicketCfg({ ...ticketCfg, allowCustomerAttachments: e.target.checked })}
+              />
+              <span>Allow customer WebP evidence attachments</span>
+            </label>
+            <button
+              type="button"
+              onClick={() =>
+                setPendingSave({
+                  key: "ticket_settings",
+                  title: "Save Ticket Settings",
+                  token: "TICKET-SETTINGS",
+                  value: ticketCfg as unknown as Record<string, unknown>,
+                  diffs: [{ field: "slaFirstResponseMinutes", before: "current", after: `${ticketCfg.slaFirstResponseMinutes}m` }],
+                })
+              }
+              className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12.5px] font-semibold cursor-pointer"
+            >
+              Save Ticket Settings
+            </button>
+          </section>
+        </div>
+      )}
+
+      {activeTab === "vault" && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-[13px]">
+          <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
+            <h2 className="text-[15px] font-bold">Tax (PPN) &amp; Service Charge</h2>
+            <p className="text-[12.5px] text-[var(--text-secondary)]">
+              Statutory VAT/PPN and flat service fees require Developer clearance and <code className="font-mono">CONFIRM-FEES</code>.
+            </p>
+            {isDev ? (
+              <Link
+                to="/dev/fees"
+                className="inline-flex h-9 px-4 items-center rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12.5px] font-semibold"
+              >
+                Open Tax &amp; Fees Console →
+              </Link>
+            ) : (
+              <StatusBadge tone="warning">Developer Only (HTTP 403 for Admin Manager)</StatusBadge>
+            )}
+          </section>
+
+          <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
+            <h2 className="text-[15px] font-bold">PII Vault Dormancy &amp; TTL Policy</h2>
+            <p className="text-[12px] text-[var(--text-muted)]">
+              Developer-only mutation controls. Admin Manager has read-only visibility here.
+            </p>
+            <label className="block space-y-1">
+              <span className="font-medium">Dormancy Threshold (days)</span>
+              <input
+                type="number"
+                min={7}
+                max={365}
+                disabled={!isDev}
+                value={vaultCfg.dormancyThresholdDays}
+                onChange={(e) => setVaultCfg({ ...vaultCfg, dormancyThresholdDays: Number(e.target.value) })}
+                className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num disabled:opacity-60"
+              />
+            </label>
+            {isDev ? (
+              <button
+                type="button"
+                onClick={() =>
+                  setPendingSave({
+                    key: "vault_policies",
+                    title: "Save Vault Policy",
+                    token: "VAULT-POLICIES",
+                    value: vaultCfg as unknown as Record<string, unknown>,
+                    diffs: [
+                      { field: "dormancyThresholdDays", before: "current", after: `${vaultCfg.dormancyThresholdDays}d` },
+                    ],
+                  })
+                }
+                className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12.5px] font-semibold cursor-pointer"
+              >
+                Save Vault Policy
+              </button>
+            ) : (
+              <StatusBadge tone="info">Read-only · Developer approval required</StatusBadge>
+            )}
+          </section>
+        </div>
+      )}
+
+      {pendingSave && (
+        <TypedConfirmCrudModal
+          open
+          onClose={() => setPendingSave(null)}
+          title={pendingSave.title}
+          description="Configuration updates apply immediately and write structured diffs to ops.audit_logs."
+          expectedToken={pendingSave.token}
+          diffs={pendingSave.diffs}
+          onConfirm={async (tok) => {
+            try {
+              if (liveMode) {
+                await opsLiveApi.updatePlatformSetting(pendingSave.key, pendingSave.value, tok);
+              } else if (staffUser) {
+                if (pendingSave.key === "shipping_rules") {
+                  saveShippingRules(
+                    shipCfg,
+                    createAuditEntry("governance", "SHIPPING_RULES_UPDATED", staffUser, "shipping_rules", "previous", shipCfg.defaultRegion)
+                  );
+                } else if (pendingSave.key === "return_policy") {
+                  saveReturnPolicy(
+                    retCfg,
+                    createAuditEntry("governance", "RETURN_POLICY_UPDATED", staffUser, "return_policy", "previous", `${retCfg.windowDays}d`)
+                  );
+                } else if (pendingSave.key === "coupon_settings") {
+                  saveCouponSettings(
+                    cpnCfg,
+                    createAuditEntry("governance", "COUPON_SETTINGS_UPDATED", staffUser, "coupon_settings", "previous", `${cpnCfg.expiringSoonDays}d`)
+                  );
+                } else if (pendingSave.key === "promo_rules") {
+                  savePromoRules(
+                    prmCfg,
+                    createAuditEntry("governance", "PROMO_RULES_UPDATED", staffUser, "promo_rules", "previous", `${prmCfg.maxDiscountPercent}%`)
+                  );
+                } else {
+                  appendAudit(
+                    createAuditEntry("governance", `${pendingSave.key.toUpperCase()}_UPDATED`, staffUser, pendingSave.key, "previous", "updated")
+                  );
+                }
+              }
+              setErrorMsg(null);
+              setToast(`${pendingSave.title} saved.`);
+            } catch (err) {
+              setErrorMsg(err instanceof Error ? err.message : "Failed to save setting.");
+            }
+          }}
+        />
+      )}
+
+      <ModalShell
+        open={connectCourierOpen}
+        title="Connect New Courier"
+        onClose={() => setConnectCourierOpen(false)}
+      >
+        <div className="space-y-3">
+          <label className="block space-y-1">
+            <span className="font-medium">Courier Code</span>
+            <input
+              value={newCourierCode}
+              onChange={(e) => setNewCourierCode(e.target.value.toUpperCase())}
+              placeholder="e.g., LION"
+              className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono uppercase"
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="font-medium">Courier Name</span>
+            <input
+              value={newCourierName}
+              onChange={(e) => setNewCourierName(e.target.value)}
+              placeholder="e.g., Lion Parcel"
+              className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+            />
+          </label>
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block space-y-1">
+              <span className="font-medium">Service Tier</span>
+              <input
+                value={newTierName}
+                onChange={(e) => setNewTierName(e.target.value)}
+                className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="font-medium">Base Rate (IDR)</span>
+              <input
+                type="number"
+                min={0}
+                value={newTierRate}
+                onChange={(e) => setNewTierRate(e.target.value)}
+                className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+              />
+            </label>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setConnectCourierOpen(false)}
+              className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (newCourierCode.trim().length < 2 || newCourierName.trim().length < 2) {
+                  setErrorMsg("Enter a courier code and name.");
+                  return;
+                }
+                setConnectCourierOpen(false);
+                setConfirmCourier({ mode: "create" });
+              }}
+              className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold cursor-pointer"
+            >
+              Continue to Confirm
+            </button>
+          </div>
+        </div>
+      </ModalShell>
+
+      {confirmCourier && (
+        <TypedConfirmCrudModal
+          open
+          onClose={() => setConfirmCourier(null)}
+          title={
+            confirmCourier.mode === "create"
+              ? `Connect Courier · ${newCourierCode}`
+              : `${confirmCourier.courier?.isActive ? "Pause" : "Enable"} Courier · ${confirmCourier.courier?.courierCode}`
+          }
+          description="Courier configuration changes update checkout shipping options and write to ops.audit_logs."
+          expectedToken={confirmCourier.mode === "create" ? newCourierCode : confirmCourier.courier!.courierCode}
+          diffs={
+            confirmCourier.mode === "create"
+              ? [{ field: "courier", before: "—", after: `${newCourierName} (${newTierName} ${formatIdr(Number(newTierRate))})` }]
+              : [
+                  {
+                    field: "isActive",
+                    before: String(confirmCourier.courier!.isActive),
+                    after: String(!confirmCourier.courier!.isActive),
+                  },
+                ]
+          }
+          onConfirm={async (tok) => {
+            try {
+              if (liveMode) {
+                if (confirmCourier.mode === "create") {
+                  await opsLiveApi.createCourier(
+                    {
+                      courierCode: newCourierCode,
+                      courierName: newCourierName,
+                      isActive: true,
+                      serviceTiers: [
+                        {
+                          tierName: newTierName || "REG",
+                          pricingMode: "flat_idr",
+                          baseRateIdr: Math.max(0, Number(newTierRate) || 15000),
+                          etaMinDays: 2,
+                          etaMaxDays: 4,
+                          isActive: true,
+                        },
+                      ],
+                    },
+                    tok
+                  );
+                } else if (confirmCourier.courier) {
+                  await opsLiveApi.updateCourier(
+                    confirmCourier.courier.id,
+                    { isActive: !confirmCourier.courier.isActive },
+                    tok
+                  );
+                }
+                await refreshCouriers();
+              } else if (staffUser && confirmCourier.mode === "toggle" && confirmCourier.courier) {
+                const updated = { ...confirmCourier.courier, isActive: !confirmCourier.courier.isActive };
+                saveCourier(
+                  updated,
+                  createAuditEntry("governance", "COURIER_UPDATED", staffUser, updated.courierCode, String(confirmCourier.courier.isActive), String(updated.isActive))
+                );
+              }
+              setToast("Courier configuration updated.");
+            } catch (err) {
+              setErrorMsg(err instanceof Error ? err.message : "Courier update failed.");
+            }
+          }}
+        />
+      )}
     </div>
   );
 }
 
+// =====================================================================
+// 4. STANDARDIZED PAGINATED AUDIT HISTORY (/admin/audit/* & /dev/audit)
+// =====================================================================
 export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats" | "all" }) {
   const { liveMode, role, auditLogs } = useOps();
   const [searchParams, setSearchParams] = useSearchParams();
   const q = searchParams.get("q") || "";
   const scopeFilter = searchParams.get("scope") || "";
   const roleFilter = searchParams.get("role") || "";
+  const eventType = searchParams.get("eventType") || "";
   const startDate = searchParams.get("startDate") || "";
   const endDate = searchParams.get("endDate") || "";
   const [page, setPage] = useState(1);
@@ -1087,6 +2321,7 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
     opsLiveApi
       .getAuditLogs(scope, {
         q: q || undefined,
+        eventType: eventType || undefined,
         actorRole: roleFilter || undefined,
         startDate: startDate || undefined,
         endDate: endDate || undefined,
@@ -1104,7 +2339,7 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
     return () => {
       active = false;
     };
-  }, [liveMode, role, scope, q, roleFilter, startDate, endDate, page]);
+  }, [liveMode, role, scope, q, eventType, roleFilter, startDate, endDate, page]);
 
   if (scope === "all" ? role !== "developer" : role === "ordinary_admin") {
     return (
@@ -1121,28 +2356,33 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
     ? liveRows.map((a) => ({
         id: a.id,
         action: a.eventType,
-        actor: a.actorName ? `${a.actorName} (${a.actorRole})` : `${a.actorId} (${a.actorRole})`,
+        actor: a.actorName ? `${a.actorName} (${formatRoleLabel(a.actorRole)})` : `${a.actorId} (${formatRoleLabel(a.actorRole)})`,
         target: `${a.targetType}:${a.targetId}`,
         before: a.before ?? a.beforeJson ? JSON.stringify(a.before ?? a.beforeJson) : "—",
         after: a.after ?? a.afterJson ? JSON.stringify(a.after ?? a.afterJson) : (a.reason ?? "—"),
         at: a.occurredAt ?? a.createdAt ?? new Date().toISOString(),
       }))
-    : auditLogs.filter((a) => {
-        if (scope !== "all" && a.scope !== scope) return false;
-        if (scope === "all" && scopeFilter && a.scope !== scopeFilter) return false;
-        if (roleFilter && !a.actor.toLowerCase().includes(roleFilter.toLowerCase())) return false;
-        if (startDate && Date.parse(a.at) < Date.parse(startDate)) return false;
-        if (endDate && Date.parse(a.at) > Date.parse(`${endDate}T23:59:59+07:00`)) return false;
-        if (
-          q.trim() &&
-          !a.action.toLowerCase().includes(q.toLowerCase()) &&
-          !a.actor.toLowerCase().includes(q.toLowerCase()) &&
-          !a.target.toLowerCase().includes(q.toLowerCase())
-        ) {
-          return false;
-        }
-        return true;
-      });
+    : auditLogs
+        .filter((a) => {
+          if (scope !== "all" && a.scope !== scope) return false;
+          if (scope === "all" && scopeFilter && a.scope !== scopeFilter) return false;
+          if (roleFilter && !a.actor.toLowerCase().includes(formatRoleLabel(roleFilter).toLowerCase()) && !a.actor.toLowerCase().includes(roleFilter.toLowerCase())) {
+            return false;
+          }
+          if (eventType && !a.action.toLowerCase().includes(eventType.toLowerCase())) return false;
+          if (startDate && Date.parse(a.at) < Date.parse(startDate)) return false;
+          if (endDate && Date.parse(a.at) > Date.parse(`${endDate}T23:59:59+07:00`)) return false;
+          if (
+            q.trim() &&
+            !a.action.toLowerCase().includes(q.toLowerCase()) &&
+            !a.actor.toLowerCase().includes(q.toLowerCase()) &&
+            !a.target.toLowerCase().includes(q.toLowerCase())
+          ) {
+            return false;
+          }
+          return true;
+        })
+        .map((a) => ({ ...a, actor: formatActorDisplay(a.actor) }));
 
   const totalCount = liveMode ? liveTotal : allRows.length;
   const totalPages = liveMode ? liveTotalPages : Math.max(1, Math.ceil(allRows.length / pageSize));
@@ -1157,13 +2397,27 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
     setPage(1);
   };
 
+  const resetFilters = () => {
+    const next = new URLSearchParams();
+    if (q) next.set("q", q);
+    setSearchParams(next, { replace: true });
+    setPage(1);
+  };
+
+  const activeFilterCount =
+    (roleFilter ? 1 : 0) +
+    (eventType ? 1 : 0) +
+    (startDate ? 1 : 0) +
+    (endDate ? 1 : 0) +
+    (scope === "all" && scopeFilter ? 1 : 0);
+
   return (
     <div className="space-y-5" data-testid={`audit-page-${scope}`}>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="font-display text-[26px] font-bold">
+          <h1 className="font-display text-[24px] sm:text-[26px] font-bold tracking-tight">
             {scope === "all"
-              ? "Full Immutable Audit Trail (/dev/audit)"
+              ? "Full Immutable Audit Trail"
               : scope === "chats"
                 ? "Chat Audit History"
                 : `${scope === "orders" ? "Orders" : "Products"} Audit History`}
@@ -1171,71 +2425,104 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
           <p className="text-[12.5px] text-[var(--text-muted)]">
             {scope === "chats"
               ? "Tracks every chat claim, Focus Mode toggle, reply, and status change with responsible actor name and role."
-              : "Append-only · Zero UPDATE/DELETE privileges granted on ops.audit_logs."}
+              : "Append-only ledger · Zero UPDATE/DELETE privileges granted on ops.audit_logs."}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <input
-            type="search"
-            aria-label="Search audit events"
-            value={q}
-            onChange={(e) => setParam("q", e.target.value)}
-            placeholder="Search action, actor, target..."
-            className="h-9 min-w-[230px] px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
-          />
-          <select
-            value={roleFilter}
-            aria-label="Filter actor role"
-            onChange={(e) => setParam("role", e.target.value)}
-            className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="relative">
+            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
+            <input
+              type="search"
+              aria-label="Search audit events"
+              value={q}
+              onChange={(e) => setParam("q", e.target.value)}
+              placeholder="Search action, actor, target..."
+              className="h-9 min-w-[220px] pl-8 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
+            />
+          </label>
+          <FilterPopover
+            label="Filters"
+            testId={`audit-filter-btn-${scope}`}
+            activeCount={activeFilterCount}
+            onReset={resetFilters}
           >
-            <option value="">All Roles</option>
-            <option value="ordinary_admin">Basic Admin</option>
-            <option value="admin_manager">Admin Manager</option>
-            <option value="developer">Developer</option>
-          </select>
-          <input
-            type="date"
-            aria-label="Audit start date"
-            value={startDate}
-            onChange={(e) => setParam("startDate", e.target.value)}
-            className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
-          />
-          <input
-            type="date"
-            aria-label="Audit end date"
-            value={endDate}
-            onChange={(e) => setParam("endDate", e.target.value)}
-            className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
-          />
-          {scope === "all" && (
-            <select
-              value={scopeFilter}
-              aria-label="Filter audit scope"
-              onChange={(e) => setParam("scope", e.target.value)}
-              className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
-            >
-              <option value="">All Scopes</option>
-              <option value="orders">Orders</option>
-              <option value="products">Products</option>
-              <option value="chats">Chats</option>
-              <option value="accounts">Admin Account History</option>
-              <option value="governance">Governance &amp; PII</option>
-            </select>
-          )}
+            <label className="block space-y-1">
+              <span className="font-medium text-[var(--text-secondary)]">Account Role Level</span>
+              <select
+                value={roleFilter}
+                aria-label="Filter actor role"
+                onChange={(e) => setParam("role", e.target.value)}
+                className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              >
+                <option value="">All Roles</option>
+                <option value="ordinary_admin">Basic Admin</option>
+                <option value="admin_manager">Admin Manager</option>
+                <option value="developer">Developer</option>
+              </select>
+            </label>
+            <label className="block space-y-1">
+              <span className="font-medium text-[var(--text-secondary)]">Action / Status Change</span>
+              <input
+                value={eventType}
+                onChange={(e) => setParam("eventType", e.target.value.toUpperCase())}
+                placeholder="e.g., ORDER_STATUS_UPDATED"
+                className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[12px]"
+              />
+            </label>
+            {scope === "all" && (
+              <label className="block space-y-1">
+                <span className="font-medium text-[var(--text-secondary)]">Audit Scope</span>
+                <select
+                  value={scopeFilter}
+                  aria-label="Filter audit scope"
+                  onChange={(e) => setParam("scope", e.target.value)}
+                  className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                >
+                  <option value="">All Scopes</option>
+                  <option value="orders">Orders</option>
+                  <option value="products">Products</option>
+                  <option value="chats">Chats</option>
+                  <option value="accounts">Account History</option>
+                  <option value="governance">Governance &amp; PII</option>
+                </select>
+              </label>
+            )}
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block space-y-1">
+                <span className="font-medium text-[var(--text-secondary)]">From</span>
+                <input
+                  type="date"
+                  aria-label="Audit start date"
+                  value={startDate}
+                  onChange={(e) => setParam("startDate", e.target.value)}
+                  className="w-full h-9 px-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="font-medium text-[var(--text-secondary)]">To</span>
+                <input
+                  type="date"
+                  aria-label="Audit end date"
+                  value={endDate}
+                  onChange={(e) => setParam("endDate", e.target.value)}
+                  className="w-full h-9 px-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                />
+              </label>
+            </div>
+          </FilterPopover>
         </div>
       </div>
 
       <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
         <div tabIndex={0} role="region" aria-label="Audit logs table" className="overflow-x-auto">
-          <table className="w-full text-[13px]">
-            <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left">
+          <table className="w-full text-[12.5px]">
+            <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left text-[12px]">
               <tr>
-                <th className="py-3 px-4 font-medium">Action</th>
-                <th className="py-3 px-4 font-medium">Actor</th>
-                <th className="py-3 px-4 font-medium">Target</th>
-                <th className="py-3 px-4 font-medium">Before → After</th>
-                <th className="py-3 px-4 font-medium">Timestamp (WIB)</th>
+                <th className="py-2.5 px-3 font-medium">Action</th>
+                <th className="py-2.5 px-3 font-medium">Actor</th>
+                <th className="py-2.5 px-3 font-medium">Target</th>
+                <th className="py-2.5 px-3 font-medium">Before → After</th>
+                <th className="py-2.5 px-3 font-medium whitespace-nowrap">Timestamp (WIB)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -1247,14 +2534,14 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
                 </tr>
               ) : (
                 rows.map((a) => (
-                  <tr key={a.id} className="h-[52px]">
-                    <td className="px-4 font-mono text-[12px] font-semibold">{a.action}</td>
-                    <td className="px-4">{a.actor}</td>
-                    <td className="px-4 font-mono text-[12px]">{a.target}</td>
-                    <td className="px-4 text-[12px] text-[var(--text-secondary)] max-w-[360px] truncate">
+                  <tr key={a.id} className="h-[48px]">
+                    <td className="px-3 font-mono text-[11.5px] font-semibold whitespace-nowrap">{a.action}</td>
+                    <td className="px-3 whitespace-nowrap">{a.actor}</td>
+                    <td className="px-3 font-mono text-[11.5px] max-w-[180px] truncate">{a.target}</td>
+                    <td className="px-3 text-[12px] text-[var(--text-secondary)] max-w-[230px] truncate">
                       {a.before} → <strong>{a.after}</strong>
                     </td>
-                    <td className="px-4 font-mono text-[12px] text-[var(--text-muted)] whitespace-nowrap">
+                    <td className="px-3 font-mono text-[11.5px] text-[var(--text-muted)] whitespace-nowrap">
                       {formatDateWib(a.at, true)}
                     </td>
                   </tr>
@@ -1263,34 +2550,21 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
             </tbody>
           </table>
         </div>
-        <div className="px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
-          <span className="font-mono-num">
-            Page {safePage} of {totalPages} · {totalCount} event(s)
-          </span>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={safePage <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="px-2.5 h-8 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] disabled:opacity-40 cursor-pointer"
-            >
-              Prev
-            </button>
-            <button
-              type="button"
-              disabled={safePage >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              className="px-2.5 h-8 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] disabled:opacity-40 cursor-pointer"
-            >
-              Next
-            </button>
-          </div>
-        </div>
+        <PaginationBar
+          total={totalCount}
+          page={safePage}
+          pageSize={pageSize}
+          label="event(s)"
+          onPage={setPage}
+        />
       </div>
     </div>
   );
 }
 
+// =====================================================================
+// 5. DEVELOPER TAX & FEES (/dev/fees)
+// =====================================================================
 export function DevFeesPage() {
   const { liveMode, role, staffUser, feeConfig, auditLogs, appendAudit, setFeeConfigWithAudit, refreshFeeConfig } = useOps();
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -1482,7 +2756,6 @@ export function DevFeesPage() {
           <div>
             <label htmlFor="dev-ppn-rate" className="block text-[12px] font-medium mb-1">Tax (PPN) Rate %</label>
             <input id="dev-ppn-rate" type="number" min={0} max={50} value={draft.taxRatePercent} onChange={(e) => setDraft({ ...draft, taxRatePercent: Number(e.target.value) })} className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num" />
-            <p className="text-[11px] text-[var(--text-muted)] mt-1">Standard Indonesian PPN rate</p>
           </div>
           <div>
             <label htmlFor="dev-tax-mode" className="block text-[12px] font-medium mb-1">Tax Mode</label>
@@ -1490,19 +2763,14 @@ export function DevFeesPage() {
               <option value="exclusive">Exclusive</option>
               <option value="inclusive">Inclusive</option>
             </select>
-            <p className="text-[11px] text-[var(--text-muted)] mt-1">
-              {draft.taxMode === "exclusive" ? "Added to base price at checkout" : "Included inside listed item prices"}
-            </p>
           </div>
           <div>
             <label htmlFor="dev-service-fee" className="block text-[12px] font-medium mb-1">Service Charge Value</label>
             <input id="dev-service-fee" type="number" min={0} value={draft.serviceChargeValue} onChange={(e) => setDraft({ ...draft, serviceChargeValue: Number(e.target.value) })} className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num" />
-            <p className="text-[11px] text-[var(--text-muted)] mt-1">Integer IDR flat rate applied per order</p>
           </div>
           <div>
             <label htmlFor="dev-fee-reason" className="block text-[12px] font-medium mb-1">Change Reason</label>
             <input id="dev-fee-reason" value={changeReason} onChange={(e) => setChangeReason(e.target.value)} className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]" />
-            <p className="text-[11px] text-[var(--text-muted)] mt-1">State business or legal justification for auditing</p>
           </div>
         </div>
         <button
@@ -1514,7 +2782,6 @@ export function DevFeesPage() {
         </button>
       </section>
 
-      {/* Modification History */}
       <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
         <div className="p-4 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -1526,46 +2793,42 @@ export function DevFeesPage() {
               <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
               <input type="search" aria-label="Search fee history" value={histQuery} onChange={(e) => { setHistQuery(e.target.value); setHistPage(1); }} placeholder="Search actor or reason..." className="h-8 pl-8 pr-3 w-[190px] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]" />
             </label>
-            <div className="flex flex-wrap gap-1">
-              {[
-                { id: "all", label: "All Changes" },
-                { id: "tax_updates", label: "Tax Updates" },
-                { id: "service_charges", label: "Service Charges" },
-                { id: "status_toggles", label: "Status Toggles" },
-              ].map((fp) => (
-                <button
-                  key={fp.id}
-                  type="button"
-                  onClick={() => { setHistCat(fp.id); setHistPage(1); }}
-                  className={`h-8 px-2.5 rounded-full text-[11.5px] font-semibold border cursor-pointer ${
-                    histCat === fp.id
-                      ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] border-transparent"
-                      : "bg-[var(--bg-canvas)] text-[var(--text-secondary)] border-[var(--border-subtle)]"
-                  }`}
-                >
-                  {fp.label}
-                </button>
-              ))}
-            </div>
+            <FilterPopover
+              label="Filters"
+              activeCount={histCat !== "all" ? 1 : 0}
+              onReset={() => {
+                setHistCat("all");
+                setHistPage(1);
+              }}
+            >
+              <label className="block space-y-1">
+                <span className="font-medium text-[var(--text-secondary)]">Change Category</span>
+                <select value={histCat} onChange={(e) => { setHistCat(e.target.value); setHistPage(1); }} className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]">
+                  <option value="all">All Changes</option>
+                  <option value="tax_updates">Tax Updates</option>
+                  <option value="service_charges">Service Charges</option>
+                  <option value="status_toggles">Status Toggles</option>
+                </select>
+              </label>
+            </FilterPopover>
           </div>
         </div>
         <div tabIndex={0} role="region" aria-label="Fee modification history" className="overflow-x-auto">
           <table className="w-full text-[12.5px]">
             <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left text-[12px]">
               <tr>
-                <th className="py-2.5 px-4 font-medium">Changed By (Actor)</th>
+                <th className="py-2.5 px-4 font-medium">Changed By</th>
                 <th className="py-2.5 px-4 font-medium">Date &amp; Time (WIB)</th>
-                <th className="py-2.5 px-4 font-medium">Setting Changed</th>
-                <th className="py-2.5 px-4 font-medium">Previous Value</th>
-                <th className="py-2.5 px-4 font-medium">New Value</th>
-                <th className="py-2.5 px-4 font-medium">Reason for Change</th>
-                <th className="py-2.5 px-4 font-medium">Auth Token</th>
+                <th className="py-2.5 px-4 font-medium">Setting</th>
+                <th className="py-2.5 px-4 font-medium">Previous → New</th>
+                <th className="py-2.5 px-4 font-medium">Reason</th>
+                <th className="py-2.5 px-4 font-medium">Token</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
               {pagedHist.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-6 text-center text-[var(--text-muted)]">No fee modification entries yet.</td>
+                  <td colSpan={6} className="py-6 text-center text-[var(--text-muted)]">No fee modification entries yet.</td>
                 </tr>
               ) : (
                 pagedHist.map((e) => (
@@ -1573,8 +2836,9 @@ export function DevFeesPage() {
                     <td className="px-4 font-medium whitespace-nowrap">{e.changedBy}</td>
                     <td className="px-4 font-mono text-[11.5px] text-[var(--text-muted)] whitespace-nowrap">{e.occurredAtWib}</td>
                     <td className="px-4 font-semibold whitespace-nowrap">{e.settingChanged}</td>
-                    <td className="px-4 font-mono text-[11.5px] text-[var(--text-muted)]">{e.previousValue}</td>
-                    <td className="px-4 font-mono text-[11.5px] font-semibold">{e.newValue}</td>
+                    <td className="px-4 font-mono text-[11.5px]">
+                      <span className="text-[var(--text-muted)]">{e.previousValue}</span> → <strong>{e.newValue}</strong>
+                    </td>
                     <td className="px-4">{e.changeReason}</td>
                     <td className="px-4 font-mono text-[11px] whitespace-nowrap">{e.authTokenTag}</td>
                   </tr>
@@ -1657,6 +2921,285 @@ export function DevFeesPage() {
   );
 }
 
+// =====================================================================
+// 6. MANAGER BREAK-GLASS REQUEST PAGE (/admin/pii-requests) — 3A Flow
+// =====================================================================
+export function PiiRequestsPage() {
+  const { liveMode, role, piiRequests, piiGrant, piiRemainingLabel, submitPiiRequest } = useOps();
+  const [scope, setScope] = useState<PiiAccessScope>("full_directory");
+  const [durationMinutes, setDurationMinutes] = useState(30);
+  const [reason, setReason] = useState("");
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [liveRequests, setLiveRequests] = useState<BreakGlassRequestItem[]>([]);
+  const [toast, setToast] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const allowed = role === "admin_manager" || role === "developer";
+
+  useEffect(() => {
+    if (!liveMode || !allowed) return;
+    let active = true;
+    opsLiveApi
+      .listBreakGlassRequests()
+      .then((res) => active && setLiveRequests(res.requests))
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [liveMode, allowed]);
+
+  if (!allowed) {
+    return (
+      <PermissionGuardCard
+        asPageHeading
+        code="403"
+        title="PII Requests Restricted"
+        message="Break-Glass PII access requests are strictly restricted to Admin Manager and Developer."
+      />
+    );
+  }
+
+  const displayedRequests: BreakGlassRequestItem[] = liveMode
+    ? liveRequests
+    : piiRequests.map((r) => ({
+        id: r.id,
+        requesterStaffId: r.requestedByEmail,
+        requesterName: r.requestedByName,
+        reason: r.reason,
+        durationMinutes: r.durationMinutes,
+        status: r.status,
+        reviewerName: r.reviewedByName ?? null,
+        reviewNote: r.reviewNote ?? null,
+        expiresAt: r.expiresAt ?? null,
+        createdAt: r.createdAt,
+        scope: r.scope,
+      }));
+
+  const submitForm = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (reason.trim().length < 10) {
+      setErrorMsg("Enter an operational justification (minimum 10 characters).");
+      return;
+    }
+    if (durationMinutes < 5 || durationMinutes > 60) {
+      setErrorMsg("Duration must be between 5 and 60 minutes.");
+      return;
+    }
+    setErrorMsg(null);
+    setConfirmOpen(true);
+  };
+
+  return (
+    <div className="space-y-5" data-testid="pii-requests-page">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="font-display text-[22px] sm:text-[26px] font-bold tracking-tight">
+            PII Vault Break-Glass Requests
+          </h1>
+          <p className="text-[13px] text-[var(--text-secondary)] mt-0.5">
+            Request time-limited read-only customer PII access. Submitting notifies Developer bells; Admin Managers cannot self-approve.
+          </p>
+        </div>
+        {role === "developer" && (
+          <Link
+            to="/dev/customers"
+            className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12.5px] font-semibold inline-flex items-center"
+          >
+            Open Developer Review Queue →
+          </Link>
+        )}
+      </div>
+
+      {piiGrant?.active && (
+        <div className="rounded-[var(--radius-md)] border border-[var(--status-success-ink)]/30 bg-[var(--status-success-bg)] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-[13px]">
+          <span className="font-semibold text-[var(--status-success-ink)]">
+            Active Break-Glass Session · {piiRemainingLabel} remaining
+          </span>
+          <Link to="/dev/customers" className="text-[12.5px] font-semibold underline text-[var(--status-success-ink)]">
+            View Granted Read-Only Records →
+          </Link>
+        </div>
+      )}
+
+      {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
+      {errorMsg && <ValidationSummary errors={[errorMsg]} />}
+
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        <section className="xl:col-span-8 space-y-4">
+          {role === "admin_manager" && (
+            <form
+              onSubmit={submitForm}
+              className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-4 text-[13px]"
+            >
+              <div>
+                <h2 className="text-[15px] font-bold">Request Break-Glass PII Vault Access</h2>
+                <p className="text-[12px] text-[var(--text-muted)]">
+                  Submits a logged, timed request to Developer. Access stays masked until Developer approves.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <label className="block space-y-1">
+                  <span className="font-medium">Access Scope</span>
+                  <select
+                    value={scope}
+                    onChange={(e) => setScope(e.target.value as PiiAccessScope)}
+                    className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                  >
+                    <option value="full_directory">Full Directory (Read-Only)</option>
+                    <option value="single_customer">Single Customer (Read-Only)</option>
+                  </select>
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-medium">Duration (5–60 Minutes)</span>
+                  <input
+                    data-testid="pii-req-duration-input"
+                    type="number"
+                    min={5}
+                    max={60}
+                    value={durationMinutes}
+                    onChange={(e) => setDurationMinutes(Number(e.target.value))}
+                    className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+                  />
+                </label>
+              </div>
+              <label className="block space-y-1">
+                <span className="font-medium">Operational Justification (min 10 chars)</span>
+                <textarea
+                  data-testid="pii-req-reason-input"
+                  rows={3}
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder="Describe the dispute, order code, or compliance reason..."
+                  className="w-full px-3 py-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                />
+              </label>
+              <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-[12px] text-[var(--text-secondary)]">
+                <strong>Workflow:</strong> 1. Request Submitted (Admin Manager) → 2. Developer Approval (Bell Notification) → 3. Timed Read-Only Unlock (auto-expires &amp; re-masks)
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  data-testid="pii-req-submit-btn"
+                  className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] font-semibold cursor-pointer"
+                >
+                  Submit Break-Glass Request →
+                </button>
+              </div>
+            </form>
+          )}
+
+          <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
+            <div className="px-4 py-3 border-b border-[var(--border-subtle)]">
+              <h2 className="text-[14.5px] font-bold">Your Request History ({displayedRequests.length})</h2>
+            </div>
+            <div className="divide-y divide-[var(--border-subtle)] text-[13px]">
+              {displayedRequests.length === 0 ? (
+                <p className="p-6 text-center text-[var(--text-muted)]">No break-glass requests submitted yet.</p>
+              ) : (
+                displayedRequests.map((r) => (
+                  <div key={r.id} className="p-4 flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[11.5px] text-[var(--text-muted)]">{r.id}</span>
+                        <StatusBadge
+                          tone={
+                            r.status === "approved"
+                              ? "success"
+                              : r.status === "pending"
+                                ? "warning"
+                                : "danger"
+                          }
+                        >
+                          {r.status}
+                        </StatusBadge>
+                        <span className="font-mono-num text-[12px] font-semibold">{r.durationMinutes}m</span>
+                      </div>
+                      <p className="text-[var(--text-primary)]">{r.reason}</p>
+                      {r.reviewNote && (
+                        <p className="text-[12px] text-[var(--text-muted)]">
+                          Review note: {r.reviewNote}
+                        </p>
+                      )}
+                    </div>
+                    <span className="text-[11.5px] font-mono text-[var(--text-muted)] whitespace-nowrap">
+                      {formatDateWib(r.createdAt, true)}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        </section>
+
+        <aside className="xl:col-span-4 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3 text-[12.5px]">
+          <h2 className="text-[14px] font-bold">Vault Security Rules</h2>
+          <dl className="space-y-2.5 divide-y divide-[var(--border-subtle)]">
+            <div className="flex justify-between pt-1">
+              <dt className="text-[var(--text-secondary)]">Default State</dt>
+              <dd className="font-semibold">Masked (RO)</dd>
+            </div>
+            <div className="flex justify-between pt-2.5">
+              <dt className="text-[var(--text-secondary)]">Session Limit</dt>
+              <dd className="font-mono-num font-semibold">5–60 min</dd>
+            </div>
+            <div className="flex justify-between pt-2.5">
+              <dt className="text-[var(--text-secondary)]">Approval Gate</dt>
+              <dd className="font-semibold">Developer Only</dd>
+            </div>
+            <div className="flex justify-between pt-2.5">
+              <dt className="text-[var(--text-secondary)]">Mutation Guard</dt>
+              <dd className="font-mono text-[var(--status-success-ink)] font-semibold">HTTP 405</dd>
+            </div>
+          </dl>
+        </aside>
+      </div>
+
+      <TypedConfirmCrudModal
+        open={confirmOpen}
+        onClose={() => setConfirmOpen(false)}
+        title="Confirm Break-Glass PII Request"
+        description="Emits a prioritized PII Vault bell notification to Developer reviewers."
+        expectedToken="REQUEST-PII-ACCESS"
+        diffs={[
+          { field: "durationMinutes", before: "—", after: `${durationMinutes}m` },
+          { field: "scope", before: "—", after: scope },
+          { field: "reason", before: "—", after: reason.trim().slice(0, 60) },
+        ]}
+        onConfirm={async (tok) => {
+          try {
+            if (liveMode) {
+              await opsLiveApi.submitBreakGlassRequest(
+                { reason: reason.trim(), durationMinutes, scope },
+                tok
+              );
+              const refreshed = await opsLiveApi.listBreakGlassRequests();
+              setLiveRequests(refreshed.requests);
+            } else {
+              const res = submitPiiRequest({
+                scope,
+                durationMinutes,
+                reason: reason.trim(),
+              });
+              if (!res.ok) {
+                setErrorMsg(res.error);
+                return;
+              }
+            }
+            setReason("");
+            setErrorMsg(null);
+            setToast("Break-Glass request submitted and Developer notified.");
+          } catch (err) {
+            setErrorMsg(err instanceof Error ? err.message : "Failed to submit request.");
+          }
+        }}
+      />
+    </div>
+  );
+}
+
+// =====================================================================
+// 7. PII VAULT & ACCESS MANAGEMENT (/dev/customers) — Read-Only + 3A Queue
+// =====================================================================
 export function filterVisiblePiiCustomers(
   customers: OpsCustomerPiiDetail[],
   role: StaffRole,
@@ -1672,11 +3215,6 @@ export function filterVisiblePiiCustomers(
   return customers;
 }
 
-/**
- * Strictly READ-ONLY Customer PII Vault (/dev/customers & /dev/customers/:customerId).
- * Masked by default unless a valid 3-step Break-Glass session is active.
- * Zero edit/delete buttons or mutation handlers exist (PRD FR-24 / FR-add-15).
- */
 export function DevCustomersVaultPage() {
   const { customerId } = useParams();
   const {
@@ -1689,22 +3227,35 @@ export function DevCustomersVaultPage() {
     piiGrant,
     grantPiiAccess,
     revokePiiAccess,
+    denyPiiRequest,
+    revokePiiRequest,
     logPiiRecordViewed,
     refreshPiiGrants,
   } = useOps();
+
+  const [activeTab, setActiveTab] = useState<"directory" | "approvals" | "audit">("directory");
   const [modalOpen, setModalOpen] = useState(false);
   const [policiesOpen, setPoliciesOpen] = useState(false);
   const [policiesConfirmOpen, setPoliciesConfirmOpen] = useState(false);
   const [vaultPolicies, setVaultPolicies] = useState(DEFAULT_VAULT_POLICIES);
   const [activeReqId, setActiveReqId] = useState<string | undefined>(undefined);
+  const [denyTargetId, setDenyTargetId] = useState<string | null>(null);
+  const [denyNote, setDenyNote] = useState("");
+  const [approveQueueReq, setApproveQueueReq] = useState<BreakGlassRequestItem | null>(null);
+
   const [selectedId, setSelectedId] = useState<string | null>(customerId ?? null);
   const [recQuery, setRecQuery] = useState("");
   const [recFilter, setRecFilter] = useState<"all" | "active" | "dormant">("all");
   const [histQuery, setHistQuery] = useState("");
   const [histCat, setHistCat] = useState("all");
+  const [histRole, setHistRole] = useState("");
+  const [histStartDate, setHistStartDate] = useState("");
+  const [histEndDate, setHistEndDate] = useState("");
   const [histPage, setHistPage] = useState(1);
+
   const [liveCustomers, setLiveCustomers] = useState<OpsCustomerPiiDetail[]>([]);
   const [liveAudit, setLiveAudit] = useState<LiveAuditEntry[]>([]);
+  const [liveQueue, setLiveQueue] = useState<BreakGlassRequestItem[]>([]);
   const [vaultError, setVaultError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -1756,6 +3307,10 @@ export function DevCustomersVaultPage() {
         .getPiiAudit({ category: histCat, q: histQuery, page: histPage, limit: 50 })
         .then((res) => active && setLiveAudit(res.entries))
         .catch(() => undefined);
+      opsLiveApi
+        .listBreakGlassRequests()
+        .then((res) => active && setLiveQueue(res.requests))
+        .catch(() => undefined);
     }
     return () => {
       active = false;
@@ -1774,6 +3329,24 @@ export function DevCustomersVaultPage() {
     return c.fullName.toLowerCase().includes(n) || c.email.toLowerCase().includes(n) || c.phone.toLowerCase().includes(n);
   });
 
+  const combinedQueue: BreakGlassRequestItem[] = liveMode
+    ? liveQueue
+    : piiRequests.map((r) => ({
+        id: r.id,
+        requesterStaffId: r.requestedByEmail,
+        requesterName: r.requestedByName,
+        reason: r.reason,
+        durationMinutes: r.durationMinutes,
+        status: r.status,
+        reviewerName: r.reviewedByName ?? null,
+        reviewNote: r.reviewNote ?? null,
+        expiresAt: r.expiresAt ?? null,
+        createdAt: r.createdAt,
+        scope: r.scope,
+        targetCustomerId: r.targetCustomerId,
+      }));
+
+  const pendingQueueCount = combinedQueue.filter((r) => r.status === "pending").length;
   const activeCount = baseCustomers.filter((c) => !c.isDormant30Days).length;
   const dormantCount = baseCustomers.filter((c) => c.isDormant30Days).length;
   const selected = selectedId ? baseCustomers.find((c) => c.id === selectedId) ?? null : null;
@@ -1791,6 +3364,7 @@ export function DevCustomersVaultPage() {
       ? liveAudit.map((e) => ({
           id: e.id,
           actor: `${e.actorId} (${formatRoleLabel(e.actorRole)})`,
+          actorRole: e.actorRole,
           at: e.occurredAt ?? e.createdAt ?? "",
           eventType: e.eventType,
           target: e.targetId,
@@ -1799,89 +3373,110 @@ export function DevCustomersVaultPage() {
             e.eventType === "PII_MUTATION_BLOCKED"
               ? "HTTP 405 Denied"
               : e.eventType === "PII_ACCESS_GRANTED"
-                ? "3-Step · MFA"
+                ? "Verified Grant"
                 : e.eventType === "PII_POLICY_UPDATED"
-                  ? "3-Step · Signed"
+                  ? "Signed Policy"
                   : "Audit Verified",
         }))
       : auditLogs
           .filter((a) => a.action.startsWith("PII_") || a.target.toLowerCase().includes("pii"))
           .map((a) => ({
             id: a.id,
-            actor: a.actor,
+            actor: formatActorDisplay(a.actor),
+            actorRole: a.actor.toLowerCase().includes("developer")
+              ? "developer"
+              : a.actor.toLowerCase().includes("manager")
+                ? "admin_manager"
+                : "ordinary_admin",
             at: a.at,
             eventType: a.action,
             target: a.target,
             details: `${a.before} → ${a.after}`,
-            verification: a.action === "PII_MUTATION_BLOCKED" ? "HTTP 405 Denied" : "3-Step · MFA",
+            verification: a.action === "PII_MUTATION_BLOCKED" ? "HTTP 405 Denied" : "Audit Verified",
           }));
     return base.filter((e) => {
       if (histCat === "access_opened" && !e.eventType.includes("GRANTED") && !e.eventType.includes("REQUESTED")) return false;
       if (histCat === "policy_changes" && !e.eventType.includes("POLICY") && !e.eventType.includes("REVOKED")) return false;
       if (histCat === "record_views" && !e.eventType.includes("VIEWED")) return false;
       if (histCat === "blocked_405" && e.eventType !== "PII_MUTATION_BLOCKED") return false;
+      if (histRole && e.actorRole !== histRole) return false;
+      if (histStartDate && Date.parse(e.at) < Date.parse(histStartDate)) return false;
+      if (histEndDate && Date.parse(e.at) > Date.parse(`${histEndDate}T23:59:59+07:00`)) return false;
       if (!histQuery.trim()) return true;
       const n = histQuery.toLowerCase();
       return e.actor.toLowerCase().includes(n) || e.target.toLowerCase().includes(n) || e.eventType.toLowerCase().includes(n);
     });
-  }, [liveMode, liveAudit, auditLogs, histCat, histQuery]);
+  }, [liveMode, liveAudit, auditLogs, histCat, histRole, histStartDate, histEndDate, histQuery]);
 
   const pageSize = 5;
   const pagedVaultAudit = vaultAuditRows.slice((histPage - 1) * pageSize, histPage * pageSize);
+  const histFilterCount =
+    (histCat !== "all" ? 1 : 0) +
+    (histRole ? 1 : 0) +
+    (histStartDate ? 1 : 0) +
+    (histEndDate ? 1 : 0);
 
-  const handleExportAccessLog = async () => {
+  const handleExportAccessLog = async (format: ExportFormat) => {
     try {
       if (liveMode) {
-        const csv = await opsLiveApi.exportPiiAuditCsv();
-        downloadCsvFile("aus-pii-vault-access-log.csv", csv);
+        const { blob, filename } = await opsLiveApi.exportPiiAuditBinary(format);
+        downloadBlobFile(filename, blob);
       } else {
         // Strictly audit metadata only — zero raw unmasked emails/phones!
-        const csv = buildCsv(
-          ["actor", "date_time_wib", "event_type", "target_scope", "verification"],
-          vaultAuditRows.map((e) => [e.actor, formatDateWib(e.at, true), e.eventType, e.target, e.verification])
-        );
-        downloadCsvFile("aus-pii-vault-access-log.csv", csv);
+        triggerMockFormattedExport(format, {
+          baseFilename: "aus-pii-vault-access-log",
+          title: "Alpha Operations — PII Vault Access Audit Log",
+          subtitle: "Audit metadata only (zero raw emails, phones, or credentials)",
+          headers: ["actor", "date_time_wib", "event_type", "target_scope", "verification"],
+          rows: vaultAuditRows.map((e) => [e.actor, formatDateWib(e.at, true), e.eventType, e.target, e.verification]),
+          footerNote: "Strict PII-free export: zero raw emails, phones, hashes, or secrets.",
+        });
         if (staffUser) {
-          appendAudit(createAuditEntry("governance", "PII_AUDIT_EXPORTED", staffUser, "PII Access Log CSV", "—", `Exported ${vaultAuditRows.length} audit rows (zero raw PII)`));
+          appendAudit(
+            createAuditEntry(
+              "governance",
+              "PII_AUDIT_EXPORTED",
+              staffUser,
+              `PII Access Log (${format.toUpperCase()})`,
+              "—",
+              `Exported ${vaultAuditRows.length} metadata rows (zero raw PII)`
+            )
+          );
         }
       }
-      setToast("Exported PII-free access log CSV (audit metadata only).");
+      setToast(`Generated PII-free access log (.${format.toUpperCase()}, audit metadata only).`);
     } catch (err) {
       setVaultError(err instanceof Error ? err.message : "Access log export failed.");
     }
   };
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
+    <div className="space-y-5" data-testid="pii-vault-page">
+      <div className="flex flex-wrap xl:flex-nowrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
           <h1 className="font-display text-[22px] sm:text-[26px] font-bold tracking-tight flex items-center gap-2">
             <Lock className="w-5 h-5 text-[var(--brand-primary-aa)] shrink-0" aria-hidden="true" />
-            <span>Customer PII Vault (Read-Only)</span>
+            <span>PII Vault &amp; Access Management</span>
           </h1>
           <p className="text-[13px] text-[var(--text-secondary)] mt-0.5">
-            Zero edit or delete controls exist (HTTP 405 on any mutation). Credential hashes &amp; secrets are excluded.
+            Read-only Customer PII Vault (HTTP 405 on mutations). Masked by default until an approved Break-Glass session is active.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 xl:shrink-0">
+        <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 xl:shrink-0">
           {isDev && (
             <>
-              <button
-                type="button"
-                data-testid="pii-export-log-btn"
-                onClick={() => void handleExportAccessLog()}
-                className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                Export Access Log
-              </button>
+              <ExportFormatMenu
+                label="Generate Access Log"
+                testId="pii-export-log-btn"
+                onSelect={(fmt) => void handleExportAccessLog(fmt)}
+              />
               <button
                 type="button"
                 data-testid="pii-policies-btn"
                 onClick={() => setPoliciesOpen(true)}
                 className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px] font-semibold cursor-pointer"
               >
-                Access Policies
+                Vault Policies
               </button>
               {piiGrant?.active && (
                 <button
@@ -1926,243 +3521,553 @@ export function DevCustomersVaultPage() {
 
       {/* 4 KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
-        <KpiCard label="Total Customer Records" value={baseCustomers.length} sub={`${activeCount} Active · ${dormantCount} Dormant (${vaultPolicies.dormancyThresholdDays}d)`} />
         <KpiCard
-          label="Access Mode"
+          label="Active Access Grants"
           value={
             <>
-              <span>Read-Only</span>
-              <StatusBadge tone="success">HTTP 405</StatusBadge>
+              <span>{isBreakGlassActive ? 1 : 0}</span>
+              {isBreakGlassActive && <StatusBadge tone="success">1 Active</StatusBadge>}
             </>
           }
-          sub={isBreakGlassActive ? "Unmasked via Break-Glass" : "Masked by default"}
+          sub={
+            isBreakGlassActive && piiGrant
+              ? `Expires in ${formatMinutesSeconds(piiGrant.expiresAtMs, nowMs)}`
+              : "Masked / Locked"
+          }
         />
         <KpiCard
-          label="Break-Glass Status"
+          label="Pending Developer Confirm"
           value={
-            isBreakGlassActive ? (
-              <>
-                <span>Active</span>
-                <StatusBadge tone="warning">3-Step Verified</StatusBadge>
-              </>
-            ) : (
-              <span>Masked / Locked</span>
-            )
+            <>
+              <span>{pendingQueueCount}</span>
+              {pendingQueueCount > 0 && <StatusBadge tone="warning">{pendingQueueCount} Pending</StatusBadge>}
+            </>
           }
-          sub={isBreakGlassActive && piiGrant ? `Session expires in ${formatMinutesSeconds(piiGrant.expiresAtMs, nowMs)}` : "Requires 3-step verification"}
+          sub="Awaiting approval queue"
+          tone={pendingQueueCount > 0 ? "warning" : "neutral"}
         />
-        <KpiCard label="Vault Audit Events" value={vaultAuditRows.length} sub="Immutable history logged" />
+        <KpiCard
+          label="Total Requests"
+          value={combinedQueue.length}
+          sub={`${baseCustomers.length} records · ${activeCount} active · ${dormantCount} dormant`}
+        />
+        <KpiCard
+          label="Standard Session Limit"
+          value={`${vaultPolicies.breakGlassTtlMinutes} min`}
+          sub="Auto-expires & re-masks"
+        />
       </div>
 
-      {isDev && piiRequests.some((r) => r.status === "pending") && (
-        <section className="rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-4 space-y-2.5 text-[13px]">
-          <h2 className="text-[14px] font-bold">Pending Manager Break-Glass Requests</h2>
-          {piiRequests
-            .filter((r) => r.status === "pending")
-            .map((r) => (
-              <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
-                <div>
-                  <p className="font-semibold">
-                    {r.requestedByName} · {r.scope === "single_customer" ? "Single Customer" : "Full Directory"} ({r.durationMinutes}m)
-                  </p>
-                  <p className="text-[12px] text-[var(--text-secondary)]">{r.reason}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveReqId(r.id);
-                    setModalOpen(true);
-                  }}
-                  className="h-8 px-3 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12px] font-semibold cursor-pointer"
-                >
-                  Review &amp; 3-Step Unlock
-                </button>
-              </div>
-            ))}
-        </section>
-      )}
-
-      {/* Customer PII Records Table (ZERO buttons in tbody!) */}
-      <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
-        <div className="p-4 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
+      {/* Pending Banner shortcut when Developer has requests awaiting review */}
+      {isDev && pendingQueueCount > 0 && activeTab !== "approvals" && (
+        <section className="rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-4 flex flex-wrap items-center justify-between gap-2 text-[13px]">
           <div>
-            <h2 className="text-[14.5px] font-bold">Customer PII Records (Read-Only)</h2>
-            <p className="text-[12px] text-[var(--text-muted)]">Protected customer contact directory. Mutation controls disabled.</p>
+            <h2 className="text-[14px] font-bold">
+              {pendingQueueCount} Pending Manager Break-Glass Request{pendingQueueCount > 1 ? "s" : ""}
+            </h2>
+            <p className="text-[12px] text-[var(--text-secondary)]">
+              Approve (timed unmasking), deny with note, or review full request history.
+            </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="relative">
-              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
-              <input type="search" aria-label="Search customer records" value={recQuery} onChange={(e) => setRecQuery(e.target.value)} placeholder="Search customer, email, or phone..." className="h-8 pl-8 pr-3 w-[220px] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]" />
-            </label>
-            <select aria-label="Filter customer status" value={recFilter} onChange={(e) => setRecFilter(e.target.value as "all" | "active" | "dormant")} className="h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]">
-              <option value="all">All Records</option>
-              <option value="active">Active</option>
-              <option value="dormant">Dormant (30d)</option>
-            </select>
-          </div>
-        </div>
-        <div tabIndex={0} role="region" aria-label="Customer PII vault table" className="overflow-x-auto">
-          <table className="w-full text-[13px]">
-            <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left text-[12px]">
-              <tr>
-                <th className="py-2.5 px-4 font-medium">Customer Name</th>
-                <th className="py-2.5 px-4 font-medium">{isBreakGlassActive ? "Email (Unmasked RO)" : "Email (Masked RO)"}</th>
-                <th className="py-2.5 px-4 font-medium">{isBreakGlassActive ? "Phone (Unmasked RO)" : "Phone (Masked RO)"}</th>
-                <th className="py-2.5 px-4 font-medium">Dormant 30d</th>
-                <th className="py-2.5 px-4 font-medium">Last Active (WIB)</th>
-                <th className="py-2.5 px-4 font-medium">Access Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border-subtle)]">
-              {visibleCustomers.map((c) => {
-                const emailShown = liveMode || isBreakGlassActive ? c.email : maskEmailForVault(c.email);
-                const phoneShown = liveMode || isBreakGlassActive ? c.phone : maskPhoneForVault(c.phone);
-                return (
-                  <tr
-                    key={c.id}
-                    onClick={() => setSelectedId(c.id)}
-                    className="h-[52px] hover:bg-[var(--bg-surface)] cursor-pointer"
-                  >
-                    <td className="px-4 font-semibold whitespace-nowrap">
-                      <span className="inline-flex items-center gap-2.5">
-                        <span className="w-7 h-7 rounded-full bg-[var(--bg-muted)] text-[var(--text-primary)] text-[11px] font-bold inline-flex items-center justify-center shrink-0">
-                          {getStaffInitials(c.fullName)}
-                        </span>
-                        <span>{c.fullName}</span>
-                      </span>
-                    </td>
-                    <td className="px-4 font-mono text-[12px] whitespace-nowrap">{emailShown}</td>
-                    <td className="px-4 font-mono-num text-[12px] whitespace-nowrap">{phoneShown}</td>
-                    <td className="px-4 whitespace-nowrap">
-                      <StatusBadge tone={c.isDormant30Days ? "warning" : "success"}>
-                        {c.isDormant30Days ? "Dormant 30d" : "Active"}
-                      </StatusBadge>
-                    </td>
-                    <td className="px-4 font-mono text-[12px] text-[var(--text-muted)] whitespace-nowrap">
-                      {formatDateWib(c.lastActiveAt, true)}
-                    </td>
-                    <td className="px-4 whitespace-nowrap">
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11.5px] font-medium text-[var(--text-secondary)]">
-                        <Lock className="w-3 h-3" aria-hidden="true" />
-                        {isBreakGlassActive ? "RO · Verified" : "RO · Masked"}
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-        <p className="px-4 py-2.5 border-t border-[var(--border-subtle)] text-[11.5px] text-[var(--text-muted)]">
-          HTTP 405 enforced on PUT / PATCH / DELETE · Showing {visibleCustomers.length} of {baseCustomers.length} records
-        </p>
-      </section>
-
-      {selected && (
-        <section className="rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 space-y-3 text-[13px]">
-          <div className="flex items-center justify-between">
-            <h2 className="text-[16px] font-bold">Read-Only Record · {selected.fullName}</h2>
+          <div className="flex items-center gap-2">
+            {!liveMode && (
+              <button
+                type="button"
+                onClick={() => {
+                  const firstPending = piiRequests.find((r) => r.status === "pending");
+                  if (firstPending) {
+                    setActiveReqId(firstPending.id);
+                    setModalOpen(true);
+                  }
+                }}
+                className="h-8 px-3 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12px] font-semibold cursor-pointer"
+              >
+                Review &amp; 3-Step Unlock
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setSelectedId(null)}
-              aria-label="Close customer detail"
-              className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer"
+              onClick={() => setActiveTab("approvals")}
+              className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] text-[12px] font-semibold cursor-pointer"
             >
-              <X className="w-4 h-4" aria-hidden="true" />
+              Open Queue
             </button>
-          </div>
-          <p className="text-[12px] text-[var(--text-muted)]">
-            PII_RECORD_VIEWED logged · Terms {selected.termsVersion} · {selected.ordersCount} orders
-          </p>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <p className="text-[11px] uppercase font-semibold text-[var(--text-muted)]">Saved Addresses &amp; Coordinates</p>
-              {isBreakGlassActive ? (
-                selected.addresses.map((a, i) => (
-                  <p key={i} className="mt-1">
-                    <strong>{a.label}:</strong> {a.street}, {a.city}, {a.province} {a.postalCode} ({a.lat}, {a.lng})
-                  </p>
-                ))
-              ) : (
-                <p className="mt-1 text-[var(--text-muted)]">Masked — open 3-step Break-Glass session to view street address &amp; coordinates.</p>
-              )}
-            </div>
-            <div>
-              <p className="text-[11px] uppercase font-semibold text-[var(--text-muted)]">Device History</p>
-              {selected.devices.map((d, i) => (
-                <p key={i} className="mt-1">{d.label} · {d.city} · {formatDateWib(d.lastActiveAt, true)}</p>
-              ))}
-            </div>
           </div>
         </section>
       )}
 
-      {/* Vault Access, Change & Policy History */}
+      {/* Tab Navigation */}
+      <div role="tablist" aria-label="PII Vault sections" className="flex flex-wrap gap-1.5 border-b border-[var(--border-subtle)] pb-2">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "directory"}
+          onClick={() => setActiveTab("directory")}
+          className={`h-9 px-3.5 rounded-[var(--radius-md)] text-[13px] font-semibold cursor-pointer ${
+            activeTab === "directory"
+              ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
+              : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
+          }`}
+        >
+          Directory (Read-Only)
+        </button>
+        {isDev && (
+          <>
+            <button
+              type="button"
+              role="tab"
+              data-testid="pii-tab-approvals"
+              aria-selected={activeTab === "approvals"}
+              onClick={() => setActiveTab("approvals")}
+              className={`h-9 px-3.5 rounded-[var(--radius-md)] text-[13px] font-semibold cursor-pointer ${
+                activeTab === "approvals"
+                  ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
+              }`}
+            >
+              Pending Approvals ({pendingQueueCount})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "audit"}
+              onClick={() => setActiveTab("audit")}
+              className={`h-9 px-3.5 rounded-[var(--radius-md)] text-[13px] font-semibold cursor-pointer ${
+                activeTab === "audit"
+                  ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
+              }`}
+            >
+              Audit Log ({vaultAuditRows.length})
+            </button>
+          </>
+        )}
+      </div>
+
+      {/* Main 2-column Workspace + Vault Rules Right Rail */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        <div className="xl:col-span-9 space-y-4 min-w-0">
+          {activeTab === "directory" && (
+            <>
+              <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
+                <div className="p-4 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-[14.5px] font-bold">Customer PII Records (Read-Only)</h2>
+                    <p className="text-[12px] text-[var(--text-muted)]">
+                      Protected directory. Zero edit/delete buttons exist; HTTP 405 enforced server-side.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="relative">
+                      <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
+                      <input
+                        type="search"
+                        aria-label="Search customer records"
+                        value={recQuery}
+                        onChange={(e) => setRecQuery(e.target.value)}
+                        placeholder="Search customer, email, or phone..."
+                        className="h-8 pl-8 pr-3 w-[210px] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]"
+                      />
+                    </label>
+                    <select
+                      aria-label="Filter customer status"
+                      value={recFilter}
+                      onChange={(e) => setRecFilter(e.target.value as "all" | "active" | "dormant")}
+                      className="h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]"
+                    >
+                      <option value="all">All Records</option>
+                      <option value="active">Active</option>
+                      <option value="dormant">Dormant (30d)</option>
+                    </select>
+                  </div>
+                </div>
+                <div tabIndex={0} role="region" aria-label="Customer PII vault table" className="overflow-x-auto">
+                  <table className="w-full text-[13px]">
+                    <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left text-[12px]">
+                      <tr>
+                        <th className="py-2.5 px-4 font-medium">Customer Name</th>
+                        <th className="py-2.5 px-4 font-medium">
+                          {isBreakGlassActive ? "Email (Unmasked RO)" : "Email (Masked RO)"}
+                        </th>
+                        <th className="py-2.5 px-4 font-medium">
+                          {isBreakGlassActive ? "Phone (Unmasked RO)" : "Phone (Masked RO)"}
+                        </th>
+                        <th className="py-2.5 px-4 font-medium">Dormant</th>
+                        <th className="py-2.5 px-4 font-medium">Last Active (WIB)</th>
+                        <th className="py-2.5 px-4 font-medium">Access</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-subtle)]">
+                      {visibleCustomers.map((c) => {
+                        const emailShown = liveMode || isBreakGlassActive ? c.email : maskEmailForVault(c.email);
+                        const phoneShown = liveMode || isBreakGlassActive ? c.phone : maskPhoneForVault(c.phone);
+                        return (
+                          <tr
+                            key={c.id}
+                            onClick={() => setSelectedId(c.id)}
+                            className="h-[52px] hover:bg-[var(--bg-surface)] cursor-pointer"
+                          >
+                            <td className="px-4 font-semibold whitespace-nowrap">
+                              <span className="inline-flex items-center gap-2.5">
+                                <span className="w-7 h-7 rounded-full bg-[var(--bg-muted)] text-[var(--text-primary)] text-[11px] font-bold inline-flex items-center justify-center shrink-0">
+                                  {getStaffInitials(c.fullName)}
+                                </span>
+                                <span>{c.fullName}</span>
+                              </span>
+                            </td>
+                            <td className="px-4 font-mono text-[12px] whitespace-nowrap">{emailShown}</td>
+                            <td className="px-4 font-mono-num text-[12px] whitespace-nowrap">{phoneShown}</td>
+                            <td className="px-4 whitespace-nowrap">
+                              <StatusBadge tone={c.isDormant30Days ? "warning" : "success"}>
+                                {c.isDormant30Days ? "Dormant 30d" : "Active"}
+                              </StatusBadge>
+                            </td>
+                            <td className="px-4 font-mono text-[12px] text-[var(--text-muted)] whitespace-nowrap">
+                              {formatDateWib(c.lastActiveAt, true)}
+                            </td>
+                            <td className="px-4 whitespace-nowrap">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11.5px] font-medium text-[var(--text-secondary)]">
+                                <Lock className="w-3 h-3" aria-hidden="true" />
+                                {isBreakGlassActive ? "RO · Verified" : "RO · Masked"}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="px-4 py-2.5 border-t border-[var(--border-subtle)] text-[11.5px] text-[var(--text-muted)]">
+                  HTTP 405 enforced on PUT / PATCH / DELETE · Showing {visibleCustomers.length} of {baseCustomers.length} records
+                </p>
+              </section>
+
+              {selected && (
+                <section className="rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 space-y-3 text-[13px]">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-[16px] font-bold">Read-Only Record · {selected.fullName}</h2>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedId(null)}
+                      aria-label="Close customer detail"
+                      className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                  <p className="text-[12px] text-[var(--text-muted)]">
+                    PII_RECORD_VIEWED logged · Terms {selected.termsVersion} · {selected.ordersCount} orders
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <p className="text-[11px] uppercase font-semibold text-[var(--text-muted)]">Saved Addresses</p>
+                      {isBreakGlassActive ? (
+                        selected.addresses.map((a, i) => (
+                          <p key={i} className="mt-1">
+                            <strong>{a.label}:</strong> {a.street}, {a.city}, {a.province} {a.postalCode}
+                          </p>
+                        ))
+                      ) : (
+                        <p className="mt-1 text-[var(--text-muted)]">Masked — Break-Glass session required.</p>
+                      )}
+                    </div>
+                    <div>
+                      <p className="text-[11px] uppercase font-semibold text-[var(--text-muted)]">Device History</p>
+                      {selected.devices.map((d, i) => (
+                        <p key={i} className="mt-1">{d.label} · {d.city} · {formatDateWib(d.lastActiveAt, true)}</p>
+                      ))}
+                    </div>
+                  </div>
+                </section>
+              )}
+            </>
+          )}
+
+          {isDev && activeTab === "approvals" && (
+            <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
+              <div className="px-4 py-3 border-b border-[var(--border-subtle)]">
+                <h2 className="text-[14.5px] font-bold">Break-Glass Request Review Queue ({combinedQueue.length})</h2>
+                <p className="text-[12px] text-[var(--text-muted)]">
+                  Approve to activate a timed read-only unmasking session, deny with a required note, or revoke instantly.
+                </p>
+              </div>
+              <div className="divide-y divide-[var(--border-subtle)] text-[13px]">
+                {combinedQueue.length === 0 ? (
+                  <p className="p-6 text-center text-[var(--text-muted)]">No break-glass requests in queue.</p>
+                ) : (
+                  combinedQueue.map((r) => (
+                    <div key={r.id} className="p-4 flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold">{r.requesterName}</span>
+                          <StatusBadge
+                            tone={
+                              r.status === "approved"
+                                ? "success"
+                                : r.status === "pending"
+                                  ? "warning"
+                                  : "danger"
+                            }
+                          >
+                            {r.status}
+                          </StatusBadge>
+                          <span className="font-mono-num text-[12px] text-[var(--text-muted)]">{r.durationMinutes}m</span>
+                        </div>
+                        <p className="text-[var(--text-secondary)]">{r.reason}</p>
+                        {r.reviewNote && (
+                          <p className="text-[12px] text-[var(--text-muted)]">Note: {r.reviewNote}</p>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {r.status === "pending" && (
+                          <>
+                            <button
+                              type="button"
+                              data-testid={`pii-approve-${r.id}`}
+                              onClick={() => {
+                                if (liveMode) {
+                                  setApproveQueueReq(r);
+                                } else {
+                                  setActiveReqId(r.id);
+                                  setModalOpen(true);
+                                }
+                              }}
+                              className="h-8 px-3 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12px] font-semibold cursor-pointer"
+                            >
+                              Approve
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`pii-deny-${r.id}`}
+                              onClick={() => {
+                                setDenyTargetId(r.id);
+                                setDenyNote("");
+                              }}
+                              className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] text-[12px] font-semibold cursor-pointer"
+                            >
+                              Deny
+                            </button>
+                          </>
+                        )}
+                        {r.status === "approved" && (
+                          <button
+                            type="button"
+                            data-testid={`pii-revoke-${r.id}`}
+                            onClick={async () => {
+                              try {
+                                if (liveMode) {
+                                  await opsLiveApi.revokeBreakGlassRequest(r.id);
+                                  const res = await opsLiveApi.listBreakGlassRequests();
+                                  setLiveQueue(res.requests);
+                                  await refreshPiiGrants();
+                                } else {
+                                  revokePiiRequest(r.id);
+                                }
+                                setToast("Access revoked — records re-masked immediately.");
+                              } catch (err) {
+                                setVaultError(err instanceof Error ? err.message : "Failed to revoke request.");
+                              }
+                            }}
+                            className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--status-danger-ink)]/40 text-[var(--status-danger-ink)] text-[12px] font-semibold cursor-pointer"
+                          >
+                            Revoke
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </section>
+          )}
+        </div>
+
+        {/* Right rail: Vault Security Rules + Recent PII Access */}
+        <aside className="xl:col-span-3 space-y-4">
+          <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 sm:p-5 space-y-3 text-[12.5px]">
+            <h2 className="text-[14px] font-bold">Vault Security Rules</h2>
+            <dl className="space-y-2.5 divide-y divide-[var(--border-subtle)]">
+              <div className="flex justify-between pt-1 gap-2">
+                <dt className="text-[var(--text-secondary)]">Encryption</dt>
+                <dd>
+                  <StatusBadge tone="success">AES-256-GCM</StatusBadge>
+                </dd>
+              </div>
+              <div className="flex justify-between pt-2.5 gap-2">
+                <dt className="text-[var(--text-secondary)]">Auto-Timeout</dt>
+                <dd className="font-mono-num font-semibold">{vaultPolicies.breakGlassTtlMinutes} min default</dd>
+              </div>
+              <div className="flex justify-between pt-2.5 gap-2">
+                <dt className="text-[var(--text-secondary)]">Mutation Guard</dt>
+                <dd className="font-mono text-[11px] font-semibold text-[var(--status-success-ink)]">HTTP 405</dd>
+              </div>
+              <div className="flex justify-between pt-2.5 gap-2">
+                <dt className="text-[var(--text-secondary)]">Audit Export</dt>
+                <dd className="font-semibold">Metadata only</dd>
+              </div>
+            </dl>
+          </div>
+
+          {isDev && (
+            <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 sm:p-5 space-y-2.5 text-[12px]">
+              <h2 className="text-[13.5px] font-bold">Recent PII Access Log</h2>
+              {vaultAuditRows.slice(0, 3).map((e) => (
+                <div key={e.id} className="pt-2 border-t border-[var(--border-subtle)] first:border-t-0 first:pt-0">
+                  <p className="font-semibold text-[var(--text-primary)]">{e.eventType}</p>
+                  <p className="text-[var(--text-muted)] font-mono text-[11px]">{e.actor} · {formatDateWib(e.at, true)}</p>
+                </div>
+              ))}
+              <button
+                type="button"
+                onClick={() => setActiveTab("audit")}
+                className="text-[12px] font-semibold brand-link hover:underline cursor-pointer pt-1"
+              >
+                View Full PII Audit History →
+              </button>
+            </div>
+          )}
+        </aside>
+      </div>
+
+      {/* Vault Access, Change & Policy History (always visible for Developer on audit or directory view) */}
       {isDev && (
         <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
           <div className="p-4 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-[14.5px] font-bold">Vault Access, Change &amp; Policy History</h2>
-              <p className="text-[12px] text-[var(--text-muted)]">Immutable audit log of Break-Glass access, record views, policy updates, and blocked 405 mutations.</p>
+              <p className="text-[12px] text-[var(--text-muted)]">
+                Immutable audit log of Break-Glass access, record views, policy updates, and blocked 405 mutations.
+              </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <label className="relative">
                 <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
-                <input type="search" aria-label="Search vault history" value={histQuery} onChange={(e) => { setHistQuery(e.target.value); setHistPage(1); }} placeholder="Search actor, target, or event..." className="h-8 pl-8 pr-3 w-[195px] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]" />
+                <input
+                  type="search"
+                  aria-label="Search vault history"
+                  value={histQuery}
+                  onChange={(e) => {
+                    setHistQuery(e.target.value);
+                    setHistPage(1);
+                  }}
+                  placeholder="Search actor, target, or event..."
+                  className="h-9 pl-8 pr-3 w-[195px] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]"
+                />
               </label>
-              <div className="flex flex-wrap gap-1">
-                {[
-                  { id: "all", label: "All Events" },
-                  { id: "access_opened", label: "Access Opened" },
-                  { id: "policy_changes", label: "Policy Changes" },
-                  { id: "record_views", label: "Record Views" },
-                  { id: "blocked_405", label: "Blocked (405)" },
-                ].map((fp) => (
-                  <button
-                    key={fp.id}
-                    type="button"
-                    onClick={() => { setHistCat(fp.id); setHistPage(1); }}
-                    className={`h-8 px-2.5 rounded-full text-[11.5px] font-semibold border cursor-pointer ${
-                      histCat === fp.id
-                        ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] border-transparent"
-                        : "bg-[var(--bg-canvas)] text-[var(--text-secondary)] border-[var(--border-subtle)]"
-                    }`}
+              <FilterPopover
+                label="Filters"
+                testId="pii-history-filter-btn"
+                activeCount={histFilterCount}
+                onReset={() => {
+                  setHistCat("all");
+                  setHistRole("");
+                  setHistStartDate("");
+                  setHistEndDate("");
+                  setHistPage(1);
+                }}
+              >
+                <label className="block space-y-1">
+                  <span className="font-medium text-[var(--text-secondary)]">Event Type</span>
+                  <select
+                    value={histCat}
+                    onChange={(e) => {
+                      setHistCat(e.target.value);
+                      setHistPage(1);
+                    }}
+                    className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
                   >
-                    {fp.label}
-                  </button>
-                ))}
-              </div>
+                    <option value="all">All Events</option>
+                    <option value="access_opened">Access Opened / Requested</option>
+                    <option value="policy_changes">Policy Changes / Revoked</option>
+                    <option value="record_views">Record Views</option>
+                    <option value="blocked_405">Blocked (HTTP 405)</option>
+                  </select>
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-medium text-[var(--text-secondary)]">Actor Role Level</span>
+                  <select
+                    value={histRole}
+                    onChange={(e) => {
+                      setHistRole(e.target.value);
+                      setHistPage(1);
+                    }}
+                    className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                  >
+                    <option value="">All Roles</option>
+                    <option value="admin_manager">Admin Manager</option>
+                    <option value="developer">Developer</option>
+                  </select>
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block space-y-1">
+                    <span className="font-medium text-[var(--text-secondary)]">From</span>
+                    <input
+                      type="date"
+                      value={histStartDate}
+                      onChange={(e) => {
+                        setHistStartDate(e.target.value);
+                        setHistPage(1);
+                      }}
+                      className="w-full h-9 px-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="font-medium text-[var(--text-secondary)]">To</span>
+                    <input
+                      type="date"
+                      value={histEndDate}
+                      onChange={(e) => {
+                        setHistEndDate(e.target.value);
+                        setHistPage(1);
+                      }}
+                      className="w-full h-9 px-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                    />
+                  </label>
+                </div>
+              </FilterPopover>
             </div>
           </div>
           <div tabIndex={0} role="region" aria-label="Vault access history table" className="overflow-x-auto">
             <table className="w-full text-[12.5px]">
               <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left text-[12px]">
                 <tr>
-                  <th className="py-2.5 px-4 font-medium">Actor / Changed By</th>
+                  <th className="py-2.5 px-4 font-medium">Actor</th>
                   <th className="py-2.5 px-4 font-medium">Date &amp; Time (WIB)</th>
                   <th className="py-2.5 px-4 font-medium">Event / Action</th>
                   <th className="py-2.5 px-4 font-medium">Target / Scope</th>
-                  <th className="py-2.5 px-4 font-medium">Details &amp; Reason</th>
-                  <th className="py-2.5 px-4 font-medium">Verification / Auth</th>
+                  <th className="py-2.5 px-4 font-medium">Details</th>
+                  <th className="py-2.5 px-4 font-medium">Verification</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
                 {pagedVaultAudit.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-6 text-center text-[var(--text-muted)]">No vault events logged for this filter.</td>
+                    <td colSpan={6} className="py-6 text-center text-[var(--text-muted)]">
+                      No vault events logged for this filter.
+                    </td>
                   </tr>
                 ) : (
                   pagedVaultAudit.map((e) => (
                     <tr key={e.id} className="h-[46px]">
                       <td className="px-4 font-medium whitespace-nowrap">{e.actor}</td>
-                      <td className="px-4 font-mono text-[11.5px] text-[var(--text-muted)] whitespace-nowrap">{formatDateWib(e.at, true)}</td>
+                      <td className="px-4 font-mono text-[11.5px] text-[var(--text-muted)] whitespace-nowrap">
+                        {formatDateWib(e.at, true)}
+                      </td>
                       <td className="px-4 whitespace-nowrap">
-                        <StatusBadge tone={e.eventType === "PII_MUTATION_BLOCKED" ? "danger" : e.eventType.includes("GRANTED") ? "warning" : "info"}>
+                        <StatusBadge
+                          tone={
+                            e.eventType === "PII_MUTATION_BLOCKED"
+                              ? "danger"
+                              : e.eventType.includes("GRANTED")
+                                ? "warning"
+                                : "info"
+                          }
+                        >
                           {e.eventType}
                         </StatusBadge>
                       </td>
                       <td className="px-4 font-mono text-[11.5px] whitespace-nowrap">{e.target}</td>
-                      <td className="px-4 text-[var(--text-secondary)]">{e.details}</td>
+                      <td className="px-4 text-[var(--text-secondary)] max-w-[300px] truncate">{e.details}</td>
                       <td className="px-4 font-mono text-[11px] whitespace-nowrap">{e.verification}</td>
                     </tr>
                   ))
@@ -2170,8 +4075,99 @@ export function DevCustomersVaultPage() {
               </tbody>
             </table>
           </div>
-          <PaginationBar total={vaultAuditRows.length} page={histPage} pageSize={pageSize} label="audit entries" onPage={setHistPage} />
+          <PaginationBar
+            total={vaultAuditRows.length}
+            page={histPage}
+            pageSize={pageSize}
+            label="audit entries"
+            onPage={setHistPage}
+          />
         </section>
+      )}
+
+      {/* Deny Break-Glass Request Modal */}
+      <ModalShell
+        open={Boolean(denyTargetId)}
+        title="Deny Break-Glass Request"
+        onClose={() => setDenyTargetId(null)}
+      >
+        <div className="space-y-3">
+          <label className="block space-y-1">
+            <span className="font-medium">Reason for Denial (required, min 3 chars)</span>
+            <textarea
+              rows={3}
+              data-testid="pii-deny-note-input"
+              value={denyNote}
+              onChange={(e) => setDenyNote(e.target.value)}
+              placeholder="Explain why PII unmasking was denied..."
+              className="w-full px-3 py-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+            />
+          </label>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setDenyTargetId(null)}
+              className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              data-testid="pii-deny-confirm-btn"
+              disabled={denyNote.trim().length < 3}
+              onClick={async () => {
+                if (!denyTargetId) return;
+                try {
+                  if (liveMode) {
+                    await opsLiveApi.denyBreakGlassRequest(denyTargetId, denyNote.trim());
+                    const res = await opsLiveApi.listBreakGlassRequests();
+                    setLiveQueue(res.requests);
+                  } else {
+                    denyPiiRequest(denyTargetId, denyNote.trim());
+                  }
+                  setDenyTargetId(null);
+                  setToast("Break-Glass request denied and logged.");
+                } catch (err) {
+                  setVaultError(err instanceof Error ? err.message : "Failed to deny request.");
+                }
+              }}
+              className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--status-danger-solid)] text-[#FFFDF9] font-semibold disabled:opacity-40 cursor-pointer"
+            >
+              Confirm Deny
+            </button>
+          </div>
+        </div>
+      </ModalShell>
+
+      {/* Live Queue Approve Confirm */}
+      {approveQueueReq && (
+        <TypedConfirmCrudModal
+          open
+          onClose={() => setApproveQueueReq(null)}
+          title={`Approve Break-Glass · ${approveQueueReq.requesterName}`}
+          description={`Activates a ${approveQueueReq.durationMinutes}-minute timed read-only unmasking session and logs PII_ACCESS_GRANTED.`}
+          expectedToken="GRANT-PII-ACCESS"
+          risk="destructive"
+          diffs={[
+            { field: "requester", before: "pending", after: approveQueueReq.requesterName },
+            { field: "duration", before: "locked", after: `${approveQueueReq.durationMinutes} minutes` },
+          ]}
+          onConfirm={async (tok) => {
+            try {
+              await opsLiveApi.approveBreakGlassRequest(
+                approveQueueReq.id,
+                { reviewNote: "Approved via Developer Review Queue" },
+                tok
+              );
+              const res = await opsLiveApi.listBreakGlassRequests();
+              setLiveQueue(res.requests);
+              await refreshPiiGrants();
+              setToast("Approved Break-Glass request.");
+            } catch (err) {
+              setVaultError(err instanceof Error ? err.message : "Failed to approve request.");
+            }
+          }}
+        />
       )}
 
       {/* Vault Policies Modal */}
@@ -2179,18 +4175,36 @@ export function DevCustomersVaultPage() {
         <div className="space-y-3">
           <label className="block">
             <span className="text-[12px] font-medium block mb-1">Dormancy Alert Threshold (days)</span>
-            <input type="number" min={7} max={365} value={vaultPolicies.dormancyThresholdDays} onChange={(e) => setVaultPolicies({ ...vaultPolicies, dormancyThresholdDays: Number(e.target.value) })} className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num" />
+            <input
+              type="number"
+              min={7}
+              max={365}
+              value={vaultPolicies.dormancyThresholdDays}
+              onChange={(e) => setVaultPolicies({ ...vaultPolicies, dormancyThresholdDays: Number(e.target.value) })}
+              className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+            />
           </label>
           <label className="block">
             <span className="text-[12px] font-medium block mb-1">Default Break-Glass TTL (minutes)</span>
-            <input type="number" min={5} max={240} value={vaultPolicies.breakGlassTtlMinutes} onChange={(e) => setVaultPolicies({ ...vaultPolicies, breakGlassTtlMinutes: Number(e.target.value) })} className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num" />
+            <input
+              type="number"
+              min={5}
+              max={240}
+              value={vaultPolicies.breakGlassTtlMinutes}
+              onChange={(e) => setVaultPolicies({ ...vaultPolicies, breakGlassTtlMinutes: Number(e.target.value) })}
+              className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+            />
           </label>
           <p className="text-[12px] text-[var(--text-muted)]">
             HTTP Mutation Policy: <strong>405 Method Not Allowed</strong> (locked). Access log exports exclude raw unmasked PII.
           </p>
         </div>
         <div className="flex justify-end gap-2 pt-2">
-          <button type="button" onClick={() => setPoliciesOpen(false)} className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] cursor-pointer">
+          <button
+            type="button"
+            onClick={() => setPoliciesOpen(false)}
+            className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] cursor-pointer"
+          >
             Cancel
           </button>
           <button
@@ -2220,7 +4234,16 @@ export function DevCustomersVaultPage() {
           try {
             if (liveMode) await opsLiveApi.updateVaultPolicies(vaultPolicies, tok);
             else if (staffUser) {
-              appendAudit(createAuditEntry("governance", "PII_POLICY_UPDATED", staffUser, "Dormancy Threshold", "30d", `${vaultPolicies.dormancyThresholdDays}d`));
+              appendAudit(
+                createAuditEntry(
+                  "governance",
+                  "PII_POLICY_UPDATED",
+                  staffUser,
+                  "Dormancy Threshold",
+                  "30d",
+                  `${vaultPolicies.dormancyThresholdDays}d`
+                )
+              );
             }
             setToast("Vault access policies updated.");
           } catch (err) {
@@ -2235,9 +4258,7 @@ export function DevCustomersVaultPage() {
         requestId={activeReqId}
         initialScope={activeReq?.scope}
         initialMinutes={activeReq?.durationMinutes}
-        targetCustomerId={
-          activeReq?.targetCustomerId ?? selectedId ?? OPS_CUSTOMER_PII_DETAILS[0]?.id
-        }
+        targetCustomerId={activeReq?.targetCustomerId ?? selectedId ?? OPS_CUSTOMER_PII_DETAILS[0]?.id}
         onGrant={async (params) => {
           if (liveMode) {
             try {
@@ -2262,14 +4283,16 @@ export function DevCustomersVaultPage() {
               await refreshPiiGrants();
               return { ok: true as const };
             } catch (err) {
-              return { ok: false as const, error: err instanceof Error ? err.message : "Break-glass grant failed." };
+              return {
+                ok: false as const,
+                error: err instanceof Error ? err.message : "Break-glass grant failed.",
+              };
             }
           }
           return grantPiiAccess({
             scope: params.scope,
             durationMinutes: params.minutes,
-            targetCustomerId:
-              params.scope === "single_customer" ? params.targetCustomerId : undefined,
+            targetCustomerId: params.scope === "single_customer" ? params.targetCustomerId : undefined,
             typedConfirmationToken: params.typedConfirmationToken,
             totpCode: params.totpCode,
             requestId: params.requestId,
