@@ -10,6 +10,8 @@ import {
 async function navigateViaSidebar(page: import("@playwright/test").Page, label: string) {
   const openNavBtn = page.getByRole("button", { name: "Open navigation" });
   const nav = page.getByRole("navigation", { name: "Operations navigation" });
+  // Wait for AdminShell to mount before branching on responsive drawer toggle visibility
+  await expect(page.getByTestId("role-badge-readonly")).toBeVisible();
   const isMobile = await openNavBtn.isVisible();
   if (isMobile) {
     await expect(nav).toHaveCount(0);
@@ -287,11 +289,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await shell.gotoLogin();
     await shell.loginAs("staff1@aus.local", "482917");
     await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
-    const openNavBtn = page.getByRole("button", { name: "Open navigation" });
-    if (await openNavBtn.isVisible()) {
-      await openNavBtn.click();
-    }
-    await page.getByRole("link", { name: "Support Tickets" }).click();
+    await navigateViaSidebar(page, "Support Tickets");
     await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/tickets`);
     await expect(page.getByTestId("ops-tickets-console")).toBeVisible();
     const overflow = await page.evaluate(
