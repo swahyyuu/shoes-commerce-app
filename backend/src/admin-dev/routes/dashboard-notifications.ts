@@ -33,6 +33,9 @@ const DashboardBucketSchema = z.enum([
 const DashboardQuerySchema = z.object({
   bucket: DashboardBucketSchema.default("active_all"),
   q: z.string().trim().max(80).optional(),
+  range: z.enum(["7d", "8d", "14d", "30d"]).default("14d"),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).default(8),
 });
 
 const DEV_ONLY_NOTIFICATION_EVENTS = new Set([
@@ -58,10 +61,15 @@ export async function registerDashboardAndNotificationRoutes(
     await deps.realm.requireStaffSession(req, reply);
     const query = parseOrThrow(DashboardQuerySchema, req.query ?? {});
 
+    const rangeDays = Number(query.range.replace("d", "")) || 14;
     const [
       statusCountsRes,
       activeReturnOrdersRes,
       todaysOrdersRes,
+      revenueDeltaRes,
+      revenueSeriesRes,
+      genderBreakdownRes,
+      activeStaffRes,
       unreadChatsRes,
       lowStockRes,
     ] = await Promise.all([
@@ -75,6 +83,47 @@ export async function registerDashboardAndNotificationRoutes(
       deps.pool.query<{ count: number }>(
         `SELECT COUNT(*)::int AS count FROM commerce.orders
          WHERE (created_at AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date`
+      ),
+      deps.pool.query<{ today_net: string; yesterday_net: string }>(
+        `SELECT
+           COALESCE(SUM(net_merchandise_idr + service_charge_amount_idr + tax_amount_idr)
+             FILTER (WHERE (created_at AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date), 0)::bigint::text AS today_net,
+           COALESCE(SUM(net_merchandise_idr + service_charge_amount_idr + tax_amount_idr)
+             FILTER (WHERE (created_at AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date - 1), 0)::bigint::text AS yesterday_net
+         FROM commerce.orders
+         WHERE status IN ('paid','packing','shipped','delivered','exchanged')`
+      ),
+      deps.pool.query<{ day_ymd: string; net_idr: string }>(
+        `SELECT
+           TO_CHAR((created_at AT TIME ZONE 'Asia/Jakarta')::date, 'YYYY-MM-DD') AS day_ymd,
+           COALESCE(SUM(net_merchandise_idr + service_charge_amount_idr + tax_amount_idr), 0)::bigint::text AS net_idr
+         FROM commerce.orders
+         WHERE status IN ('paid','packing','shipped','delivered','exchanged')
+           AND (created_at AT TIME ZONE 'Asia/Jakarta')::date >= (NOW() AT TIME ZONE 'Asia/Jakarta')::date - ($1::int - 1)
+         GROUP BY day_ymd
+         ORDER BY day_ymd ASC`,
+        [rangeDays]
+      ),
+      deps.pool.query<{ bucket: string; units: number; net_idr: string }>(
+        `SELECT
+           CASE
+             WHEN oi.gender_snapshot = 'women' THEN 'Womens'
+             WHEN oi.gender_snapshot = 'kids' THEN 'Kids'
+             ELSE 'Mens'
+           END AS bucket,
+           COALESCE(SUM(oi.quantity), 0)::int AS units,
+           COALESCE(SUM(oi.unit_price_idr * oi.quantity), 0)::bigint::text AS net_idr
+         FROM commerce.order_items oi
+         JOIN commerce.orders o ON o.id = oi.order_id
+         WHERE o.status IN ('paid','packing','shipped','delivered','exchanged')
+         GROUP BY bucket`
+      ),
+      deps.pool.query<{ count: number }>(
+        `SELECT COUNT(*)::int AS count
+         FROM auth_staff.staff_accounts
+         WHERE status = 'active'
+           AND presence_status = 'online'
+           AND last_seen_at >= NOW() - INTERVAL '90 seconds'`
       ),
       deps.pool.query<{ count: number }>(
         "SELECT COUNT(*)::int AS count FROM commerce.chat_threads WHERE status = 'open'"
@@ -161,6 +210,16 @@ export async function registerDashboardAndNotificationRoutes(
       );
     }
 
+    const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    const countRes = await deps.pool.query<{ total: number }>(
+      `SELECT COUNT(*)::int AS total FROM commerce.orders o ${whereSql}`,
+      params
+    );
+    const total = countRes.rows[0]?.total ?? 0;
+    const totalPages = Math.max(1, Math.ceil(total / query.pageSize));
+    const safePage = Math.min(query.page, totalPages);
+    const offset = (safePage - 1) * query.pageSize;
+
     const ordersRes = await deps.pool.query<{
       id: string;
       order_token: string;
@@ -180,23 +239,57 @@ export async function registerDashboardAndNotificationRoutes(
          o.total_payment_idr, o.courier_name_snapshot, o.courier_tier_snapshot,
          o.awb_tracking_number, o.shipping_province, o.created_at
        FROM commerce.orders o
-       ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
-       ORDER BY o.created_at DESC
-       LIMIT 30`,
-      params
+       ${whereSql}
+       ORDER BY o.created_at DESC, o.id ASC
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, query.pageSize, offset]
     );
+
+    const todayNet = Number(revenueDeltaRes.rows[0]?.today_net ?? "0");
+    const yesterdayNet = Number(revenueDeltaRes.rows[0]?.yesterday_net ?? "0");
+    const revenueDeltaPercent =
+      yesterdayNet > 0
+        ? Math.round(((todayNet - yesterdayNet) / yesterdayNet) * 1000) / 10
+        : todayNet > 0
+          ? 100
+          : 0;
+
+    const genderMap = new Map(genderBreakdownRes.rows.map((r) => [r.bucket, r]));
+    const genderBreakdown = (["Mens", "Womens", "Kids"] as const).map((label) => ({
+      gender: label === "Mens" ? "men" : label === "Womens" ? "women" : "kids",
+      label,
+      units: genderMap.get(label)?.units ?? 0,
+      netIdr: Number(genderMap.get(label)?.net_idr ?? "0"),
+    }));
 
     return {
       bucket: query.bucket,
+      range: query.range,
       asOfWib: formatDateWib(new Date(), true),
       bucketCounts,
+      pagination: {
+        page: safePage,
+        pageSize: query.pageSize,
+        total,
+        totalPages,
+      },
       summary: {
         todaysOrdersCount: todaysOrdersRes.rows[0]?.count ?? 0,
+        todayNetRevenueIdr: todayNet,
+        yesterdayNetRevenueIdr: yesterdayNet,
+        revenueDeltaPercent,
         unprocessedOrdersCount: bucketCounts.not_processed,
         activeReturnsCount: activeReturnOrderIds.length,
         lowStockVariantsCount: lowStockRes.rows.length,
         unreadChatsCount: unreadChatsRes.rows[0]?.count ?? 0,
+        activeStaffCount: activeStaffRes.rows[0]?.count ?? 0,
       },
+      revenueSeries: revenueSeriesRes.rows.map((r) => ({
+        date: r.day_ymd,
+        label: formatDateWib(`${r.day_ymd}T00:00:00+07:00`, false).slice(0, 6),
+        netRevenueIdr: Number(r.net_idr),
+      })),
+      genderBreakdown,
       orders: ordersRes.rows.map((o) => ({
         id: o.id,
         orderToken: o.order_token,

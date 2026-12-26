@@ -956,6 +956,7 @@ export async function registerStaffAuthRoutes(
     await deps.realm.requireStaffSession(req, reply, {
       allowedRoles: ["admin_manager", "developer"],
     });
+    const onlineOnly = (req.query as { onlineOnly?: string } | undefined)?.onlineOnly === "true";
 
     const res = await deps.pool.query<{
       id: string;
@@ -980,33 +981,33 @@ export async function registerStaffAuthRoutes(
        LEFT JOIN commerce.chat_threads ct ON ct.assigned_staff_id = sa.id
        WHERE sa.status = 'active'
        GROUP BY sa.id
-       ORDER BY
-         CASE sa.presence_status WHEN 'online' THEN 0 WHEN 'idle' THEN 1 ELSE 2 END,
-         sa.last_seen_at DESC NULLS LAST`
+       ORDER BY sa.last_seen_at DESC NULLS LAST, sa.id ASC`
     );
 
     const nowMs = Date.now();
+    const mapped = res.rows.map((r) => {
+      const lastSeenMs = r.last_seen_at ? new Date(r.last_seen_at).getTime() : 0;
+      const within90s = lastSeenMs > 0 && nowMs - lastSeenMs <= 90_000;
+      // Heartbeat TTL: only staff actively heartbeating within 90s stay 'online' (BUG-170-01)
+      const liveStatus = within90s && r.presence_status === "online"
+        ? "online"
+        : r.presence_status === "idle" && within90s
+          ? "idle"
+          : "offline";
+      return {
+        id: r.id,
+        displayName: r.full_name,
+        email: r.email,
+        role: r.role,
+        presenceStatus: liveStatus,
+        lastSeenAt: r.last_seen_at ? new Date(r.last_seen_at).toISOString() : null,
+        lastSeenWib: r.last_seen_at ? formatDateWib(r.last_seen_at, true) : "Never",
+        activeChatsCount: r.active_chats_count,
+      };
+    });
+
     return {
-      staff: res.rows.map((r) => {
-        const lastSeenMs = r.last_seen_at ? new Date(r.last_seen_at).getTime() : 0;
-        const within90s = lastSeenMs > 0 && nowMs - lastSeenMs <= 90_000;
-        const liveStatus =
-          r.presence_status === "offline"
-            ? "offline"
-            : within90s
-              ? "online"
-              : r.presence_status;
-        return {
-          id: r.id,
-          displayName: r.full_name,
-          email: r.email,
-          role: r.role,
-          presenceStatus: liveStatus,
-          lastSeenAt: r.last_seen_at ? new Date(r.last_seen_at).toISOString() : null,
-          lastSeenWib: r.last_seen_at ? formatDateWib(r.last_seen_at, true) : "Never",
-          activeChatsCount: r.active_chats_count,
-        };
-      }),
+      staff: onlineOnly ? mapped.filter((s) => s.presenceStatus === "online") : mapped,
     };
   });
 }

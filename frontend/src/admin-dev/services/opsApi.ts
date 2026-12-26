@@ -328,6 +328,7 @@ const ORDER_STATUS_TO_BUCKET: Record<OrderStatus, OpsOrder["bucket"]> = {
   delivered: "delivered",
   cancelled: "cancelled",
   refunded: "cancelled",
+  exchanged: "delivered",
 };
 
 export function transitionOrderStatusMock(input: {

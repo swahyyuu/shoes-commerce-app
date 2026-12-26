@@ -176,6 +176,7 @@ export const OrderStatusSchema = z.enum([
   "delivered",
   "cancelled",
   "refunded",
+  "exchanged",
 ]);
 export const DiscountTypeSchema = z.enum(["percentage", "fixed_idr"]);
 export const PiiAccessScopeSchema = /* @__PURE__ */ z.enum(["single_customer", "full_directory"]);
@@ -188,6 +189,7 @@ export const VALID_ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   delivered: [],
   cancelled: ["refunded"],
   refunded: [],
+  exchanged: [],
 };
 
 export const ORDER_STATUS_RANK: Record<OrderStatus, number> = {
@@ -198,7 +200,31 @@ export const ORDER_STATUS_RANK: Record<OrderStatus, number> = {
   delivered: 4,
   cancelled: 5,
   refunded: 6,
+  exchanged: 7,
 };
+
+export function formatOrderStatusLabel(status: string): string {
+  switch (status) {
+    case "pending_payment":
+      return "Pending Payment";
+    case "paid":
+      return "Awaiting Packing";
+    case "packing":
+      return "Packing";
+    case "shipped":
+      return "Shipping";
+    case "delivered":
+      return "Delivered";
+    case "cancelled":
+      return "Cancelled";
+    case "refunded":
+      return "Refunded";
+    case "exchanged":
+      return "Exchanged";
+    default:
+      return status.replace(/_/g, " ");
+  }
+}
 
 export function isBackwardOrderTransition(from: OrderStatus, to: OrderStatus): boolean {
   return ORDER_STATUS_RANK[to] < ORDER_STATUS_RANK[from];

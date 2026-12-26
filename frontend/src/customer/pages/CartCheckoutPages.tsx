@@ -1294,11 +1294,13 @@ function SwipeToConfirm({
   totalLabel,
   submitting,
   disabled = false,
+  missingFields = [],
   onConfirm,
 }: {
   totalLabel: string;
   submitting: boolean;
   disabled?: boolean;
+  missingFields?: string[];
   onConfirm: () => Promise<boolean>;
 }) {
   const trackRef = useRef<HTMLDivElement>(null);
@@ -1389,7 +1391,7 @@ function SwipeToConfirm({
         data-testid="swipe-to-confirm"
         aria-label={
           disabled
-            ? "Add a phone number to enable order confirmation"
+            ? `Complete required checkout fields to unlock order confirmation: ${missingFields.join(", ") || "profile phone"}`
             : `Swipe right or press Enter to confirm order totaling ${totalLabel}`
         }
         aria-valuemin={0}
@@ -1415,7 +1417,9 @@ function SwipeToConfirm({
           style={{ opacity: confirmed ? 1 : Math.max(0.25, 1 - progress * 0.7) }}
         >
           {disabled
-            ? "Save a phone number to confirm order"
+            ? missingFields.length > 0
+              ? `Complete ${missingFields.length} required field${missingFields.length === 1 ? "" : "s"} to unlock`
+              : "Save a phone number to confirm order"
             : confirmed || submitting
               ? "Confirming order..."
               : `Swipe to Confirm Order · ${totalLabel}`}
@@ -1435,9 +1439,14 @@ function SwipeToConfirm({
           )}
         </span>
       </div>
-      <p className="text-[11.5px] text-[var(--text-muted)] text-center">
+      <p
+        data-testid="swipe-lock-hint"
+        className="text-[11.5px] text-[var(--text-muted)] text-center"
+      >
         {disabled
-          ? "Swipe-to-Confirm unlocks as soon as your profile phone number is saved."
+          ? missingFields.length > 0
+            ? `Missing required fields: ${missingFields.join(" · ")}`
+            : "Swipe-to-Confirm unlocks as soon as your profile phone number is saved."
           : (
             <>
               Drag slider right on touch/desktop, or focus and press{" "}
@@ -1479,6 +1488,7 @@ export function CheckoutPage() {
   const orderSubmittedRef = useRef(false);
   const allowLeaveRef = useRef(false);
   const [pendingLeaveHref, setPendingLeaveHref] = useState<string | null>(null);
+  const [termsAccepted, setTermsAccepted] = useState(true);
   const leaveStayRef = useRef<HTMLButtonElement>(null);
   const leaveModalRef = useRef<HTMLDivElement>(null);
 
@@ -1684,12 +1694,6 @@ export function CheckoutPage() {
     : mockPricing;
 
   const validatePrerequisites = (): { step: CheckoutStep; error: string } | null => {
-    if (!hasValidPhone) {
-      return {
-        step: 4,
-        error: "Please add a phone number to your profile before placing an order.",
-      };
-    }
     if (!activeAddress) {
       return { step: 1, error: "Select or add a delivery address before continuing." };
     }
@@ -1699,8 +1703,30 @@ export function CheckoutPage() {
     if (!PAYMENT_METHODS.some((m) => m.value === selectedMethod)) {
       return { step: 3, error: "Select a valid payment method." };
     }
+    if (!hasValidPhone) {
+      return {
+        step: 4,
+        error: "Please add a phone number to your profile before placing an order.",
+      };
+    }
+    if (!termsAccepted) {
+      return {
+        step: 4,
+        error: "Confirm that you agree to the order & 30-minute payment terms.",
+      };
+    }
     return null;
   };
+
+  const missingCheckoutFields = useMemo(() => {
+    const missing: string[] = [];
+    if (!activeAddress) missing.push("Shipping address");
+    if (!activeTier?.id) missing.push("Courier & service tier");
+    if (!PAYMENT_METHODS.some((m) => m.value === selectedMethod)) missing.push("Payment method");
+    if (!hasValidPhone) missing.push("Phone number");
+    if (!termsAccepted) missing.push("Order consent checkbox");
+    return missing;
+  }, [activeAddress, activeTier?.id, selectedMethod, hasValidPhone, termsAccepted]);
 
   const handleSelectPaymentMethod = (method: PaymentMethod) => {
     const currentDerived = derivePaymentMethodFromChannel(checkoutDraft.paymentChannel);
@@ -2303,10 +2329,24 @@ export function CheckoutPage() {
                   />
                 )}
 
+                <label className="flex items-start gap-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-[12.5px] text-[var(--text-secondary)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={termsAccepted}
+                    onChange={(e) => setTermsAccepted(e.target.checked)}
+                    data-testid="checkout-consent-checkbox"
+                    className="mt-0.5 accent-[var(--brand-primary-aa)]"
+                  />
+                  <span>
+                    I confirm my shipping address, courier tier, and payment selection are accurate (30-minute stock hold applies).
+                  </span>
+                </label>
+
                 <SwipeToConfirm
                   totalLabel={formatIdr(pricing.total)}
                   submitting={submitting}
-                  disabled={!hasValidPhone}
+                  disabled={missingCheckoutFields.length > 0}
+                  missingFields={missingCheckoutFields}
                   onConfirm={handleConfirm}
                 />
               </div>

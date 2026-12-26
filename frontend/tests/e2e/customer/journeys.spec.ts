@@ -527,7 +527,7 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page.getByText(/sandbox/i)).toHaveCount(0);
     await flow.simulatePaymentSuccess();
     await expect(page).toHaveURL(/\/orders\/ord_tkn_/);
-    await expect(page.getByText(/^paid$/i).first()).toBeVisible();
+    await expect(page.getByText(/^(paid|awaiting packing)$/i).first()).toBeVisible();
     await expect(page.getByTestId("order-shipping-coords")).toHaveText(movedCoords);
     await assertZeroSensitiveStorage(page);
   });
@@ -1469,5 +1469,52 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       () => document.documentElement.scrollWidth - window.innerWidth
     );
     expect(overflow).toBeLessThanOrEqual(0);
+  });
+
+  test("J-18 @mock v1.7.0 Wave 2: support ticket thread redesign, checkout swipe lock & vertical tracking timeline", async ({
+    page,
+  }) => {
+    const auth = new CustomerAuthPage(page);
+    await auth.loginAsBudi();
+
+    const vp = page.viewportSize();
+    const isDesktop = !vp || vp.width >= 600;
+
+    // 1. Support ticket thread panel redesign + filter pills with counts
+    await page.goto(`${CUSTOMER_BASE_URL}/settings/support`);
+    await expect(page.getByTestId("ticket-filter-all")).toContainText(/\(\d+\)/);
+    await page.getByTestId("toggle-ticket-TKT-7P2M9K").click();
+    const threadPanel = page.getByTestId("ticket-thread-panel-TKT-7P2M9K");
+    await expect(threadPanel).toBeVisible();
+    await expect(threadPanel).toContainText(/Conversation Thread/i);
+    await expect(threadPanel).toContainText(/Rina Putri/i);
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v170-w2/customer-support-ticket-desktop.png", fullPage: true });
+    }
+
+    // 2. Order Tracking vertical connecting line timeline + Shipping label
+    await page.goto(`${CUSTOMER_BASE_URL}/orders/ord_tkn_K8mP2xLqR7vN4wTz`);
+    await expect(page.getByTestId("order-tracking-timeline")).toBeVisible();
+    await expect(page.locator("body")).toContainText(/Shipping/i);
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v170-w2/customer-order-tracking-desktop.png", fullPage: true });
+    }
+
+    // 3. Checkout swipe lock when required consent checkbox is unchecked
+    await page.goto(`${CUSTOMER_BASE_URL}/catalog`);
+    await page.locator("article a").first().click();
+    await page.getByRole("button", { name: "Add to Cart" }).click();
+    await page.goto(`${CUSTOMER_BASE_URL}/checkout`);
+    await page.locator("#chk-trigger-4").click();
+    const consent = page.getByTestId("checkout-consent-checkbox");
+    await expect(consent).toBeVisible();
+    await consent.uncheck();
+    await expect(page.getByTestId("swipe-to-confirm")).toHaveAttribute("aria-disabled", "true");
+    await expect(page.getByTestId("swipe-lock-hint")).toContainText(/Order consent checkbox/i);
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v170-w2/customer-checkout-lock-desktop.png", fullPage: true });
+    }
+    await consent.check();
+    await expect(page.getByTestId("swipe-to-confirm")).toHaveAttribute("aria-disabled", "false");
   });
 });

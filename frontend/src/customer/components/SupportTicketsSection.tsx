@@ -299,6 +299,35 @@ export function SupportTicketsSection({ nextPath = "/settings/support" }: { next
     return () => document.removeEventListener("mousedown", onOutside);
   }, []);
 
+  const handlePrefillResubmit = (t: LiveSupportTicket) => {
+    setCategory(t.category || "order_problem");
+    setSubject(`Re-submission: ${t.subject}`.slice(0, 120));
+    setMessage(
+      `Re-submitting request for order ${t.orderLookupCode ?? ""}. Previous ticket ${t.ticketCode} return was rejected. Updated details: `
+    );
+    if (t.orderLookupCode) {
+      const matched = eligibleOrders.find((o) => o.lookupCode === t.orderLookupCode) ?? null;
+      setSelectedOrder(matched);
+      setManualOrderCode(matched ? "" : t.orderLookupCode);
+    }
+    setSubmitSuccess(null);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const statusCounts = useMemo(() => {
+    const counts: Record<TicketStatusFilter, number> = {
+      all: tickets.length,
+      open: 0,
+      in_progress: 0,
+      resolved: 0,
+      closed: 0,
+    };
+    for (const t of tickets) {
+      counts[t.status] = (counts[t.status] ?? 0) + 1;
+    }
+    return counts;
+  }, [tickets]);
+
   const visibleTickets = useMemo(() => {
     if (liveMode) return tickets;
     if (statusFilter === "all") return tickets;
@@ -915,7 +944,7 @@ export function SupportTicketsSection({ nextPath = "/settings/support" }: { next
                       : "border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  {label}
+                  {label} ({statusCounts[st]})
                 </button>
               );
             })}
@@ -987,18 +1016,102 @@ export function SupportTicketsSection({ nextPath = "/settings/support" }: { next
                   </div>
 
                   {expanded && (
-                    <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 space-y-4">
-                      <div className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] p-3.5 text-[13px] text-[var(--text-primary)] leading-relaxed">
-                        <p className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)] mb-1">
-                          Original Report
+                    <div
+                      data-testid={`ticket-thread-panel-${t.ticketCode}`}
+                      className="border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 sm:p-5 space-y-4"
+                    >
+                      {/* Linked Order Summary Strip */}
+                      {detailed.linkedOrder && (
+                        <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-peach-soft)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Package className="w-4 h-4 text-[var(--brand-primary-aa)] shrink-0" aria-hidden="true" />
+                            <span className="font-mono-num font-bold text-[var(--text-primary)]">
+                              {detailed.linkedOrder.lookupCode}
+                            </span>
+                            {detailed.linkedOrder.status && (
+                              <StatusBadge tone="neutral">
+                                {detailed.linkedOrder.status.replace(/_/g, " ")}
+                              </StatusBadge>
+                            )}
+                            {detailed.linkedOrder.totalPaymentIdr != null && (
+                              <span className="font-mono-num text-[var(--text-secondary)] tabular-nums">
+                                {formatIdr(detailed.linkedOrder.totalPaymentIdr)}
+                              </span>
+                            )}
+                          </div>
+                          {detailed.linkedOrder.deliveredAt && (
+                            <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                              Delivered {formatDateWib(detailed.linkedOrder.deliveredAt)}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Rejected Return Re-submit Callout */}
+                      {detailed.linkedReturnStatus === "rejected" && (
+                        <div
+                          data-testid={`ticket-resubmit-banner-${t.ticketCode}`}
+                          className="rounded-[var(--radius-md)] border border-[var(--status-warning-ink)]/30 bg-[var(--status-warning-bg)] px-3.5 py-3 flex flex-wrap items-center justify-between gap-2.5 text-[12.5px]"
+                        >
+                          <span className="font-medium text-[var(--status-warning-ink)]">
+                            The linked return/exchange request was rejected. You can submit an updated support ticket with new evidence.
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`ticket-resubmit-btn-${t.ticketCode}`}
+                            onClick={() => handlePrefillResubmit(detailed)}
+                            className="h-8 px-3 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12px] font-semibold cursor-pointer shrink-0"
+                          >
+                            Re-submit Support Ticket
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Conversation Thread Bubbles */}
+                      <div className="space-y-2.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)]">
+                          Conversation Thread
                         </p>
-                        {t.message}
+                        <div className="space-y-2.5">
+                          <div className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3.5 text-[13px] leading-relaxed">
+                            <p className="text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                              You ({user?.fullName ?? "Customer"}) &bull;{" "}
+                              <span className="font-mono">{formatDateWib(t.createdAt, true)}</span>
+                            </p>
+                            <p className="text-[var(--text-primary)]">{t.message}</p>
+                            {threadAttachments.length > 0 && (
+                              <p className="mt-2 inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                                <Paperclip className="w-3 h-3" aria-hidden="true" />
+                                {threadAttachments.length} private WebP attachment{threadAttachments.length === 1 ? "" : "s"}
+                              </p>
+                            )}
+                          </div>
+
+                          {threadMessages.map((m) => (
+                            <div
+                              key={m.id}
+                              className={`rounded-[var(--radius-md)] p-3.5 text-[13px] border leading-relaxed ${
+                                m.senderRole === "staff"
+                                  ? "bg-[var(--bg-elevated)] border-[var(--brand-primary-aa)]/30 sm:mr-8"
+                                  : "bg-[var(--bg-surface)] border-[var(--border-subtle)] sm:ml-8"
+                              }`}
+                            >
+                              <p className="text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                                {m.senderRole === "staff"
+                                  ? `${m.senderDisplayName} · Support Team`
+                                  : `You (${m.senderDisplayName})`} &bull;{" "}
+                                <span className="font-mono">{formatDateWib(m.createdAt, true)}</span>
+                              </p>
+                              <p className="text-[var(--text-primary)]">{m.body}</p>
+                            </div>
+                          ))}
+                        </div>
                       </div>
 
                       {threadAttachments.length > 0 && (
                         <div className="space-y-2">
                           <p className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)]">
-                            Attached Evidence (Converted to WebP)
+                            Evidence Attachments (EXIF-stripped WebP)
                           </p>
                           <div className="flex flex-wrap gap-2.5">
                             {threadAttachments.map((att) => (
@@ -1027,30 +1140,10 @@ export function SupportTicketsSection({ nextPath = "/settings/support" }: { next
                         </div>
                       )}
 
-                      {threadMessages.length > 0 && (
-                        <div className="space-y-2">
-                          <p className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)]">
-                            Conversation
-                          </p>
-                          <div className="space-y-2">
-                            {threadMessages.map((m) => (
-                              <div
-                                key={m.id}
-                                className={`rounded-[var(--radius-md)] p-3 text-[13px] border ${
-                                  m.senderRole === "staff"
-                                    ? "bg-[var(--bg-surface)] border-[var(--border-strong)]"
-                                    : "bg-[var(--bg-canvas)] border-[var(--border-subtle)]"
-                                }`}
-                              >
-                                <p className="text-[11px] font-semibold text-[var(--text-muted)] mb-1">
-                                  {m.senderRole === "staff" ? `${m.senderDisplayName} · Support Team` : "You"} &bull;{" "}
-                                  {formatDateWib(m.createdAt, true)}
-                                </p>
-                                <p className="text-[var(--text-primary)]">{m.body}</p>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
+                      {t.status === "open" && threadMessages.length === 0 && (
+                        <p className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-[12px] text-[var(--text-secondary)]">
+                          Your ticket is in our triage queue. Support agents respond during 09:00–21:00 WIB (average reply under 30 min).
+                        </p>
                       )}
 
                       {t.status !== "closed" ? (
@@ -1079,7 +1172,7 @@ export function SupportTicketsSection({ nextPath = "/settings/support" }: { next
                               className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                             >
                               <Send className="w-3.5 h-3.5" aria-hidden="true" />
-                              Send
+                              Send Reply
                             </button>
                           </div>
                         </div>

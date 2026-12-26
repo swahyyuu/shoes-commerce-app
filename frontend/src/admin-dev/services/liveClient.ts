@@ -341,15 +341,34 @@ export const opsLiveApi = {
       body: JSON.stringify({ status }),
     }),
   logout: () => opsJson<{ loggedOut: boolean }>("/auth/logout", { method: "POST" }),
-  getOnlineStaff: () => opsJson<{ staff: LiveStaffProfile[] }>("/staff/online"),
+  getOnlineStaff: (onlineOnly = true) =>
+    opsJson<{ staff: Array<LiveStaffProfile & { displayName?: string; activeChatsCount?: number }> }>(
+      `/staff/online${toQueryString({ onlineOnly: onlineOnly ? "true" : "false" })}`
+    ),
 
   // Dashboard Overview
-  getDashboard: (bucket = "active_all") =>
-    opsJson<{
+  getDashboard: (params: { bucket?: string; range?: "7d" | "8d" | "14d" | "30d"; page?: number; pageSize?: number } | string = "active_all") => {
+    const q = typeof params === "string" ? { bucket: params } : params;
+    return opsJson<{
       bucket: string;
+      range?: string;
       bucketCounts: Record<string, number>;
-      todaysOrdersCount: number;
-      unreadChatsCount: number;
+      pagination?: { page: number; pageSize: number; total: number; totalPages: number };
+      summary?: {
+        todaysOrdersCount: number;
+        todayNetRevenueIdr: number;
+        yesterdayNetRevenueIdr: number;
+        revenueDeltaPercent: number | null;
+        unprocessedOrdersCount: number;
+        activeReturnsCount: number;
+        lowStockVariantsCount: number;
+        unreadChatsCount: number;
+        activeStaffCount: number;
+      };
+      revenueSeries?: Array<{ date: string; label: string; netRevenueIdr: number }>;
+      genderBreakdown?: Array<{ gender: string; label: string; units: number; netIdr: number }>;
+      todaysOrdersCount?: number;
+      unreadChatsCount?: number;
       lowStockAlerts: Array<{
         variantId: string;
         productId: string;
@@ -361,12 +380,40 @@ export const opsLiveApi = {
         stockAvailable: number;
         lowStockThreshold: number;
       }>;
-      recentOrders: Array<Record<string, unknown>>;
-    }>(`/dashboard/overview${toQueryString({ bucket })}`),
+      orders?: Array<Record<string, unknown>>;
+      recentOrders?: Array<Record<string, unknown>>;
+    }>(`/dashboard/overview${toQueryString(q)}`);
+  },
 
   // Orders (FR-10)
-  listOrders: (params?: { bucket?: string; status?: string; q?: string }) =>
-    opsJson<{ orders: Array<Record<string, unknown>> }>(`/orders${toQueryString(params ?? {})}`),
+  listOrders: (params?: {
+    bucket?: string;
+    status?: string;
+    paymentChannel?: string;
+    courier?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    sort?: "newest" | "oldest";
+    q?: string;
+    page?: number;
+    pageSize?: number;
+  }) =>
+    opsJson<{
+      page?: number;
+      pageSize?: number;
+      total?: number;
+      totalPages?: number;
+      awaitingPackingCount?: number;
+      kpis?: {
+        totalOrders: number;
+        awaitingPacking: number;
+        shipping: number;
+        delivered: number;
+        pendingPayment: number;
+        cancelled: number;
+      };
+      orders: Array<Record<string, unknown>>;
+    }>(`/orders${toQueryString(params ?? {})}`),
   getOrderDetail: (orderToken: string, revealContact = true) =>
     opsJson<{ order: Record<string, unknown> }>(
       `/orders/${encodeURIComponent(orderToken)}${toQueryString({ revealContact: revealContact ? "true" : "false" })}`

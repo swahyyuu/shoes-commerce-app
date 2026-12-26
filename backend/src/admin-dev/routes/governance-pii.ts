@@ -353,7 +353,7 @@ export async function registerGovernanceAndPiiRoutes(
               presence_status, last_seen_at, created_at, updated_at
        FROM auth_staff.staff_accounts
        ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
-       ORDER BY created_at DESC`,
+       ORDER BY last_seen_at DESC NULLS LAST, id ASC`,
       params
     );
 

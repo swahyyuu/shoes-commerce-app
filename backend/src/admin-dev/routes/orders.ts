@@ -62,6 +62,8 @@ interface OpsOrderRow {
   awb_tracking_number: string | null;
   shipping_province: string;
   shipping_snapshot_enc: string;
+  customer_notes?: string | null;
+  order_notes?: string | null;
   cancel_reason: string | null;
   created_at: Date;
   updated_at: Date;
@@ -86,8 +88,13 @@ interface OpsOrderItemRow {
 const OrdersListQuerySchema = z.object({
   status: OrderStatusSchema.optional(),
   paymentChannel: PaymentChannelSchema.optional(),
+  courier: z.string().trim().max(60).optional(),
+  dateFrom: z.string().optional(),
+  dateTo: z.string().optional(),
+  sort: z.enum(["newest", "oldest"]).default("newest"),
   q: z.string().trim().max(80).optional(),
   page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).default(10),
 });
 
 const OrderTransitionSchema = z.object({
@@ -131,27 +138,86 @@ export async function registerOrdersRoutes(
       params.push(query.paymentChannel);
       where.push(`o.payment_channel = $${params.length}`);
     }
+    if (query.courier) {
+      params.push(query.courier);
+      where.push(`LOWER(o.courier_name_snapshot) = LOWER($${params.length})`);
+    }
+    if (query.dateFrom && !Number.isNaN(Date.parse(query.dateFrom))) {
+      params.push(new Date(query.dateFrom).toISOString());
+      where.push(`o.created_at >= $${params.length}::timestamptz`);
+    }
+    if (query.dateTo && !Number.isNaN(Date.parse(query.dateTo))) {
+      params.push(new Date(query.dateTo).toISOString());
+      where.push(`o.created_at <= $${params.length}::timestamptz`);
+    }
     if (query.q) {
       params.push(`%${escapeLike(query.q)}%`);
+      const idx = params.length;
       where.push(
-        `(o.lookup_code ILIKE $${params.length} ESCAPE '\\' OR COALESCE(o.awb_tracking_number, '') ILIKE $${params.length} ESCAPE '\\' OR o.shipping_province ILIKE $${params.length} ESCAPE '\\')`
+        `(o.lookup_code ILIKE $${idx} ESCAPE '\\'
+          OR COALESCE(o.awb_tracking_number, '') ILIKE $${idx} ESCAPE '\\'
+          OR o.shipping_province ILIKE $${idx} ESCAPE '\\'
+          OR o.courier_name_snapshot ILIKE $${idx} ESCAPE '\\'
+          OR EXISTS (
+            SELECT 1 FROM commerce.order_items oi_s
+            LEFT JOIN commerce.products p_s ON p_s.id = oi_s.product_id
+            WHERE oi_s.order_id = o.id
+              AND (oi_s.product_name_snapshot ILIKE $${idx} ESCAPE '\\'
+                OR COALESCE(p_s.sku_base_code, '') ILIKE $${idx} ESCAPE '\\')
+          ))`
       );
     }
 
-    const offset = (query.page - 1) * 50;
-    params.push(offset);
+    const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    const orderDir = query.sort === "oldest" ? "ASC" : "DESC";
+
+    const [countRes, kpiRes] = await Promise.all([
+      deps.pool.query<{ total: number }>(
+        `SELECT COUNT(*)::int AS total FROM commerce.orders o ${whereSql}`,
+        params
+      ),
+      deps.pool.query<{ status: string; count: number }>(
+        "SELECT status, COUNT(*)::int AS count FROM commerce.orders GROUP BY status"
+      ),
+    ]);
+
+    const statusCounts = new Map<string, number>();
+    let totalOrders = 0;
+    for (const r of kpiRes.rows) {
+      statusCounts.set(r.status, r.count);
+      totalOrders += r.count;
+    }
+
+    const total = countRes.rows[0]?.total ?? 0;
+    const totalPages = Math.max(1, Math.ceil(total / query.pageSize));
+    const safePage = Math.min(query.page, totalPages);
+    const offset = (safePage - 1) * query.pageSize;
 
     const res = await deps.pool.query<OpsOrderRow>(
       `SELECT o.*
        FROM commerce.orders o
-       ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
-       ORDER BY o.created_at DESC
-       LIMIT 50 OFFSET $${params.length}`,
-      params
+       ${whereSql}
+       ORDER BY o.created_at ${orderDir}, o.id ASC
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, query.pageSize, offset]
     );
 
+    const awaitingPacking = statusCounts.get("paid") ?? 0;
+
     return {
-      page: query.page,
+      page: safePage,
+      pageSize: query.pageSize,
+      total,
+      totalPages,
+      awaitingPackingCount: awaitingPacking,
+      kpis: {
+        totalOrders,
+        awaitingPacking,
+        shipping: statusCounts.get("shipped") ?? 0,
+        delivered: statusCounts.get("delivered") ?? 0,
+        pendingPayment: statusCounts.get("pending_payment") ?? 0,
+        cancelled: (statusCounts.get("cancelled") ?? 0) + (statusCounts.get("refunded") ?? 0),
+      },
       orders: res.rows.map((o) => ({
         id: o.id,
         orderToken: o.order_token,
@@ -165,6 +231,7 @@ export async function registerOrdersRoutes(
         courierTier: o.courier_tier_snapshot,
         awb: o.awb_tracking_number,
         shippingProvince: o.shipping_province,
+        customerNotes: o.customer_notes ?? o.order_notes ?? null,
         createdAt: new Date(o.created_at).toISOString(),
         createdAtWib: formatDateWib(o.created_at, false),
       })),
@@ -184,10 +251,29 @@ export async function registerOrdersRoutes(
         throw new AppError(404, "ORDER_NOT_FOUND", "Order not found");
       }
 
-      const itemsRes = await deps.pool.query<OpsOrderItemRow>(
-        "SELECT * FROM commerce.order_items WHERE order_id = $1 ORDER BY id ASC",
-        [order.id]
-      );
+      const [itemsRes, auditRes] = await Promise.all([
+        deps.pool.query<OpsOrderItemRow>(
+          "SELECT * FROM commerce.order_items WHERE order_id = $1 ORDER BY id ASC",
+          [order.id]
+        ),
+        deps.pool.query<{
+          occurred_at: Date;
+          event_type: string;
+          actor_id: string;
+          actor_role: string;
+          actor_name: string | null;
+          after_json: { status?: string; awb?: string | null } | null;
+          reason: string | null;
+        }>(
+          `SELECT a.occurred_at, a.event_type, a.actor_id, a.actor_role,
+                  sa.full_name AS actor_name, a.after_json, a.reason
+           FROM ops.audit_logs a
+           LEFT JOIN auth_staff.staff_accounts sa ON sa.id = a.actor_id
+           WHERE a.target_id = $1
+           ORDER BY a.occurred_at ASC`,
+          [order.lookup_code]
+        ),
+      ]);
 
       const query = (req.query ?? {}) as { revealContact?: string };
       const shouldMask = query.revealContact === "false";
@@ -244,12 +330,63 @@ export async function registerOrdersRoutes(
           courierName: order.courier_name_snapshot,
           courierTier: order.courier_tier_snapshot,
           awb: order.awb_tracking_number,
+          customerNotes: order.customer_notes ?? order.order_notes ?? null,
           cancelReason: order.cancel_reason,
           createdAt: new Date(order.created_at).toISOString(),
           createdAtWib: formatDateWib(order.created_at, true),
           paidAtWib: order.paid_at ? formatDateWib(order.paid_at, true) : null,
           deliveredAtWib: order.delivered_at ? formatDateWib(order.delivered_at, true) : null,
           shippingContact,
+          timeline: [
+            {
+              label: `Pending Payment · Order ${order.lookup_code} placed`,
+              actor: "Customer",
+              actorRole: "customer",
+              at: new Date(order.created_at).toISOString(),
+              atWib: formatDateWib(order.created_at, true),
+            },
+            ...(order.paid_at
+              ? [
+                  {
+                    label: "Awaiting Packing · Payment verified",
+                    actor: "Payment System",
+                    actorRole: "system",
+                    at: new Date(order.paid_at).toISOString(),
+                    atWib: formatDateWib(order.paid_at, true),
+                  },
+                ]
+              : []),
+            ...auditRes.rows.map((a) => {
+              const roleLabel =
+                a.actor_role === "developer"
+                  ? "Developer"
+                  : a.actor_role === "admin_manager"
+                    ? "Admin Manager"
+                    : a.actor_role === "ordinary_admin"
+                      ? "Basic Admin"
+                      : "System";
+              const name = a.actor_name ?? a.actor_id;
+              const label =
+                a.event_type === "ORDER_PII_VIEWED"
+                  ? "Shipping information revealed (ORDER_PII_VIEWED)"
+                  : a.event_type === "ORDER_SHIPPED"
+                    ? `Shipping${a.after_json?.awb ? ` · AWB ${a.after_json.awb}` : ""}`
+                    : a.event_type === "ORDER_DELIVERED"
+                      ? "Delivered"
+                      : a.event_type === "ORDER_CANCELLED"
+                        ? `Cancelled${a.reason ? ` · ${a.reason}` : ""}`
+                        : a.after_json?.status
+                          ? `Status updated to ${a.after_json.status.replace(/_/g, " ")}`
+                          : a.event_type;
+              return {
+                label,
+                actor: `${name} (${roleLabel})`,
+                actorRole: a.actor_role,
+                at: new Date(a.occurred_at).toISOString(),
+                atWib: formatDateWib(a.occurred_at, true),
+              };
+            }),
+          ],
           items: itemsRes.rows.map((i) => ({
             id: i.id,
             productId: i.product_id,

@@ -357,8 +357,10 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(opsToggle).toHaveAttribute("aria-expanded", "true");
     if (isMob) await page.getByRole("button", { name: "Close sidebar" }).click();
 
-    // Orders Triage: C1 omits + Create Order, shows Column View & masked 480px drawer
+    // Product Orders: C1 omits + Create Order, no Export via Reports, Column View, masked 480px drawer + CONFIRM Reveal Information
     await navigateViaSidebar(page, "Orders");
+    await expect(page.getByRole("heading", { name: "Product Orders" })).toBeVisible();
+    await expect(page.getByRole("link", { name: /Export via Reports/i })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Create Order/i })).toHaveCount(0);
     await expect(page.getByTestId("orders-column-view-toggle")).toBeVisible();
     await page.getByTestId("order-row-AUS-9L2M7Q").click();
@@ -368,6 +370,11 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(drawer).not.toContainText("TIMLLINE");
     await expect(page.getByTestId("drawer-masked-contact")).toContainText("Protected");
     await page.getByTestId("drawer-reveal-contact-btn").click();
+    const revealInput = page.getByTestId("typed-confirm-input");
+    await expect(revealInput).toBeVisible();
+    await revealInput.fill("confirm");
+    await expect(revealInput).toHaveValue("CONFIRM");
+    await page.getByTestId("typed-confirm-submit").click();
     await expect(drawer).toContainText("Sari Kusuma");
     await page.keyboard.press("Escape");
     await expect(drawer).toBeHidden();
@@ -632,5 +639,72 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth
     );
     expect(overflow).toBeLessThanOrEqual(0);
+  });
+
+  test("O-10 @mock v1.7.0 Wave 2: dashboard rounded line + gender donut + real online staff + product orders detail", async ({
+    page,
+  }) => {
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+    await expect(page.getByTestId("role-badge-readonly")).toContainText("Admin Manager");
+
+    // 1. Dashboard Overview upgrades: no sparkline SVG in Today's Net Revenue, Pack Now visible, Gender donut, no Manager Only
+    const todayCard = page.getByTestId("kpi-today-revenue");
+    await expect(todayCard).toBeVisible();
+    await expect(page.getByTestId("kpi-revenue-delta")).toContainText(/vs yesterday/i);
+    await expect(todayCard.locator("svg path[d*='M2 16']")).toHaveCount(0);
+
+    const unprocessedCard = page.getByTestId("kpi-unprocessed-orders");
+    await expect(unprocessedCard.getByRole("link", { name: "Pack Now" })).toBeVisible();
+
+    await expect(page.getByTestId("dashboard-net-revenue-chart")).toBeVisible();
+    await page.getByTestId("dashboard-revenue-range-select").selectOption("30d");
+    await expect(page.getByTestId("dashboard-gender-donut")).toBeVisible();
+    await expect(page.getByTestId("dashboard-gender-donut")).toContainText("Mens");
+    await expect(page.getByTestId("dashboard-gender-donut")).toContainText("Womens");
+    await expect(page.getByTestId("dashboard-gender-donut")).toContainText("Kids");
+
+    const onlinePanel = page.getByTestId("online-staff-panel");
+    await expect(onlinePanel).toBeVisible();
+    await expect(onlinePanel).not.toContainText(/Manager Only/i);
+
+    const vp = page.viewportSize();
+    const tag = vp && vp.width < 600 ? "mobile" : "desktop";
+    if (tag === "desktop") {
+      await page.screenshot({ path: "../tmp/v170-w2/ops-dashboard-desktop.png", fullPage: true });
+    } else {
+      await page.screenshot({ path: "../tmp/v170-w2/ops-dashboard-mobile.png", fullPage: true });
+    }
+
+    // 2. Product Orders redesign + search caption + sort + Shipping rename
+    await page.goto(`${ADMIN_BASE_URL}/admin/orders`);
+    await expect(page.getByRole("heading", { name: "Product Orders" })).toBeVisible();
+    await expect(page.getByRole("link", { name: /Export via Reports/i })).toHaveCount(0);
+    await expect(page.getByText(/Searchable fields:/i)).toBeVisible();
+    await expect(page.getByTestId("orders-sort-select")).toBeVisible();
+    await expect(page.getByTestId("orders-pagination")).toBeVisible();
+    if (tag === "desktop") {
+      await page.screenshot({ path: "../tmp/v170-w2/ops-product-orders-desktop.png", fullPage: true });
+    }
+
+    // 3. Specific Order Detail page: Customer Notes below Items, Reveal Information + CONFIRM, forward-only bar, Update Status
+    await page.goto(`${ADMIN_BASE_URL}/admin/orders/ord_tkn_K8mP2xLqR7vN4wTz`);
+    await expect(page.getByTestId("order-customer-notes")).toBeVisible();
+    await expect(page.getByTestId("detail-masked-contact")).toContainText("Protected");
+    await expect(page.getByTestId("forward-order-progress")).toBeVisible();
+    await expect(page.getByTestId("ops-order-timeline")).toBeVisible();
+    await expect(page.getByText(/Fulfillment Transition/i)).toHaveCount(0);
+
+    await page.getByTestId("detail-reveal-info-btn").click();
+    const confirmInput = page.getByTestId("typed-confirm-input");
+    await confirmInput.fill("confirm");
+    await expect(confirmInput).toHaveValue("CONFIRM");
+    await page.getByTestId("typed-confirm-submit").click();
+    await expect(page.getByText("Budi Hartono")).toBeVisible();
+    if (tag === "desktop") {
+      await page.screenshot({ path: "../tmp/v170-w2/ops-order-detail-desktop.png", fullPage: true });
+    }
   });
 });

@@ -69,7 +69,7 @@ interface OrderRow {
   order_token: string;
   lookup_code: string;
   user_id: string;
-  status: "pending_payment" | "paid" | "packing" | "shipped" | "delivered" | "cancelled" | "refunded";
+  status: "pending_payment" | "paid" | "packing" | "shipped" | "delivered" | "cancelled" | "refunded" | "exchanged";
   payment_method?: string | null;
   payment_channel: string;
   payment_status: "unpaid" | "paid" | "expired" | "refunded";
@@ -96,6 +96,7 @@ interface OrderRow {
   awb_tracking_number: string | null;
   shipping_province: string;
   shipping_snapshot_enc: string;
+  customer_notes?: string | null;
   order_notes: string | null;
   cancel_reason: string | null;
   restored_to_cart_at: Date | null;
@@ -142,8 +143,8 @@ function orderBucket(
   _hasActiveReturn: boolean
 ): "ongoing" | "succeed" | "cancelled" {
   if (status === "cancelled" || status === "refunded") return "cancelled";
-  // v1.4.0 W1 (#4): delivered orders are NEVER included under "ongoing"
-  if (status === "delivered") return "succeed";
+  // v1.4.0 W1 (#4): delivered/exchanged orders are NEVER included under "ongoing"
+  if (status === "delivered" || status === "exchanged") return "succeed";
   return "ongoing";
 }
 
@@ -173,7 +174,7 @@ function decryptShippingSnapshot(enc: string, keyHex: string) {
 function buildTimeline(order: OrderRow) {
   const events: Array<{ label: string; detail: string; at: string; done: boolean }> = [
     {
-      label: "Order Placed",
+      label: "Pending Payment",
       detail: `Order ${order.lookup_code} created`,
       at: order.created_at.toISOString(),
       done: true,
@@ -181,13 +182,13 @@ function buildTimeline(order: OrderRow) {
   ];
   if (order.paid_at) {
     events.push({
-      label: "Paid",
+      label: "Awaiting Packing",
       detail: `Payment confirmed via ${order.payment_channel.toUpperCase()}`,
       at: order.paid_at.toISOString(),
       done: true,
     });
   }
-  if (order.status === "packing" || order.status === "shipped" || order.status === "delivered") {
+  if (order.status === "packing" || order.status === "shipped" || order.status === "delivered" || order.status === "exchanged") {
     events.push({
       label: "Packing",
       detail: `Preparing shipment with ${order.courier_name_snapshot} ${order.courier_tier_snapshot}`,
@@ -195,9 +196,9 @@ function buildTimeline(order: OrderRow) {
       done: true,
     });
   }
-  if (order.status === "shipped" || order.status === "delivered") {
+  if (order.status === "shipped" || order.status === "delivered" || order.status === "exchanged") {
     events.push({
-      label: "Shipped",
+      label: "Shipping",
       detail: order.awb_tracking_number
         ? `${order.courier_name_snapshot} AWB ${order.awb_tracking_number}`
         : `Dispatched via ${order.courier_name_snapshot}`,
@@ -205,11 +206,19 @@ function buildTimeline(order: OrderRow) {
       done: true,
     });
   }
-  if (order.status === "delivered" && order.delivered_at) {
+  if ((order.status === "delivered" || order.status === "exchanged") && order.delivered_at) {
     events.push({
       label: "Delivered",
       detail: "Package delivered — 7-day return & verified review unlocked",
       at: order.delivered_at.toISOString(),
+      done: true,
+    });
+  }
+  if (order.status === "exchanged") {
+    events.push({
+      label: "Exchanged",
+      detail: "Size exchange completed",
+      at: order.updated_at.toISOString(),
       done: true,
     });
   }
@@ -357,6 +366,8 @@ export async function registerOrdersReviewsReturnsRoutes(
           courierName: o.courier_name_snapshot,
           courierTier: o.courier_tier_snapshot,
           awbTrackingNumber: o.awb_tracking_number,
+          paymentExpiresAt: o.payment_expires_at.toISOString(),
+          customerNotes: o.customer_notes ?? o.order_notes ?? null,
           orderNotes: o.order_notes ?? null,
           cancelReason: o.cancel_reason ?? null,
           restoredToCartAt: o.restored_to_cart_at ? o.restored_to_cart_at.toISOString() : null,
@@ -471,6 +482,7 @@ export async function registerOrdersReviewsReturnsRoutes(
       shippingProvince: order.shipping_province,
       shippingCoordinates,
       shippingAddress,
+      customerNotes: order.customer_notes ?? order.order_notes ?? null,
       orderNotes: order.order_notes ?? null,
       cancelReason: order.cancel_reason,
       restoredToCartAt: order.restored_to_cart_at ? order.restored_to_cart_at.toISOString() : null,
@@ -537,6 +549,14 @@ export async function registerOrdersReviewsReturnsRoutes(
             409,
             "ORDER_NOT_CANCELLABLE",
             "Only unpaid orders awaiting payment can be cancelled directly"
+          );
+        }
+        // Locked decision 2A: customer cancel strictly allowed before payment_expires_at
+        if (order.payment_expires_at && order.payment_expires_at.getTime() <= Date.now()) {
+          throw new AppError(
+            422,
+            "PAYMENT_WINDOW_EXPIRED",
+            "The payment window for this order has expired and it can no longer be cancelled manually"
           );
         }
 

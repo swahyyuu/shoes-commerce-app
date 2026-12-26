@@ -1,3 +1,4 @@
+import { formatOrderStatusLabel } from "@aus/shared/contracts/common";
 import { CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clock, Printer, RotateCcw, Star, StickyNote, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
@@ -31,15 +32,29 @@ const TERMINAL_OR_DELIVERED_STATUSES = new Set([
   "cancelled",
   "returned",
   "refunded",
+  "exchanged",
 ]);
+
+function getPaymentWindowState(paymentExpiresAt?: string | null) {
+  if (!paymentExpiresAt) return { canCancel: true, expired: false, remainingLabel: null };
+  const msLeft = Date.parse(paymentExpiresAt) - Date.now();
+  if (!Number.isFinite(msLeft)) return { canCancel: true, expired: false, remainingLabel: null };
+  if (msLeft <= 0) return { canCancel: false, expired: true, remainingLabel: "Expired" };
+  const mins = Math.ceil(msLeft / 60_000);
+  return {
+    canCancel: true,
+    expired: false,
+    remainingLabel: `${mins} min left to pay/cancel`,
+  };
+}
 
 function OrderStepper({ status, courierName }: { status: string; courierName: string }) {
   const steps = [
-    { key: "placed", label: "Order Confirmed", done: true },
-    { key: "paid", label: "Payment Verified", done: ["paid", "packing", "shipped", "delivered"].includes(status) },
-    { key: "packing", label: "Processed & Packed", done: ["packing", "shipped", "delivered"].includes(status) },
-    { key: "shipped", label: `Shipped · ${courierName}`, done: ["shipped", "delivered"].includes(status) },
-    { key: "delivered", label: "Delivered", done: status === "delivered" },
+    { key: "placed", label: "Pending Payment", done: true },
+    { key: "paid", label: "Awaiting Packing", done: ["paid", "packing", "shipped", "delivered", "exchanged"].includes(status) },
+    { key: "packing", label: "Packing", done: ["packing", "shipped", "delivered", "exchanged"].includes(status) },
+    { key: "shipped", label: `Shipping · ${courierName}`, done: ["shipped", "delivered", "exchanged"].includes(status) },
+    { key: "delivered", label: status === "exchanged" ? "Exchanged" : status === "refunded" ? "Refunded" : status === "cancelled" ? "Cancelled" : "Delivered", done: ["delivered", "exchanged", "refunded", "cancelled"].includes(status) },
   ];
   return (
     <div
@@ -86,6 +101,7 @@ const STATUS_TONE = {
   delivered: "success",
   cancelled: "danger",
   refunded: "danger",
+  exchanged: "info",
 } as const;
 
 export function OrdersPage() {
@@ -206,8 +222,9 @@ export function OrdersPage() {
         courierName: o.courierName,
         courierTier: o.courierTier,
         awb: o.awbTrackingNumber,
+        paymentExpiresAt: o.paymentExpiresAt,
         totalIdr: o.totalPaymentIdr,
-        orderNotes: o.orderNotes ?? null,
+        orderNotes: o.customerNotes ?? o.orderNotes ?? null,
         items: o.items.map((it) => ({
           name: it.productName,
           colorway: it.colorway,
@@ -228,6 +245,7 @@ export function OrdersPage() {
           courierName: o.courierName,
           courierTier: o.courierTier,
           awb: o.awb,
+          paymentExpiresAt: undefined as string | undefined,
           totalIdr: o.totalIdr,
           orderNotes: o.orderNotes ?? null,
           items: o.items.map((it) => ({
@@ -432,7 +450,7 @@ export function OrdersPage() {
                             {formatDateWib(o.createdAt)}
                           </span>
                           <StatusBadge tone={STATUS_TONE[o.status]}>
-                            {o.status.replace("_", " ")}
+                            {formatOrderStatusLabel(o.status)}
                           </StatusBadge>
                         </div>
                         <p className="text-[12px] text-[var(--text-secondary)] truncate">
@@ -526,23 +544,30 @@ export function OrdersPage() {
                           >
                             View Full Receipt
                           </Link>
-                          {o.status === "pending_payment" && (
-                            <>
-                              <Link
-                                to={`/pay/${o.orderToken}`}
-                                className="h-9 px-4 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold inline-flex items-center"
-                              >
-                                Complete Payment
-                              </Link>
-                              <button
-                                type="button"
-                                onClick={() => void handleQuickCancel(o.orderToken)}
-                                className="h-9 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px] font-semibold text-[var(--status-danger-ink)] hover:bg-[var(--bg-surface)] cursor-pointer"
-                              >
-                                Cancel Order
-                              </button>
-                            </>
-                          )}
+                          {o.status === "pending_payment" && (() => {
+                            const win = getPaymentWindowState(o.paymentExpiresAt);
+                            return (
+                              <>
+                                {win.canCancel && (
+                                  <Link
+                                    to={`/pay/${o.orderToken}`}
+                                    className="h-9 px-4 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold inline-flex items-center"
+                                  >
+                                    Complete Payment
+                                  </Link>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={!win.canCancel}
+                                  data-testid={`cancel-order-btn-${o.lookupCode}`}
+                                  onClick={() => void handleQuickCancel(o.orderToken)}
+                                  className="h-9 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px] font-semibold text-[var(--status-danger-ink)] hover:bg-[var(--bg-surface)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                                >
+                                  {win.expired ? "Window Expired" : "Cancel Order"}
+                                </button>
+                              </>
+                            );
+                          })()}
                         </div>
                       </div>
                     </div>
@@ -672,7 +697,8 @@ export function OrderDetailPage() {
           taxIdr: liveDetail.pricing.taxAmountIdr,
           totalIdr: liveDetail.pricing.totalPaymentIdr,
           couponCode: liveDetail.pricing.couponCode,
-          orderNotes: liveDetail.orderNotes ?? null,
+          paymentExpiresAt: liveDetail.paymentExpiresAt,
+          orderNotes: liveDetail.customerNotes ?? liveDetail.orderNotes ?? null,
           restoredToCartAt: liveDetail.restoredToCartAt ?? null,
           shippingCoordinates: liveDetail.shippingCoordinates ?? undefined,
           items: liveDetail.items.map((it) => ({
@@ -838,7 +864,7 @@ export function OrderDetailPage() {
                   Order <span className="font-mono-num">{order.lookupCode}</span>
                 </h1>
                 <StatusBadge tone={STATUS_TONE[order.status]}>
-                  {order.status.replace("_", " ")}
+                  {formatOrderStatusLabel(order.status)}
                 </StatusBadge>
               </div>
               <p className="text-[12px] font-mono text-[var(--text-muted)] mt-0.5">
@@ -847,32 +873,51 @@ export function OrderDetailPage() {
               </p>
             </div>
             <div className="no-print flex flex-wrap gap-2">
-              {order.status === "pending_payment" && (
-                <>
-                  <Link
-                    to={`/pay/${order.orderToken}`}
-                    className="h-9 px-4 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center"
-                  >
-                    Complete Payment
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setCancelError(null);
-                      try {
-                        await cancelUnpaidOrder(order.orderToken);
-                        setCancelledNotice(true);
-                        if (liveMode) loadLiveOrder();
-                      } catch (err) {
-                        setCancelError(err instanceof Error ? err.message : "Failed to cancel order.");
-                      }
-                    }}
-                    className="h-9 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] font-medium text-[var(--status-danger-ink)] cursor-pointer"
-                  >
-                    Cancel Order
-                  </button>
-                </>
-              )}
+              {order.status === "pending_payment" && (() => {
+                const win = getPaymentWindowState((order as { paymentExpiresAt?: string }).paymentExpiresAt);
+                return (
+                  <>
+                    {win.remainingLabel && (
+                      <span
+                        data-testid="payment-window-badge"
+                        className={`h-9 px-3 rounded-full text-[11.5px] font-mono font-semibold inline-flex items-center ${
+                          win.expired
+                            ? "bg-[var(--status-danger-bg)] text-[var(--status-danger-ink)]"
+                            : "bg-[var(--status-warning-bg)] text-[var(--status-warning-ink)]"
+                        }`}
+                      >
+                        {win.remainingLabel}
+                      </span>
+                    )}
+                    {win.canCancel && (
+                      <Link
+                        to={`/pay/${order.orderToken}`}
+                        className="h-9 px-4 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center"
+                      >
+                        Complete Payment
+                      </Link>
+                    )}
+                    <button
+                      type="button"
+                      disabled={!win.canCancel}
+                      data-testid="detail-cancel-order-btn"
+                      onClick={async () => {
+                        setCancelError(null);
+                        try {
+                          await cancelUnpaidOrder(order.orderToken);
+                          setCancelledNotice(true);
+                          if (liveMode) loadLiveOrder();
+                        } catch (err) {
+                          setCancelError(err instanceof Error ? err.message : "Failed to cancel order.");
+                        }
+                      }}
+                      className="h-9 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] font-medium text-[var(--status-danger-ink)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {win.expired ? "Cancel Window Closed" : "Cancel Order"}
+                    </button>
+                  </>
+                );
+              })()}
               <button
                 type="button"
                 onClick={() => window.print()}
@@ -983,25 +1028,42 @@ export function OrderDetailPage() {
             <div className="xl:col-span-7 space-y-5">
               <section className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-4">
                 <h2 className="text-[16px] font-bold">Tracking Timeline</h2>
-                <ol className="space-y-4">
-                  {order.timeline.map((step, i) => (
-                    <li key={i} className="flex items-start gap-3">
-                      {step.done ? (
-                        <CheckCircle2 className="w-5 h-5 text-[var(--status-success-ink)] shrink-0 mt-0.5" />
-                      ) : (
-                        <Clock className="w-5 h-5 text-[var(--text-muted)] shrink-0 mt-0.5" />
-                      )}
-                      <div>
-                        <p className="text-[14px] font-semibold text-[var(--text-primary)]">
-                          {step.label}
-                        </p>
-                        <p className="text-[12px] text-[var(--text-secondary)]">{step.detail}</p>
-                        <p className="text-[11px] font-mono text-[var(--text-muted)]">
-                          {formatDateWib(step.at, true)}
-                        </p>
-                      </div>
-                    </li>
-                  ))}
+                <ol
+                  data-testid="order-tracking-timeline"
+                  className="relative ml-2.5 border-l-2 border-[var(--border-subtle)] pl-6 space-y-5"
+                >
+                  {order.timeline.map((step, i) => {
+                    const isLast = i === order.timeline.length - 1;
+                    return (
+                      <li key={i} className="relative">
+                        <span
+                          aria-hidden="true"
+                          className={`absolute -left-[35px] top-0.5 w-5 h-5 rounded-full flex items-center justify-center ring-4 ring-[var(--bg-elevated)] ${
+                            step.done
+                              ? isLast
+                                ? "bg-[var(--brand-primary-aa)] text-[#FFFDF9]"
+                                : "bg-[var(--status-success-ink)] text-[#FFFDF9]"
+                              : "bg-[var(--bg-muted)] text-[var(--text-muted)]"
+                          }`}
+                        >
+                          {step.done ? (
+                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          ) : (
+                            <Clock className="w-3 h-3" aria-hidden="true" />
+                          )}
+                        </span>
+                        <div>
+                          <p className="text-[14px] font-semibold text-[var(--text-primary)]">
+                            {step.label.replace(/^Shipped$/i, "Shipping")}
+                          </p>
+                          <p className="text-[12px] text-[var(--text-secondary)]">{step.detail}</p>
+                          <p className="text-[11px] font-mono text-[var(--text-muted)] mt-0.5">
+                            {formatDateWib(step.at, true)}
+                          </p>
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ol>
               </section>
 

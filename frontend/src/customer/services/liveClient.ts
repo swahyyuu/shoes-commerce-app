@@ -241,6 +241,8 @@ export interface LiveOrderSummary {
   courierName: string;
   courierTier: string;
   awbTrackingNumber: string | null;
+  paymentExpiresAt?: string;
+  customerNotes?: string | null;
   orderNotes?: string | null;
   cancelReason?: string | null;
   restoredToCartAt?: string | null;
@@ -315,6 +317,7 @@ export interface LiveOrderDetail {
     province?: string;
     postalCode?: string;
   } | null;
+  customerNotes?: string | null;
   orderNotes?: string | null;
   cancelReason: string | null;
   restoredToCartAt?: string | null;
@@ -431,6 +434,8 @@ export interface LiveSupportTicket {
     totalPaymentIdr: number | null;
     deliveredAt: string | null;
   } | null;
+  linkedReturnId?: string | null;
+  linkedReturnStatus?: string | null;
   createdAt: string;
   updatedAt: string;
   resolvedAt: string | null;

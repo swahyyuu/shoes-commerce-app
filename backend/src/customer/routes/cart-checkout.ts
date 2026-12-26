@@ -1469,10 +1469,10 @@ export async function registerCartCheckoutRoutes(
              service_charge_type_snapshot, service_charge_value_snapshot, service_charge_amount_idr,
              tax_mode_snapshot, tax_rate_percent_snapshot, tax_amount_idr, total_payment_idr,
              courier_name_snapshot, courier_tier_snapshot, tracking_url_template_snapshot,
-             shipping_province, shipping_snapshot_enc, order_notes, idempotency_key
+             shipping_province, shipping_snapshot_enc, order_notes, customer_notes, idempotency_key
            ) VALUES (
              $1,$2,$3,$4,'pending_payment',$5,$6,'unpaid',$7,$8,
-             $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28
+             $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$27,$28
            ) RETURNING *`,
           [
             orderId,

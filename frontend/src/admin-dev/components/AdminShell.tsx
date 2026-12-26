@@ -351,12 +351,12 @@ export function AdminShell({ children }: { children: ReactNode }) {
 
   const badgeCounts = useMemo(
     () => ({
-      orders: orders.length,
+      orders: orders.filter((o) => o.status === "paid").length,
       returns: returns.filter((r) => r.status === "pending_review").length,
       chats: chatThreads.reduce((s, t) => s + t.unreadCount, 0),
       products: products.filter((p) => !p.deletedAt).length,
     }),
-    [orders.length, returns, chatThreads, products]
+    [orders, returns, chatThreads, products]
   );
 
   const allowedBellCategories = useMemo<NotificationCategory[]>(() => {
