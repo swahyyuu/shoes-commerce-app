@@ -1,3 +1,12 @@
+import type { StaffRole } from "@aus/shared/contracts/common";
+
+/** Display label mapping for staff roles (UI rename Ordinary Admin -> Basic Admin; DB/JWT enum unchanged). */
+export function formatStaffRoleLabel(role: StaffRole): string {
+  if (role === "developer") return "Developer";
+  if (role === "admin_manager") return "Admin Manager";
+  return "Basic Admin";
+}
+
 export interface StockVariantLike {
   stockAvailable: number;
   lowStockThreshold?: number;

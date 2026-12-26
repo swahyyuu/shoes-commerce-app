@@ -21,6 +21,7 @@ import {
   type INotificationDeliveryAdapter,
 } from "../../common/index.js";
 import { appendAuditLog } from "../audit.js";
+import { emitOpsNotification } from "../notifications.js";
 import type { StaffAccountRow, StaffAuthRealm } from "../auth-realm.js";
 import { buildCsv } from "../csv.js";
 import {
@@ -899,6 +900,35 @@ export async function registerGovernanceAndPiiRoutes(
     );
   });
 
+  app.get("/api/ops/audit/chats", async (req, reply) => {
+    await requireManagerOrDev(req, reply);
+    const query = parseOrThrow(AuditListQuerySchema, req.query ?? {});
+    return queryAuditLogs(
+      "(target_type IN ('chat','chat_thread') OR event_type LIKE 'CHAT_%')",
+      query
+    );
+  });
+
+  app.get("/api/ops/settings", async (req, reply) => {
+    await requireManagerOrDev(req, reply);
+    const res = await deps.pool.query<{
+      key: string;
+      value_json: Record<string, unknown>;
+      updated_at: Date;
+    }>(
+      `SELECT key, value_json, updated_at
+       FROM ops.platform_settings
+       ORDER BY key ASC`
+    );
+    return {
+      settings: res.rows.map((r) => ({
+        key: r.key,
+        value: r.value_json,
+        updatedAt: new Date(r.updated_at).toISOString(),
+      })),
+    };
+  });
+
   // =========================================================
   // Developer-Only Routes (403 for ordinary_admin & admin_manager)
   // =========================================================
@@ -1534,6 +1564,16 @@ export async function registerGovernanceAndPiiRoutes(
       },
       ipSummary: summarizeIp(req.ip),
       reason: body.reason,
+    });
+
+    await emitOpsNotification(deps.pool, {
+      recipientScope: "role:developer",
+      category: "pii_vault",
+      eventType: "PII_ACCESS_REQUESTED",
+      title: "PII Break-Glass Access Requested",
+      body: `${staff.full_name} requested ${body.scope} read-only PII access (${body.durationMinutes}m).`,
+      linkPath: "/dev/customers",
+      metadata: { grantId, scope: body.scope, requesterId: staff.id },
     });
 
     await deps.pool.query(

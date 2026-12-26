@@ -680,6 +680,16 @@ export const INITIAL_OPS_CHAT_THREADS: OpsChatThread[] = [
 export interface OpsNotification {
   id: string;
   audience: StaffRole[];
+  category:
+    | "orders"
+    | "chats"
+    | "returns"
+    | "tickets"
+    | "coupons"
+    | "products"
+    | "flash_sales"
+    | "reports"
+    | "pii_vault";
   title: string;
   body: string;
   at: string;
@@ -690,7 +700,8 @@ export interface OpsNotification {
 export const INITIAL_OPS_NOTIFICATIONS: OpsNotification[] = [
   {
     id: "ontf_1_K8mP2xLqR7vN",
-    audience: ["ordinary_admin", "admin_manager", "developer"],
+    audience: ["ordinary_admin", "admin_manager"],
+    category: "orders",
     title: "New Paid Order · AUS-9L2M7Q",
     body: "Adidas Samba OG (EU 38) paid via QRIS, awaiting packing.",
     at: "2026-12-20T09:12:00.000Z",
@@ -700,6 +711,7 @@ export const INITIAL_OPS_NOTIFICATIONS: OpsNotification[] = [
   {
     id: "ontf_2_B4nQ8yWrM3kP",
     audience: ["ordinary_admin", "admin_manager"],
+    category: "products",
     title: "Low-Stock Alert (≤ 5 pairs)",
     body: "ASICS Gel-Kayano 14 and 5 other SKUs hit low-stock threshold.",
     at: "2026-12-20T08:30:00.000Z",
@@ -709,6 +721,7 @@ export const INITIAL_OPS_NOTIFICATIONS: OpsNotification[] = [
   {
     id: "ontf_3_H7cV5jNsT2mL",
     audience: ["ordinary_admin", "admin_manager"],
+    category: "returns",
     title: "Active Return Request · RET-5N9Q1X",
     body: "Size exchange EU 42 → EU 43 awaits staff review.",
     at: "2026-12-19T11:20:00.000Z",
@@ -716,22 +729,64 @@ export const INITIAL_OPS_NOTIFICATIONS: OpsNotification[] = [
     href: "/admin/returns",
   },
   {
+    id: "ontf_6_C3mR8xLpK2vQ",
+    audience: ["ordinary_admin", "admin_manager"],
+    category: "chats",
+    title: "Incoming Customer Chat",
+    body: "Budi Hartono asked about EU 42 sizing on Compass Gazelle.",
+    at: "2026-12-20T10:15:00.000Z",
+    unread: true,
+    href: "/admin/chats",
+  },
+  {
+    id: "ontf_7_T9kL4pVnS6wD",
+    audience: ["ordinary_admin", "admin_manager"],
+    category: "tickets",
+    title: "New Support Ticket · TKT-4M8R2Q",
+    body: "Customer reported a box crease on delivered order.",
+    at: "2026-12-20T07:50:00.000Z",
+    unread: true,
+    href: "/admin/tickets",
+  },
+  {
+    id: "ontf_8_P2nJ7wXcF5yM",
+    audience: ["ordinary_admin", "admin_manager"],
+    category: "coupons",
+    title: "Coupon Expiring Soon · ALPHA10",
+    body: "Promo code ALPHA10 expires within 48 hours.",
+    at: "2026-12-20T06:00:00.000Z",
+    unread: true,
+    href: "/admin/coupons",
+  },
+  {
+    id: "ontf_9_F6bQ2zKmH8rT",
+    audience: ["ordinary_admin", "admin_manager"],
+    category: "flash_sales",
+    title: "Flash Sale Ending Soon · FLASH-YEAREND",
+    body: "Year-End Sneaker Drop ends within 48 hours.",
+    at: "2026-12-20T05:30:00.000Z",
+    unread: false,
+    href: "/admin/flash-sales",
+  },
+  {
+    id: "ontf_10_R8dN3tYqL9xS",
+    audience: ["admin_manager", "developer"],
+    category: "reports",
+    title: "Sales Report Downloaded (CSV)",
+    body: "Rina Putri downloaded sales report 2026-12-01 to 2026-12-20.",
+    at: "2026-12-20T11:40:00.000Z",
+    unread: true,
+    href: "/admin/reports",
+  },
+  {
     id: "ontf_4_W3zF6dRyX8hJ",
     audience: ["developer"],
+    category: "pii_vault",
     title: "Manager PII Access Request",
     body: "Rina Putri requested 1h read-only access for Budi Hartono.",
     at: "2026-12-20T12:10:00.000Z",
     unread: true,
     href: "/dev/customers",
-  },
-  {
-    id: "ontf_5_Q5vR9nJxP6mK",
-    audience: ["developer"],
-    title: "Fee Config Updated",
-    body: "Service charge adjusted to Rp 2.500 (CONFIRM-FEES).",
-    at: "2026-12-18T17:30:00.000Z",
-    unread: false,
-    href: "/dev/fees",
   },
 ];
 

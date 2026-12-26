@@ -190,6 +190,51 @@ export const VALID_ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   refunded: [],
 };
 
+export const ORDER_STATUS_RANK: Record<OrderStatus, number> = {
+  pending_payment: 0,
+  paid: 1,
+  packing: 2,
+  shipped: 3,
+  delivered: 4,
+  cancelled: 5,
+  refunded: 6,
+};
+
+export function isBackwardOrderTransition(from: OrderStatus, to: OrderStatus): boolean {
+  return ORDER_STATUS_RANK[to] < ORDER_STATUS_RANK[from];
+}
+
+export function isValidForwardOrderTransition(from: OrderStatus, to: OrderStatus): boolean {
+  return !isBackwardOrderTransition(from, to) && VALID_ORDER_TRANSITIONS[from].includes(to);
+}
+
+export const NOTIFICATION_CATEGORIES = [
+  "orders",
+  "chats",
+  "returns",
+  "tickets",
+  "coupons",
+  "products",
+  "flash_sales",
+  "reports",
+  "pii_vault",
+] as const;
+
+export const NotificationCategorySchema = /* @__PURE__ */ z.enum(NOTIFICATION_CATEGORIES);
+export type NotificationCategory = z.infer<typeof NotificationCategorySchema>;
+
+export const NOTIFICATION_CATEGORY_LABELS: Record<NotificationCategory, string> = {
+  orders: "Orders",
+  chats: "Chats",
+  returns: "Returns",
+  tickets: "Support Tickets",
+  coupons: "Coupons",
+  products: "Products",
+  flash_sales: "Flash Sales",
+  reports: "Reports",
+  pii_vault: "PII Vault",
+};
+
 export const MarkNotificationReadSchema = z.discriminatedUnion("mode", [
   z.object({
     mode: z.literal("single"),

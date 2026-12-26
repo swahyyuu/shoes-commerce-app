@@ -20,6 +20,10 @@ interface TypedConfirmCrudModalProps {
   onConfirm: (typedToken: string) => void;
 }
 
+export function normalizeConfirmTokenInput(value: string): string {
+  return value.toUpperCase();
+}
+
 export function isTypedTokenMatch(
   typed: string,
   expectedToken: string
@@ -42,7 +46,8 @@ export function TypedConfirmCrudModal({
   onConfirm,
 }: TypedConfirmCrudModalProps) {
   const [typed, setTyped] = useState("");
-  const matched = isTypedTokenMatch(typed, expectedToken);
+  const expectedUpper = normalizeConfirmTokenInput(expectedToken);
+  const matched = isTypedTokenMatch(typed, expectedUpper);
   const dialogRef = useRef<HTMLDivElement>(null);
 
   useDialogFocusTrap(open, onClose, dialogRef);
@@ -154,9 +159,9 @@ export function TypedConfirmCrudModal({
                 >
                   Step 2 · Type{" "}
                   <code className="px-1.5 py-0.5 rounded bg-[var(--bg-muted)] font-mono font-semibold text-[var(--text-primary)]">
-                    {expectedToken}
+                    {expectedUpper}
                   </code>{" "}
-                  to confirm (case-sensitive):
+                  to confirm (auto-UPPERCASE):
                 </label>
                 <input
                   id="typed-confirm-input"
@@ -164,13 +169,13 @@ export function TypedConfirmCrudModal({
                   type="text"
                   autoFocus
                   value={typed}
-                  onChange={(e) => setTyped(e.target.value)}
-                  placeholder={expectedToken}
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[13px]"
+                  onChange={(e) => setTyped(normalizeConfirmTokenInput(e.target.value))}
+                  placeholder={expectedUpper}
+                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[13px] uppercase"
                 />
                 {typed.length > 0 && !matched && (
                   <p className="text-[11px] text-[var(--status-danger-ink)] mt-1">
-                    Token does not match &ldquo;{expectedToken}&rdquo;.
+                    Token does not match &ldquo;{expectedUpper}&rdquo;.
                   </p>
                 )}
               </div>
@@ -189,7 +194,7 @@ export function TypedConfirmCrudModal({
                   disabled={!matched}
                   onClick={() => {
                     if (!matched) return;
-                    onConfirm(typed);
+                    onConfirm(expectedToken);
                     onClose();
                   }}
                   className={`h-9 px-4 rounded-[var(--radius-md)] text-[13px] font-semibold transition-colors ${

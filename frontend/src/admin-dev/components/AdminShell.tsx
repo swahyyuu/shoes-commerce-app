@@ -17,7 +17,7 @@ import {
   Package,
   Percent,
   RotateCcw,
-  Search,
+  Settings,
   Shield,
   ShoppingBag,
   Tag,
@@ -29,12 +29,17 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import type { StaffRole } from "@aus/shared/contracts/common";
+import {
+  NOTIFICATION_CATEGORIES,
+  NOTIFICATION_CATEGORY_LABELS,
+  type NotificationCategory,
+  type StaffRole,
+} from "@aus/shared/contracts/common";
 import { StatusBadge } from "@common/components/States";
 import { ThemeToggle } from "@common/components/ThemeToggle";
 import { formatDateWib } from "@common/format";
 import { useOps } from "../context/OpsContext";
-import { getStaffInitials } from "../utils/opsHelpers";
+import { formatStaffRoleLabel, getStaffInitials } from "../utils/opsHelpers";
 import { StaffIdleWarningModal } from "./StaffIdleWarningModal";
 import { TotpEnrollmentReminder } from "./TotpEnrollmentReminder";
 
@@ -165,6 +170,12 @@ const NAV_GROUPS: NavGroup[] = [
         roles: ["developer"],
       },
       {
+        label: "Settings",
+        to: "/admin/settings",
+        icon: Settings,
+        roles: ["admin_manager", "developer"],
+      },
+      {
         label: "Order Audit",
         to: "/admin/audit/orders",
         icon: History,
@@ -174,6 +185,12 @@ const NAV_GROUPS: NavGroup[] = [
         label: "Product Audit",
         to: "/admin/audit/products",
         icon: History,
+        roles: ["admin_manager", "developer"],
+      },
+      {
+        label: "Chat Audit",
+        to: "/admin/audit/chats",
+        icon: MessageSquare,
         roles: ["admin_manager", "developer"],
       },
       {
@@ -270,10 +287,8 @@ export function AdminShell({ children }: { children: ReactNode }) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
-  const [quickSearch, setQuickSearch] = useState("");
-  const [searchFocused, setSearchFocused] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const searchBoxRef = useRef<HTMLDivElement | null>(null);
+  const [bellCategory, setBellCategory] = useState<"all" | NotificationCategory>("all");
+  const bellRef = useRef<HTMLDivElement | null>(null);
   const isDevRoute = location.pathname.startsWith("/dev");
 
   const activeGroupId = useMemo(
@@ -297,15 +312,10 @@ export function AdminShell({ children }: { children: ReactNode }) {
     );
   }, [activeGroupId]);
 
-  // Global Cmd/Ctrl+K shortcut focuses topbar search; Escape closes mobile drawer/search
+  // Escape closes mobile drawer and notification bell popover
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-        setSearchFocused(true);
-      } else if (e.key === "Escape") {
-        setSearchFocused(false);
+      if (e.key === "Escape") {
         setBellOpen(false);
         setMobileOpen(false);
       }
@@ -316,8 +326,8 @@ export function AdminShell({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const onPointerDown = (e: MouseEvent) => {
-      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
-        setSearchFocused(false);
+      if (bellRef.current && !bellRef.current.contains(e.target as Node)) {
+        setBellOpen(false);
       }
     };
     document.addEventListener("mousedown", onPointerDown);
@@ -349,36 +359,31 @@ export function AdminShell({ children }: { children: ReactNode }) {
     [orders.length, returns, chatThreads, products]
   );
 
-  const quickResults = useMemo(() => {
-    const term = quickSearch.trim().toLowerCase();
-    if (!term) return null;
-    const pages = visibleGroups
-      .flatMap((g) => g.items)
-      .filter((i) => i.label.toLowerCase().includes(term))
-      .slice(0, 4);
-    const matchingOrders = orders
-      .filter(
-        (o) =>
-          o.lookupCode.toLowerCase().includes(term) ||
-          o.productName.toLowerCase().includes(term)
-      )
-      .slice(0, 3);
-    const matchingProducts = products
-      .filter(
-        (p) =>
-          p.skuBaseCode.toLowerCase().includes(term) ||
-          p.name.toLowerCase().includes(term)
-      )
-      .slice(0, 3);
-    return { pages, matchingOrders, matchingProducts };
-  }, [quickSearch, visibleGroups, orders, products]);
+  const allowedBellCategories = useMemo<NotificationCategory[]>(() => {
+    if (role === "developer") return ["reports", "pii_vault"];
+    if (role === "ordinary_admin") {
+      return NOTIFICATION_CATEGORIES.filter((c) => c !== "reports" && c !== "pii_vault");
+    }
+    return NOTIFICATION_CATEGORIES.filter((c) => c !== "pii_vault");
+  }, [role]);
 
-  const roleLabel =
-    role === "developer"
-      ? "Developer"
-      : role === "admin_manager"
-        ? "Admin Manager"
-        : "Ordinary Admin";
+  const bellCountsByCategory = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const n of visibleNotifications) {
+      if (n.unread) counts[n.category] = (counts[n.category] ?? 0) + 1;
+    }
+    return counts;
+  }, [visibleNotifications]);
+
+  const filteredBellNotifications = useMemo(
+    () =>
+      bellCategory === "all"
+        ? visibleNotifications
+        : visibleNotifications.filter((n) => n.category === bellCategory),
+    [visibleNotifications, bellCategory]
+  );
+
+  const roleLabel = formatStaffRoleLabel(role);
 
   const initials = getStaffInitials(staffUser?.fullName);
 
@@ -454,7 +459,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
                         key={item.to}
                         to={item.to}
                         onClick={() => setMobileOpen(false)}
-                        title={collapsed && !isMobile ? item.label : undefined}
+                        title={`Open ${item.label}`}
                         className={`h-9 px-2.5 rounded-[var(--radius-md)] flex items-center gap-2.5 text-[13px] transition-colors ${
                           collapsed && !isMobile ? "justify-center px-0" : ""
                         } ${
@@ -615,141 +620,18 @@ export function AdminShell({ children }: { children: ReactNode }) {
                 type="button"
                 onClick={() => setMobileOpen(true)}
                 aria-label="Open navigation"
+                title="Open navigation menu"
                 className="lg:hidden w-9 h-9 shrink-0 rounded-[var(--radius-md)] border border-[var(--border-subtle)] flex items-center justify-center cursor-pointer"
               >
                 <Menu className="w-4 h-4" aria-hidden="true" />
               </button>
 
-              <div ref={searchBoxRef} className="relative hidden md:block">
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const term = quickSearch.trim();
-                    setSearchFocused(false);
-                    navigate(
-                      term
-                        ? `/admin/orders?q=${encodeURIComponent(term)}`
-                        : "/admin/orders"
-                    );
-                  }}
-                  className="flex items-center gap-2 h-9 px-3.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] w-[280px] lg:w-[320px] text-[12.5px] focus-within:border-[var(--border-strong)]"
-                >
-                  <Search
-                    className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0"
-                    aria-hidden="true"
-                  />
-                  <input
-                    ref={searchInputRef}
-                    type="search"
-                    aria-label="Quick search orders, SKUs, or pages"
-                    value={quickSearch}
-                    onFocus={() => setSearchFocused(true)}
-                    onChange={(e) => {
-                      setQuickSearch(e.target.value);
-                      setSearchFocused(true);
-                    }}
-                    placeholder="Search orders, SKUs, pages..."
-                    className="flex-1 min-w-0 bg-transparent outline-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-                  />
-                  <kbd className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)] shrink-0">
-                    ⌘K
-                  </kbd>
-                </form>
-
-                {searchFocused && quickResults && (
-                  <div
-                    role="listbox"
-                    aria-label="Quick search results"
-                    className="absolute left-0 mt-2 w-full rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-2 space-y-2 z-50 text-[12.5px]"
-                    style={{ boxShadow: "var(--shadow-float)" }}
-                  >
-                    {quickResults.pages.length === 0 &&
-                    quickResults.matchingOrders.length === 0 &&
-                    quickResults.matchingProducts.length === 0 ? (
-                      <p className="px-2 py-3 text-center text-[var(--text-muted)]">
-                        No matches for &ldquo;{quickSearch}&rdquo;
-                      </p>
-                    ) : (
-                      <>
-                        {quickResults.pages.length > 0 && (
-                          <div>
-                            <p className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                              Pages
-                            </p>
-                            {quickResults.pages.map((p) => (
-                              <button
-                                key={p.to}
-                                type="button"
-                                onClick={() => {
-                                  setSearchFocused(false);
-                                  setQuickSearch("");
-                                  navigate(p.to);
-                                }}
-                                className="w-full text-left px-2 py-1.5 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] font-medium cursor-pointer"
-                              >
-                                {p.label}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        {quickResults.matchingOrders.length > 0 && (
-                          <div>
-                            <p className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                              Orders
-                            </p>
-                            {quickResults.matchingOrders.map((o) => (
-                              <button
-                                key={o.orderToken}
-                                type="button"
-                                onClick={() => {
-                                  setSearchFocused(false);
-                                  setQuickSearch("");
-                                  navigate(`/admin/orders/${o.orderToken}`);
-                                }}
-                                className="w-full text-left px-2 py-1.5 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] flex justify-between gap-2 cursor-pointer"
-                              >
-                                <span className="font-mono font-semibold">{o.lookupCode}</span>
-                                <span className="truncate text-[var(--text-muted)]">
-                                  {o.productName}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        {quickResults.matchingProducts.length > 0 && (
-                          <div>
-                            <p className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                              Products
-                            </p>
-                            {quickResults.matchingProducts.map((pr) => (
-                              <button
-                                key={pr.id}
-                                type="button"
-                                onClick={() => {
-                                  setSearchFocused(false);
-                                  setQuickSearch("");
-                                  navigate(
-                                    `/admin/products?q=${encodeURIComponent(pr.skuBaseCode)}`
-                                  );
-                                }}
-                                className="w-full text-left px-2 py-1.5 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] flex justify-between gap-2 cursor-pointer"
-                              >
-                                <span className="font-mono font-semibold">{pr.skuBaseCode}</span>
-                                <span className="truncate text-[var(--text-muted)]">
-                                  {pr.name}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {isDevRoute && (
+              {isDevRoute ? (
                 <StatusBadge tone="brand">DEV GOVERNANCE</StatusBadge>
+              ) : (
+                <span className="hidden sm:inline text-[12.5px] font-medium text-[var(--text-muted)]">
+                  Alpha Operations Console
+                </span>
               )}
             </div>
 
@@ -757,6 +639,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
               {/* R1: Strictly read-only authenticated role pill (NO dropdown/switcher) */}
               <span
                 data-testid="role-badge-readonly"
+                title={`Signed in as ${roleLabel} (read-only session badge)`}
                 aria-label={`Authenticated role: ${roleLabel}`}
                 className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px] font-semibold text-[var(--text-primary)] whitespace-nowrap"
               >
@@ -779,10 +662,11 @@ export function AdminShell({ children }: { children: ReactNode }) {
                 </span>
               </button>
 
-              <div className="relative hidden sm:block">
+              <div ref={bellRef} className="relative hidden sm:block">
                 <button
                   type="button"
                   data-testid="ops-notification-bell"
+                  title="Open categorized notifications"
                   onClick={() => setBellOpen((v) => !v)}
                   aria-expanded={bellOpen}
                   className="relative w-9 h-9 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] cursor-pointer"
@@ -799,11 +683,17 @@ export function AdminShell({ children }: { children: ReactNode }) {
                   <div
                     role="region"
                     aria-label="Notifications feed"
-                    className="absolute right-0 mt-2 w-[320px] rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 space-y-2 z-50"
+                    data-testid="ops-notifications-panel"
+                    className="absolute right-0 mt-2 w-[380px] max-w-[92vw] rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 space-y-2.5 z-50"
                     style={{ boxShadow: "var(--shadow-float)" }}
                   >
                     <div className="flex items-center justify-between px-1">
-                      <span className="text-[13px] font-bold">Notifications</span>
+                      <div>
+                        <span className="text-[13.5px] font-bold">Notifications</span>
+                        <span className="ml-2 text-[11px] font-mono text-[var(--text-muted)]">
+                          {unreadNotificationsCount} unread
+                        </span>
+                      </div>
                       <button
                         type="button"
                         onClick={markAllNotificationsRead}
@@ -812,13 +702,51 @@ export function AdminShell({ children }: { children: ReactNode }) {
                         Mark all read
                       </button>
                     </div>
-                    <div className="divide-y divide-[var(--border-subtle)] max-h-[280px] overflow-y-auto">
-                      {visibleNotifications.length === 0 ? (
-                        <p className="py-4 text-center text-[12px] text-[var(--text-muted)]">
-                          No notifications for this role.
+                    <div
+                      role="tablist"
+                      aria-label="Notification categories"
+                      className="flex flex-wrap gap-1 px-1"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={bellCategory === "all"}
+                        onClick={() => setBellCategory("all")}
+                        className={`h-6 px-2 rounded-full text-[10.5px] font-semibold cursor-pointer ${
+                          bellCategory === "all"
+                            ? "bg-[var(--brand-primary-aa)] text-[#FFFDF9]"
+                            : "bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
+                        }`}
+                      >
+                        All ({unreadNotificationsCount})
+                      </button>
+                      {allowedBellCategories.map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          role="tab"
+                          aria-selected={bellCategory === cat}
+                          onClick={() => setBellCategory(cat)}
+                          className={`h-6 px-2 rounded-full text-[10.5px] font-semibold cursor-pointer ${
+                            bellCategory === cat
+                              ? "bg-[var(--brand-primary-aa)] text-[#FFFDF9]"
+                              : "bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
+                          }`}
+                        >
+                          {NOTIFICATION_CATEGORY_LABELS[cat]}
+                          {(bellCountsByCategory[cat] ?? 0) > 0
+                            ? ` (${bellCountsByCategory[cat]})`
+                            : ""}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="divide-y divide-[var(--border-subtle)] max-h-[300px] overflow-y-auto">
+                      {filteredBellNotifications.length === 0 ? (
+                        <p className="py-5 text-center text-[12px] text-[var(--text-muted)]">
+                          No notifications in this category.
                         </p>
                       ) : (
-                        visibleNotifications.map((n) => (
+                        filteredBellNotifications.map((n) => (
                           <button
                             key={n.id}
                             type="button"
@@ -827,18 +755,23 @@ export function AdminShell({ children }: { children: ReactNode }) {
                               setBellOpen(false);
                               navigate(n.href);
                             }}
-                            className={`w-full text-left py-2.5 px-1.5 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] cursor-pointer ${
+                            className={`w-full text-left py-2.5 px-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] cursor-pointer ${
                               n.unread ? "bg-[var(--brand-soft)]/35" : ""
                             }`}
                           >
+                            <div className="flex items-center justify-between gap-2 mb-0.5">
+                              <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[var(--bg-muted)] text-[var(--text-secondary)]">
+                                {NOTIFICATION_CATEGORY_LABELS[n.category]}
+                              </span>
+                              <span className="text-[10px] font-mono text-[var(--text-muted)]">
+                                {formatDateWib(n.at, true)}
+                              </span>
+                            </div>
                             <p className="text-[12px] font-semibold text-[var(--text-primary)]">
                               {n.title}
                             </p>
                             <p className="text-[11px] text-[var(--text-secondary)]">
                               {n.body}
-                            </p>
-                            <p className="text-[10px] font-mono text-[var(--text-muted)] mt-0.5">
-                              {formatDateWib(n.at, true)}
                             </p>
                           </button>
                         ))

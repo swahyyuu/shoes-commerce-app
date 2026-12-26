@@ -637,6 +637,7 @@ export function OpsProvider({ children }: { children: ReactNode }) {
             res.notifications.map((n) => ({
               id: n.id,
               audience: [staffUser.role],
+              category: n.category ?? "orders",
               title: n.title,
               body: n.body,
               at: n.createdAt,
@@ -1304,6 +1305,7 @@ export function OpsProvider({ children }: { children: ReactNode }) {
         {
           id: `ontf_${generateNonSequentialId(16)}`,
           audience: ["developer"],
+          category: "pii_vault",
           title: "New PII Access Request",
           body: `${staffUser.fullName} requested ${req.durationMinutes}m (${req.scope}).`,
           at: req.createdAt,
@@ -1385,7 +1387,14 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   );
 
   const visibleNotifications = useMemo(
-    () => notifications.filter((n) => n.audience.includes(role)),
+    () =>
+      notifications.filter((n) => {
+        if (!n.audience.includes(role)) return false;
+        if (role === "ordinary_admin" && (n.category === "reports" || n.category === "pii_vault")) {
+          return false;
+        }
+        return true;
+      }),
     [notifications, role]
   );
   const unreadNotificationsCount = useMemo(

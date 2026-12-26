@@ -214,7 +214,7 @@ export function AdminReportsPage() {
         asPageHeading
         code="403"
         title="Sales Reports Restricted"
-        message="Bulk CSV/PDF Sales Reports (/admin/reports) are blocked for Ordinary Admin to prevent bulk contact/sales scraping."
+        message="Bulk CSV/PDF Sales Reports (/admin/reports) are blocked for Basic Admin to prevent bulk contact/sales scraping."
       />
     );
   }

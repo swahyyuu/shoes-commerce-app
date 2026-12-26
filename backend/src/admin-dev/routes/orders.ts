@@ -4,7 +4,8 @@ import { z } from "zod";
 import {
   OrderStatusSchema,
   PaymentChannelSchema,
-  VALID_ORDER_TRANSITIONS,
+  isBackwardOrderTransition,
+  isValidForwardOrderTransition,
   type OrderStatus,
 } from "@aus/shared/contracts/common";
 import { formatDateWib } from "@aus/shared/utils/format";
@@ -311,8 +312,14 @@ export async function registerOrdersRoutes(
         [preOrder.id]
       );
       const locked = lockedRes.rows[0]!;
-      const allowed = VALID_ORDER_TRANSITIONS[locked.status];
-      if (!allowed.includes(body.targetStatus)) {
+      if (isBackwardOrderTransition(locked.status, body.targetStatus)) {
+        throw new AppError(
+          422,
+          "BACKWARD_ORDER_TRANSITION",
+          `Backward order transition from "${locked.status}" to "${body.targetStatus}" is forbidden`
+        );
+      }
+      if (!isValidForwardOrderTransition(locked.status, body.targetStatus)) {
         throw new AppError(
           409,
           "INVALID_ORDER_TRANSITION",

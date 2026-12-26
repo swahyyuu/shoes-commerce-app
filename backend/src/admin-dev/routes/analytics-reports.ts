@@ -11,6 +11,7 @@ import {
 import { formatDateWib, formatIdr } from "@aus/shared/utils/format";
 import { AppError, generateNonSequentialId, parseOrThrow, summarizeIp } from "../../common/index.js";
 import { appendAuditLog } from "../audit.js";
+import { emitOpsNotification } from "../notifications.js";
 import { buildCsv, sanitizeCsvCell as csvCell } from "../csv.js";
 import {
   assertTypedConfirmation,
@@ -1302,6 +1303,16 @@ export async function registerAnalyticsAndReportRoutes(
         ...data.summary,
       },
       ipSummary: summarizeIp(req.ip),
+    });
+
+    await emitOpsNotification(deps.pool, {
+      recipientScope: "role:staff_managers_devs",
+      category: "reports",
+      eventType: "REPORT_GENERATED",
+      title: `Sales Report Generated (${body.format.toUpperCase()})`,
+      body: `${staff.full_name} (${staff.role}) generated/downloaded sales report ${range.startDate} to ${range.endDate}.`,
+      linkPath: "/admin/reports",
+      metadata: { reportId, format: body.format, startDate: range.startDate, endDate: range.endDate },
     });
 
     const baseName = `aus-sales-report-${range.startDate}-to-${range.endDate}`;

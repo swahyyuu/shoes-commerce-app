@@ -72,6 +72,16 @@ export interface LiveStaffProfile {
 
 export interface LiveOpsNotification {
   id: string;
+  category?:
+    | "orders"
+    | "chats"
+    | "returns"
+    | "tickets"
+    | "coupons"
+    | "products"
+    | "flash_sales"
+    | "reports"
+    | "pii_vault";
   eventType: string;
   title: string;
   body: string;
@@ -876,7 +886,7 @@ export const opsLiveApi = {
     opsJson<{ total: number; page: number; limit: number; entries: LiveAuditEntry[] }>(
       `/dev/admins/audit${toQueryString(params ?? {})}`
     ),
-  getAuditLogs: (scope: "orders" | "products" | "all", params?: { q?: string; eventType?: string }) =>
+  getAuditLogs: (scope: "orders" | "products" | "chats" | "all", params?: { q?: string; eventType?: string }) =>
     opsJson<{ logs: LiveAuditEntry[] }>(
       `${scope === "all" ? "/dev/audit" : `/audit/${scope}`}${toQueryString(params ?? {})}`
     ),
@@ -1064,18 +1074,21 @@ export const opsLiveApi = {
       method: "POST",
     }),
 
-  // Notifications & Named-Admin Chat (FR-15, FR-26)
-  getNotifications: () =>
-    opsJson<{ unreadCount: number; notifications: LiveOpsNotification[] }>("/notifications"),
+  // Notifications & Named-Admin Chat (FR-15, FR-26, v1.7.0 FR-add-03)
+  getNotifications: (category?: string) =>
+    opsJson<{
+      unreadCount: number;
+      categoryCounts?: Record<string, number>;
+      grouped?: Record<string, LiveOpsNotification[]>;
+      notifications: LiveOpsNotification[];
+    }>(`/notifications${category ? `?category=${encodeURIComponent(category)}` : ""}`),
   markNotificationRead: (notificationId: string) =>
-    opsJson<{ updated: boolean }>("/notifications/read", {
-      method: "PATCH",
-      body: JSON.stringify({ mode: "single", notificationId }),
+    opsJson<{ updated: boolean }>(`/notifications/${encodeURIComponent(notificationId)}/read`, {
+      method: "POST",
     }),
   markAllNotificationsRead: () =>
-    opsJson<{ updated: boolean }>("/notifications/read", {
-      method: "PATCH",
-      body: JSON.stringify({ mode: "all" }),
+    opsJson<{ updated: boolean }>("/notifications/read-all", {
+      method: "POST",
     }),
   listChats: () =>
     opsJson<{

@@ -17,6 +17,7 @@ import {
   summarizeIp,
 } from "../../common/index.js";
 import { appendAuditLog } from "../audit.js";
+import { emitOpsNotification } from "../notifications.js";
 import { buildCsv } from "../csv.js";
 import type { StaffAuthRealm } from "../auth-realm.js";
 import {
@@ -638,6 +639,16 @@ export async function registerProductsRoutes(
         ipSummary,
       });
 
+      await emitOpsNotification(client, {
+        recipientScope: "role:ops_staff",
+        category: "products",
+        eventType: "PRODUCT_CREATED",
+        title: `Product Added · ${body.skuBaseCode}`,
+        body: `${body.name} was added by ${staff.full_name}.`,
+        linkPath: `/admin/products?q=${encodeURIComponent(body.skuBaseCode)}`,
+        metadata: { productId: formatted.id, skuBaseCode: body.skuBaseCode },
+      });
+
       await client.query("COMMIT");
       return reply.status(201).send({ product: formatted });
     } catch (err) {
@@ -793,6 +804,21 @@ export async function registerProductsRoutes(
           ipSummary,
         });
 
+        if (
+          beforeSnapshot.isDraft !== afterSnapshot.isDraft ||
+          beforeSnapshot.archivedAt !== afterSnapshot.archivedAt
+        ) {
+          await emitOpsNotification(client, {
+            recipientScope: "role:ops_staff",
+            category: "products",
+            eventType: "PRODUCT_STATUS_CHANGED",
+            title: `Product Status Updated · ${existing.sku_base_code}`,
+            body: `${afterSnapshot.name} status changed by ${staff.full_name}.`,
+            linkPath: `/admin/products?q=${encodeURIComponent(existing.sku_base_code)}`,
+            metadata: { productId: existing.id, skuBaseCode: existing.sku_base_code },
+          });
+        }
+
         await client.query("COMMIT");
         return { product: afterSnapshot };
       } catch (err) {
@@ -844,6 +870,15 @@ export async function registerProductsRoutes(
           beforeJson: { archivedAt: existing.archived_at, deletedAt: existing.deleted_at ?? null },
           afterJson: { archivedAt: upd.rows[0]!.archived_at, deletedAt: upd.rows[0]!.deleted_at ?? null },
           ipSummary,
+        });
+        await emitOpsNotification(client, {
+          recipientScope: "role:ops_staff",
+          category: "products",
+          eventType: "PRODUCT_DELETED",
+          title: `Product Removed · ${existing.sku_base_code}`,
+          body: `${existing.name} was archived/deleted by ${staff.full_name}.`,
+          linkPath: "/admin/products",
+          metadata: { productId: existing.id, skuBaseCode: existing.sku_base_code },
         });
         await client.query("COMMIT");
         return {

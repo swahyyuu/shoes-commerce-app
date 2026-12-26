@@ -143,7 +143,7 @@ export function DashboardPage() {
             <span>
               {isManagerOrDev
                 ? "Manager & Developer view includes Online Staff"
-                : "Ordinary Admin view (Online Staff hidden & 403 server-blocked)"}
+                : "Basic Admin view (Online Staff hidden & 403 server-blocked)"}
             </span>
             <span
               data-testid="ops-live-connection-pill"

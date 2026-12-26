@@ -8,15 +8,6 @@
  */
 
 @font-face {
-  font-family: "Space Grotesk Fallback";
-  src: local("Segoe UI"), local("Arial");
-  size-adjust: 102%;
-  ascent-override: 96%;
-  descent-override: 24%;
-  line-gap-override: 0%;
-}
-
-@font-face {
   font-family: "Plus Jakarta Sans Fallback";
   src: local("Segoe UI"), local("Arial");
   size-adjust: 104%;
@@ -25,11 +16,20 @@
   line-gap-override: 0%;
 }
 
+@font-face {
+  font-family: "Inter Fallback";
+  src: local("Segoe UI"), local("Arial");
+  size-adjust: 107%;
+  ascent-override: 90%;
+  descent-override: 22%;
+  line-gap-override: 0%;
+}
+
 :root {
-  /* Typography */
-  --font-display: "Space Grotesk", "Space Grotesk Fallback", system-ui, -apple-system, sans-serif;
-  --font-sans: "Plus Jakarta Sans", "Plus Jakarta Sans Fallback", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  /* Typography — v1.7.0 FR-add-01 */
+  --font-display: "Plus Jakarta Sans", "Plus Jakarta Sans Fallback", system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter", "Inter Fallback", system-ui, -apple-system, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, monospace;
 
   /* Spacing Scale (strict 4px base unit) */
   --space-1: 4px;

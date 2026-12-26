@@ -75,6 +75,9 @@ const AdminReportsPage = lazy(() =>
 const AdminStaffPage = lazy(() =>
   import("./pages/GovernancePages").then((m) => ({ default: m.AdminStaffPage }))
 );
+const AdminSettingsPage = lazy(() =>
+  import("./pages/GovernancePages").then((m) => ({ default: m.AdminSettingsPage }))
+);
 const AuditLogPage = lazy(() =>
   import("./pages/GovernancePages").then((m) => ({ default: m.AuditLogPage }))
 );
@@ -191,7 +194,7 @@ export function App() {
                         <RequireStaffRole
                           allowedRoles={["admin_manager", "developer"]}
                           title="Sales Reports Restricted"
-                          message="Bulk CSV/PDF Sales Reports (/admin/reports) are blocked for Ordinary Admin to prevent bulk scraping."
+                          message="Bulk CSV/PDF Sales Reports (/admin/reports) are blocked for Basic Admin to prevent bulk scraping."
                         >
                           <AdminReportsPage />
                         </RequireStaffRole>
@@ -203,9 +206,33 @@ export function App() {
                         <RequireStaffRole
                           allowedRoles={["admin_manager", "developer"]}
                           title="Staff Management Restricted"
-                          message="Ordinary Admin account governance is restricted to Admin Manager and Developer."
+                          message="Basic Admin account governance is restricted to Admin Manager and Developer."
                         >
                           <AdminStaffPage />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
+                      path="/admin/settings"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["admin_manager", "developer"]}
+                          title="Settings Restricted"
+                          message="Centralized operational Settings (/admin/settings) are restricted to Admin Manager and Developer."
+                        >
+                          <AdminSettingsPage />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
+                      path="/admin/audit/chats"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["admin_manager", "developer"]}
+                          title="Chat Audit Restricted"
+                          message="Chat Audit History requires Admin Manager or Developer clearance."
+                        >
+                          <AuditLogPage scope="chats" />
                         </RequireStaffRole>
                       }
                     />

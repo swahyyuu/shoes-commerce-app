@@ -158,24 +158,24 @@ export function TotpEnrollmentReminder() {
         </div>
       )}
 
-      {/* Non-blocking persistent top reminder bar after "Remind Me Later" */}
+      {/* Non-blocking urgent RED top notice bar when 2FA is not yet enabled (v1.7.0 FR-add-04) */}
       {showReminderBanner && (
         <div
-          role="region"
-          aria-label="Two-factor authentication reminder"
+          role="alert"
+          aria-label="Urgent two-factor authentication notice"
           data-testid="totp-reminder-banner"
-          className="no-print bg-[var(--status-warning-bg)] border-b border-[var(--status-warning-ink)]/25 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-[var(--status-warning-ink)] z-40"
+          className="no-print bg-[var(--status-danger-bg)] border-b border-[var(--status-danger-ink)]/40 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-[var(--status-danger-ink)] z-40"
         >
-          <span className="inline-flex items-center gap-2 font-medium">
+          <span className="inline-flex items-center gap-2 font-semibold">
             <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
-            Security Notice: Google Authenticator is not linked to your account yet. Enable 2FA to protect staff access.
+            Security Alert: Google Authenticator is not linked to your account yet. Enable 2FA immediately to protect staff access.
           </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
               data-testid="totp-banner-setup-link"
               onClick={openTotpSetupModal}
-              className="h-7 px-3 rounded-[var(--radius-sm)] bg-[#92400E] hover:bg-[#78350F] text-[#FFFDF9] text-[12px] font-semibold cursor-pointer"
+              className="h-7 px-3 rounded-[var(--radius-sm)] bg-[var(--status-danger-solid)] hover:opacity-90 text-[#FFFDF9] text-[12px] font-semibold cursor-pointer"
             >
               Set up 2FA
             </button>
@@ -184,7 +184,7 @@ export function TotpEnrollmentReminder() {
               data-testid="totp-banner-dismiss"
               onClick={() => setBannerClosed(true)}
               aria-label="Dismiss 2FA reminder banner"
-              className="w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--status-warning-ink)]/10 flex items-center justify-center cursor-pointer"
+              className="w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--status-danger-ink)]/15 flex items-center justify-center cursor-pointer"
             >
               <X className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
@@ -209,7 +209,7 @@ export function TotpEnrollmentReminder() {
                 <ShieldAlert className="w-5 h-5" aria-hidden="true" />
               </span>
               <div className="space-y-1">
-                <StatusBadge tone="warning">Recommended Security</StatusBadge>
+                <StatusBadge tone="danger">Urgent Security Notice</StatusBadge>
                 <h2 id="totp-reminder-title" className="text-[18px] font-bold text-[var(--text-primary)]">
                   Protect your account with Google Authenticator
                 </h2>

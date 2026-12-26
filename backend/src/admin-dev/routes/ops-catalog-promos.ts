@@ -15,6 +15,7 @@ import {
   type IShippingCourierAdapter,
 } from "../../common/index.js";
 import { appendAuditLog } from "../audit.js";
+import { emitOpsNotification } from "../notifications.js";
 import { buildCsv } from "../csv.js";
 import type { StaffAuthRealm } from "../auth-realm.js";
 import {
@@ -1004,6 +1005,16 @@ export async function registerOpsCatalogPromosRoutes(
         ipSummary,
       });
 
+      await emitOpsNotification(client, {
+        recipientScope: "role:ops_staff",
+        category: "coupons",
+        eventType: "COUPON_CREATED",
+        title: `Coupon Created · ${body.code}`,
+        body: `${body.code} was created by ${staff.full_name}.`,
+        linkPath: "/admin/coupons",
+        metadata: { couponId: couponId, code: body.code },
+      });
+
       await client.query("COMMIT");
       return reply.status(201).send({ coupon: formatted });
     } catch (err) {
@@ -1742,6 +1753,16 @@ export async function registerOpsCatalogPromosRoutes(
         beforeJson: null,
         afterJson: formatted,
         ipSummary,
+      });
+
+      await emitOpsNotification(client, {
+        recipientScope: "role:ops_staff",
+        category: "flash_sales",
+        eventType: "FLASH_SALE_CREATED",
+        title: `Flash Sale Created · ${body.promoSlug}`,
+        body: `${body.title} was scheduled by ${staff.full_name}.`,
+        linkPath: "/admin/flash-sales",
+        metadata: { flashSaleId: promoId, promoSlug: body.promoSlug },
       });
 
       await client.query("COMMIT");

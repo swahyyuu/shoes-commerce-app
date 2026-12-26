@@ -5,6 +5,8 @@ on:
     branches:
       - master
       - "feat/**"
+      - "release/**"
+      - "wave/**"
     tags:
       - "v*.*.*"
   pull_request:
@@ -36,7 +38,7 @@ jobs:
           node -e "
             const { execFileSync } = require('node:child_process');
             const files = execFileSync('git', ['ls-files'], { encoding: 'utf8' }).trim().split(/\r?\n/).filter(Boolean);
-            const badRe = /(^|\/)\.env($|\.(?!example$|prod\.example$))|docs\/THREAT_MODEL\.md|\.dev\.config\.ts$|(^|\/)tests\/dev\/|\.dev\.(test|spec)\.ts$|\.local\.(test|spec)\.ts$/;
+            const badRe = /(^|\/)\.env($|\.)|docs\/THREAT_MODEL.*\.md$|docs\/SECURITY_AUDIT_REPORT\.md$|^\.agents\/rules\/|^CHANGELOG\.md$|\.dev\.config\.ts$|(^|\/)tests\/dev\/|\.dev\.(test|spec)\.ts$|\.local\.(test|spec)\.ts$/;
             const bad = files.filter((f) => badRe.test(f));
             if (bad.length) {
               console.error('ERROR: Forbidden local/secret/threat-model files are tracked in Git:\n' + bad.join('\n'));

@@ -9,15 +9,19 @@ build/
 *.tsbuildinfo
 
 # Environment & Secrets
+.env
 .env*
-!.env.example
-!.env.prod.example
+.env.example
+.env.prod.example
 *.pem
 *.key
 secrets/
 
-# Security Threat Model (Strictly local)
-docs/THREAT_MODEL.md
+# Security Threat Model, Audit Reports & Local Rules (Strictly local)
+docs/THREAT_MODEL*.md
+docs/SECURITY_AUDIT_REPORT.md
+.agents/rules/
+CHANGELOG.md
 
 # Local-only Fast Dev Test Configs & Scratch Specs
 **/*.dev.config.ts

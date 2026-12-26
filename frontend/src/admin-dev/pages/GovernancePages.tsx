@@ -215,7 +215,7 @@ function ModalShell({
 function formatRoleLabel(role: string): string {
   if (role === "developer") return "Developer";
   if (role === "admin_manager") return "Admin Manager";
-  if (role === "ordinary_admin") return "Ordinary Admin";
+  if (role === "ordinary_admin") return "Basic Admin";
   return role.replace("_", " ");
 }
 
@@ -471,7 +471,7 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
             <KpiCard label="Total Accounts" value={scopedAll.length} sub={`${totpEnabledCount} Active · ${pendingCount} Pending`} />
             <KpiCard label="Admin Managers" value={mgrCount} sub="Scoped staff & audit access" />
             <KpiCard label="Developers" value={devCount} sub="Governance, Tax & PII Vault" />
-            <KpiCard label="Ordinary Admins" value={ordCount} sub="Orders, Catalog & Support" />
+            <KpiCard label="Basic Admins" value={ordCount} sub="Orders, Catalog & Support" />
           </>
         ) : (
           <>
@@ -492,7 +492,7 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
           <p className="text-[12px] text-[var(--text-muted)]">
             {devMode
               ? "Issue credentials and assign access tier. Default permission templates apply."
-              : "Create access for an ordinary admin staff member. Default permissions apply."}
+              : "Create access for a Basic Admin staff member. Default permissions apply."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5 text-[13px]">
@@ -516,13 +516,13 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
               aria-label="New staff role"
               className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
             >
-              <option value="ordinary_admin">Role Tier: Ordinary Admin</option>
+              <option value="ordinary_admin">Role Tier: Basic Admin</option>
               <option value="admin_manager">Role Tier: Admin Manager</option>
               <option value="developer">Role Tier: Developer</option>
             </select>
           ) : (
             <span className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[12.5px] font-medium inline-flex items-center text-[var(--text-secondary)]">
-              Role Tier: Ordinary Admin
+              Role Tier: Basic Admin
             </span>
           )}
           <button
@@ -805,7 +805,7 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
               <input type="checkbox" checked={staffRules.requireTotpForNewStaff} onChange={(e) => setStaffRules({ ...staffRules, requireTotpForNewStaff: e.target.checked })} />
             </label>
             <label className="flex items-center justify-between gap-2">
-              <span>Allow Manager to suspend Ordinary Admin</span>
+              <span>Allow Manager to suspend Basic Admin</span>
               <input type="checkbox" checked={staffRules.allowManagerSuspendOrdinary} onChange={(e) => setStaffRules({ ...staffRules, allowManagerSuspendOrdinary: e.target.checked })} />
             </label>
             <label className="block">
@@ -872,7 +872,7 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
               onChange={(e) => setRoleUpdateTarget({ ...roleUpdateTarget, nextRole: e.target.value as StaffRole })}
               className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
             >
-              <option value="ordinary_admin">Ordinary Admin</option>
+              <option value="ordinary_admin">Basic Admin</option>
               <option value="admin_manager">Admin Manager</option>
               <option value="developer">Developer</option>
             </select>
@@ -1000,7 +1000,73 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
   );
 }
 
-export function AuditLogPage({ scope }: { scope: "orders" | "products" | "all" }) {
+export function AdminSettingsPage() {
+  const { role } = useOps();
+  if (role === "ordinary_admin") {
+    return (
+      <PermissionGuardCard
+        asPageHeading
+        code="403"
+        title="Settings Restricted"
+        message="Centralized operational Settings (/admin/settings) are restricted to Admin Manager and Developer."
+      />
+    );
+  }
+  const sections = [
+    {
+      title: "Customer Chat & Ticket Policies",
+      caption: "Auto-close inactivity thresholds, assignment defaults, and response SLAs.",
+      href: "/admin/chats",
+    },
+    {
+      title: "Courier Tiers & Shipping Rules",
+      caption: "Service tier toggles, new courier connections, and shipping rules.",
+      href: "/admin/couriers",
+    },
+    {
+      title: "Return & Exchange Policy",
+      caption: "Return window rules, eligible item conditions, and exchange options.",
+      href: "/admin/returns",
+    },
+    {
+      title: "Coupons & Promo Rules",
+      caption: "Global coupon limits, draft guardrails, and flash sale scheduling defaults.",
+      href: "/admin/coupons",
+    },
+  ];
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-[26px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
+          Platform Settings
+        </h1>
+        <p className="text-[13px] text-[var(--text-secondary)] mt-1">
+          Centralized technical configuration hub for Admin Manager and Developer roles. Controls consolidate here across v1.7.0 Waves 3–5.
+        </p>
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {sections.map((s) => (
+          <div
+            key={s.title}
+            className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-2"
+          >
+            <h2 className="text-[15px] font-bold text-[var(--text-primary)]">{s.title}</h2>
+            <p className="text-[12.5px] text-[var(--text-secondary)]">{s.caption}</p>
+            <a
+              href={s.href}
+              title={`Open ${s.title}`}
+              className="inline-flex text-[12px] font-semibold brand-link hover:underline pt-1"
+            >
+              Manage configuration →
+            </a>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats" | "all" }) {
   const { liveMode, role, auditLogs } = useOps();
   const [searchParams, setSearchParams] = useSearchParams();
   const q = searchParams.get("q") || "";
@@ -1071,7 +1137,9 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "all" }
           <h1 className="text-[26px] font-bold">
             {scope === "all"
               ? "Full Immutable Audit Trail (/dev/audit)"
-              : `${scope === "orders" ? "Orders" : "Products"} Audit History`}
+              : scope === "chats"
+                ? "Chat Audit History"
+                : `${scope === "orders" ? "Orders" : "Products"} Audit History`}
           </h1>
           <p className="text-[12px] text-[var(--text-muted)]">
             Append-only · Zero UPDATE/DELETE privileges granted on ops.audit_logs.

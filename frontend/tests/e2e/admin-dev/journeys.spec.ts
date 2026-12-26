@@ -125,7 +125,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await ops.loadValidCsvSample();
     await expect(commitBtn).toBeEnabled();
     await commitBtn.click();
-    await ops.verifyTypedModalBlocksAndCommits("import-csv", "IMPORT-CSV");
+    await ops.verifyTypedModalBlocksAndCommits("WRONG-CSV", "IMPORT-CSV");
     await expect(page.getByText(/Imported 1 SKU/i)).toBeVisible();
   });
 
@@ -193,7 +193,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
 
     // Fee config enforces exact CONFIRM-FEES token
     await gov.gotoDevFees();
-    await gov.updateServiceFee("3500", "confirm-fees", "CONFIRM-FEES");
+    await gov.updateServiceFee("3500", "WRONG-FEES", "CONFIRM-FEES");
     await expect(page.getByText(/FEE_CONFIG_UPDATED logged/i)).toBeVisible();
 
     // /dev/customers is strictly read-only (zero Edit/Delete buttons in PII vault table)
@@ -549,6 +549,87 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByText(/UI State:/i)).toHaveCount(0);
 
     // Verify zero horizontal overflow on current viewport
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+  });
+
+  test("J-17 @mock v1.7.0 Wave 1 typography, Basic Admin hidden Insights/Management & 403, removed topbar search, RED 2FA banner, auto-CAPSLOCK confirm & categorized Notification Bell", async ({
+    page,
+  }) => {
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    // Unlinked Basic Admin or linked Basic Admin — first check linked Basic Admin
+    await shell.loginAs("staff1@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    // 1. Typography CSS vars: Plus Jakarta Sans + Inter + Geist Mono (zero JetBrains Mono)
+    const fontVars = await page.evaluate(() => {
+      const style = getComputedStyle(document.documentElement);
+      return {
+        display: style.getPropertyValue("--font-display").trim(),
+        sans: style.getPropertyValue("--font-sans").trim(),
+        mono: style.getPropertyValue("--font-mono").trim(),
+      };
+    });
+    expect(fontVars.display).toContain("Plus Jakarta Sans");
+    expect(fontVars.sans).toContain("Inter");
+    expect(fontVars.mono).toContain("Geist Mono");
+    expect(fontVars.mono).not.toContain("JetBrains Mono");
+
+    // 2. Basic Admin role badge & removed global topbar search bar
+    await expect(page.getByTestId("role-badge-readonly")).toContainText("Basic Admin");
+    await expect(page.getByRole("searchbox", { name: /Quick search orders/i })).toHaveCount(0);
+
+    // 3. Insights & Management & Audit accordions hidden for Basic Admin
+    const openNavBtn = page.getByRole("button", { name: "Open navigation" });
+    if (await openNavBtn.isVisible()) {
+      await openNavBtn.click();
+    }
+    await expect(page.getByRole("button", { name: /^INSIGHTS$/i })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^MANAGEMENT & AUDIT$/i })).toHaveCount(0);
+    const closeNavBtn = page.getByRole("button", { name: "Close sidebar" });
+    if (await closeNavBtn.isVisible()) {
+      await closeNavBtn.click();
+    }
+
+    // 4. Categorized Notification Bell on desktop viewport
+    const bell = page.getByTestId("ops-notification-bell");
+    if (await bell.isVisible()) {
+      await bell.click();
+      const panel = page.getByTestId("ops-notifications-panel");
+      await expect(panel).toBeVisible();
+      await expect(panel.getByRole("tab", { name: /Orders/i })).toBeVisible();
+      await expect(panel.getByRole("tab", { name: /Products/i })).toBeVisible();
+      await expect(panel.getByRole("tab", { name: /Reports/i })).toHaveCount(0);
+      await expect(panel.getByRole("tab", { name: /PII Vault/i })).toHaveCount(0);
+      await page.keyboard.press("Escape");
+    }
+
+    // 5. Direct route 403 guard on Settings & Chat Audit for Basic Admin
+    await page.goto(`${ADMIN_BASE_URL}/admin/settings`);
+    await expect(page.getByTestId("staff-permission-guard-403")).toBeVisible();
+    await page.goto(`${ADMIN_BASE_URL}/admin/audit/chats`);
+    await expect(page.getByTestId("staff-permission-guard-403")).toBeVisible();
+
+    // 6. Auto-CAPSLOCK typed double-confirmation modal (check via /admin/returns Return Policy? No, Basic Admin -> Products delete)
+    await page.goto(`${ADMIN_BASE_URL}/admin/products`);
+    const firstActionBtn = page.locator('[data-testid^="product-actions-"]').first();
+    if (await firstActionBtn.isVisible()) {
+      await firstActionBtn.click();
+      const deleteBtn = page.getByRole("menuitem", { name: /Archive|Delete/i }).first();
+      if (await deleteBtn.isVisible()) {
+        await deleteBtn.click();
+        const confirmInput = page.getByTestId("typed-confirm-input");
+        await expect(confirmInput).toBeVisible();
+        await confirmInput.fill("abc-test");
+        await expect(confirmInput).toHaveValue("ABC-TEST");
+        await page.keyboard.press("Escape");
+      }
+    }
+
+    // 7. Capture screenshots + verify zero mobile/desktop horizontal overflow
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth
     );

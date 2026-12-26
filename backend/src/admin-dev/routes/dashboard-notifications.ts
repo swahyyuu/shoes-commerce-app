@@ -1,10 +1,18 @@
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { z } from "zod";
-import { MarkNotificationReadSchema } from "@aus/shared/contracts/common";
+import {
+  MarkNotificationReadSchema,
+  NotificationCategorySchema,
+  type NotificationCategory,
+} from "@aus/shared/contracts/common";
 import { formatDateWib } from "@aus/shared/utils/format";
 import { escapeLike, parseOrThrow } from "../../common/index.js";
 import type { StaffAuthRealm } from "../auth-realm.js";
+import {
+  deriveNotificationCategory,
+  emitNearExpiryPromoNotifications,
+} from "../notifications.js";
 
 export interface DashboardNotificationsDeps {
   pool: Pool;
@@ -34,6 +42,10 @@ const DEV_ONLY_NOTIFICATION_EVENTS = new Set([
   "FEE_CONFIG_UPDATED",
   "SESSION_IDLE_TIMEOUT_SUMMARY",
 ]);
+
+const NotificationsQuerySchema = z.object({
+  category: NotificationCategorySchema.optional(),
+});
 
 export async function registerDashboardAndNotificationRoutes(
   app: FastifyInstance,
@@ -219,44 +231,66 @@ export async function registerDashboardAndNotificationRoutes(
 
   function allowedRecipientTargets(staffId: string, role: string): string[] {
     if (role === "developer") {
-      return [staffId, "role:developer"];
+      return [staffId, "role:developer", "role:staff_managers_devs"];
     }
-    return [staffId, `role:${role}`, "role:ops_staff"];
+    if (role === "admin_manager") {
+      return [staffId, "role:admin_manager", "role:ops_staff", "role:staff_managers_devs"];
+    }
+    return [staffId, "role:ordinary_admin", "role:ops_staff"];
   }
 
   app.get("/api/ops/notifications", async (req, reply) => {
     const { staff } = await deps.realm.requireStaffSession(req, reply);
+    const query = parseOrThrow(NotificationsQuerySchema, req.query ?? {});
     const targets = allowedRecipientTargets(staff.id, staff.role);
 
-    const res = await deps.pool.query<{
-      id: string;
-      event_type: string;
-      title: string;
-      body: string;
-      link_path: string | null;
-      read_at: Date | null;
-      created_at: Date;
-    }>(
-      `SELECT id, event_type, title, body, link_path, read_at, created_at
-       FROM commerce.notifications
-       WHERE recipient_type = 'staff' AND recipient_id = ANY($1::text[])
-       ORDER BY created_at DESC
-       LIMIT 50`,
-      [targets]
-    );
+    if (staff.role !== "developer") {
+      await emitNearExpiryPromoNotifications(deps.pool).catch(() => undefined);
+    }
 
-    const filtered = res.rows.filter((n) => {
-      if (staff.role !== "developer" && DEV_ONLY_NOTIFICATION_EVENTS.has(n.event_type)) {
-        return false;
-      }
-      return true;
-    });
+    const [opsRes, legacyRes] = await Promise.all([
+      deps.pool.query<{
+        id: string;
+        category: string;
+        event_type: string;
+        title: string;
+        body: string;
+        link_path: string | null;
+        read_at: Date | null;
+        created_at: Date;
+      }>(
+        `SELECT id, category, event_type, title, body, link_path, read_at, created_at
+         FROM ops.notifications
+         WHERE recipient_scope = ANY($1::text[])
+            OR recipient_staff_id = $2
+         ORDER BY created_at DESC
+         LIMIT 100`,
+        [targets, staff.id]
+      ),
+      deps.pool.query<{
+        id: string;
+        event_type: string;
+        title: string;
+        body: string;
+        link_path: string | null;
+        read_at: Date | null;
+        created_at: Date;
+      }>(
+        `SELECT id, event_type, title, body, link_path, read_at, created_at
+         FROM commerce.notifications
+         WHERE recipient_type = 'staff' AND recipient_id = ANY($1::text[])
+         ORDER BY created_at DESC
+         LIMIT 50`,
+        [targets]
+      ),
+    ]);
 
-    const unreadCount = filtered.filter((n) => !n.read_at).length;
-    return {
-      unreadCount,
-      notifications: filtered.map((n) => ({
+    const merged = [
+      ...opsRes.rows.map((n) => ({
         id: n.id,
+        category: (NotificationCategorySchema.safeParse(n.category).success
+          ? n.category
+          : deriveNotificationCategory(n.event_type)) as NotificationCategory,
         eventType: n.event_type,
         title: n.title,
         body: n.body,
@@ -264,29 +298,116 @@ export async function registerDashboardAndNotificationRoutes(
         isRead: Boolean(n.read_at),
         createdAt: new Date(n.created_at).toISOString(),
         createdAtWib: formatDateWib(n.created_at, true),
+        createdMs: new Date(n.created_at).getTime(),
       })),
+      ...legacyRes.rows.map((n) => ({
+        id: n.id,
+        category: deriveNotificationCategory(n.event_type),
+        eventType: n.event_type,
+        title: n.title,
+        body: n.body,
+        linkPath: n.link_path,
+        isRead: Boolean(n.read_at),
+        createdAt: new Date(n.created_at).toISOString(),
+        createdAtWib: formatDateWib(n.created_at, true),
+        createdMs: new Date(n.created_at).getTime(),
+      })),
+    ]
+      .filter((n) => {
+        if (staff.role === "ordinary_admin" && (n.category === "reports" || n.category === "pii_vault")) {
+          return false;
+        }
+        if (staff.role !== "developer" && DEV_ONLY_NOTIFICATION_EVENTS.has(n.eventType)) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => b.createdMs - a.createdMs);
+
+    const categoryCounts: Record<string, number> = {};
+    const grouped: Record<string, Array<Omit<(typeof merged)[number], "createdMs">>> = {};
+    for (const item of merged) {
+      const { createdMs: _ms, ...clean } = item;
+      void _ms;
+      if (!item.isRead) {
+        categoryCounts[item.category] = (categoryCounts[item.category] ?? 0) + 1;
+      }
+      grouped[item.category] = [...(grouped[item.category] ?? []), clean];
+    }
+
+    const filtered = query.category
+      ? merged.filter((n) => n.category === query.category)
+      : merged;
+    const notifications = filtered.map(({ createdMs: _ms, ...clean }) => {
+      void _ms;
+      return clean;
+    });
+
+    const unreadCount = merged.filter((n) => !n.isRead).length;
+    return {
+      unreadCount,
+      categoryCounts,
+      grouped,
+      notifications,
     };
+  });
+
+  const markSingleRead = async (staffId: string, role: string, notificationId: string) => {
+    const targets = allowedRecipientTargets(staffId, role);
+    await Promise.all([
+      deps.pool.query(
+        `UPDATE ops.notifications
+         SET read_at = COALESCE(read_at, NOW())
+         WHERE id = $1 AND (recipient_scope = ANY($2::text[]) OR recipient_staff_id = $3)`,
+        [notificationId, targets, staffId]
+      ),
+      deps.pool.query(
+        `UPDATE commerce.notifications
+         SET read_at = COALESCE(read_at, NOW())
+         WHERE id = $1 AND recipient_type = 'staff' AND recipient_id = ANY($2::text[])`,
+        [notificationId, targets]
+      ),
+    ]);
+  };
+
+  const markAllRead = async (staffId: string, role: string) => {
+    const targets = allowedRecipientTargets(staffId, role);
+    await Promise.all([
+      deps.pool.query(
+        `UPDATE ops.notifications
+         SET read_at = NOW()
+         WHERE (recipient_scope = ANY($1::text[]) OR recipient_staff_id = $2) AND read_at IS NULL`,
+        [targets, staffId]
+      ),
+      deps.pool.query(
+        `UPDATE commerce.notifications
+         SET read_at = NOW()
+         WHERE recipient_type = 'staff' AND recipient_id = ANY($1::text[]) AND read_at IS NULL`,
+        [targets]
+      ),
+    ]);
+  };
+
+  app.post<{ Params: { id: string } }>("/api/ops/notifications/:id/read", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply);
+    await markSingleRead(staff.id, staff.role, req.params.id);
+    return { updated: true };
+  });
+
+  app.post("/api/ops/notifications/read-all", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply);
+    await markAllRead(staff.id, staff.role);
+    return { updated: true };
   });
 
   app.patch("/api/ops/notifications/read", async (req, reply) => {
     const { staff } = await deps.realm.requireStaffSession(req, reply);
     const body = parseOrThrow(MarkNotificationReadSchema, req.body);
-    const targets = allowedRecipientTargets(staff.id, staff.role);
 
     if (body.mode === "single") {
-      await deps.pool.query(
-        `UPDATE commerce.notifications
-         SET read_at = COALESCE(read_at, NOW())
-         WHERE id = $1 AND recipient_type = 'staff' AND recipient_id = ANY($2::text[])`,
-        [body.notificationId, targets]
-      );
+      await markSingleRead(staff.id, staff.role, body.notificationId);
     } else {
-      await deps.pool.query(
-        `UPDATE commerce.notifications
-         SET read_at = NOW()
-         WHERE recipient_type = 'staff' AND recipient_id = ANY($1::text[]) AND read_at IS NULL`,
-        [targets]
-      );
+      await markAllRead(staff.id, staff.role);
     }
 
     return { updated: true };

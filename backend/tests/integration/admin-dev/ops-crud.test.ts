@@ -784,7 +784,7 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
     expect(toDelivered.statusCode).toBe(200);
     expect((toDelivered.json() as { order: { status: string } }).order.status).toBe("delivered");
 
-    // Once delivered, transitioning backward returns 409
+    // Once delivered, transitioning backward returns 422 (forward-only guard)
     const backward = await ctx.app.inject({
       method: "PATCH",
       url: `/api/ops/orders/${testOrderToken}`,
@@ -794,7 +794,7 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
         typedConfirmationToken: testOrderLookup,
       },
     });
-    expect(backward.statusCode).toBe(409);
+    expect(backward.statusCode).toBe(422);
   });
 
   it("manages Couriers, Coupons, Returns/Size-Exchanges (atomic stock reserve & out-of-stock 409), and enforces Manager/Dev-only RBAC on Flash Sales (403 for Ordinary Admin)", async () => {
