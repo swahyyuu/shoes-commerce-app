@@ -776,7 +776,7 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     }
   }, [idleWarningOpen, idleSecondsLeft, staffUser, signOut]);
 
-  // Real inactivity timer scaled by role (30m Ordinary Admin / 30m Manager / 15m Developer)
+  // Real inactivity timer scaled by role (30m Basic Admin / 30m Manager / 15m Developer)
   useEffect(() => {
     if (!staffUser || idleWarningOpen) return;
     const warnMs = idleCfg.warningAtMinutes * 60 * 1000;

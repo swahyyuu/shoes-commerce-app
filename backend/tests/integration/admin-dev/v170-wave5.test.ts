@@ -77,7 +77,7 @@ describe("v1.7.0 Wave 5: centralized Settings RBAC, Staff KPIs & multi-format ex
 
     staffCookie = await loginStaff(STAFF1_EMAIL, STAFF1_PASS, 0);
     managerCookie = await loginStaff(MANAGER_EMAIL, MANAGER_PASS, 0);
-    devCookie = await loginStaff(DEV_EMAIL, DEV_PASS, -1);
+    devCookie = await loginStaff(DEV_EMAIL, DEV_PASS, 0);
   });
 
   afterAll(async () => {

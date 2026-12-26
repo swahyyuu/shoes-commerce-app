@@ -53,6 +53,7 @@ import {
 } from "../utils/reportExport";
 import {
   formatMinutesSeconds,
+  formatStaffRoleLabel,
   getStaffInitials,
   maskEmailForVault,
   maskPhoneForVault,
@@ -258,9 +259,9 @@ function ModalShell({
 }
 
 function formatRoleLabel(role: string): string {
-  if (role === "developer") return "Developer";
-  if (role === "admin_manager") return "Admin Manager";
-  if (role === "ordinary_admin") return "Basic Admin";
+  if (role === "developer" || role === "admin_manager" || role === "ordinary_admin") {
+    return formatStaffRoleLabel(role);
+  }
   return role.replace(/_/g, " ");
 }
 
