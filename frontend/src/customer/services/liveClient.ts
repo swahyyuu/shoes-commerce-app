@@ -416,6 +416,7 @@ export interface LiveTicketMessage {
   senderRole: "customer" | "staff";
   senderDisplayName: string;
   body: string;
+  attachments?: LiveTicketAttachment[];
   createdAt: string;
 }
 
@@ -427,9 +428,15 @@ export interface LiveEligibleOrder {
   totalPaymentIdr: number;
   deliveredAt: string | null;
   createdAt: string;
+  courierName?: string | null;
+  courierTier?: string | null;
   itemCount: number;
   primaryProductName: string;
   primaryProductImage: string | null;
+  primarySizeEu?: number | null;
+  primaryQty?: number;
+  exchangeEligible?: boolean;
+  exchangeEligibilityReason?: string;
 }
 
 export interface LiveSupportTicket {
@@ -441,23 +448,42 @@ export interface LiveSupportTicket {
   subject: string;
   message: string;
   status: "open" | "in_progress" | "resolved" | "closed";
+  customerStatus?: "open" | "in_progress" | "resolved";
+  isFinalized?: boolean;
+  repliesAllowed?: boolean;
+  handledByName?: string | null;
+  ratingScore?: number | null;
+  ratedAt?: string | null;
   attachmentCount: number;
   messageCount?: number;
+  initialAttachments?: LiveTicketAttachment[];
   attachments: LiveTicketAttachment[];
   messages?: LiveTicketMessage[];
   linkedOrder?: {
     id: string | null;
+    orderToken?: string | null;
     lookupCode: string;
     status: string | null;
     totalPaymentIdr: number | null;
     deliveredAt: string | null;
+    createdAt?: string | null;
+    courierName?: string | null;
+    courierTier?: string | null;
+    primaryProductName?: string | null;
+    primaryProductImage?: string | null;
+    primarySizeEu?: number | null;
+    primaryQty?: number;
+    exchangeEligible?: boolean;
+    exchangeEligibilityReason?: string;
   } | null;
   linkedReturnId?: string | null;
   linkedReturnCode?: string | null;
   linkedReturnStatus?: string | null;
   createdAt: string;
   updatedAt: string;
+  inProgressAt?: string | null;
   resolvedAt: string | null;
+  closedAt?: string | null;
 }
 
 export interface LiveProofPhoto {
@@ -884,11 +910,13 @@ export const customerLiveApi = {
       createdAt: string;
     }>("/help/tickets", { method: "POST", body: JSON.stringify(input) }),
 
-  // v1.4.0 Wave 3 (#9, #10): Full Support Tickets w/ Delivered Orders + Private WebP Evidence
+  // Support Tickets (v1.4.0 Wave 3 + v1.9.0 Wave 1 redesign, reply photos & 5-star rating)
   listSupportTickets: (status: "all" | "open" | "in_progress" | "resolved" | "closed" = "all") =>
     apiJson<{ tickets: LiveSupportTicket[] }>(`/tickets${toQueryString({ status })}`),
-  getEligibleTicketOrders: () =>
-    apiJson<{ orders: LiveEligibleOrder[] }>("/tickets/eligible-orders"),
+  getEligibleTicketOrders: (includeAll = false) =>
+    apiJson<{ orders: LiveEligibleOrder[] }>(
+      `/tickets/eligible-orders${includeAll ? "?includeAll=true" : ""}`
+    ),
   getSupportTicketDetail: (ticketCode: string) =>
     apiJson<{ ticket: LiveSupportTicket }>(`/tickets/${encodeURIComponent(ticketCode)}`),
   createSupportTicketMultipart: async (input: {
@@ -925,8 +953,43 @@ export const customerLiveApi = {
   },
   replySupportTicket: (ticketCode: string, body: string) =>
     apiJson<{ message: LiveTicketMessage }>(
-      `/tickets/${encodeURIComponent(ticketCode)}/messages`,
+      `/tickets/${encodeURIComponent(ticketCode)}/replies`,
       { method: "POST", body: JSON.stringify({ body }) }
+    ),
+  replySupportTicketMultipart: async (
+    ticketCode: string,
+    bodyText: string,
+    files: File[]
+  ): Promise<{ message: LiveTicketMessage }> => {
+    if (files.length === 0) {
+      return apiJson<{ message: LiveTicketMessage }>(
+        `/tickets/${encodeURIComponent(ticketCode)}/replies`,
+        { method: "POST", body: JSON.stringify({ body: bodyText }) }
+      );
+    }
+    const fd = new FormData();
+    fd.append("body", bodyText);
+    for (const file of files) {
+      fd.append("evidence", file, file.name);
+    }
+    const res = await fetch(
+      `${getCustomerApiBase()}/tickets/${encodeURIComponent(ticketCode)}/replies`,
+      { method: "POST", credentials: "include", body: fd }
+    );
+    const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!res.ok) {
+      throw new CustomerApiError(
+        (typeof body?.message === "string" && body.message) || `Request failed (${res.status})`,
+        res.status,
+        typeof body?.error === "string" ? body.error : undefined
+      );
+    }
+    return body as unknown as { message: LiveTicketMessage };
+  },
+  rateSupportTicket: (ticketCode: string, score: number) =>
+    apiJson<{ ticketCode: string; ratingScore: number; ratedAt: string }>(
+      `/tickets/${encodeURIComponent(ticketCode)}/rating`,
+      { method: "POST", body: JSON.stringify({ score }) }
     ),
 
   // Profile, Addresses, Sessions & Privacy (FR-07, FR-25, v1.4.0 W2)

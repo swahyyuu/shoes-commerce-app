@@ -115,12 +115,12 @@ export class StorefrontPage {
     message: string;
     orderCode?: string;
   }): Promise<void> {
-    if (input.orderCode) {
-      await this.page.getByTestId("ticket-order-code-combobox").fill(input.orderCode);
-    }
-    await this.page.getByLabel("Support ticket subject").fill(input.subject);
-    await this.page.getByLabel("Support ticket description").fill(input.message);
+    const targetUrl = input.orderCode
+      ? `${CUSTOMER_BASE_URL}/account/support/new?orderCode=${encodeURIComponent(input.orderCode)}`
+      : `${CUSTOMER_BASE_URL}/account/support/new`;
+    await this.page.goto(targetUrl);
+    await this.page.getByTestId("ticket-subject-input").fill(input.subject);
+    await this.page.getByTestId("ticket-message-input").fill(input.message);
     await this.page.getByTestId("ticket-submit-btn").click();
-    await this.page.getByTestId("ticket-reconfirm-confirm").click();
   }
 }

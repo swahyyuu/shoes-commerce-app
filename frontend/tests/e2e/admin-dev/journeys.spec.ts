@@ -337,9 +337,11 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await page.getByTestId("ticket-reply-send").click();
     await expect(page.getByText("Internal box check before escalation.")).toBeVisible();
 
-    // Advance status forward -> Resolved
+    // Advance status forward -> Resolved (auto-closes and locks replies)
     await page.getByTestId("ticket-advance-status-btn").click();
     await expect(page.getByTestId("ops-ticket-detail-page")).toContainText("Resolved");
+    await expect(page.getByTestId("ticket-closed-lock-banner")).toBeVisible();
+    await expect(page.getByTestId("ticket-reply-input")).toHaveCount(0);
 
     // Sign in as Developer -> strictly read-only (no reply, no priority radio, no escalate)
     await shell.switchRole("developer", "/admin/tickets/TKT-7P2M9K");

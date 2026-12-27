@@ -181,6 +181,7 @@ export function HelpPage() {
   const [params, setParams] = useSearchParams();
   const category = params.get("category") ?? "all";
   const q = params.get("q") ?? "";
+  const defaultTab = params.get("tab") === "faq" ? "faq" : "ticket";
   const [liveFaqs, setLiveFaqs] = useState<Array<{ id: string; category: string; question: string; answer: string }>>([]);
   const [openFaq, setOpenFaq] = useState<string | null>(liveMode ? null : HELP_FAQS[0]!.id);
 
@@ -232,6 +233,7 @@ export function HelpPage() {
 
       <HelpSupportTabs
         idPrefix="help-page"
+        defaultTab={defaultTab}
         ticketPanel={<SupportTicketsSection nextPath="/help" />}
         faqPanel={
           <section className="space-y-4">
@@ -593,7 +595,9 @@ const MOCK_EMAIL_CHANGE_OTP = "482917";
 
 export function SettingsPage() {
   const location = useLocation();
+  const [settingsParams] = useSearchParams();
   const path = location.pathname;
+  const supportDefaultTab = settingsParams.get("tab") === "faq" ? "faq" : "ticket";
   const activeTab: ProfileTabKey = path.includes("addresses")
     ? "addresses"
     : path.includes("support")
@@ -846,6 +850,7 @@ export function SettingsPage() {
         {activeTab === "support" ? (
           <HelpSupportTabs
             idPrefix="settings-support"
+            defaultTab={supportDefaultTab}
             ticketPanel={<SupportTicketsSection nextPath="/settings/support" />}
             faqPanel={
               <div className="space-y-3">

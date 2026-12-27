@@ -1668,7 +1668,11 @@ export const opsLiveApi = {
         messageCount: number;
         createdAt: string;
         updatedAt: string;
+        inProgressAt?: string | null;
         resolvedAt: string | null;
+        closedAt?: string | null;
+        ratingScore?: number | null;
+        ratedAt?: string | null;
       }>;
     }>(`/tickets${toQueryString(params ?? {})}`),
   getTicketSettings: () =>
@@ -1772,6 +1776,8 @@ export const opsLiveApi = {
         subject: string;
         message: string;
         status: "open" | "in_progress" | "resolved" | "closed";
+        ratingScore?: number | null;
+        ratedAt?: string | null;
         customer: { fullName: string; emailMasked: string; phoneMasked: string };
         linkedOrder: {
           id: string | null;
@@ -1790,6 +1796,16 @@ export const opsLiveApi = {
           senderDisplayName: string;
           body: string;
           isInternal?: boolean;
+          attachments?: Array<{
+            id: string;
+            originalName: string;
+            mimeType: string;
+            sizeBytes: number;
+            width: number;
+            height: number;
+            url: string;
+            createdAt: string;
+          }>;
           createdAt: string;
         }>;
         attachments: Array<{
@@ -1804,7 +1820,9 @@ export const opsLiveApi = {
         }>;
         createdAt: string;
         updatedAt: string;
+        inProgressAt?: string | null;
         resolvedAt: string | null;
+        closedAt?: string | null;
       };
     }>(`/tickets/${encodeURIComponent(ticketCode)}`),
   replyTicket: (ticketCode: string, body: string, isInternal = false) =>
@@ -1852,8 +1870,11 @@ export const opsLiveApi = {
     opsJson<{
       ticketCode: string;
       status: "open" | "in_progress" | "resolved" | "closed";
+      autoClosed?: boolean;
       updatedAt: string;
+      inProgressAt?: string | null;
       resolvedAt: string | null;
+      closedAt?: string | null;
     }>(`/tickets/${encodeURIComponent(ticketCode)}/status`, {
       method: "PATCH",
       body: JSON.stringify({ status }),

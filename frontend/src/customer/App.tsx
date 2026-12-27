@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { CustomerShell } from "./components/CustomerShell";
 import { RequireCustomerAuth } from "./components/RequireCustomerAuth";
 import {
@@ -62,6 +62,15 @@ const HelpPage = lazy(() =>
 const SupportPage = lazy(() =>
   import("./pages/SupportPage").then((m) => ({ default: m.SupportPage }))
 );
+const AccountSupportPage = lazy(() =>
+  import("./pages/SupportTicketPages").then((m) => ({ default: m.AccountSupportPage }))
+);
+const SupportTicketNewPage = lazy(() =>
+  import("./pages/SupportTicketPages").then((m) => ({ default: m.SupportTicketNewPage }))
+);
+const SupportTicketDetailPage = lazy(() =>
+  import("./pages/SupportTicketPages").then((m) => ({ default: m.SupportTicketDetailPage }))
+);
 const ChatPage = lazy(() =>
   import("./pages/UtilityPages").then((m) => ({ default: m.ChatPage }))
 );
@@ -77,9 +86,24 @@ const PromoLandingPage = lazy(() =>
 
 function pickSkeletonVariant(pathname: string): StorefrontSkeletonVariant {
   if (pathname === "/") return "home";
-  if (pathname.startsWith("/support") || pathname.startsWith("/help")) return "support";
+  if (
+    pathname.startsWith("/support") ||
+    pathname.startsWith("/help") ||
+    pathname.startsWith("/account/support")
+  ) {
+    return "support";
+  }
   if (pathname.startsWith("/catalog") || pathname.startsWith("/search")) return "catalog";
   return "pdp";
+}
+
+function AccountOrderCodeRedirect() {
+  const { orderCode = "" } = useParams<{ orderCode: string }>();
+  const { orders } = useCustomer();
+  const matched = orders.find(
+    (o) => o.lookupCode.toUpperCase() === orderCode.trim().toUpperCase()
+  );
+  return <Navigate to={matched ? `/orders/${matched.orderToken}` : "/orders"} replace />;
 }
 
 function CustomerRoutes() {
@@ -214,6 +238,38 @@ function CustomerRoutes() {
             element={
               <RequireCustomerAuth>
                 <OrderDetailPage />
+              </RequireCustomerAuth>
+            }
+          />
+          <Route
+            path="/account/support"
+            element={
+              <RequireCustomerAuth>
+                <AccountSupportPage />
+              </RequireCustomerAuth>
+            }
+          />
+          <Route
+            path="/account/support/new"
+            element={
+              <RequireCustomerAuth>
+                <SupportTicketNewPage />
+              </RequireCustomerAuth>
+            }
+          />
+          <Route
+            path="/account/support/tickets/:ticketId"
+            element={
+              <RequireCustomerAuth>
+                <SupportTicketDetailPage />
+              </RequireCustomerAuth>
+            }
+          />
+          <Route
+            path="/account/orders/:orderCode"
+            element={
+              <RequireCustomerAuth>
+                <AccountOrderCodeRedirect />
               </RequireCustomerAuth>
             }
           />

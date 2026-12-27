@@ -1,5 +1,5 @@
 import { HelpCircle, MessageSquareWarning } from "lucide-react";
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
 
 type SupportTabId = "ticket" | "faq";
 
@@ -20,6 +20,10 @@ export function HelpSupportTabs({
   faqPanel: ReactNode;
 }) {
   const [activeTab, setActiveTab] = useState<SupportTabId>(defaultTab);
+
+  useEffect(() => {
+    setActiveTab(defaultTab);
+  }, [defaultTab]);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
     let nextIdx = idx;

@@ -55,6 +55,139 @@ const HIGH_PRIORITY_CATEGORIES = new Set<string>([
   "product_problem",
 ]);
 
+const RETURN_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+const ALLOWED_UPLOAD_MIMES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "application/octet-stream",
+]);
+
+function computeExchangeEligibility(
+  status: string | null,
+  deliveredAt: Date | null
+): { exchangeEligible: boolean; exchangeEligibilityReason: string } {
+  if (status === "delivered" || status === "completed") {
+    if (!deliveredAt) {
+      return {
+        exchangeEligible: true,
+        exchangeEligibilityReason: "Eligible for size exchange (keep shoes unworn with tags)",
+      };
+    }
+    const elapsed = Date.now() - deliveredAt.getTime();
+    if (elapsed <= RETURN_WINDOW_MS) {
+      const daysLeft = Math.max(1, Math.ceil((RETURN_WINDOW_MS - elapsed) / (24 * 60 * 60 * 1000)));
+      return {
+        exchangeEligible: true,
+        exchangeEligibilityReason: `Eligible for size exchange · ${daysLeft} day${daysLeft === 1 ? "" : "s"} left in window`,
+      };
+    }
+    return {
+      exchangeEligible: false,
+      exchangeEligibilityReason: "7-day exchange window has passed — you can still ask our team for help",
+    };
+  }
+  if (status === "shipped") {
+    return {
+      exchangeEligible: false,
+      exchangeEligibilityReason: "Order is in transit — size exchange unlocks after delivery",
+    };
+  }
+  if (status === "paid" || status === "packing") {
+    return {
+      exchangeEligible: false,
+      exchangeEligibilityReason: "Order is being prepared — contact us before dispatch if you need changes",
+    };
+  }
+  if (status === "pending_payment") {
+    return {
+      exchangeEligible: false,
+      exchangeEligibilityReason: "Awaiting payment — complete or cancel before requesting an exchange",
+    };
+  }
+  return {
+    exchangeEligible: false,
+    exchangeEligibilityReason: "This order is closed for size exchange",
+  };
+}
+
+function getCustomerStatusMeta(status: string): {
+  customerStatus: "open" | "in_progress" | "resolved";
+  isFinalized: boolean;
+  repliesAllowed: boolean;
+} {
+  const isFinalized = status === "resolved" || status === "closed";
+  return {
+    customerStatus: isFinalized
+      ? "resolved"
+      : status === "in_progress"
+        ? "in_progress"
+        : "open",
+    isFinalized,
+    repliesAllowed: !isFinalized,
+  };
+}
+
+function assertAllowedUploadMime(mimetype: string | undefined): void {
+  if (!mimetype) return;
+  const clean = mimetype.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (clean && !ALLOWED_UPLOAD_MIMES.has(clean)) {
+    throw new AppError(
+      415,
+      "UNSUPPORTED_FILE_TYPE",
+      "Only valid JPG or PNG images are accepted as ticket evidence"
+    );
+  }
+}
+
+async function parseTicketMultipart(
+  req: import("fastify").FastifyRequest,
+  maxFiles: number
+): Promise<{
+  fields: Record<string, unknown>;
+  files: Array<{ buffer: Buffer; originalFilename?: string }>;
+}> {
+  const fields: Record<string, unknown> = {};
+  const files: Array<{ buffer: Buffer; originalFilename?: string }> = [];
+
+  if (req.isMultipart()) {
+    for await (const part of req.parts()) {
+      if (part.type === "file") {
+        if (files.length >= maxFiles) {
+          await part.toBuffer().catch(() => undefined);
+          throw new AppError(
+            400,
+            "TOO_MANY_ATTACHMENTS",
+            `Maximum ${TICKET_EVIDENCE_MAX_FILES} evidence images allowed per ticket`
+          );
+        }
+        assertAllowedUploadMime(part.mimetype);
+        let buf: Buffer;
+        try {
+          buf = await part.toBuffer();
+        } catch {
+          throw new AppError(413, "FILE_TOO_LARGE", "Each evidence image must be 5 MB or smaller");
+        }
+        if (part.file.truncated || buf.length > TICKET_EVIDENCE_MAX_BYTES) {
+          throw new AppError(413, "FILE_TOO_LARGE", "Each evidence image must be 5 MB or smaller");
+        }
+        files.push({ buffer: buf, originalFilename: part.filename });
+      } else {
+        fields[part.fieldname] = part.value;
+      }
+    }
+  } else if (req.body && typeof req.body === "object") {
+    Object.assign(fields, req.body);
+  }
+
+  return { fields, files };
+}
+
+const TicketRatingSchema = z.object({
+  score: z.number().int().min(1).max(5),
+});
+
 const TicketCreateSchema = z.object({
   category: z.enum(TICKET_CATEGORIES),
   orderId: z.string().trim().min(1).max(80).optional(),
@@ -62,7 +195,7 @@ const TicketCreateSchema = z.object({
     .string()
     .trim()
     .toUpperCase()
-    .regex(/^[A-Z]{3}-[A-Z0-9]{6}$/, "Expected lookup code like AUS-8K4P2M")
+    .regex(/^[A-Z0-9]{2,8}-[A-Z0-9]{3,12}$/, "Expected lookup code like AUS-8K4P2M")
     .optional(),
   subject: z.string().trim().min(5).max(120),
   message: z.string().trim().min(15).max(2000),
@@ -143,7 +276,12 @@ interface TicketListRow {
   status: string;
   created_at: Date;
   updated_at: Date;
+  in_progress_at: Date | null;
   resolved_at: Date | null;
+  closed_at: Date | null;
+  assignee_display_name: string | null;
+  rating_score: number | null;
+  rated_at: Date | null;
   linked_return_id?: string | null;
   linked_return_code?: string | null;
   linked_return_status?: string | null;
@@ -154,6 +292,7 @@ interface TicketListRow {
 interface AttachmentRow {
   id: string;
   ticket_id: string;
+  message_id?: string | null;
   original_name_sanitized: string;
   mime_type: string;
   size_bytes: number;
@@ -220,7 +359,10 @@ export async function registerHelpRoutes(
   async function listCustomerTickets(userId: string, statusFilter: z.infer<typeof TicketStatusFilterSchema>) {
     const params: unknown[] = [userId];
     let statusClause = "";
-    if (statusFilter !== "all") {
+    if (statusFilter === "resolved") {
+      // Customer POV treats both resolved and auto-closed rows as Resolved (finalized)
+      statusClause = "AND st.status IN ('resolved', 'closed')";
+    } else if (statusFilter !== "all") {
       params.push(statusFilter);
       statusClause = `AND st.status = $${params.length}`;
     }
@@ -228,7 +370,9 @@ export async function registerHelpRoutes(
     const res = await deps.pool.query<TicketListRow>(
       `SELECT
          st.id, st.ticket_code, st.category, st.order_id, st.order_lookup_code,
-         st.subject, st.message, st.status, st.created_at, st.updated_at, st.resolved_at,
+         st.subject, st.message, st.status, st.created_at, st.updated_at,
+         st.in_progress_at, st.resolved_at, st.closed_at,
+         st.assignee_display_name, st.rating_score, st.rated_at,
          st.linked_return_id, r.return_code AS linked_return_code, r.status AS linked_return_status,
          (SELECT COUNT(*)::int FROM commerce.support_ticket_attachments a WHERE a.ticket_id = st.id) AS attachment_count,
          (SELECT COUNT(*)::int FROM commerce.support_ticket_messages m WHERE m.ticket_id = st.id AND COALESCE(m.is_internal, FALSE) = FALSE) AS message_count
@@ -243,7 +387,7 @@ export async function registerHelpRoutes(
     const attachmentsByTicket = new Map<string, AttachmentRow[]>();
     if (ticketIds.length > 0) {
       const attRes = await deps.pool.query<AttachmentRow>(
-        `SELECT id, ticket_id, original_name_sanitized, mime_type, size_bytes, width, height, created_at
+        `SELECT id, ticket_id, message_id, original_name_sanitized, mime_type, size_bytes, width, height, created_at
          FROM commerce.support_ticket_attachments
          WHERE ticket_id = ANY($1::text[])
          ORDER BY created_at ASC`,
@@ -256,27 +400,36 @@ export async function registerHelpRoutes(
       }
     }
 
-    return res.rows.map((r) => ({
-      id: r.id,
-      ticketCode: r.ticket_code,
-      category: r.category,
-      orderId: r.order_id,
-      orderLookupCode: r.order_lookup_code,
-      subject: r.subject,
-      message: r.message,
-      status: r.status,
-      attachmentCount: r.attachment_count,
-      messageCount: r.message_count,
-      attachments: (attachmentsByTicket.get(r.id) ?? []).map((a) =>
-        serializeAttachment(r.ticket_code, a)
-      ),
-      createdAt: r.created_at.toISOString(),
-      updatedAt: r.updated_at.toISOString(),
-      resolvedAt: r.resolved_at ? r.resolved_at.toISOString() : null,
-      linkedReturnId: r.linked_return_id ?? null,
-      linkedReturnCode: r.linked_return_code ?? null,
-      linkedReturnStatus: r.linked_return_status ?? null,
-    }));
+    return res.rows.map((r) => {
+      const meta = getCustomerStatusMeta(r.status);
+      return {
+        id: r.id,
+        ticketCode: r.ticket_code,
+        category: r.category,
+        orderId: r.order_id,
+        orderLookupCode: r.order_lookup_code,
+        subject: r.subject,
+        message: r.message,
+        status: r.status,
+        ...meta,
+        handledByName: r.assignee_display_name ?? null,
+        ratingScore: r.rating_score ?? null,
+        ratedAt: r.rated_at ? r.rated_at.toISOString() : null,
+        attachmentCount: r.attachment_count,
+        messageCount: r.message_count,
+        attachments: (attachmentsByTicket.get(r.id) ?? []).map((a) =>
+          serializeAttachment(r.ticket_code, a)
+        ),
+        createdAt: r.created_at.toISOString(),
+        updatedAt: r.updated_at.toISOString(),
+        inProgressAt: r.in_progress_at ? r.in_progress_at.toISOString() : null,
+        resolvedAt: r.resolved_at ? r.resolved_at.toISOString() : null,
+        closedAt: r.closed_at ? r.closed_at.toISOString() : null,
+        linkedReturnId: r.linked_return_id ?? null,
+        linkedReturnCode: r.linked_return_code ?? null,
+        linkedReturnStatus: r.linked_return_status ?? null,
+      };
+    });
   }
 
   // Shared helper to create ticket (JSON or multipart/form-data) with Anti-IDOR order ownership check + private WebP conversion
@@ -293,15 +446,25 @@ export async function registerHelpRoutes(
       );
     }
 
+    const rawOrderLookup =
+      typeof rawFields.orderLookupCode === "string" && rawFields.orderLookupCode.trim()
+        ? rawFields.orderLookupCode.trim()
+        : typeof rawFields.orderCode === "string" && rawFields.orderCode.trim()
+          ? rawFields.orderCode.trim()
+          : undefined;
+    const rawMessage =
+      typeof rawFields.message === "string"
+        ? rawFields.message
+        : typeof rawFields.description === "string"
+          ? rawFields.description
+          : undefined;
+
     const parsed = TicketCreateSchema.safeParse({
       category: rawFields.category,
       orderId: typeof rawFields.orderId === "string" && rawFields.orderId.trim() ? rawFields.orderId.trim() : undefined,
-      orderLookupCode:
-        typeof rawFields.orderLookupCode === "string" && rawFields.orderLookupCode.trim()
-          ? rawFields.orderLookupCode.trim()
-          : undefined,
+      orderLookupCode: rawOrderLookup,
       subject: rawFields.subject,
-      message: rawFields.message,
+      message: rawMessage,
     });
     if (!parsed.success) {
       throw new AppError(
@@ -420,11 +583,17 @@ export async function registerHelpRoutes(
           subject: row.subject,
           message: row.message,
           status: row.status,
+          ...getCustomerStatusMeta(row.status),
+          handledByName: null,
+          ratingScore: null,
+          ratedAt: null,
           attachmentCount: savedAttachments.length,
           attachments: savedAttachments.map((a) => serializeAttachment(row.ticket_code, a)),
           createdAt: row.created_at.toISOString(),
           updatedAt: row.updated_at.toISOString(),
+          inProgressAt: null,
           resolvedAt: null,
+          closedAt: null,
         };
       } catch (dbErr) {
         await client.query("ROLLBACK").catch(() => undefined);
@@ -454,9 +623,14 @@ export async function registerHelpRoutes(
     return { tickets };
   });
 
-  // v1.4.0 Wave 3 (#10): Delivered / completed orders eligible for order-related ticket suggestions
+  // Customer orders for ticket linking (defaults to delivered/completed; ?includeAll=true returns all owned orders)
   app.get("/api/store/tickets/eligible-orders", async (req) => {
     const { user } = await deps.realm.requireCustomerSession(req);
+    const qParsed = z
+      .object({ includeAll: z.enum(["true", "false"]).optional() })
+      .safeParse(req.query ?? {});
+    const includeAll = qParsed.success && qParsed.data.includeAll === "true";
+
     const res = await deps.pool.query<{
       id: string;
       order_token: string;
@@ -465,19 +639,25 @@ export async function registerHelpRoutes(
       total_payment_idr: string;
       delivered_at: Date | null;
       created_at: Date;
+      courier_name_snapshot: string | null;
+      courier_tier_snapshot: string | null;
       item_count: number;
       primary_product_name: string | null;
       primary_product_image: string | null;
+      primary_size_eu: string | number | null;
+      primary_qty: number | null;
     }>(
       `SELECT
          o.id, o.order_token, o.lookup_code, o.status, o.total_payment_idr,
-         o.delivered_at, o.created_at,
+         o.delivered_at, o.created_at, o.courier_name_snapshot, o.courier_tier_snapshot,
          (SELECT COALESCE(SUM(oi.quantity), 0)::int FROM commerce.order_items oi WHERE oi.order_id = o.id) AS item_count,
          first_item.product_name_snapshot AS primary_product_name,
-         first_item.first_image AS primary_product_image
+         first_item.first_image AS primary_product_image,
+         first_item.size_eu_snapshot AS primary_size_eu,
+         first_item.quantity AS primary_qty
        FROM commerce.orders o
        LEFT JOIN LATERAL (
-         SELECT oi.product_name_snapshot, p.images_json->>0 AS first_image
+         SELECT oi.product_name_snapshot, oi.size_eu_snapshot, oi.quantity, p.images_json->>0 AS first_image
          FROM commerce.order_items oi
          LEFT JOIN commerce.products p ON p.id = oi.product_id
          WHERE oi.order_id = o.id
@@ -485,25 +665,35 @@ export async function registerHelpRoutes(
          LIMIT 1
        ) first_item ON TRUE
        WHERE o.user_id = $1
-         AND o.status IN ('delivered', 'completed')
+         ${includeAll ? "" : "AND o.status IN ('delivered', 'completed')"}
        ORDER BY COALESCE(o.delivered_at, o.created_at) DESC
-       LIMIT 30`,
+       LIMIT ${includeAll ? 50 : 30}`,
       [user.id]
     );
 
     return {
-      orders: res.rows.map((r) => ({
-        id: r.id,
-        orderToken: r.order_token,
-        lookupCode: r.lookup_code,
-        status: r.status,
-        totalPaymentIdr: Number(r.total_payment_idr),
-        deliveredAt: r.delivered_at ? r.delivered_at.toISOString() : null,
-        createdAt: r.created_at.toISOString(),
-        itemCount: r.item_count,
-        primaryProductName: r.primary_product_name ?? "Sneaker Order",
-        primaryProductImage: r.primary_product_image ?? null,
-      })),
+      orders: res.rows.map((r) => {
+        const elig = computeExchangeEligibility(r.status, r.delivered_at);
+        return {
+          id: r.id,
+          orderToken: r.order_token,
+          lookupCode: r.lookup_code,
+          status: r.status,
+          totalPaymentIdr: Number(r.total_payment_idr),
+          deliveredAt: r.delivered_at ? r.delivered_at.toISOString() : null,
+          createdAt: r.created_at.toISOString(),
+          courierName: r.courier_name_snapshot
+            ? [r.courier_name_snapshot, r.courier_tier_snapshot].filter(Boolean).join(" ")
+            : null,
+          courierTier: r.courier_tier_snapshot ?? null,
+          itemCount: r.item_count,
+          primaryProductName: r.primary_product_name ?? "Sneaker Order",
+          primaryProductImage: r.primary_product_image ?? null,
+          primarySizeEu: r.primary_size_eu !== null ? Number(r.primary_size_eu) : null,
+          primaryQty: r.primary_qty ?? Math.max(1, r.item_count),
+          ...elig,
+        };
+      }),
     };
   });
 
@@ -525,21 +715,50 @@ export async function registerHelpRoutes(
       status: string;
       created_at: Date;
       updated_at: Date;
+      in_progress_at: Date | null;
       resolved_at: Date | null;
+      closed_at: Date | null;
+      assignee_display_name: string | null;
+      rating_score: number | null;
+      rated_at: Date | null;
       linked_return_id: string | null;
       linked_return_code: string | null;
       linked_return_status: string | null;
+      order_token: string | null;
       order_status: string | null;
       order_total_idr: string | null;
       order_delivered_at: Date | null;
+      order_created_at: Date | null;
+      order_courier_name: string | null;
+      order_courier_tier: string | null;
+      primary_product_name: string | null;
+      primary_product_image: string | null;
+      primary_size_eu: string | number | null;
+      primary_qty: number | null;
     }>(
       `SELECT
          st.id, st.ticket_code, st.category, st.order_id, st.order_lookup_code,
-         st.subject, st.message, st.status, st.created_at, st.updated_at, st.resolved_at,
+         st.subject, st.message, st.status, st.created_at, st.updated_at,
+         st.in_progress_at, st.resolved_at, st.closed_at,
+         st.assignee_display_name, st.rating_score, st.rated_at,
          st.linked_return_id, r.return_code AS linked_return_code, r.status AS linked_return_status,
-         o.status AS order_status, o.total_payment_idr AS order_total_idr, o.delivered_at AS order_delivered_at
+         o.order_token AS order_token, o.status AS order_status, o.total_payment_idr AS order_total_idr,
+         o.delivered_at AS order_delivered_at, o.created_at AS order_created_at,
+         o.courier_name_snapshot AS order_courier_name, o.courier_tier_snapshot AS order_courier_tier,
+         first_item.product_name_snapshot AS primary_product_name,
+         first_item.first_image AS primary_product_image,
+         first_item.size_eu_snapshot AS primary_size_eu,
+         first_item.quantity AS primary_qty
        FROM commerce.support_tickets st
        LEFT JOIN commerce.orders o ON o.id = st.order_id AND o.user_id = $2
+       LEFT JOIN LATERAL (
+         SELECT oi.product_name_snapshot, oi.size_eu_snapshot, oi.quantity, p.images_json->>0 AS first_image
+         FROM commerce.order_items oi
+         LEFT JOIN commerce.products p ON p.id = oi.product_id
+         WHERE oi.order_id = o.id
+         ORDER BY oi.id ASC
+         LIMIT 1
+       ) first_item ON TRUE
        LEFT JOIN commerce.return_exchange_requests r ON r.id = st.linked_return_id
        WHERE st.ticket_code = $1 AND st.user_id = $2
        LIMIT 1`,
@@ -565,13 +784,33 @@ export async function registerHelpRoutes(
         [row.id]
       ),
       deps.pool.query<AttachmentRow>(
-        `SELECT id, ticket_id, original_name_sanitized, mime_type, size_bytes, width, height, created_at
+        `SELECT id, ticket_id, message_id, original_name_sanitized, mime_type, size_bytes, width, height, created_at
          FROM commerce.support_ticket_attachments
          WHERE ticket_id = $1
          ORDER BY created_at ASC`,
         [row.id]
       ),
     ]);
+
+    const attByMsg = new Map<string, ReturnType<typeof serializeAttachment>[]>();
+    const serializedAllAtts = attRes.rows.map((a) => {
+      const s = serializeAttachment(row.ticket_code, a);
+      if (a.message_id) {
+        const list = attByMsg.get(a.message_id) ?? [];
+        list.push(s);
+        attByMsg.set(a.message_id, list);
+      }
+      return s;
+    });
+
+    const initialAttachments = attRes.rows
+      .filter((a) => !a.message_id)
+      .map((a) => serializeAttachment(row.ticket_code, a));
+
+    const meta = getCustomerStatusMeta(row.status);
+    const linkedElig = computeExchangeEligibility(row.order_status, row.order_delivered_at);
+    const lastStaffName =
+      [...msgRes.rows].reverse().find((m) => m.sender_role === "staff")?.sender_display_name ?? null;
 
     return {
       ticket: {
@@ -583,18 +822,35 @@ export async function registerHelpRoutes(
         linkedOrder: row.order_lookup_code
           ? {
               id: row.order_id,
+              orderToken: row.order_token,
               lookupCode: row.order_lookup_code,
               status: row.order_status,
               totalPaymentIdr: row.order_total_idr ? Number(row.order_total_idr) : null,
               deliveredAt: row.order_delivered_at ? row.order_delivered_at.toISOString() : null,
+              createdAt: row.order_created_at ? row.order_created_at.toISOString() : null,
+              courierName: row.order_courier_name
+                ? [row.order_courier_name, row.order_courier_tier].filter(Boolean).join(" ")
+                : null,
+              courierTier: row.order_courier_tier ?? null,
+              primaryProductName: row.primary_product_name ?? "Sneaker Order",
+              primaryProductImage: row.primary_product_image ?? null,
+              primarySizeEu: row.primary_size_eu !== null ? Number(row.primary_size_eu) : null,
+              primaryQty: row.primary_qty ?? 1,
+              ...linkedElig,
             }
           : null,
         subject: row.subject,
         message: row.message,
         status: row.status,
+        ...meta,
+        handledByName: row.assignee_display_name ?? lastStaffName ?? null,
+        ratingScore: row.rating_score ?? null,
+        ratedAt: row.rated_at ? row.rated_at.toISOString() : null,
         createdAt: row.created_at.toISOString(),
         updatedAt: row.updated_at.toISOString(),
+        inProgressAt: row.in_progress_at ? row.in_progress_at.toISOString() : null,
         resolvedAt: row.resolved_at ? row.resolved_at.toISOString() : null,
+        closedAt: row.closed_at ? row.closed_at.toISOString() : null,
         linkedReturnId: row.linked_return_id ?? null,
         linkedReturnCode: row.linked_return_code ?? null,
         linkedReturnStatus: row.linked_return_status ?? null,
@@ -603,9 +859,11 @@ export async function registerHelpRoutes(
           senderRole: m.sender_role,
           senderDisplayName: m.sender_display_name,
           body: m.body,
+          attachments: attByMsg.get(m.id) ?? [],
           createdAt: m.created_at.toISOString(),
         })),
-        attachments: attRes.rows.map((a) => serializeAttachment(row.ticket_code, a)),
+        initialAttachments,
+        attachments: serializedAllAtts,
       },
     };
   });
@@ -618,58 +876,163 @@ export async function registerHelpRoutes(
       throw new AppError(429, "RATE_LIMITED", "Too many support tickets submitted this hour");
     }
 
-    const fields: Record<string, unknown> = {};
-    const files: Array<{ buffer: Buffer; originalFilename?: string }> = [];
-
-    if (req.isMultipart()) {
-      for await (const part of req.parts()) {
-        if (part.type === "file") {
-          if (files.length >= TICKET_EVIDENCE_MAX_FILES) {
-            // Drain stream safely before rejecting
-            await part.toBuffer().catch(() => undefined);
-            throw new AppError(
-              400,
-              "TOO_MANY_ATTACHMENTS",
-              `Maximum ${TICKET_EVIDENCE_MAX_FILES} evidence images allowed per ticket`
-            );
-          }
-          let buf: Buffer;
-          try {
-            buf = await part.toBuffer();
-          } catch {
-            throw new AppError(413, "FILE_TOO_LARGE", "Each evidence image must be 5 MB or smaller");
-          }
-          if (part.file.truncated || buf.length > TICKET_EVIDENCE_MAX_BYTES) {
-            throw new AppError(413, "FILE_TOO_LARGE", "Each evidence image must be 5 MB or smaller");
-          }
-          files.push({ buffer: buf, originalFilename: part.filename });
-        } else {
-          fields[part.fieldname] = part.value;
-        }
-      }
-    } else if (req.body && typeof req.body === "object") {
-      Object.assign(fields, req.body);
-    }
-
+    const { fields, files } = await parseTicketMultipart(req, TICKET_EVIDENCE_MAX_FILES);
     const ticket = await createTicketInternal(user, fields, files);
     return reply.status(201).send(ticket);
   });
 
+  async function handleCustomerTicketReply(
+    req: import("fastify").FastifyRequest<{ Params: { ticketCode: string } }>,
+    reply: import("fastify").FastifyReply
+  ) {
+    const { user } = await deps.realm.requireCustomerSession(req);
+    const paramParsed = TicketCodeParamSchema.safeParse(req.params);
+    if (!paramParsed.success) {
+      throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
+    }
+
+    const { fields, files } = await parseTicketMultipart(req, TICKET_EVIDENCE_MAX_FILES);
+    const parsed = TicketReplySchema.safeParse({
+      body: fields.body ?? fields.message,
+    });
+    if (!parsed.success) {
+      throw new AppError(422, "VALIDATION_ERROR", parsed.error.issues[0]?.message ?? "Message cannot be empty");
+    }
+
+    const tRes = await deps.pool.query<{ id: string; ticket_code: string; status: string }>(
+      `SELECT id, ticket_code, status FROM commerce.support_tickets
+       WHERE ticket_code = $1 AND user_id = $2
+       LIMIT 1`,
+      [paramParsed.data.ticketCode, user.id]
+    );
+    const ticket = tRes.rows[0];
+    if (!ticket) {
+      throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
+    }
+    if (ticket.status === "resolved" || ticket.status === "closed") {
+      throw new AppError(
+        409,
+        "TICKET_CLOSED",
+        "This ticket is resolved — replies are disabled."
+      );
+    }
+
+    if (files.length > 0) {
+      const cntRes = await deps.pool.query<{ cnt: number }>(
+        "SELECT COUNT(*)::int AS cnt FROM commerce.support_ticket_attachments WHERE ticket_id = $1",
+        [ticket.id]
+      );
+      const existingCount = cntRes.rows[0]?.cnt ?? 0;
+      if (existingCount + files.length > TICKET_EVIDENCE_MAX_FILES) {
+        throw new AppError(
+          400,
+          "TOO_MANY_ATTACHMENTS",
+          `Maximum ${TICKET_EVIDENCE_MAX_FILES} evidence images allowed per ticket`
+        );
+      }
+    }
+
+    const storedEvidence: StoredTicketEvidence[] = [];
+    try {
+      for (const file of files) {
+        storedEvidence.push(await saveTicketEvidenceWebp(deps.storage, file));
+      }
+
+      const msgId = `tkm_${generateNonSequentialId(16)}`;
+      const client = await deps.pool.connect();
+      try {
+        await client.query("BEGIN");
+        const mRes = await client.query<{ created_at: Date }>(
+          `INSERT INTO commerce.support_ticket_messages (
+             id, ticket_id, sender_role, sender_id, sender_display_name, body
+           ) VALUES ($1,$2,'customer',$3,$4,$5)
+           RETURNING created_at`,
+          [msgId, ticket.id, user.id, user.full_name, parsed.data.body]
+        );
+        const savedAttachments: AttachmentRow[] = [];
+        for (const ev of storedEvidence) {
+          const attId = `tka_${generateNonSequentialId(16)}`;
+          const aIns = await client.query<AttachmentRow>(
+            `INSERT INTO commerce.support_ticket_attachments (
+               id, ticket_id, message_id, storage_key, original_name_sanitized, mime_type, size_bytes, width, height
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+             RETURNING id, ticket_id, message_id, original_name_sanitized, mime_type, size_bytes, width, height, created_at`,
+            [
+              attId,
+              ticket.id,
+              msgId,
+              ev.storageKey,
+              ev.originalNameSanitized,
+              ev.mimeType,
+              ev.sizeBytes,
+              ev.width,
+              ev.height,
+            ]
+          );
+          savedAttachments.push(aIns.rows[0]!);
+        }
+        await client.query(
+          "UPDATE commerce.support_tickets SET updated_at = NOW() WHERE id = $1",
+          [ticket.id]
+        );
+        await client.query("COMMIT");
+
+        return reply.status(201).send({
+          message: {
+            id: msgId,
+            senderRole: "customer",
+            senderDisplayName: user.full_name,
+            body: parsed.data.body,
+            attachments: savedAttachments.map((a) => serializeAttachment(ticket.ticket_code, a)),
+            createdAt: mRes.rows[0]!.created_at.toISOString(),
+          },
+        });
+      } catch (dbErr) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw dbErr;
+      } finally {
+        client.release();
+      }
+    } catch (err) {
+      await Promise.allSettled(
+        storedEvidence.map((ev) => deps.storage.deleteFile(ev.storageKey))
+      );
+      throw err;
+    }
+  }
+
   app.post<{ Params: { ticketCode: string } }>(
     "/api/store/tickets/:ticketCode/messages",
-    async (req, reply) => {
+    handleCustomerTicketReply
+  );
+
+  app.post<{ Params: { ticketCode: string } }>(
+    "/api/store/tickets/:ticketCode/replies",
+    handleCustomerTicketReply
+  );
+
+  // Immutable owner-only 5-star support rating (unlocked once ticket is finalized)
+  app.post<{ Params: { ticketCode: string } }>(
+    "/api/store/tickets/:ticketCode/rating",
+    async (req) => {
       const { user } = await deps.realm.requireCustomerSession(req);
       const paramParsed = TicketCodeParamSchema.safeParse(req.params);
       if (!paramParsed.success) {
         throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
       }
-      const parsed = TicketReplySchema.safeParse(req.body);
+      const parsed = TicketRatingSchema.safeParse(req.body);
       if (!parsed.success) {
-        throw new AppError(422, "VALIDATION_ERROR", parsed.error.issues[0]?.message ?? "Message cannot be empty");
+        throw new AppError(422, "VALIDATION_ERROR", "Rating must be an integer from 1 to 5");
       }
 
-      const tRes = await deps.pool.query<{ id: string; status: string }>(
-        `SELECT id, status FROM commerce.support_tickets
+      const tRes = await deps.pool.query<{
+        id: string;
+        ticket_code: string;
+        status: string;
+        rating_score: number | null;
+      }>(
+        `SELECT id, ticket_code, status, rating_score
+         FROM commerce.support_tickets
          WHERE ticket_code = $1 AND user_id = $2
          LIMIT 1`,
         [paramParsed.data.ticketCode, user.id]
@@ -678,32 +1041,36 @@ export async function registerHelpRoutes(
       if (!ticket) {
         throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
       }
-      if (ticket.status === "closed") {
-        throw new AppError(409, "TICKET_CLOSED", "Closed support tickets cannot receive new replies");
+      if (ticket.status !== "resolved" && ticket.status !== "closed") {
+        throw new AppError(
+          422,
+          "TICKET_NOT_FINALIZED",
+          "You can rate support once the ticket is resolved."
+        );
       }
 
-      const msgId = `tkm_${generateNonSequentialId(16)}`;
-      const mRes = await deps.pool.query<{ created_at: Date }>(
-        `INSERT INTO commerce.support_ticket_messages (
-           id, ticket_id, sender_role, sender_id, sender_display_name, body
-         ) VALUES ($1,$2,'customer',$3,$4,$5)
-         RETURNING created_at`,
-        [msgId, ticket.id, user.id, user.full_name, parsed.data.body]
+      const upd = await deps.pool.query<{ rating_score: number; rated_at: Date }>(
+        `UPDATE commerce.support_tickets
+         SET rating_score = $2,
+             rated_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $1 AND rating_score IS NULL
+         RETURNING rating_score, rated_at`,
+        [ticket.id, parsed.data.score]
       );
-      await deps.pool.query(
-        "UPDATE commerce.support_tickets SET updated_at = NOW() WHERE id = $1",
-        [ticket.id]
-      );
+      if (!upd.rows[0]) {
+        throw new AppError(
+          409,
+          "RATING_ALREADY_SUBMITTED",
+          "You have already rated this support ticket."
+        );
+      }
 
-      return reply.status(201).send({
-        message: {
-          id: msgId,
-          senderRole: "customer",
-          senderDisplayName: user.full_name,
-          body: parsed.data.body,
-          createdAt: mRes.rows[0]!.created_at.toISOString(),
-        },
-      });
+      return {
+        ticketCode: ticket.ticket_code,
+        ratingScore: upd.rows[0].rating_score,
+        ratedAt: upd.rows[0].rated_at.toISOString(),
+      };
     }
   );
 

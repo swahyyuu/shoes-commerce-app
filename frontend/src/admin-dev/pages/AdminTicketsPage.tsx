@@ -10,6 +10,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  Star,
   UserCheck,
   X,
 } from "lucide-react";
@@ -44,13 +45,17 @@ interface OpsTicketSummary {
   subject: string;
   message: string;
   status: TicketStatus;
+  ratingScore?: number | null;
+  ratedAt?: string | null;
   customerName: string;
   customerEmailMasked: string;
   attachmentCount: number;
   messageCount: number;
   createdAt: string;
   updatedAt: string;
+  inProgressAt?: string | null;
   resolvedAt: string | null;
+  closedAt?: string | null;
 }
 
 interface OpsTicketDetail {
@@ -67,6 +72,8 @@ interface OpsTicketDetail {
   subject: string;
   message: string;
   status: TicketStatus;
+  ratingScore?: number | null;
+  ratedAt?: string | null;
   customer: { fullName: string; emailMasked: string; phoneMasked: string };
   linkedOrder: {
     id: string | null;
@@ -85,6 +92,16 @@ interface OpsTicketDetail {
     senderDisplayName: string;
     body: string;
     isInternal?: boolean;
+    attachments?: Array<{
+      id: string;
+      originalName: string;
+      mimeType: string;
+      sizeBytes: number;
+      width: number;
+      height: number;
+      url: string;
+      createdAt: string;
+    }>;
     createdAt: string;
   }>;
   attachments: Array<{
@@ -99,7 +116,9 @@ interface OpsTicketDetail {
   }>;
   createdAt: string;
   updatedAt: string;
+  inProgressAt?: string | null;
   resolvedAt: string | null;
+  closedAt?: string | null;
 }
 
 const STATUS_BADGE_TONE: Record<TicketStatus, "info" | "warning" | "success" | "neutral"> = {
@@ -121,7 +140,7 @@ const STEP_ORDER: TicketStatus[] = ["open", "in_progress", "resolved", "closed"]
 const NEXT_STEP_CTA: Record<TicketStatus, { next: TicketStatus; label: string } | null> = {
   open: { next: "in_progress", label: "Mark In-Progress" },
   in_progress: { next: "resolved", label: "Mark Resolved" },
-  resolved: { next: "closed", label: "Close Ticket" },
+  resolved: null,
   closed: null,
 };
 
@@ -966,18 +985,43 @@ export function AdminTicketDetailPage() {
       if (liveMode) {
         const res = await opsLiveApi.updateTicketStatus(detail.ticketCode, nextStatus);
         setDetail((prev) =>
-          prev ? { ...prev, status: res.status, updatedAt: res.updatedAt, resolvedAt: res.resolvedAt } : prev
+          prev
+            ? {
+                ...prev,
+                status: res.status,
+                updatedAt: res.updatedAt,
+                inProgressAt: res.inProgressAt ?? prev.inProgressAt,
+                resolvedAt: res.resolvedAt,
+                closedAt: res.closedAt ?? prev.closedAt,
+              }
+            : prev
+        );
+        setToast(
+          res.autoClosed
+            ? `${detail.ticketCode} marked Resolved and automatically Closed (locked).`
+            : `${detail.ticketCode} marked ${STATUS_LABELS[res.status]}.`
         );
       } else {
         const nowIso = new Date().toISOString();
+        const autoClose = nextStatus === "resolved" || nextStatus === "closed";
+        const persisted: TicketStatus = autoClose ? "closed" : nextStatus;
         syncMock({
           ...detail,
-          status: nextStatus,
+          status: persisted,
           updatedAt: nowIso,
-          resolvedAt: nextStatus === "resolved" || nextStatus === "closed" ? nowIso : detail.resolvedAt,
+          inProgressAt:
+            persisted === "in_progress" || persisted === "closed"
+              ? detail.inProgressAt ?? nowIso
+              : detail.inProgressAt,
+          resolvedAt: autoClose ? detail.resolvedAt ?? nowIso : detail.resolvedAt,
+          closedAt: autoClose ? detail.closedAt ?? nowIso : detail.closedAt,
         });
+        setToast(
+          nextStatus === "resolved"
+            ? `${detail.ticketCode} marked Resolved and automatically Closed (locked).`
+            : `${detail.ticketCode} marked ${STATUS_LABELS[persisted]}.`
+        );
       }
-      setToast(`${detail.ticketCode} marked ${STATUS_LABELS[nextStatus]}.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Status update failed.");
     } finally {
@@ -1207,6 +1251,21 @@ export function AdminTicketDetailPage() {
                     </span>
                   </div>
                   <p className="text-[13px] leading-relaxed text-[var(--text-primary)]">{m.body}</p>
+                  {m.attachments && m.attachments.length > 0 && (
+                    <div className="flex flex-wrap gap-2 pt-1.5">
+                      {m.attachments.map((att) => (
+                        <button
+                          key={att.id}
+                          type="button"
+                          onClick={() => setLightbox({ url: att.url, name: att.originalName })}
+                          className="w-14 h-14 rounded-[var(--radius-md)] overflow-hidden border border-[var(--border-strong)] bg-[var(--bg-elevated)] cursor-pointer hover:opacity-90"
+                          title={`Inspect ${att.originalName}`}
+                        >
+                          <img src={att.url} alt={att.originalName} className="w-full h-full object-cover" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ))
             )}
@@ -1239,6 +1298,15 @@ export function AdminTicketDetailPage() {
                   <UserCheck className="w-4 h-4" aria-hidden="true" />
                   Take Support Ticket
                 </button>
+              </div>
+            ) : detail.status === "resolved" || detail.status === "closed" ? (
+              <div
+                role="status"
+                data-testid="ticket-closed-lock-banner"
+                className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-[12.5px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-2"
+              >
+                <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                This ticket is resolved and auto-closed — further replies are locked.
               </div>
             ) : isOwnedByOther ? (
               <div
@@ -1279,7 +1347,6 @@ export function AdminTicketDetailPage() {
                 </div>
                 <textarea
                   rows={3}
-                  disabled={detail.status === "closed"}
                   data-testid="ticket-reply-input"
                   value={replyDraft}
                   onChange={(e) => setReplyDraft(e.target.value)}
@@ -1296,7 +1363,7 @@ export function AdminTicketDetailPage() {
                   </span>
                   <button
                     type="submit"
-                    disabled={busy || !replyDraft.trim() || detail.status === "closed"}
+                    disabled={busy || !replyDraft.trim()}
                     data-testid="ticket-reply-send"
                     className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
@@ -1332,6 +1399,33 @@ export function AdminTicketDetailPage() {
                     : "Waiting first reply"}
                 </span>
               </div>
+              {detail.inProgressAt && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--text-muted)]">In-Progress</span>
+                  <span className="font-mono text-[11.5px]">{formatDateWib(detail.inProgressAt, true)}</span>
+                </div>
+              )}
+              {detail.resolvedAt && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--text-muted)]">Resolved</span>
+                  <span className="font-mono text-[11.5px]">{formatDateWib(detail.resolvedAt, true)}</span>
+                </div>
+              )}
+              {detail.closedAt && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--text-muted)]">Auto-Closed</span>
+                  <span className="font-mono text-[11.5px]">{formatDateWib(detail.closedAt, true)}</span>
+                </div>
+              )}
+              {detail.ratingScore != null && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--text-muted)]">Customer Rating</span>
+                  <span className="inline-flex items-center gap-1 font-mono font-bold text-[var(--text-primary)]">
+                    <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" aria-hidden="true" />
+                    {detail.ratingScore} / 5
+                  </span>
+                </div>
+              )}
 
               <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
                 <span className="text-[var(--text-muted)] block font-medium">Priority</span>

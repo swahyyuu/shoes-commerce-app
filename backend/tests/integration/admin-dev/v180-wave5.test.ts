@@ -154,8 +154,9 @@ describe("v1.8.0 Wave 5: Coupons T&C & Reports, Staff Username + Email OTP, PII 
   it("verifies migration 022 is 2x idempotent and protects ops.staff_verification_codes with least-privilege roles", async () => {
     const first = await runMigrations(env);
     const second = await runMigrations(env);
-    expect(first.length).toBe(22);
-    expect(second.length).toBe(22);
+    expect(first.length).toBeGreaterThanOrEqual(22);
+    expect(second.length).toBe(first.length);
+    expect(second).toContain("022_v180_staff_username_email_otp_coupon_terms_pii_scope.sql");
 
     await expect(
       customerClient.query("SELECT * FROM ops.staff_verification_codes LIMIT 1")

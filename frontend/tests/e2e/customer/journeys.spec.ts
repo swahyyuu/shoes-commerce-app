@@ -426,14 +426,15 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page.getByText("Does EU 42 fit wide feet?")).toBeVisible();
     await flow.closeChatDrawer();
 
-    // Help support inquiry ticket submission
+    // Help support inquiry ticket submission (v1.9.0 dedicated /account/support/new -> /tickets/:id)
     await storefront.gotoHelp();
     await storefront.submitSupportTicket({
       orderCode: "AUS-8K4P2M",
       subject: "Need exchange advice for EU 42",
       message: "Checking if I can swap to EU 43 within seven days.",
     });
-    await expect(page.getByText(/Ticket TKT-.* submitted/i)).toBeVisible();
+    await expect(page).toHaveURL(/\/account\/support\/tickets\/TKT-[A-Z0-9]{6}$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Need exchange advice for EU 42" })).toBeVisible();
   });
 
   test("J-05 @mock Wave 3 per-product cart notes, single-coupon rule, hidden chat, accordion checkout, payment selector, Swipe-to-Confirm ONLY & Thank You confirmation", async ({
@@ -920,7 +921,7 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(ticketTab).toHaveAttribute("aria-selected", "true");
     await expect(page.getByTestId("support-tickets-section")).toBeVisible();
 
-    // Existing tickets list + status filter pills
+    // Existing tickets list + status filter pills (v1.9.0 dedicated route flow)
     await expect(page.getByTestId("customer-ticket-card-TKT-7P2M9K")).toBeVisible();
     await expect(page.getByTestId("customer-ticket-card-TKT-4M9K2P")).toBeVisible();
     await page.getByTestId("ticket-filter-resolved").click();
@@ -928,20 +929,22 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page.getByTestId("customer-ticket-card-TKT-7P2M9K")).toHaveCount(0);
     await page.getByTestId("ticket-filter-all").click();
 
-    // "Suggested Delivered Orders" removed -> replaced with Order Code autocomplete combobox (v1.5.0 #8)
-    await expect(page.getByTestId("eligible-orders-section")).toHaveCount(0);
-    await expect(page.getByText(/Suggested Delivered Orders/i)).toHaveCount(0);
-    const orderCombo = page.getByTestId("ticket-order-code-combobox");
-    await orderCombo.click();
-    const listbox = page.getByTestId("eligible-order-listbox");
+    // Navigate to dedicated /account/support/new page
+    await page.getByTestId("new-ticket-btn").click();
+    await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/account/support/new`);
+    await expect(page.getByTestId("support-ticket-new-page")).toBeVisible();
+    await expect(page.getByTestId("selected-order-empty")).toBeVisible();
+
+    // Select linked order from customer-owned dropdown & verify live Selected Order card
+    await page.getByTestId("ticket-linked-order-trigger").click();
+    const listbox = page.getByTestId("ticket-linked-order-listbox");
     await expect(listbox).toBeVisible();
-    const opt = page.getByTestId("eligible-order-option-AUS-3R9W5T");
+    const opt = page.getByTestId("linked-order-opt-AUS-3R9W5T");
     await expect(opt).toBeVisible();
     await expect(opt).toContainText("AUS-3R9W5T");
-    await expect(opt).toContainText(/Rp\s/);
     await expect(opt).toContainText(DD_MON_YYYY_PATTERN);
-    await opt.dispatchEvent("mousedown");
-    await expect(page.getByTestId("ticket-order-code-selected")).toContainText("AUS-3R9W5T");
+    await opt.click();
+    await expect(page.getByTestId("selected-order-populated")).toContainText("AUS-3R9W5T");
 
     // Evidence upload rejects unsupported file (.svg) with inline error
     const evidenceInput = page.getByTestId("ticket-evidence-input");
@@ -964,21 +967,14 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     });
     await expect(page.getByTestId("ticket-evidence-preview")).toHaveCount(1);
 
-    // Fill subject & description and trigger Pre-Submit Re-Confirmation modal (#11)
+    // Fill subject & description -> live counters -> submit redirects to /account/support/tickets/:ticketId
     await page.getByTestId("ticket-subject-input").fill("Sneaker box corner dent on delivery");
+    await expect(page.getByTestId("ticket-subject-counter")).toContainText("/ 120");
     await page.getByTestId("ticket-message-input").fill("The box arrived with a dented corner and I attached photo evidence.");
+    await expect(page.getByTestId("ticket-description-counter")).toContainText("/ 2000");
     await page.getByTestId("ticket-submit-btn").click();
-
-    const modal = page.getByTestId("ticket-reconfirm-modal");
-    await expect(modal).toBeVisible();
-    await expect(modal).toContainText("AUS-3R9W5T");
-    await expect(modal).toContainText("1 image(s)");
-
-    // Confirm & submit -> ticket created and expanded with WebP evidence
-    await page.getByTestId("ticket-reconfirm-confirm").click();
-    await expect(modal).toHaveCount(0);
-    await expect(page.getByTestId("ticket-submit-success")).toBeVisible();
-    await expect(page.getByTestId("customer-tickets-list")).toContainText("Sneaker box corner dent on delivery");
+    await expect(page).toHaveURL(/\/account\/support\/tickets\/TKT-[A-Z0-9]{6}$/);
+    await expect(page.getByTestId("support-ticket-detail-page")).toContainText("Sneaker box corner dent on delivery");
   });
 
   test("J-12 @mock Wave 4 Top Brands strip, ALPHA10 voucher split card, Trust Strip, crimson Flash Sale math & PDP Reviews redesign", async ({
@@ -1477,14 +1473,15 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     const auth = new CustomerAuthPage(page);
     await auth.loginAsBudi();
 
-    // 1. Support ticket thread panel redesign + filter pills with counts
+    // 1. Support ticket list + dedicated detail page + filter pills with counts (v1.9.0 W1)
     await page.goto(`${CUSTOMER_BASE_URL}/settings/support`);
     await expect(page.getByTestId("ticket-filter-all")).toContainText(/\(\d+\)/);
-    await page.getByTestId("toggle-ticket-TKT-7P2M9K").click();
-    const threadPanel = page.getByTestId("ticket-thread-panel-TKT-7P2M9K");
-    await expect(threadPanel).toBeVisible();
-    await expect(threadPanel).toContainText(/Conversation Thread/i);
-    await expect(threadPanel).toContainText(/Rina Putri/i);
+    await page.getByTestId("customer-ticket-card-TKT-7P2M9K").click();
+    await expect(page).toHaveURL(/\/account\/support\/tickets\/TKT-7P2M9K$/);
+    const convCard = page.getByTestId("ticket-conversation-card");
+    await expect(convCard).toBeVisible();
+    await expect(convCard).toContainText(/Rina Putri/i);
+    await expect(convCard).toContainText(/Alpha Support/i);
 
 
     // 2. Order Tracking vertical connecting line timeline + Shipping label
@@ -1507,5 +1504,121 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
 
     await consent.check();
     await expect(page.getByTestId("swipe-to-confirm")).toHaveAttribute("aria-disabled", "false");
+  });
+
+  test("J-19 @mock v1.9.0 Wave 1: Help & Support redesign (/account/support/new, /tickets/:id, copy ID, lightbox, reply photo, Resolved lock & immutable 5-star rating)", async ({
+    page,
+    context,
+  }) => {
+    const auth = new CustomerAuthPage(page);
+    await auth.loginAsBudi();
+
+    // 1. /account/support/new with ?orderCode= pre-link, Wishlist spelling, counters & customer-safe copy
+    await page.goto(`${CUSTOMER_BASE_URL}/account/support/new?orderCode=AUS-3R9W5T`);
+    await expect(page.getByTestId("support-ticket-new-page")).toBeVisible();
+    const wishlistTab = page.getByTestId("profile-tab-wishlist");
+    if (await wishlistTab.isVisible()) {
+      await expect(wishlistTab).toHaveText("Wishlist");
+    } else {
+      await page.getByTestId("profile-mobile-nav-toggle").click();
+      await expect(page.locator("#profile-mobile-nav")).toContainText("Wishlist");
+      await expect(page.locator("#profile-mobile-nav")).not.toContainText("Wishiist");
+      await page.getByTestId("profile-mobile-nav-toggle").click();
+    }
+    await expect(page.getByTestId("selected-order-populated")).toContainText("AUS-3R9W5T");
+    await expect(page.getByTestId("selected-order-eligibility")).toBeVisible();
+    await expect(page.locator("main")).toContainText(
+      "Location metadata is stripped automatically to keep your photos private."
+    );
+    await expect(page.locator("main")).not.toContainText(/EXIF|WebP/i);
+
+    // Clear linked order -> calm empty state; re-select AUS-3R9W5T
+    await page.getByTestId("ticket-linked-order-trigger").click();
+    await page.getByTestId("linked-order-opt-none").click();
+    await expect(page.getByTestId("selected-order-empty")).toBeVisible();
+    await page.getByTestId("ticket-linked-order-trigger").click();
+    await page.getByTestId("linked-order-opt-AUS-3R9W5T").click();
+    await expect(page.getByTestId("selected-order-populated")).toContainText("AUS-3R9W5T");
+
+    // Live 120 & 2000 counters + photo attach/remove
+    await page.getByTestId("ticket-subject-input").fill("Size exchange test");
+    await expect(page.getByTestId("ticket-subject-counter")).toHaveText("18 / 120");
+    await page.getByTestId("ticket-message-input").fill("Checking shoe fit exchange options.");
+    await expect(page.getByTestId("ticket-description-counter")).toHaveText("35 / 2000");
+
+    const tinyPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64"
+    );
+    await page.getByTestId("ticket-evidence-input").setInputFiles({
+      name: "heel.png",
+      mimeType: "image/png",
+      buffer: tinyPng,
+    });
+    await expect(page.getByTestId("ticket-evidence-preview")).toHaveCount(1);
+    await page.getByTestId("remove-evidence-heel.png").click();
+    await expect(page.getByTestId("ticket-evidence-preview")).toHaveCount(0);
+
+    // Browse FAQ link lands on FAQ tab
+    await page.getByTestId("browse-faq-link").click();
+    await expect(page).toHaveURL(/\/account\/support\?tab=faq$/);
+    await expect(page.getByTestId("support-tab-faq")).toHaveAttribute("aria-selected", "true");
+
+    // 2. Open/In-Progress ticket detail: active reply composer + photo + lightbox Escape close
+    await page.goto(`${CUSTOMER_BASE_URL}/account/support/tickets/TKT-7P2M9K`);
+    await expect(page.getByTestId("ticket-reply-composer")).toBeVisible();
+    await expect(page.getByTestId("ticket-resolved-lock-bar")).toHaveCount(0);
+    await expect(page.getByTestId("ticket-detail-linked-order")).toContainText("AUS-3R9W5T");
+    await expect(page.getByTestId("view-order-details-link")).toHaveAttribute(
+      "href",
+      "/account/orders/AUS-3R9W5T"
+    );
+    await expect(page.locator("main")).not.toContainText(/Internal Note/i);
+
+    // Lightbox open + Escape close
+    await page.getByTestId("ticket-evidence-thumb-tka_mock_1").click();
+    await expect(page.getByTestId("ticket-evidence-lightbox")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("ticket-evidence-lightbox")).toHaveCount(0);
+
+    // Reply with optional photo
+    await page.getByTestId("ticket-reply-file-input").setInputFiles({
+      name: "label.png",
+      mimeType: "image/png",
+      buffer: tinyPng,
+    });
+    await page.getByTestId("ticket-reply-input").fill("Here is the box label photo.");
+    await page.getByTestId("ticket-reply-submit").click();
+    await expect(page.getByTestId("ticket-conversation-card")).toContainText("Here is the box label photo.");
+
+    // 3. Finalized Resolved ticket: lock bar (NO composer), Open New Ticket pre-link, Copy ID & immutable 5-star rating
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => undefined);
+    await page.goto(`${CUSTOMER_BASE_URL}/account/support/tickets/TKT-4M9K2P`);
+    await expect(page.getByTestId("ticket-detail-status-pill")).toContainText("Resolved");
+    await expect(page.getByTestId("ticket-resolved-lock-bar")).toContainText(
+      "This ticket is resolved — replies are disabled."
+    );
+    await expect(page.getByTestId("ticket-reply-composer")).toHaveCount(0);
+    await expect(page.getByTestId("open-new-ticket-cta")).toHaveAttribute(
+      "href",
+      "/account/support/new?orderCode=AUS-3R9W5T"
+    );
+
+    await page.getByTestId("copy-ticket-id-btn").click();
+    await expect(page.getByTestId("copy-ticket-id-btn")).toContainText("Copied");
+
+    // 5-star rating submit + reload persistence + read-only lock
+    await page.getByTestId("rate-star-5").click();
+    await expect(page.getByTestId("ticket-rating-readonly")).toContainText("5 / 5");
+    await expect(page.getByTestId("ticket-rating-interactive")).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByTestId("ticket-rating-readonly")).toContainText("5 / 5");
+    await expect(page.getByTestId("ticket-rating-interactive")).toHaveCount(0);
+
+    // Zero horizontal overflow check at active viewport
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
   });
 });

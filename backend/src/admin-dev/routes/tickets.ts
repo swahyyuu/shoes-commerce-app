@@ -93,6 +93,7 @@ const ALLOWED_TICKET_TRANSITIONS: Record<z.infer<typeof TicketStatusSchema>, Arr
 interface OpsAttachmentRow {
   id: string;
   ticket_id: string;
+  message_id?: string | null;
   original_name_sanitized: string;
   mime_type: string;
   size_bytes: number;
@@ -169,7 +170,11 @@ export async function registerOpsTicketRoutes(
       status: string;
       created_at: Date;
       updated_at: Date;
+      in_progress_at: Date | null;
       resolved_at: Date | null;
+      closed_at: Date | null;
+      rating_score: number | null;
+      rated_at: Date | null;
       linked_return_id: string | null;
       linked_return_code: string | null;
       linked_return_status: string | null;
@@ -183,7 +188,9 @@ export async function registerOpsTicketRoutes(
          st.id, st.ticket_code, st.category, st.priority,
          st.assignee_staff_id, sa.full_name AS assignee_name,
          st.order_id, st.order_lookup_code,
-         st.subject, st.message, st.status, st.created_at, st.updated_at, st.resolved_at,
+         st.subject, st.message, st.status, st.created_at, st.updated_at,
+         st.in_progress_at, st.resolved_at, st.closed_at,
+         st.rating_score, st.rated_at,
          st.linked_return_id, r.return_code AS linked_return_code, r.status AS linked_return_status,
          u.full_name AS customer_name, u.email_masked AS customer_email_masked,
          (SELECT COUNT(*)::int FROM commerce.support_ticket_attachments a WHERE a.ticket_id = st.id) AS attachment_count,
@@ -235,7 +242,11 @@ export async function registerOpsTicketRoutes(
         messageCount: r.message_count,
         createdAt: r.created_at.toISOString(),
         updatedAt: r.updated_at.toISOString(),
+        inProgressAt: r.in_progress_at ? r.in_progress_at.toISOString() : null,
         resolvedAt: r.resolved_at ? r.resolved_at.toISOString() : null,
+        closedAt: r.closed_at ? r.closed_at.toISOString() : null,
+        ratingScore: r.rating_score ?? null,
+        ratedAt: r.rated_at ? r.rated_at.toISOString() : null,
         linkedReturnId: r.linked_return_id ?? null,
         linkedReturnCode: r.linked_return_code ?? null,
         linkedReturnStatus: r.linked_return_status ?? null,
@@ -393,13 +404,22 @@ export async function registerOpsTicketRoutes(
       orderId = ordRes.rows[0]?.id ?? null;
     }
 
+    let assigneeDisplayName: string | null = null;
+    if (body.assigneeStaffId) {
+      const sRes = await deps.pool.query<{ full_name: string }>(
+        "SELECT full_name FROM auth_staff.staff_accounts WHERE id = $1 LIMIT 1",
+        [body.assigneeStaffId]
+      );
+      assigneeDisplayName = sRes.rows[0]?.full_name ?? null;
+    }
+
     const ticketId = `tkt_${generateNonSequentialId(16)}`;
     const ticketCode = generateLookupCode("TKT");
     const ins = await deps.pool.query<{ created_at: Date }>(
       `INSERT INTO commerce.support_tickets (
-         id, ticket_code, user_id, category, priority, assignee_staff_id,
+         id, ticket_code, user_id, category, priority, assignee_staff_id, assignee_display_name,
          order_id, order_lookup_code, subject, message, status
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'open')
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'open')
        RETURNING created_at`,
       [
         ticketId,
@@ -408,6 +428,7 @@ export async function registerOpsTicketRoutes(
         body.category,
         body.priority,
         body.assigneeStaffId ?? null,
+        assigneeDisplayName,
         orderId,
         body.orderLookupCode ? body.orderLookupCode.toUpperCase() : null,
         body.subject,
@@ -462,7 +483,11 @@ export async function registerOpsTicketRoutes(
       status: string;
       created_at: Date;
       updated_at: Date;
+      in_progress_at: Date | null;
       resolved_at: Date | null;
+      closed_at: Date | null;
+      rating_score: number | null;
+      rated_at: Date | null;
       linked_return_id: string | null;
       linked_return_code: string | null;
       linked_return_status: string | null;
@@ -481,7 +506,8 @@ export async function registerOpsTicketRoutes(
          st.id, st.ticket_code, st.user_id, st.category, st.priority,
          st.assignee_staff_id, sa.full_name AS assignee_name,
          st.order_id, st.order_lookup_code,
-         st.subject, st.message, st.status, st.created_at, st.updated_at, st.resolved_at,
+         st.subject, st.message, st.status, st.created_at, st.updated_at,
+         st.in_progress_at, st.resolved_at, st.closed_at, st.rating_score, st.rated_at,
          st.linked_return_id, r.return_code AS linked_return_code, r.status AS linked_return_status,
          u.full_name AS customer_name, u.email_masked AS customer_email_masked, u.phone_masked AS customer_phone_masked,
          o.order_token AS order_token, o.status AS order_status, o.total_payment_idr AS order_total_idr,
@@ -518,13 +544,24 @@ export async function registerOpsTicketRoutes(
         [row.id]
       ),
       deps.pool.query<OpsAttachmentRow>(
-        `SELECT id, ticket_id, original_name_sanitized, mime_type, size_bytes, width, height, created_at
+        `SELECT id, ticket_id, message_id, original_name_sanitized, mime_type, size_bytes, width, height, created_at
          FROM commerce.support_ticket_attachments
          WHERE ticket_id = $1
          ORDER BY created_at ASC`,
         [row.id]
       ),
     ]);
+
+    const attByMsg = new Map<string, ReturnType<typeof serializeOpsAttachment>[]>();
+    const serializedAllAtts = attRes.rows.map((a) => {
+      const s = serializeOpsAttachment(row.ticket_code, a);
+      if (a.message_id) {
+        const list = attByMsg.get(a.message_id) ?? [];
+        list.push(s);
+        attByMsg.set(a.message_id, list);
+      }
+      return s;
+    });
 
     return {
       ticket: {
@@ -537,6 +574,8 @@ export async function registerOpsTicketRoutes(
         subject: row.subject,
         message: row.message,
         status: row.status,
+        ratingScore: row.rating_score ?? null,
+        ratedAt: row.rated_at ? row.rated_at.toISOString() : null,
         linkedReturnId: row.linked_return_id ?? null,
         linkedReturnCode: row.linked_return_code ?? null,
         linkedReturnStatus: row.linked_return_status ?? null,
@@ -568,12 +607,15 @@ export async function registerOpsTicketRoutes(
           senderDisplayName: m.sender_display_name,
           body: m.body,
           isInternal: Boolean(m.is_internal),
+          attachments: attByMsg.get(m.id) ?? [],
           createdAt: m.created_at.toISOString(),
         })),
-        attachments: attRes.rows.map((a) => serializeOpsAttachment(row.ticket_code, a)),
+        attachments: serializedAllAtts,
         createdAt: row.created_at.toISOString(),
         updatedAt: row.updated_at.toISOString(),
+        inProgressAt: row.in_progress_at ? row.in_progress_at.toISOString() : null,
         resolvedAt: row.resolved_at ? row.resolved_at.toISOString() : null,
+        closedAt: row.closed_at ? row.closed_at.toISOString() : null,
       },
     };
   });
@@ -665,14 +707,16 @@ export async function registerOpsTicketRoutes(
         }
 
         const nextStatus = ticket.status === "open" ? "in_progress" : ticket.status;
-        const updRes = await client.query<{ updated_at: Date }>(
+        const updRes = await client.query<{ updated_at: Date; in_progress_at: Date | null }>(
           `UPDATE commerce.support_tickets
            SET assignee_staff_id = $2,
+               assignee_display_name = $4,
                status = $3,
+               in_progress_at = CASE WHEN $3 = 'in_progress' THEN COALESCE(in_progress_at, NOW()) ELSE in_progress_at END,
                updated_at = NOW()
            WHERE id = $1 AND assignee_staff_id IS NULL
-           RETURNING updated_at`,
-          [ticket.id, staff.id, nextStatus]
+           RETURNING updated_at, in_progress_at`,
+          [ticket.id, staff.id, nextStatus, staff.full_name]
         );
         if (!updRes.rows[0]) {
           throw new AppError(
@@ -712,7 +756,7 @@ export async function registerOpsTicketRoutes(
             ticket.user_id,
             `Ticket ${ticket.ticket_code} is now In-Progress`,
             `${staff.full_name} has taken your support ticket and is reviewing it now.`,
-            `/help?ticket=${encodeURIComponent(ticket.ticket_code)}`,
+            `/account/support/tickets/${encodeURIComponent(ticket.ticket_code)}`,
           ]
         );
 
@@ -722,6 +766,7 @@ export async function registerOpsTicketRoutes(
           status: nextStatus,
           assigneeStaffId: staff.id,
           assigneeName: staff.full_name,
+          inProgressAt: updRes.rows[0].in_progress_at ? updRes.rows[0].in_progress_at.toISOString() : null,
           updatedAt: updRes.rows[0].updated_at.toISOString(),
         };
       } catch (err) {
@@ -832,8 +877,8 @@ export async function registerOpsTicketRoutes(
       if (!ticket) {
         throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
       }
-      if (ticket.status === "closed") {
-        throw new AppError(409, "TICKET_CLOSED", "Cannot reply to a closed ticket");
+      if (ticket.status === "resolved" || ticket.status === "closed") {
+        throw new AppError(409, "TICKET_CLOSED", "Cannot reply to a resolved or closed ticket");
       }
       if (!ticket.assignee_staff_id) {
         throw new AppError(
@@ -867,6 +912,7 @@ export async function registerOpsTicketRoutes(
         `UPDATE commerce.support_tickets
          SET status = $2,
              assignee_staff_id = $3,
+             in_progress_at = CASE WHEN $2 = 'in_progress' THEN COALESCE(in_progress_at, NOW()) ELSE in_progress_at END,
              updated_at = NOW()
          WHERE id = $1`,
         [ticket.id, nextStatus, nextAssignee]
@@ -893,7 +939,7 @@ export async function registerOpsTicketRoutes(
             ticket.user_id,
             `Update on ticket ${ticket.ticket_code}`,
             body.body.slice(0, 120),
-            `/help?ticket=${encodeURIComponent(ticket.ticket_code)}`,
+            `/account/support/tickets/${encodeURIComponent(ticket.ticket_code)}`,
           ]
         );
       }
@@ -1101,10 +1147,12 @@ export async function registerOpsTicketRoutes(
           `UPDATE commerce.support_tickets
            SET linked_return_id = $2,
                assignee_staff_id = COALESCE(assignee_staff_id, $3),
+               assignee_display_name = COALESCE(assignee_display_name, $4),
                status = CASE WHEN status = 'open' THEN 'in_progress' ELSE status END,
+               in_progress_at = CASE WHEN status = 'open' THEN COALESCE(in_progress_at, NOW()) ELSE in_progress_at END,
                updated_at = NOW()
            WHERE id = $1`,
-          [ticket.id, returnId, staff.id]
+          [ticket.id, returnId, staff.id, staff.full_name]
         );
 
         const ipSummary = summarizeIp(req.ip);
@@ -1224,6 +1272,15 @@ export async function registerOpsTicketRoutes(
         }
       }
 
+      let nextAssigneeName: string | null = null;
+      if (hasAssignee && body.assigneeStaffId) {
+        const sRes = await deps.pool.query<{ full_name: string }>(
+          "SELECT full_name FROM auth_staff.staff_accounts WHERE id = $1 LIMIT 1",
+          [body.assigneeStaffId]
+        );
+        nextAssigneeName = sRes.rows[0]?.full_name ?? null;
+      }
+
       const upd = await deps.pool.query<{
         priority: string;
         assignee_staff_id: string | null;
@@ -1232,10 +1289,11 @@ export async function registerOpsTicketRoutes(
         `UPDATE commerce.support_tickets
          SET priority = COALESCE($2, priority),
              assignee_staff_id = CASE WHEN $3::boolean THEN $4 ELSE assignee_staff_id END,
+             assignee_display_name = CASE WHEN $3::boolean THEN $5 ELSE assignee_display_name END,
              updated_at = NOW()
          WHERE id = $1
          RETURNING priority, assignee_staff_id, updated_at`,
-        [existing.id, body.priority ?? null, hasAssignee, body.assigneeStaffId ?? null]
+        [existing.id, body.priority ?? null, hasAssignee, body.assigneeStaffId ?? null, nextAssigneeName]
       );
 
       const assigneeChanged = hasAssignee && (body.assigneeStaffId ?? null) !== existing.assignee_staff_id;
@@ -1278,10 +1336,13 @@ export async function registerOpsTicketRoutes(
       const tRes = await deps.pool.query<{
         id: string;
         ticket_code: string;
+        user_id: string;
         status: z.infer<typeof TicketStatusSchema>;
         assignee_staff_id: string | null;
+        resolved_at: Date | null;
+        closed_at: Date | null;
       }>(
-        `SELECT id, ticket_code, status, assignee_staff_id
+        `SELECT id, ticket_code, user_id, status, assignee_staff_id, resolved_at, closed_at
          FROM commerce.support_tickets
          WHERE ticket_code = $1
          LIMIT 1`,
@@ -1299,7 +1360,13 @@ export async function registerOpsTicketRoutes(
         );
       }
       if (ticket.status === nextStatus) {
-        return { ticketCode: ticket.ticket_code, status: ticket.status };
+        return {
+          ticketCode: ticket.ticket_code,
+          status: ticket.status,
+          resolvedAt: ticket.resolved_at ? ticket.resolved_at.toISOString() : null,
+          closedAt: ticket.closed_at ? ticket.closed_at.toISOString() : null,
+          autoClosed: false,
+        };
       }
       if (!ALLOWED_TICKET_TRANSITIONS[ticket.status].includes(nextStatus)) {
         throw new AppError(
@@ -1309,14 +1376,25 @@ export async function registerOpsTicketRoutes(
         );
       }
 
-      const upd = await deps.pool.query<{ updated_at: Date; resolved_at: Date | null }>(
+      // Locked terminal rule: resolving a ticket atomically auto-closes it (resolved_at + closed_at + status='closed')
+      const autoClose = nextStatus === "resolved" || nextStatus === "closed";
+      const persistedStatus: z.infer<typeof TicketStatusSchema> = autoClose ? "closed" : nextStatus;
+
+      const upd = await deps.pool.query<{
+        updated_at: Date;
+        in_progress_at: Date | null;
+        resolved_at: Date | null;
+        closed_at: Date | null;
+      }>(
         `UPDATE commerce.support_tickets
          SET status = $2,
-             resolved_at = CASE WHEN $2 IN ('resolved', 'closed') THEN COALESCE(resolved_at, NOW()) ELSE resolved_at END,
+             in_progress_at = CASE WHEN $2 IN ('in_progress', 'closed') THEN COALESCE(in_progress_at, NOW()) ELSE in_progress_at END,
+             resolved_at = CASE WHEN $2 = 'closed' THEN COALESCE(resolved_at, NOW()) ELSE resolved_at END,
+             closed_at = CASE WHEN $2 = 'closed' THEN COALESCE(closed_at, NOW()) ELSE closed_at END,
              updated_at = NOW()
          WHERE id = $1
-         RETURNING updated_at, resolved_at`,
-        [ticket.id, nextStatus]
+         RETURNING updated_at, in_progress_at, resolved_at, closed_at`,
+        [ticket.id, persistedStatus]
       );
 
       await appendAuditLog(deps.pool, {
@@ -1326,16 +1404,41 @@ export async function registerOpsTicketRoutes(
         targetType: "support_ticket",
         targetId: ticket.ticket_code,
         beforeJson: { status: ticket.status },
-        afterJson: { status: nextStatus },
+        afterJson: {
+          requestedStatus: nextStatus,
+          status: persistedStatus,
+          autoClosed: nextStatus === "resolved",
+        },
         ipSummary: summarizeIp(req.ip),
-        reason: `Staff updated support ticket status`,
+        reason:
+          nextStatus === "resolved"
+            ? "Staff resolved ticket (auto-closed and locked)"
+            : "Staff updated support ticket status",
       });
+
+      if (autoClose) {
+        await deps.pool.query(
+          `INSERT INTO commerce.notifications (
+             id, recipient_type, recipient_id, event_type, title, body, link_path
+           ) VALUES ($1,'customer',$2,'SUPPORT_TICKET_RESOLVED',$3,$4,$5)`,
+          [
+            `ntf_${generateNonSequentialId(16)}`,
+            ticket.user_id,
+            `Ticket ${ticket.ticket_code} resolved`,
+            "Your support ticket is resolved and closed. Open a new ticket if you still need help.",
+            `/account/support/tickets/${encodeURIComponent(ticket.ticket_code)}`,
+          ]
+        );
+      }
 
       return {
         ticketCode: ticket.ticket_code,
-        status: nextStatus,
+        status: persistedStatus,
+        autoClosed: nextStatus === "resolved",
         updatedAt: upd.rows[0]!.updated_at.toISOString(),
+        inProgressAt: upd.rows[0]!.in_progress_at ? upd.rows[0]!.in_progress_at.toISOString() : null,
         resolvedAt: upd.rows[0]!.resolved_at ? upd.rows[0]!.resolved_at.toISOString() : null,
+        closedAt: upd.rows[0]!.closed_at ? upd.rows[0]!.closed_at.toISOString() : null,
       };
     }
   );
