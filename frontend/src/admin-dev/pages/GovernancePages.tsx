@@ -2993,8 +2993,10 @@ export function AdminSettingsPage() {
 // 4. STANDARDIZED PAGINATED AUDIT HISTORY (/admin/audit/* & /dev/audit)
 // =====================================================================
 export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats" | "all" }) {
-  const { liveMode, role, auditLogs } = useOps();
+  const { liveMode, role, staffUser, auditLogs, appendAudit } = useOps();
   const [searchParams, setSearchParams] = useSearchParams();
+  const [exportToast, setExportToast] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const q = searchParams.get("q") || "";
   const scopeFilter = searchParams.get("scope") || "";
   const roleFilter = searchParams.get("role") || "";
@@ -3111,8 +3113,90 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
     (endDate ? 1 : 0) +
     (scope === "all" && scopeFilter ? 1 : 0);
 
+  const canExportScoped =
+    scope !== "all" && (role === "admin_manager" || role === "developer");
+
+  const handleExportScopedReport = async (format: ExportFormat) => {
+    if (!canExportScoped) return;
+    setExportError(null);
+    const apiScope = scope === "orders" ? "order" : scope === "products" ? "product" : "chat";
+    const filename = `aus-${apiScope}-audit.${format}`;
+    if (liveMode) {
+      try {
+        const { blob, filename: serverName } = await opsLiveApi.exportScopedAuditBinary(
+          apiScope,
+          format,
+          {
+            q: q || undefined,
+            eventType: eventType || undefined,
+            actorRole: roleFilter || undefined,
+            startDate: startDate || undefined,
+            endDate: endDate || undefined,
+          }
+        );
+        downloadBlobFile(serverName, blob);
+        setExportToast(`Generated ${serverName}.`);
+      } catch (err) {
+        setExportError(err instanceof Error ? err.message : "Audit report export failed.");
+      }
+      return;
+    }
+    const headers = ["occurred_at_wib", "event_type", "actor", "target", "before", "after"];
+    const exportRows = allRows.map((a) => [
+      formatDateWib(a.at, true),
+      a.action,
+      a.actor,
+      a.target,
+      a.before,
+      a.after,
+    ]);
+    if (format === "csv") {
+      downloadCsvFile(filename, buildCsv(headers, exportRows));
+    } else if (format === "html") {
+      const html = buildPrintableHtmlReport({
+        title: `Alpha Operations — ${apiScope === "order" ? "Order" : apiScope === "product" ? "Product" : "Chat"} Audit Log`,
+        subtitle: "Filtered immutable audit ledger export (secrets & raw PII excluded)",
+        generatedAtWib: formatDateWib(new Date(), true),
+        summaryPairs: [
+          { label: "Total Records", value: allRows.length },
+          { label: "Scope", value: apiScope.toUpperCase() },
+          { label: "Raw PII", value: "Excluded" },
+        ],
+        headers,
+        rows: exportRows,
+      });
+      downloadBlobFile(filename, new Blob([html], { type: "text/html;charset=utf-8" }));
+    } else {
+      const lines = [
+        `Scope: ${apiScope} · Generated ${formatDateWib(new Date(), true)}`,
+        headers.join(" | "),
+        ...exportRows.slice(0, 35).map((r) => r.map((v) => String(v ?? "")).join(" | ").slice(0, 120)),
+      ];
+      downloadBlobFile(filename, buildSimplePdfBlob(`Alpha Operations — ${apiScope} Audit Log`, lines));
+    }
+    if (staffUser) {
+      appendAudit(
+        createAuditEntry(
+          scope,
+          `${apiScope.toUpperCase()}_AUDIT_EXPORTED`,
+          staffUser,
+          `REPORT:${format.toUpperCase()} (${allRows.length})`,
+          "—",
+          `Generated ${filename} (zero PII)`
+        )
+      );
+    }
+    setExportToast(`Generated ${filename} (${allRows.length} rows).`);
+  };
+
   return (
     <div className="space-y-5" data-testid={`audit-page-${scope}`}>
+      {exportToast && (
+        <p role="status" className="text-[12.5px] font-medium text-[var(--status-success-ink)]">
+          {exportToast}
+        </p>
+      )}
+      {exportError && <ValidationSummary errors={[exportError]} />}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="font-display text-[24px] sm:text-[26px] font-bold tracking-tight">
@@ -3129,6 +3213,13 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {canExportScoped && (
+            <ExportFormatMenu
+              label="Generate Report"
+              testId={`audit-generate-report-btn-${scope}`}
+              onSelect={(fmt) => void handleExportScopedReport(fmt)}
+            />
+          )}
           <AdminSearchAutocomplete
             ariaLabel="Search audit events"
             value={q}

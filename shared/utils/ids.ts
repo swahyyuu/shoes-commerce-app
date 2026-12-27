@@ -61,6 +61,50 @@ export function generateAutoSkuBaseCode(input: {
   return `AUS-${brandCode}-${catCode}-${rawSuffix || randomChars(CODE_ALPHABET, 4)}`;
 }
 
+const ATTRIBUTE_KIND_PREFIX: Record<string, string> = {
+  brand: "BRD",
+  brand_origin: "ORG",
+  fit: "FIT",
+  category: "CAT",
+  low_stock_threshold: "LOW-STOCK",
+};
+
+/** Generate a deterministic uppercase URL/SKU-safe attribute code matching /^[A-Z0-9-]+$/. */
+export function generateAttributeCode(kind: string, label: string, numericValue?: number | null): string {
+  const prefix = ATTRIBUTE_KIND_PREFIX[kind] ?? "OPT";
+  if (kind === "low_stock_threshold") {
+    const num =
+      typeof numericValue === "number" && Number.isFinite(numericValue) && numericValue >= 0
+        ? Math.round(numericValue)
+        : Number(label.match(/\d+/)?.[0] ?? NaN);
+    if (Number.isFinite(num) && num >= 0) {
+      return `${prefix}-${num}`;
+    }
+  }
+  const normalized = label
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+
+  if (normalized && /[A-Z]/.test(normalized)) {
+    return normalized;
+  }
+  if (normalized) {
+    return `${prefix}-${normalized}`.slice(0, 48);
+  }
+  // Deterministic fallback for non-Latin or symbol-only labels
+  let hash = 2166136261;
+  const seed = `${kind}:${label}`;
+  for (let i = 0; i < seed.length; i++) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${prefix}-${(hash >>> 0).toString(36).toUpperCase().slice(0, 6).padStart(4, "0")}`;
+}
+
 /** Build the Tokopedia-style two-layer product URL path. */
 export function buildProductPath(
   origin: BrandOrigin,

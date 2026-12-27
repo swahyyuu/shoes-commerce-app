@@ -459,12 +459,16 @@ function decryptShippingSnapshot(enc: string, keyHex: string) {
   }
 }
 
-function decodeBase64Strict(raw: string): Buffer {
-  const cleaned = raw.replace(/^data:[^;]+;base64,/, "").trim();
+function decodeBase64Strict(raw: string): { buffer: Buffer; dataUrlMime?: string } {
+  const mimeMatch = /^data:([^;]+);base64,/i.exec(raw.trim());
+  const cleaned = raw.replace(/^data:[^;]+;base64,/i, "").trim();
   if (cleaned.length === 0) {
     throw new AppError(422, "EMPTY_FILE", "Uploaded image data is empty");
   }
-  return Buffer.from(cleaned, "base64");
+  return {
+    buffer: Buffer.from(cleaned, "base64"),
+    dataUrlMime: mimeMatch?.[1]?.trim().toLowerCase(),
+  };
 }
 
 async function saveProofImages(
@@ -476,9 +480,11 @@ async function saveProofImages(
   const savedKeys: string[] = [];
   try {
     for (const photo of photos) {
+      const decoded = decodeBase64Strict(photo.dataBase64);
       const stored = await storage.saveImage({
-        buffer: decodeBase64Strict(photo.dataBase64),
+        buffer: decoded.buffer,
         originalFilename: photo.filename,
+        declaredMimeType: photo.mimeType ?? decoded.dataUrlMime,
         folder,
       });
       savedKeys.push(stored.storageKey);

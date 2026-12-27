@@ -2,7 +2,10 @@ import type { FastifyInstance } from "fastify";
 import type { Pool, PoolClient } from "pg";
 import type { Redis } from "ioredis";
 import { z } from "zod";
-import { CheckoutSubmitSchema } from "@aus/shared/contracts/checkout";
+import {
+  buildCouponTermsSummaryList,
+  CheckoutSubmitSchema,
+} from "@aus/shared/contracts/checkout";
 import {
   CART_ITEM_NOTE_MAX_LENGTH,
   NonSequentialIdSchema,
@@ -71,6 +74,7 @@ interface CartJoinRow {
   brand: string;
   brand_origin: "local" | "imported";
   gender: "men" | "women" | "unisex" | "kids";
+  activity_category?: string | null;
   seo_slug: string;
   public_id_a: string;
   public_id_b: string;
@@ -97,7 +101,12 @@ interface CouponRow {
   max_discount_idr: string | number | null;
   min_order_idr: string | number;
   min_buy_idr?: string | number | null;
+  min_qty?: number | null;
   applicable_product_ids?: string[] | null;
+  applicable_categories?: string[] | null;
+  first_order_only?: boolean | null;
+  max_uses_per_customer?: number | null;
+  customer_note?: string | null;
   terms_json?: {
     firstOrderOnly?: boolean;
     perCustomerLimit?: number;
@@ -193,6 +202,7 @@ interface PricedLineItem {
   brand: string;
   brandOrigin: "local" | "imported";
   gender: "men" | "women" | "unisex" | "kids";
+  activityCategory?: string | null;
   colorway: string;
   sizeEu: number;
   weightGrams: number;
@@ -396,10 +406,14 @@ async function validateSingleCoupon(
   }
 
   const termsJson = coupon.terms_json && typeof coupon.terms_json === "object" ? coupon.terms_json : {};
+  const maxPerCustomerCol =
+    coupon.max_uses_per_customer !== null && coupon.max_uses_per_customer !== undefined
+      ? Number(coupon.max_uses_per_customer)
+      : coupon.per_user_limit;
   const effectivePerUserLimit =
     typeof termsJson.perCustomerLimit === "number" && termsJson.perCustomerLimit >= 1
-      ? Math.min(coupon.per_user_limit, termsJson.perCustomerLimit)
-      : coupon.per_user_limit;
+      ? Math.min(maxPerCustomerCol, termsJson.perCustomerLimit)
+      : maxPerCustomerCol;
 
   const userUsedRes = await db.query<{ count: number }>(
     `SELECT COUNT(*)::int AS count FROM commerce.orders
@@ -410,11 +424,12 @@ async function validateSingleCoupon(
     throw new AppError(
       422,
       "COUPON_USER_LIMIT_REACHED",
-      `Coupon "${coupon.code}" has already been used the maximum number of times for your account`
+      `Coupon "${coupon.code}" has already reached the maximum of ${effectivePerUserLimit} redemption(s) for your account`
     );
   }
 
-  if (termsJson.firstOrderOnly === true) {
+  const isFirstOrderOnly = Boolean(coupon.first_order_only) || termsJson.firstOrderOnly === true;
+  if (isFirstOrderOnly) {
     const priorRes = await db.query<{ count: number }>(
       `SELECT COUNT(*)::int AS count FROM commerce.orders
        WHERE user_id = $1 AND status NOT IN ('cancelled','refunded')`,
@@ -450,19 +465,31 @@ async function validateSingleCoupon(
   const applicableProducts = Array.isArray(coupon.applicable_product_ids)
     ? new Set(coupon.applicable_product_ids.filter((id) => typeof id === "string" && id.trim().length > 0))
     : new Set<string>();
+  const applicableCategories = Array.isArray(coupon.applicable_categories)
+    ? new Set(
+        coupon.applicable_categories
+          .filter((c) => typeof c === "string" && c.trim().length > 0)
+          .map((c) => c.trim().toLowerCase().replace(/\s+/g, "_"))
+      )
+    : new Set<string>();
 
   let merchandiseSubtotal = 0;
   let eligibleSubtotal = 0;
+  let eligibleQty = 0;
   for (const line of lines) {
     const lineTotal = line.unitPriceIdr * line.quantity;
     merchandiseSubtotal += lineTotal;
+    const lineCategory = (line.activityCategory ?? "").trim().toLowerCase().replace(/\s+/g, "_");
     const matchesProduct = applicableProducts.size === 0 || applicableProducts.has(line.productId);
+    const matchesCategory =
+      applicableCategories.size === 0 || (lineCategory.length > 0 && applicableCategories.has(lineCategory));
     const matchesOrigin = !coupon.scope_origin || line.brandOrigin === coupon.scope_origin;
     const matchesGender = !coupon.scope_gender || line.gender === coupon.scope_gender;
     const matchesBrand =
       !coupon.scope_brand || line.brand.toLowerCase() === coupon.scope_brand.toLowerCase();
-    if (matchesProduct && matchesOrigin && matchesGender && matchesBrand) {
+    if (matchesProduct && matchesCategory && matchesOrigin && matchesGender && matchesBrand) {
       eligibleSubtotal += lineTotal;
+      eligibleQty += line.quantity;
     }
   }
 
@@ -472,7 +499,18 @@ async function validateSingleCoupon(
       "COUPON_SCOPE_MISMATCH",
       applicableProducts.size > 0
         ? `Coupon "${coupon.code}" only applies to selected specific product(s)`
-        : `Coupon "${coupon.code}" does not apply to the items in your cart`
+        : applicableCategories.size > 0
+          ? `Coupon "${coupon.code}" only applies to selected category items (${[...applicableCategories].map((c) => c.replace(/_/g, " ")).join(", ")})`
+          : `Coupon "${coupon.code}" does not apply to the items in your cart`
+    );
+  }
+
+  const minQty = coupon.min_qty !== null && coupon.min_qty !== undefined ? Number(coupon.min_qty) : null;
+  if (minQty !== null && minQty >= 1 && eligibleQty < minQty) {
+    throw new AppError(
+      422,
+      "COUPON_MIN_QTY_UNMET",
+      `Coupon "${coupon.code}" requires at least ${minQty} eligible item${minQty === 1 ? "" : "s"} in your cart`
     );
   }
 
@@ -628,7 +666,7 @@ export async function registerCartCheckoutRoutes(
       `SELECT ci.id AS cart_item_id, ci.variant_id, ci.quantity, ci.item_note,
               pv.product_id, pv.colorway, pv.size_eu, pv.price_idr, pv.sale_price_idr,
               pv.stock_available,
-              p.name AS product_name, p.brand, p.brand_origin, p.gender,
+              p.name AS product_name, p.brand, p.brand_origin, p.gender, p.activity_category,
               p.seo_slug, p.public_id_a, p.public_id_b, p.sku_base_code,
               p.weight_grams, p.images_json, p.compare_at_price_idr, p.archived_at
        FROM commerce.cart_items ci
@@ -952,6 +990,7 @@ export async function registerCartCheckoutRoutes(
       brand: r.brand,
       brandOrigin: r.brand_origin,
       gender: r.gender,
+      activityCategory: r.activity_category ?? null,
       colorway: r.colorway,
       sizeEu: Number(r.size_eu),
       weightGrams: r.weight_grams,
@@ -1157,11 +1196,14 @@ export async function registerCartCheckoutRoutes(
     return { deleted: true };
   });
 
-  // v1.4.0 W1 (#21): Public active promo codes & T&C (zero internal usage counts / PII)
+  // v1.4.0 W1 (#21) & v1.10.0 W3 (#10): Public active promo codes, checklist summary & customer notes (zero internal usage counts / PII)
   app.get("/api/store/coupons", async () => {
     const res = await deps.pool.query<CouponRow>(
       `SELECT id, code, terms_summary, discount_type, discount_value,
-              max_discount_idr, min_order_idr, scope_origin, scope_gender, scope_brand,
+              max_discount_idr, min_order_idr, min_buy_idr, min_qty,
+              applicable_product_ids, applicable_categories, first_order_only,
+              max_uses_per_customer, customer_note, terms_json,
+              scope_origin, scope_gender, scope_brand,
               per_user_limit, global_usage_limit, global_used_count,
               starts_at, expires_at, is_active
        FROM commerce.coupons
@@ -1174,20 +1216,58 @@ export async function registerCartCheckoutRoutes(
     );
 
     return {
-      coupons: res.rows.map((c) => ({
-        code: c.code,
-        termsSummary: c.terms_summary,
-        discountType: c.discount_type,
-        discountValue: c.discount_value,
-        maxDiscountIdr: c.max_discount_idr !== null ? Number(c.max_discount_idr) : null,
-        minOrderIdr: Number(c.min_order_idr),
-        scopeOrigin: c.scope_origin,
-        scopeGender: c.scope_gender,
-        scopeBrand: c.scope_brand,
-        perUserLimit: c.per_user_limit,
-        startsAt: c.starts_at.toISOString(),
-        expiresAt: c.expires_at.toISOString(),
-      })),
+      coupons: res.rows.map((c) => {
+        const minBuy = Math.max(Number(c.min_buy_idr ?? 0), Number(c.min_order_idr ?? 0));
+        const minQty = c.min_qty !== null && c.min_qty !== undefined ? Number(c.min_qty) : null;
+        const applicableProductIds = Array.isArray(c.applicable_product_ids)
+          ? c.applicable_product_ids
+          : [];
+        const applicableCategories = Array.isArray(c.applicable_categories)
+          ? c.applicable_categories
+          : [];
+        const firstOrderOnly =
+          Boolean(c.first_order_only) || Boolean(c.terms_json?.firstOrderOnly);
+        const maxUsesPerCustomer =
+          c.max_uses_per_customer !== null && c.max_uses_per_customer !== undefined
+            ? Number(c.max_uses_per_customer)
+            : c.per_user_limit;
+        const customerNote =
+          typeof c.customer_note === "string" && c.customer_note.trim().length > 0
+            ? c.customer_note.trim()
+            : null;
+        return {
+          code: c.code,
+          termsSummary: c.terms_summary,
+          discountType: c.discount_type,
+          discountValue: c.discount_value,
+          maxDiscountIdr: c.max_discount_idr !== null ? Number(c.max_discount_idr) : null,
+          minOrderIdr: minBuy,
+          minBuyIdr: minBuy,
+          minQty,
+          applicableProductIds,
+          applicableCategories,
+          firstOrderOnly,
+          maxUsesPerCustomer,
+          customerNote,
+          termsSummaryList: buildCouponTermsSummaryList({
+            minBuyIdr: minBuy,
+            minQty,
+            applicableProductIds,
+            applicableCategories,
+            firstOrderOnly,
+            maxUsesPerCustomer,
+            scopeOrigin: c.scope_origin,
+            scopeGender: c.scope_gender,
+            scopeBrand: c.scope_brand,
+          }),
+          scopeOrigin: c.scope_origin,
+          scopeGender: c.scope_gender,
+          scopeBrand: c.scope_brand,
+          perUserLimit: maxUsesPerCustomer,
+          startsAt: c.starts_at.toISOString(),
+          expiresAt: c.expires_at.toISOString(),
+        };
+      }),
     };
   });
 
@@ -1211,6 +1291,7 @@ export async function registerCartCheckoutRoutes(
       brand: r.brand,
       brandOrigin: r.brand_origin,
       gender: r.gender,
+      activityCategory: r.activity_category ?? null,
       colorway: r.colorway,
       sizeEu: Number(r.size_eu),
       weightGrams: r.weight_grams,
@@ -1232,10 +1313,36 @@ export async function registerCartCheckoutRoutes(
       false
     );
 
+    const customerNote =
+      typeof coupon.customer_note === "string" && coupon.customer_note.trim().length > 0
+        ? coupon.customer_note.trim()
+        : null;
+    const minBuy = Math.max(Number(coupon.min_buy_idr ?? 0), Number(coupon.min_order_idr ?? 0));
+    const minQty = coupon.min_qty !== null && coupon.min_qty !== undefined ? Number(coupon.min_qty) : null;
+    const applicableProductIds = Array.isArray(coupon.applicable_product_ids) ? coupon.applicable_product_ids : [];
+    const applicableCategories = Array.isArray(coupon.applicable_categories) ? coupon.applicable_categories : [];
+    const firstOrderOnly = Boolean(coupon.first_order_only) || Boolean(coupon.terms_json?.firstOrderOnly);
+    const maxUsesPerCustomer =
+      coupon.max_uses_per_customer !== null && coupon.max_uses_per_customer !== undefined
+        ? Number(coupon.max_uses_per_customer)
+        : coupon.per_user_limit;
+
     return {
       valid: true,
       couponCode: coupon.code,
       termsSummary: coupon.terms_summary,
+      customerNote,
+      termsSummaryList: buildCouponTermsSummaryList({
+        minBuyIdr: minBuy,
+        minQty,
+        applicableProductIds,
+        applicableCategories,
+        firstOrderOnly,
+        maxUsesPerCustomer,
+        scopeOrigin: coupon.scope_origin,
+        scopeGender: coupon.scope_gender,
+        scopeBrand: coupon.scope_brand,
+      }),
       discountAmountIdr,
     };
   });
@@ -1403,12 +1510,13 @@ export async function registerCartCheckoutRoutes(
           brand: string;
           brand_origin: "local" | "imported";
           gender: "men" | "women" | "unisex" | "kids";
+          activity_category: string | null;
           weight_grams: number;
           archived_at: Date | null;
         }>(
           `SELECT pv.id, pv.product_id, pv.colorway, pv.size_eu, pv.price_idr,
                   pv.sale_price_idr, pv.stock_available,
-                  p.name AS product_name, p.brand, p.brand_origin, p.gender,
+                  p.name AS product_name, p.brand, p.brand_origin, p.gender, p.activity_category,
                   p.weight_grams, p.archived_at
            FROM commerce.product_variants pv
            JOIN commerce.products p ON p.id = pv.product_id
@@ -1446,6 +1554,7 @@ export async function registerCartCheckoutRoutes(
             brand: v.brand,
             brandOrigin: v.brand_origin,
             gender: v.gender,
+            activityCategory: v.activity_category ?? null,
             colorway: v.colorway,
             sizeEu: Number(v.size_eu),
             weightGrams: v.weight_grams,

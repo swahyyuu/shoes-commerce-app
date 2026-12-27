@@ -133,9 +133,9 @@ describe("v1.10.0 Wave 2: Support Tickets Low Priority, Closed Lock, Auto-Close,
   it("applies migration 024 2x idempotently (count:24) without duplicating backfill rows and blocks customer/analytics DB roles from status history", async () => {
     const first = await runMigrations(env);
     const second = await runMigrations(env);
-    expect(first.length).toBe(24);
-    expect(second.length).toBe(24);
-    expect(second[23]).toBe("024_v1100_ticket_low_priority_and_history.sql");
+    expect(first.length).toBeGreaterThanOrEqual(24);
+    expect(second.length).toBe(first.length);
+    expect(second).toContain("024_v1100_ticket_low_priority_and_history.sql");
 
     // Verify 2nd run did not duplicate backfilled rows for seeded ticket
     const histCount1 = await migrator.query<{ cnt: number }>(

@@ -1243,6 +1243,121 @@ export async function registerGovernanceAndPiiRoutes(
     );
   });
 
+  // v1.10.0 Wave 3 (#14): Multi-format audit exports (.html, .pdf, .csv) for Order, Product, and Chat Audit
+  const SENSITIVE_AUDIT_KEY_RE = /(password|secret|token|hash|otp|totp|credential|cookie|key|email|phone|street|address)/i;
+  function sanitizeAuditValue(val: unknown): string {
+    if (val === null || val === undefined) return "";
+    if (typeof val === "object") {
+      try {
+        const sanitized = JSON.stringify(val, (k, v) => {
+          if (k && SENSITIVE_AUDIT_KEY_RE.test(k)) return "[REDACTED]";
+          if (typeof v === "string") {
+            return v
+              .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[REDACTED_EMAIL]")
+              .replace(/(?:\+62|62|0)8\d{7,11}/g, "[REDACTED_PHONE]");
+          }
+          return v;
+        });
+        return sanitized.slice(0, 320);
+      } catch {
+        return "[OBJECT]";
+      }
+    }
+    return String(val)
+      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[REDACTED_EMAIL]")
+      .replace(/(?:\+62|62|0)8\d{7,11}/g, "[REDACTED_PHONE]")
+      .slice(0, 320);
+  }
+
+  app.get<{ Params: { scope: string } }>("/api/ops/audit/:scope/export", async (req, reply) => {
+    const { staff } = await requireManagerOrDev(req, reply);
+    const rawScope = req.params.scope.toLowerCase();
+    const scopeConfig: Record<
+      string,
+      {
+        baseCondition: string;
+        baseFilename: string;
+        title: string;
+        subtitle: string;
+        eventType: string;
+        prefix: string;
+        linkPath: string;
+      }
+    > = {
+      order: {
+        baseCondition: "a.target_type IN ('order','return_exchange') AND a.event_type <> 'ORDER_PII_VIEWED'",
+        baseFilename: "aus-order-audit",
+        title: "Alpha Operations — Order Audit Log",
+        subtitle: "Filtered order & return lifecycle audit trail (secrets & raw PII excluded)",
+        eventType: "ORDER_AUDIT_EXPORTED",
+        prefix: "ord_exp",
+        linkPath: "/admin/audit/orders",
+      },
+      product: {
+        baseCondition:
+          "(a.target_type IN ('product','variant','csv_import','product_csv_import') OR a.event_type LIKE 'PRODUCT_%' OR a.event_type LIKE 'CSV_IMPORT_%')",
+        baseFilename: "aus-product-audit",
+        title: "Alpha Operations — Product Audit Log",
+        subtitle: "Filtered catalog, variant & import audit trail (secrets & raw PII excluded)",
+        eventType: "PRODUCT_AUDIT_EXPORTED",
+        prefix: "prd_exp",
+        linkPath: "/admin/audit/products",
+      },
+      chat: {
+        baseCondition: "(a.target_type IN ('chat','chat_thread') OR a.event_type LIKE 'CHAT_%')",
+        baseFilename: "aus-chat-audit",
+        title: "Alpha Operations — Chat Audit Log",
+        subtitle: "Filtered customer chat claims, focus locks & replies (secrets & raw PII excluded)",
+        eventType: "CHAT_AUDIT_EXPORTED",
+        prefix: "cht_exp",
+        linkPath: "/admin/audit/chats",
+      },
+    };
+    const normalizedScope =
+      rawScope === "orders" ? "order" : rawScope === "products" ? "product" : rawScope === "chats" ? "chat" : rawScope;
+    const cfg = scopeConfig[normalizedScope];
+    if (!cfg) {
+      throw new AppError(404, "AUDIT_SCOPE_NOT_FOUND", "Invalid audit export scope");
+    }
+    const rawQuery = (req.query ?? {}) as Record<string, unknown>;
+    const format = parseOrThrow(ExportFormatSchema, rawQuery.format);
+    const filterQuery = parseOrThrow(AuditListQuerySchema, { ...rawQuery, page: 1, limit: 200 });
+    const data = await queryAuditLogs(cfg.baseCondition, filterQuery);
+
+    return sendFormattedAuditExport(reply, {
+      format,
+      baseFilename: cfg.baseFilename,
+      title: cfg.title,
+      subtitle: cfg.subtitle,
+      headers: [
+        "occurred_at_wib",
+        "event_type",
+        "actor",
+        "actor_role",
+        "target",
+        "before",
+        "after",
+        "reason",
+      ],
+      rows: data.entries.map((e) => [
+        e.occurredAtWib,
+        e.eventType,
+        e.actorName ? `${e.actorName} (${e.actorId})` : e.actorId,
+        e.actorRole,
+        `${e.targetType}:${e.targetId}`,
+        sanitizeAuditValue(e.before),
+        sanitizeAuditValue(e.after),
+        sanitizeAuditValue(e.reason),
+      ]),
+      actor: staff,
+      auditEventType: cfg.eventType,
+      auditTargetType: "audit_export",
+      auditTargetPrefix: cfg.prefix,
+      ip: req.ip,
+      linkPath: cfg.linkPath,
+    });
+  });
+
   app.get("/api/ops/settings", async (req, reply) => {
     await requireManagerOrDev(req, reply);
     const res = await deps.pool.query<{

@@ -120,6 +120,7 @@ export const SEED_COUPONS: Coupon[] = [
     startsAt: "2026-12-01T00:00:00.000Z",
     expiresAt: "2027-01-31T16:59:59.000Z",
     isActive: true,
+    customerNote: "Enter ALPHA10 at checkout on orders from Rp 500.000 to get 10% off (max Rp 150.000). Not valid with Flash Sale items.",
   },
   {
     id: "cpn_loc_50_T4rM8nJxP2wK6v",
@@ -138,6 +139,7 @@ export const SEED_COUPONS: Coupon[] = [
     startsAt: "2026-12-01T00:00:00.000Z",
     expiresAt: "2027-02-28T16:59:59.000Z",
     isActive: true,
+    customerNote: "Applies automatically to Indonesian local sneaker brands when eligible subtotal reaches Rp 300.000. Limit 2 uses per customer.",
   },
   {
     id: "cpn_wlc_15_B7vN4qLsW9mH2y",
@@ -156,6 +158,7 @@ export const SEED_COUPONS: Coupon[] = [
     startsAt: "2026-11-15T00:00:00.000Z",
     expiresAt: "2027-03-31T16:59:59.000Z",
     isActive: true,
+    customerNote: "Welcome gift for eligible orders from Rp 400.000. Single use only and cannot be combined with Flash Sale drops.",
   },
 ];
 

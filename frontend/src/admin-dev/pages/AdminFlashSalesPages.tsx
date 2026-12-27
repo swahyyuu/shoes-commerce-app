@@ -1033,14 +1033,16 @@ function FlashSaleBuilderCore({
   const handleBannerUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.type !== "image/webp" && !file.name.toLowerCase().endsWith(".webp")) {
-      setErrorMsg("Only WebP (.webp) files are accepted for the 16:9 Promo Banner.");
+    const allowedMime = ["image/jpeg", "image/jpg", "image/png", "image/webp"].includes(file.type);
+    const allowedExt = /\.(jpe?g|png|webp)$/i.test(file.name);
+    if (!allowedMime && !allowedExt) {
+      setErrorMsg("Only JPG, PNG, or WebP files are accepted for the 16:9 Promo Banner.");
       setBannerStatus(null);
       e.target.value = "";
       return;
     }
     if (file.size > 5 * 1024 * 1024) {
-      setErrorMsg("Promo banner WebP must be 5 MB or smaller.");
+      setErrorMsg("Promo banner image must be 5 MB or smaller.");
       setBannerStatus(null);
       e.target.value = "";
       return;
@@ -1054,16 +1056,20 @@ function FlashSaleBuilderCore({
           reader.onerror = () => reject(new Error("Failed to read file"));
           reader.readAsDataURL(file);
         });
-        const uploaded = await opsLiveApi.uploadFlashSaleBanner({ filename: file.name, dataBase64 });
+        const uploaded = await opsLiveApi.uploadFlashSaleBanner({
+          filename: file.name,
+          mimeType: file.type || undefined,
+          dataBase64,
+        });
         setPromoBannerUrl(uploaded.url);
-        setBannerStatus(`Uploaded ${uploaded.width}×${uploaded.height} WebP banner`);
+        setBannerStatus(`Converted & uploaded ${uploaded.width}×${uploaded.height} WebP banner`);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : "Banner upload failed.");
       }
       return;
     }
     setPromoBannerUrl(URL.createObjectURL(file));
-    setBannerStatus(`Validated WebP banner: ${file.name}`);
+    setBannerStatus(`Selected ${file.name} (auto-converted to optimized WebP on save)`);
   };
 
   const handleAddShoe = (p: OpsProduct) => {
@@ -1657,7 +1663,10 @@ function FlashSaleBuilderCore({
             <h2 className="text-[15.5px] font-bold">Optional Extras</h2>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-[13px]">
               <div className="space-y-2">
-                <span className="text-[12px] font-medium block">Promo Banner (16:9 WebP)</span>
+                <span className="text-[12px] font-medium block">Promo Banner (16:9)</span>
+                <p className="text-[11.5px] text-[var(--text-muted)]">
+                  JPG, PNG, or WebP — auto-converted to optimized WebP
+                </p>
                 <div className="flex flex-wrap items-center gap-2.5">
                   <label
                     className={`h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 ${
@@ -1668,7 +1677,7 @@ function FlashSaleBuilderCore({
                     Upload Banner
                     <input
                       type="file"
-                      accept=".webp,image/webp"
+                      accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
                       disabled={isEndedReadOnly}
                       data-testid="flash-banner-upload"
                       onChange={(e) => void handleBannerUpload(e)}

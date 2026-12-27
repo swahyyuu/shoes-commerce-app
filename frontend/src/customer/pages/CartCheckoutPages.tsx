@@ -48,6 +48,7 @@ import {
   SEED_FEE_CONFIG,
   SEED_PRODUCTS,
 } from "../data/mockData";
+import { buildCouponTermsSummaryList } from "@aus/shared/contracts/checkout";
 import {
   computeCheckoutPricing,
   validateCoupon,
@@ -190,6 +191,8 @@ export function CartPage() {
   );
   const [couponErr, setCouponErr] = useState<string | null>(null);
   const [liveDiscountIdr, setLiveDiscountIdr] = useState(0);
+  const [appliedCouponNote, setAppliedCouponNote] = useState<string | null>(null);
+  const [appliedCouponTermsList, setAppliedCouponTermsList] = useState<string[]>([]);
   const [wishlistToast, setWishlistToast] = useState<string | null>(null);
   const [wishlistErrors, setWishlistErrors] = useState<Record<string, string>>({});
   const [wishlistBusyIds, setWishlistBusyIds] = useState<Record<string, boolean>>({});
@@ -272,6 +275,14 @@ export function CartPage() {
           discountValue: c.discountValue,
           maxDiscountIdr: c.maxDiscountIdr ?? null,
           minOrderIdr: c.minOrderIdr,
+          minBuyIdr: c.minBuyIdr ?? c.minOrderIdr,
+          minQty: c.minQty ?? null,
+          applicableProductIds: c.applicableProductIds ?? [],
+          applicableCategories: c.applicableCategories ?? [],
+          firstOrderOnly: Boolean(c.firstOrderOnly),
+          maxUsesPerCustomer: c.maxUsesPerCustomer ?? c.perUserLimit,
+          customerNote: c.customerNote ?? null,
+          termsSummaryList: buildCouponTermsSummaryList(c),
           scopeOrigin: c.scopeOrigin ?? null,
           scopeGender: c.scopeGender ?? null,
           scopeBrand: c.scopeBrand ?? null,
@@ -477,6 +488,8 @@ export function CartPage() {
     if (!code) {
       setCouponErr(null);
       setLiveDiscountIdr(0);
+      setAppliedCouponNote(null);
+      setAppliedCouponTermsList([]);
       updateCheckoutDraft({ couponCode: null });
       return true;
     }
@@ -485,21 +498,29 @@ export function CartPage() {
         const res = await customerLiveApi.validateCoupon(code);
         setCouponErr(null);
         setLiveDiscountIdr(res.discountAmountIdr);
+        setAppliedCouponNote(res.customerNote ?? null);
+        setAppliedCouponTermsList(res.termsSummaryList ?? []);
         setCouponInput(res.couponCode);
         updateCheckoutDraft({ couponCode: res.couponCode });
         return true;
       } catch (err) {
         setLiveDiscountIdr(0);
+        setAppliedCouponNote(null);
+        setAppliedCouponTermsList([]);
         setCouponErr(err instanceof Error ? err.message : `Coupon "${code}" cannot be applied.`);
         return false;
       }
     }
     const check = validateCoupon(code, cart, SEED_PRODUCTS, SEED_COUPONS);
     if (!check.valid) {
+      setAppliedCouponNote(null);
+      setAppliedCouponTermsList([]);
       setCouponErr(check.error ?? `Coupon "${code}" cannot be applied.`);
       return false;
     }
     setCouponErr(null);
+    setAppliedCouponNote(check.coupon!.customerNote ?? null);
+    setAppliedCouponTermsList(buildCouponTermsSummaryList(check.coupon!));
     setCouponInput(check.coupon!.code);
     updateCheckoutDraft({ couponCode: check.coupon!.code });
     return true;
@@ -874,24 +895,51 @@ export function CartPage() {
                 />
               )}
               {pricing.appliedCoupon && (
-                <div className="flex items-center justify-between text-[12px] text-[var(--status-success-ink)]">
-                  <span>
-                    Applied 1 coupon:{" "}
-                    <strong className="font-mono">{pricing.appliedCoupon}</strong>{" "}
-                    (non-stackable)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCouponInput("");
-                      setCouponErr(null);
-                      updateCheckoutDraft({ couponCode: null });
-                    }}
-                    aria-label="Remove applied coupon"
-                    className="p-0.5 hover:underline cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[12px] text-[var(--status-success-ink)]">
+                    <span>
+                      Applied 1 coupon:{" "}
+                      <strong className="font-mono">{pricing.appliedCoupon}</strong>{" "}
+                      (non-stackable)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCouponInput("");
+                        setCouponErr(null);
+                        setAppliedCouponNote(null);
+                        setAppliedCouponTermsList([]);
+                        updateCheckoutDraft({ couponCode: null });
+                      }}
+                      aria-label="Remove applied coupon"
+                      className="p-0.5 hover:underline cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {(appliedCouponNote ||
+                    (!liveMode &&
+                      SEED_COUPONS.find((c) => c.code === pricing.appliedCoupon)?.customerNote)) && (
+                    <p
+                      data-testid="applied-coupon-note"
+                      className="text-[11.5px] leading-snug text-[var(--text-secondary)] rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2"
+                    >
+                      {appliedCouponNote ??
+                        SEED_COUPONS.find((c) => c.code === pricing.appliedCoupon)?.customerNote}
+                    </p>
+                  )}
+                  {appliedCouponTermsList.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {appliedCouponTermsList.slice(0, 4).map((t) => (
+                        <span
+                          key={t}
+                          className="px-2 py-0.5 rounded-full text-[10.5px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+                        >
+                          {t}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1151,6 +1199,26 @@ export function CartPage() {
                         <p className="text-[12.5px] text-[var(--text-secondary)]">
                           {c.termsSummary}
                         </p>
+                        {c.customerNote && (
+                          <p
+                            data-testid={`promo-note-${c.code}`}
+                            className="text-[12px] text-[var(--text-primary)] rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-2 leading-snug"
+                          >
+                            {c.customerNote}
+                          </p>
+                        )}
+                        {(c.termsSummaryList?.length ?? 0) > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {c.termsSummaryList!.map((item) => (
+                              <span
+                                key={item}
+                                className="px-2 py-0.5 rounded-full text-[10.5px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                              >
+                                {item}
+                              </span>
+                            ))}
+                          </div>
+                        )}
 
                         <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11.5px] text-[var(--text-secondary)] pt-1 border-t border-[var(--border-subtle)]">
                           <div>

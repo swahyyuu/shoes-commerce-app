@@ -71,8 +71,16 @@ export function validateCoupon(
     };
   }
 
+  const applicableProducts = Array.isArray(coupon.applicableProductIds) && coupon.applicableProductIds.length > 0
+    ? new Set(coupon.applicableProductIds)
+    : null;
+  const applicableCategories = Array.isArray(coupon.applicableCategories) && coupon.applicableCategories.length > 0
+    ? new Set(coupon.applicableCategories.map((c) => c.trim().toLowerCase().replace(/\s+/g, "_")))
+    : null;
+
   let merchandiseSubtotal = 0;
   let eligibleSubtotal = 0;
+  let eligibleQty = 0;
   for (const item of items) {
     const product = products.find((p) => p.id === item.productId);
     const variant = product?.variants.find((v) => v.id === item.variantId);
@@ -80,6 +88,9 @@ export function validateCoupon(
     const lineTotal = (variant.salePriceIdr ?? variant.priceIdr) * item.qty;
     merchandiseSubtotal += lineTotal;
 
+    const lineCategory = (product.activityCategory ?? "").trim().toLowerCase().replace(/\s+/g, "_");
+    const matchesProduct = !applicableProducts || applicableProducts.has(product.id);
+    const matchesCategory = !applicableCategories || applicableCategories.has(lineCategory);
     const matchesOrigin =
       !coupon.scopeOrigin || product.brandOrigin === coupon.scopeOrigin;
     const matchesGender =
@@ -87,13 +98,16 @@ export function validateCoupon(
     const matchesBrand =
       !coupon.scopeBrand ||
       product.brand.toLowerCase() === coupon.scopeBrand.toLowerCase();
-    if (matchesOrigin && matchesGender && matchesBrand) {
+    if (matchesProduct && matchesCategory && matchesOrigin && matchesGender && matchesBrand) {
       eligibleSubtotal += lineTotal;
+      eligibleQty += item.qty;
     }
   }
 
   if (eligibleSubtotal === 0) {
     const scopeParts = [
+      applicableProducts ? "selected products" : null,
+      applicableCategories ? [...applicableCategories].map((c) => c.replace(/_/g, " ")).join(", ") : null,
       coupon.scopeOrigin ? `${coupon.scopeOrigin} brand` : null,
       coupon.scopeGender ? `${coupon.scopeGender}` : null,
       coupon.scopeBrand ? `${coupon.scopeBrand}` : null,
@@ -106,12 +120,22 @@ export function validateCoupon(
     };
   }
 
-  if (eligibleSubtotal < coupon.minOrderIdr) {
+  if (typeof coupon.minQty === "number" && coupon.minQty >= 1 && eligibleQty < coupon.minQty) {
     return {
       valid: false,
       coupon: null,
       discountIdr: 0,
-      error: `Coupon "${coupon.code}" requires a minimum eligible order of ${formatIdr(coupon.minOrderIdr)}.`,
+      error: `Coupon "${coupon.code}" requires at least ${coupon.minQty} eligible item${coupon.minQty === 1 ? "" : "s"}.`,
+    };
+  }
+
+  const effectiveMinOrder = Math.max(coupon.minBuyIdr ?? 0, coupon.minOrderIdr ?? 0);
+  if (eligibleSubtotal < effectiveMinOrder) {
+    return {
+      valid: false,
+      coupon: null,
+      discountIdr: 0,
+      error: `Coupon "${coupon.code}" requires a minimum eligible order of ${formatIdr(effectiveMinOrder)}.`,
     };
   }
 

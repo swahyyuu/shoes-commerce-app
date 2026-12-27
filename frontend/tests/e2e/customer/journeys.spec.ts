@@ -953,7 +953,7 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       mimeType: "image/svg+xml",
       buffer: Buffer.from("<svg></svg>"),
     });
-    await expect(page.getByTestId("ticket-upload-error")).toContainText(/JPG or PNG/i);
+    await expect(page.getByTestId("ticket-upload-error")).toContainText(/JPG, PNG, or WebP/i);
 
     // Attach valid tiny PNG
     const validPng = Buffer.from(
@@ -1531,7 +1531,7 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page.locator("main")).toContainText(
       "Location metadata is stripped automatically to keep your photos private."
     );
-    await expect(page.locator("main")).not.toContainText(/EXIF|WebP/i);
+    await expect(page.locator("main")).not.toContainText(/EXIF/i);
 
     // Clear linked order -> calm empty state; re-select AUS-3R9W5T
     await page.getByTestId("ticket-linked-order-trigger").click();
@@ -1720,5 +1720,33 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await page.getByTestId("confirm-cancel-order-btn").click();
     await expect(page.getByTestId("order-cancelled-banner")).toBeVisible();
     await expect(page.getByTestId("order-progress-stepper")).toContainText("Cancelled");
+  });
+
+  test("v1.10.0 Wave 3 @mock: Customer support Option 1B picker & checkout coupon Customer Notes display", async ({
+    page,
+  }) => {
+    const isDesktop = (page.viewportSize()?.width ?? 1440) >= 1024;
+    const auth = new CustomerAuthPage(page);
+    await auth.loginAsBudi();
+    await page.goto(`${CUSTOMER_BASE_URL}/account/support/new`);
+    await expect(page.getByTestId("ticket-evidence-input")).toHaveAttribute(
+      "accept",
+      "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+    );
+
+    // Open cart & Promo Codes modal to verify Customer Notes & terms chips
+    await page.goto(`${CUSTOMER_BASE_URL}/cart`);
+    await page.getByTestId("open-promo-tc-modal").click();
+    await expect(page.getByTestId("promo-note-ALPHA10")).toBeVisible();
+    await expect(page.getByTestId("promo-note-ALPHA10")).toContainText("ALPHA10");
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w3/cust-checkout-coupon-note.png",
+        fullPage: false,
+      });
+    }
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    ).toBeLessThanOrEqual(0);
   });
 });

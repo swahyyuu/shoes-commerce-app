@@ -902,11 +902,32 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
       (deactivateCrr.json() as { courier: { isActive: boolean } }).courier.isActive
     ).toBe(false);
 
-    // 2. Coupons CRUD
-    const cpnRes = await ctx.app.inject({
+    // 2. Coupons CRUD — strictly Admin Manager & Developer only (Basic Admin -> 403)
+    const staffCpnRes = await ctx.app.inject({
       method: "POST",
       url: "/api/ops/coupons",
       headers: { cookie: staffCookie },
+      payload: {
+        code: "OPS25K",
+        termsSummary: "Rp 25.000 off orders above Rp 250.000.",
+        discountType: "fixed_idr",
+        discountValue: 25000,
+        maxDiscountIdr: 25000,
+        minOrderIdr: 250000,
+        perUserLimit: 1,
+        globalUsageLimit: 100,
+        startsAt: "2026-12-20T00:00:00.000Z",
+        expiresAt: "2027-02-01T00:00:00.000Z",
+        isActive: true,
+        typedConfirmationToken: "OPS25K",
+      },
+    });
+    expect(staffCpnRes.statusCode).toBe(403);
+
+    const cpnRes = await ctx.app.inject({
+      method: "POST",
+      url: "/api/ops/coupons",
+      headers: { cookie: managerCookie },
       payload: {
         code: "OPS25K",
         termsSummary: "Rp 25.000 off orders above Rp 250.000.",
@@ -926,10 +947,18 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
     const createdCpnId = (cpnRes.json() as { coupon: { id: string } }).coupon.id;
     createdCouponIds.push(createdCpnId);
 
-    const deactivateCpn = await ctx.app.inject({
+    const staffDeactivateCpn = await ctx.app.inject({
       method: "DELETE",
       url: `/api/ops/coupons/${createdCpnId}`,
       headers: { cookie: staffCookie },
+      payload: { typedConfirmationToken: "OPS25K" },
+    });
+    expect(staffDeactivateCpn.statusCode).toBe(403);
+
+    const deactivateCpn = await ctx.app.inject({
+      method: "DELETE",
+      url: `/api/ops/coupons/${createdCpnId}`,
+      headers: { cookie: managerCookie },
       payload: { typedConfirmationToken: "OPS25K" },
     });
     expect(deactivateCpn.statusCode).toBe(200);

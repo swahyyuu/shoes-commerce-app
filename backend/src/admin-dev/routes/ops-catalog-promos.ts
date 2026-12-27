@@ -3,6 +3,10 @@ import type { Pool } from "pg";
 import PDFDocument from "pdfkit";
 import { z } from "zod";
 import {
+  buildCouponTermsSummaryList,
+  COUPON_CUSTOMER_NOTE_MAX_LENGTH,
+} from "@aus/shared/contracts/checkout";
+import {
   BrandOriginSchema,
   DiscountTypeSchema,
   GenderSchema,
@@ -189,19 +193,25 @@ const CreateCouponSchema = z
       .min(3)
       .max(32)
       .regex(/^[A-Z0-9_-]+$/),
-    termsSummary: z.string().trim().min(5).max(240),
+    termsSummary: z.string().trim().max(240).optional(),
     discountType: DiscountTypeSchema,
     discountValue: z.number().int().positive(),
     maxDiscountIdr: z.number().int().nonnegative().nullable().optional(),
     minOrderIdr: z.number().int().nonnegative().default(0),
     minBuyIdr: z.number().int().nonnegative().optional(),
+    minQty: z.number().int().min(1).nullable().optional(),
     applicableProductIds: z.array(z.string().min(4).max(64)).max(200).default([]),
+    applicableCategories: z.array(z.string().trim().min(1).max(60)).max(50).default([]),
+    firstOrderOnly: z.boolean().optional(),
+    maxUsesPerCustomer: z.number().int().min(1).max(1000).nullable().optional(),
+    usageLimit: z.number().int().min(1).optional(),
+    customerNote: z.string().trim().max(COUPON_CUSTOMER_NOTE_MAX_LENGTH).nullable().optional(),
     termsJson: CouponTermsJsonSchema.optional(),
     scopeOrigin: BrandOriginSchema.nullable().optional(),
     scopeGender: GenderSchema.nullable().optional(),
     scopeBrand: z.string().trim().max(60).nullable().optional(),
     perUserLimit: z.number().int().min(1).default(1),
-    globalUsageLimit: z.number().int().min(1),
+    globalUsageLimit: z.number().int().min(1).optional(),
     startsAt: z.string().datetime(),
     expiresAt: z.string().datetime(),
     isActive: z.boolean().default(true),
@@ -212,15 +222,24 @@ const CreateCouponSchema = z
   })
   .refine((c) => c.discountType !== "percentage" || c.discountValue <= 100, {
     message: "Percentage discount cannot exceed 100%",
+  })
+  .refine((c) => (c.usageLimit ?? c.globalUsageLimit ?? 0) >= 1, {
+    message: "Total campaign redemption cap must be at least 1",
   });
 
 const UpdateCouponSchema = z.object({
-  termsSummary: z.string().trim().min(5).max(240).optional(),
+  termsSummary: z.string().trim().max(240).optional(),
   discountValue: z.number().int().positive().optional(),
   maxDiscountIdr: z.number().int().nonnegative().nullable().optional(),
   minOrderIdr: z.number().int().nonnegative().optional(),
   minBuyIdr: z.number().int().nonnegative().optional(),
+  minQty: z.number().int().min(1).nullable().optional(),
   applicableProductIds: z.array(z.string().min(4).max(64)).max(200).optional(),
+  applicableCategories: z.array(z.string().trim().min(1).max(60)).max(50).optional(),
+  firstOrderOnly: z.boolean().optional(),
+  maxUsesPerCustomer: z.number().int().min(1).max(1000).nullable().optional(),
+  usageLimit: z.number().int().min(1).optional(),
+  customerNote: z.string().trim().max(COUPON_CUSTOMER_NOTE_MAX_LENGTH).nullable().optional(),
   termsJson: CouponTermsJsonSchema.optional(),
   perUserLimit: z.number().int().min(1).optional(),
   globalUsageLimit: z.number().int().min(1).optional(),
@@ -282,6 +301,7 @@ const PricingModeSchema = z.enum(["uniform_percent", "per_shoe_price"]);
 
 const UploadBannerBodySchema = z.object({
   filename: z.string().trim().min(1).max(160).optional(),
+  mimeType: z.string().trim().max(80).optional(),
   dataBase64: z.string().min(8).max(8 * 1024 * 1024),
 });
 
@@ -347,7 +367,12 @@ interface CouponRow {
   max_discount_idr: string | number | null;
   min_order_idr: string | number;
   min_buy_idr?: string | number | null;
+  min_qty?: number | null;
   applicable_product_ids?: string[] | null;
+  applicable_categories?: string[] | null;
+  first_order_only?: boolean | null;
+  max_uses_per_customer?: number | null;
+  customer_note?: string | null;
   terms_json?: Record<string, unknown> | null;
   scope_origin: "local" | "imported" | null;
   scope_gender: "men" | "women" | "unisex" | "kids" | null;
@@ -424,6 +449,30 @@ interface FlashSaleEnrichedItem {
 
 function formatCoupon(c: CouponRow) {
   const minBuy = Math.max(Number(c.min_buy_idr ?? 0), Number(c.min_order_idr ?? 0));
+  const applicableProductIds = Array.isArray(c.applicable_product_ids) ? c.applicable_product_ids : [];
+  const applicableCategories = Array.isArray(c.applicable_categories) ? c.applicable_categories : [];
+  const minQty = c.min_qty !== null && c.min_qty !== undefined ? Number(c.min_qty) : null;
+  const legacyTerms = c.terms_json && typeof c.terms_json === "object" ? c.terms_json : {};
+  const firstOrderOnly = Boolean(c.first_order_only) || legacyTerms.firstOrderOnly === true;
+  const maxUsesPerCustomer =
+    c.max_uses_per_customer !== null && c.max_uses_per_customer !== undefined
+      ? Number(c.max_uses_per_customer)
+      : c.per_user_limit;
+  const customerNote =
+    typeof c.customer_note === "string" && c.customer_note.trim().length > 0
+      ? c.customer_note.trim()
+      : null;
+  const termsSummaryList = buildCouponTermsSummaryList({
+    minBuyIdr: minBuy,
+    minQty,
+    applicableProductIds,
+    applicableCategories,
+    firstOrderOnly,
+    maxUsesPerCustomer,
+    scopeOrigin: c.scope_origin,
+    scopeGender: c.scope_gender,
+    scopeBrand: c.scope_brand,
+  });
   return {
     id: c.id,
     code: c.code,
@@ -433,12 +482,23 @@ function formatCoupon(c: CouponRow) {
     maxDiscountIdr: c.max_discount_idr !== null ? Number(c.max_discount_idr) : null,
     minOrderIdr: minBuy,
     minBuyIdr: minBuy,
-    applicableProductIds: Array.isArray(c.applicable_product_ids) ? c.applicable_product_ids : [],
-    termsJson: c.terms_json && typeof c.terms_json === "object" ? c.terms_json : {},
+    minQty,
+    applicableProductIds,
+    applicableCategories,
+    firstOrderOnly,
+    maxUsesPerCustomer,
+    usageLimit: c.global_usage_limit,
+    customerNote,
+    termsSummaryList,
+    termsJson: {
+      ...legacyTerms,
+      firstOrderOnly,
+      perCustomerLimit: maxUsesPerCustomer,
+    },
     scopeOrigin: c.scope_origin,
     scopeGender: c.scope_gender,
     scopeBrand: c.scope_brand,
-    perUserLimit: c.per_user_limit,
+    perUserLimit: maxUsesPerCustomer,
     globalUsageLimit: c.global_usage_limit,
     globalUsedCount: c.global_used_count,
     discountGivenIdr: Number(c.discount_given_idr ?? 0),
@@ -1156,7 +1216,7 @@ export async function registerOpsCatalogPromosRoutes(
 
   app.post("/api/ops/coupons", async (req, reply) => {
     const { staff } = await deps.realm.requireStaffSession(req, reply, {
-      allowedRoles: ["ordinary_admin", "admin_manager"],
+      allowedRoles: ["admin_manager", "developer"],
     });
 
     const rawCode =
@@ -1183,35 +1243,69 @@ export async function registerOpsCatalogPromosRoutes(
     const ipSummary = summarizeIp(req.ip);
     const effectiveActive = body.isDraft ? false : body.isActive;
     const minBuy = Math.round(body.minBuyIdr ?? body.minOrderIdr ?? 0);
+    const minQty = body.minQty ?? null;
     const productIds = Array.from(new Set(body.applicableProductIds ?? []));
-    const termsJson = body.termsJson ?? {};
+    const categories = Array.from(
+      new Set((body.applicableCategories ?? []).map((c) => c.trim().toLowerCase()).filter(Boolean))
+    );
+    const firstOrderOnly = Boolean(body.firstOrderOnly ?? body.termsJson?.firstOrderOnly ?? false);
+    const maxUsesPerCustomer =
+      body.maxUsesPerCustomer ?? body.termsJson?.perCustomerLimit ?? body.perUserLimit ?? 1;
+    const globalUsageLimit = body.usageLimit ?? body.globalUsageLimit!;
+    const customerNote =
+      body.customerNote && body.customerNote.trim().length > 0 ? body.customerNote.trim() : null;
+    const autoSummary = buildCouponTermsSummaryList({
+      minBuyIdr: minBuy,
+      minQty,
+      applicableProductIds: productIds,
+      applicableCategories: categories,
+      firstOrderOnly,
+      maxUsesPerCustomer,
+      scopeOrigin: body.scopeOrigin ?? null,
+      scopeGender: body.scopeGender ?? null,
+      scopeBrand: body.scopeBrand ?? null,
+    }).join(" · ");
+    const termsSummary =
+      body.termsSummary && body.termsSummary.trim().length >= 5
+        ? body.termsSummary.trim()
+        : autoSummary.slice(0, 240);
+    const termsJson = {
+      ...(body.termsJson ?? {}),
+      firstOrderOnly,
+      perCustomerLimit: maxUsesPerCustomer,
+    };
     const client = await deps.pool.connect();
     try {
       await client.query("BEGIN");
       const ins = await client.query<CouponRow>(
         `INSERT INTO commerce.coupons (
            id, code, terms_summary, discount_type, discount_value, max_discount_idr,
-           min_order_idr, min_buy_idr, applicable_product_ids, terms_json,
+           min_order_idr, min_buy_idr, min_qty, applicable_product_ids, applicable_categories,
+           first_order_only, max_uses_per_customer, customer_note, terms_json,
            scope_origin, scope_gender, scope_brand,
            per_user_limit, global_usage_limit, global_used_count,
            starts_at, expires_at, is_active, is_draft
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8::jsonb,$9::jsonb,$10,$11,$12,$13,$14,0,$15,$16,$17,$18)
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9::jsonb,$10::jsonb,$11,$12,$13,$14::jsonb,$15,$16,$17,$12,$18,0,$19,$20,$21,$22)
          RETURNING *`,
         [
           couponId,
           body.code,
-          body.termsSummary,
+          termsSummary,
           body.discountType,
           body.discountValue,
           body.maxDiscountIdr ?? null,
           minBuy,
+          minQty,
           JSON.stringify(productIds),
+          JSON.stringify(categories),
+          firstOrderOnly,
+          maxUsesPerCustomer,
+          customerNote,
           JSON.stringify(termsJson),
           body.scopeOrigin ?? null,
           body.scopeGender ?? null,
           body.scopeBrand ?? null,
-          body.perUserLimit,
-          body.globalUsageLimit,
+          globalUsageLimit,
           body.startsAt,
           body.expiresAt,
           effectiveActive,
@@ -1255,7 +1349,7 @@ export async function registerOpsCatalogPromosRoutes(
     "/api/ops/coupons/:couponId",
     async (req, reply) => {
       const { staff } = await deps.realm.requireStaffSession(req, reply, {
-        allowedRoles: ["ordinary_admin", "admin_manager"],
+        allowedRoles: ["admin_manager", "developer"],
       });
 
       const existingRes = await deps.pool.query<CouponRow>(
@@ -1276,14 +1370,53 @@ export async function registerOpsCatalogPromosRoutes(
       const nextMinBuy = Math.round(
         body.minBuyIdr ?? body.minOrderIdr ?? Math.max(Number(existing.min_buy_idr ?? 0), Number(existing.min_order_idr ?? 0))
       );
+      const nextMinQty =
+        body.minQty !== undefined
+          ? body.minQty
+          : existing.min_qty !== null && existing.min_qty !== undefined
+            ? Number(existing.min_qty)
+            : null;
       const nextProductIds =
         body.applicableProductIds !== undefined
           ? Array.from(new Set(body.applicableProductIds))
           : Array.isArray(existing.applicable_product_ids)
             ? existing.applicable_product_ids
             : [];
-      const nextTermsJson =
-        body.termsJson !== undefined ? body.termsJson : (existing.terms_json ?? {});
+      const nextCategories =
+        body.applicableCategories !== undefined
+          ? Array.from(new Set(body.applicableCategories.map((c) => c.trim().toLowerCase()).filter(Boolean)))
+          : Array.isArray(existing.applicable_categories)
+            ? existing.applicable_categories
+            : [];
+      const nextFirstOrderOnly =
+        body.firstOrderOnly !== undefined
+          ? body.firstOrderOnly
+          : body.termsJson?.firstOrderOnly !== undefined
+            ? body.termsJson.firstOrderOnly
+            : Boolean(existing.first_order_only);
+      const nextMaxPerCustomer =
+        body.maxUsesPerCustomer !== undefined
+          ? body.maxUsesPerCustomer ?? body.perUserLimit ?? existing.per_user_limit
+          : body.termsJson?.perCustomerLimit ??
+            body.perUserLimit ??
+            existing.max_uses_per_customer ??
+            existing.per_user_limit;
+      const nextGlobalLimit = body.usageLimit ?? body.globalUsageLimit ?? existing.global_usage_limit;
+      const nextCustomerNote =
+        body.customerNote !== undefined
+          ? body.customerNote && body.customerNote.trim().length > 0
+            ? body.customerNote.trim()
+            : null
+          : existing.customer_note ?? null;
+      const nextTermsJson = {
+        ...(body.termsJson !== undefined ? body.termsJson : (existing.terms_json ?? {})),
+        firstOrderOnly: nextFirstOrderOnly,
+        perCustomerLimit: nextMaxPerCustomer,
+      };
+      const nextSummary =
+        body.termsSummary && body.termsSummary.trim().length >= 5
+          ? body.termsSummary.trim()
+          : existing.terms_summary;
       const client = await deps.pool.connect();
       try {
         await client.query("BEGIN");
@@ -1294,27 +1427,36 @@ export async function registerOpsCatalogPromosRoutes(
                max_discount_idr = $4,
                min_order_idr = $5,
                min_buy_idr = $5,
-               applicable_product_ids = $6::jsonb,
-               terms_json = $7::jsonb,
-               per_user_limit = $8,
-               global_usage_limit = $9,
-               starts_at = $10,
-               expires_at = $11,
-               is_active = $12,
-               is_draft = $13,
+               min_qty = $6,
+               applicable_product_ids = $7::jsonb,
+               applicable_categories = $8::jsonb,
+               first_order_only = $9,
+               max_uses_per_customer = $10,
+               customer_note = $11,
+               terms_json = $12::jsonb,
+               per_user_limit = $10,
+               global_usage_limit = $13,
+               starts_at = $14,
+               expires_at = $15,
+               is_active = $16,
+               is_draft = $17,
                updated_at = NOW()
            WHERE id = $1
            RETURNING *`,
           [
             existing.id,
-            body.termsSummary ?? existing.terms_summary,
+            nextSummary,
             body.discountValue ?? existing.discount_value,
             body.maxDiscountIdr !== undefined ? body.maxDiscountIdr : existing.max_discount_idr,
             nextMinBuy,
+            nextMinQty,
             JSON.stringify(nextProductIds),
+            JSON.stringify(nextCategories),
+            nextFirstOrderOnly,
+            nextMaxPerCustomer,
+            nextCustomerNote,
             JSON.stringify(nextTermsJson),
-            body.perUserLimit ?? existing.per_user_limit,
-            body.globalUsageLimit ?? existing.global_usage_limit,
+            nextGlobalLimit,
             body.startsAt ?? existing.starts_at.toISOString(),
             body.expiresAt ?? existing.expires_at.toISOString(),
             nextActive,
@@ -1349,7 +1491,7 @@ export async function registerOpsCatalogPromosRoutes(
     "/api/ops/coupons/:couponId",
     async (req, reply) => {
       const { staff } = await deps.realm.requireStaffSession(req, reply, {
-        allowedRoles: ["ordinary_admin", "admin_manager"],
+        allowedRoles: ["admin_manager", "developer"],
       });
 
       const existingRes = await deps.pool.query<CouponRow>(
@@ -2403,11 +2545,13 @@ export async function registerOpsCatalogPromosRoutes(
       throw new AppError(500, "STORAGE_UNAVAILABLE", "Storage adapter not configured");
     }
     const body = parseOrThrow(UploadBannerBodySchema, req.body);
-    const cleanBase64 = body.dataBase64.replace(/^data:[^;]+;base64,/, "");
+    const dataUrlMime = /^data:([^;]+);base64,/i.exec(body.dataBase64.trim())?.[1]?.trim().toLowerCase();
+    const cleanBase64 = body.dataBase64.replace(/^data:[^;]+;base64,/i, "");
     const buffer = Buffer.from(cleanBase64, "base64");
     const saved = await savePromoBannerWebp(deps.storage, {
       buffer,
       originalFilename: body.filename,
+      declaredMimeType: body.mimeType ?? dataUrlMime,
     });
     await appendAuditLog(deps.pool, {
       actorId: staff.id,

@@ -735,6 +735,22 @@ export async function registerCatalogRoutes(
     };
   });
 
+  // Public WebP Product Image streaming (safe UUID filename check + nosniff)
+  app.get<{ Params: { filename: string } }>(
+    "/api/store/products/images/:filename",
+    async (req, reply) => {
+      if (!deps.storage || !/^[0-9a-f-]{36}\.webp$/i.test(req.params.filename)) {
+        throw new AppError(404, "IMAGE_NOT_FOUND", "Product image not found");
+      }
+      const bytes = await readPrivateWebp(deps.storage, `products/${req.params.filename}`);
+      return reply
+        .header("Content-Type", "image/webp")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cache-Control", "public, max-age=3600")
+        .send(bytes);
+    }
+  );
+
   // Public WebP Promo Banner streaming (safe UUID filename check + nosniff)
   app.get<{ Params: { filename: string } }>(
     "/api/store/flash-sales/banners/:filename",

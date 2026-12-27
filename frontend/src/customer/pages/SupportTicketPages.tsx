@@ -607,7 +607,7 @@ export function SupportTicketNewPage() {
                   </span>
                 </span>
                 <span className="text-[11.5px] text-[var(--text-muted)]">
-                  JPG or PNG · Max 5 MB each
+                  JPG, PNG, or WebP · Max 5 MB each. Location metadata is stripped automatically to keep your photos private.
                 </span>
               </div>
 
@@ -625,7 +625,7 @@ export function SupportTicketNewPage() {
                     ref={fileInputRef}
                     type="file"
                     multiple
-                    accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+                    accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
                     disabled={photos.length >= MAX_EVIDENCE_FILES}
                     data-testid="ticket-evidence-input"
                     onChange={(e) => handlePhotosPicked(e.target.files)}
@@ -674,10 +674,6 @@ export function SupportTicketNewPage() {
                   {uploadError}
                 </p>
               )}
-
-              <p className="text-[12px] text-[var(--text-muted)]">
-                Location metadata is stripped automatically to keep your photos private.
-              </p>
             </div>
 
             {/* Footer Actions */}
@@ -1496,7 +1492,7 @@ export function SupportTicketDetailPage() {
                           ref={replyFileRef}
                           type="file"
                           multiple
-                          accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+                          accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
                           disabled={remainingPhotoSlots <= 0}
                           data-testid="ticket-reply-file-input"
                           onChange={(e) => handleReplyFiles(e.target.files)}
@@ -1504,7 +1500,7 @@ export function SupportTicketDetailPage() {
                         />
                       </label>
                       <span className="text-[11.5px] text-[var(--text-muted)]">
-                        JPG or PNG · Max 5 MB
+                        JPG, PNG, or WebP · Max 5 MB each. Location metadata is stripped automatically to keep your photos private.
                       </span>
                     </div>
 

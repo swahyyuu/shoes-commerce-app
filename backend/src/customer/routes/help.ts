@@ -61,6 +61,7 @@ const ALLOWED_UPLOAD_MIMES = new Set([
   "image/jpeg",
   "image/jpg",
   "image/png",
+  "image/webp",
   "application/octet-stream",
 ]);
 
@@ -136,7 +137,7 @@ function assertAllowedUploadMime(mimetype: string | undefined): void {
     throw new AppError(
       415,
       "UNSUPPORTED_FILE_TYPE",
-      "Only valid JPG or PNG images are accepted as ticket evidence"
+      "Only valid JPG, PNG, or WebP images are accepted as ticket evidence"
     );
   }
 }
@@ -146,10 +147,10 @@ async function parseTicketMultipart(
   maxFiles: number
 ): Promise<{
   fields: Record<string, unknown>;
-  files: Array<{ buffer: Buffer; originalFilename?: string }>;
+  files: Array<{ buffer: Buffer; originalFilename?: string; declaredMimeType?: string }>;
 }> {
   const fields: Record<string, unknown> = {};
-  const files: Array<{ buffer: Buffer; originalFilename?: string }> = [];
+  const files: Array<{ buffer: Buffer; originalFilename?: string; declaredMimeType?: string }> = [];
 
   if (req.isMultipart()) {
     for await (const part of req.parts()) {
@@ -172,7 +173,11 @@ async function parseTicketMultipart(
         if (part.file.truncated || buf.length > TICKET_EVIDENCE_MAX_BYTES) {
           throw new AppError(413, "FILE_TOO_LARGE", "Each evidence image must be 5 MB or smaller");
         }
-        files.push({ buffer: buf, originalFilename: part.filename });
+        files.push({
+          buffer: buf,
+          originalFilename: part.filename,
+          declaredMimeType: part.mimetype,
+        });
       } else {
         fields[part.fieldname] = part.value;
       }
@@ -442,7 +447,7 @@ export async function registerHelpRoutes(
       throw new AppError(
         400,
         "TOO_MANY_ATTACHMENTS",
-        `You can attach up to ${TICKET_EVIDENCE_MAX_FILES} JPG or PNG images per ticket`
+        `You can attach up to ${TICKET_EVIDENCE_MAX_FILES} JPG, PNG, or WebP images per ticket`
       );
     }
 

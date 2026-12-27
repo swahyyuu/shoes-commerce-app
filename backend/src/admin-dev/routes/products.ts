@@ -14,9 +14,12 @@ import {
   generateNonSequentialId,
   generatePublicProductIdPair,
   parseOrThrow,
+  readPrivateWebp,
+  saveProductImageWebp,
   summarizeIp,
+  type IStorageAdapter,
 } from "../../common/index.js";
-import { generateAutoSkuBaseCode } from "@aus/shared/utils/ids";
+import { generateAttributeCode, generateAutoSkuBaseCode } from "@aus/shared/utils/ids";
 import { appendAuditLog } from "../audit.js";
 import { emitOpsNotification } from "../notifications.js";
 import { buildCsv } from "../csv.js";
@@ -29,6 +32,7 @@ import {
 export interface ProductsRoutesDeps {
   pool: Pool;
   realm: StaffAuthRealm;
+  storage?: IStorageAdapter;
 }
 
 interface ProductRow {
@@ -141,16 +145,16 @@ const CatalogAttributeKindSchema = z.enum([
 
 const CreateCatalogAttributeSchema = z.object({
   kind: CatalogAttributeKindSchema,
-  code: z
-    .string()
-    .trim()
-    .toLowerCase()
-    .min(1)
-    .max(60)
-    .regex(/^[a-z0-9_-]+$/, "Code must be lowercase letters, digits, hyphens, or underscores"),
+  code: z.string().trim().max(60).optional(),
   label: z.string().trim().min(1).max(80),
   numericValue: z.number().int().min(0).max(1000).nullable().optional(),
   isActive: z.boolean().default(true),
+});
+
+const ProductImageUploadBodySchema = z.object({
+  filename: z.string().trim().min(1).max(160).optional(),
+  mimeType: z.string().trim().max(80).optional(),
+  dataBase64: z.string().min(8).max(8 * 1024 * 1024),
 });
 
 const UpdateCatalogAttributeSchema = z.object({
@@ -1129,6 +1133,61 @@ export async function registerProductsRoutes(
     handleBulkCsv(req, reply, "commit")
   );
 
+  // Option 1B Product image upload (JPG/PNG/WebP -> EXIF-stripped .webp)
+  app.post("/api/ops/products/image", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["admin_manager", "developer"],
+    });
+    if (!deps.storage) {
+      throw new AppError(500, "STORAGE_UNAVAILABLE", "Storage adapter not configured");
+    }
+    const body = parseOrThrow(ProductImageUploadBodySchema, req.body);
+    const dataUrlMime = /^data:([^;]+);base64,/i.exec(body.dataBase64.trim())?.[1]?.trim().toLowerCase();
+    const cleanBase64 = body.dataBase64.replace(/^data:[^;]+;base64,/i, "");
+    const buffer = Buffer.from(cleanBase64, "base64");
+    const saved = await saveProductImageWebp(deps.storage, {
+      buffer,
+      originalFilename: body.filename,
+      declaredMimeType: body.mimeType ?? dataUrlMime,
+    });
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "PRODUCT_IMAGE_UPLOADED",
+      targetType: "product_image",
+      targetId: saved.filename,
+      beforeJson: null,
+      afterJson: { width: saved.width, height: saved.height, sizeBytes: saved.sizeBytes },
+      ipSummary: summarizeIp(req.ip),
+    });
+    return reply.status(201).send({
+      url: `/api/ops/products/images/${saved.filename}`,
+      publicUrl: `/api/store/products/images/${saved.filename}`,
+      filename: saved.filename,
+      width: saved.width,
+      height: saved.height,
+      sizeBytes: saved.sizeBytes,
+    });
+  });
+
+  app.get<{ Params: { filename: string } }>(
+    "/api/ops/products/images/:filename",
+    async (req, reply) => {
+      await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["admin_manager", "developer"],
+      });
+      if (!deps.storage || !/^[0-9a-f-]{36}\.webp$/i.test(req.params.filename)) {
+        throw new AppError(404, "IMAGE_NOT_FOUND", "Product image not found");
+      }
+      const bytes = await readPrivateWebp(deps.storage, `products/${req.params.filename}`);
+      return reply
+        .header("Content-Type", "image/webp")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cache-Control", "private, max-age=300")
+        .send(bytes);
+    }
+  );
+
   // =========================================================
   // CATALOG ATTRIBUTES / TAXONOMY (v1.8.0 FR-180-11 — 4A RBAC)
   // =========================================================
@@ -1176,34 +1235,75 @@ export async function registerProductsRoutes(
       allowedRoles: ["admin_manager", "developer"],
     });
     const body = parseOrThrow(CreateCatalogAttributeSchema, req.body, "Invalid attribute payload", true);
-    const dup = await deps.pool.query<{ id: string }>(
-      "SELECT id FROM commerce.catalog_attributes WHERE kind = $1 AND code = $2 LIMIT 1",
-      [body.kind, body.code]
-    );
-    if (dup.rows[0]) {
+    const rawProvided = (body.code ?? "").trim();
+    const baseCode = rawProvided
+      ? rawProvided
+          .toUpperCase()
+          .replace(/[^A-Z0-9-]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 48) || generateAttributeCode(body.kind, body.label, body.numericValue)
+      : generateAttributeCode(body.kind, body.label, body.numericValue);
+
+    let row:
+      | {
+          id: string;
+          kind: string;
+          code: string;
+          label: string;
+          numeric_value: number | null;
+          is_active: boolean;
+          created_at: Date;
+          updated_at: Date;
+        }
+      | undefined;
+
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const candidate =
+        attempt === 0
+          ? baseCode
+          : attempt < 40
+            ? `${baseCode.slice(0, 44)}-${attempt + 1}`
+            : `${baseCode.slice(0, 40)}-${generateNonSequentialId(16).slice(0, 5).toUpperCase().replace(/[^A-Z0-9]/g, "X")}`;
+
+      const dup = await deps.pool.query<{ id: string }>(
+        "SELECT id FROM commerce.catalog_attributes WHERE kind = $1 AND LOWER(code) = LOWER($2) LIMIT 1",
+        [body.kind, candidate]
+      );
+      if (dup.rows[0]) continue;
+
+      const id = `cat_${generateNonSequentialId(16)}`;
+      try {
+        const ins = await deps.pool.query<{
+          id: string;
+          kind: string;
+          code: string;
+          label: string;
+          numeric_value: number | null;
+          is_active: boolean;
+          created_at: Date;
+          updated_at: Date;
+        }>(
+          `INSERT INTO commerce.catalog_attributes (id, kind, code, label, numeric_value, is_active)
+           VALUES ($1,$2,$3,$4,$5,$6)
+           RETURNING id, kind, code, label, numeric_value, is_active, created_at, updated_at`,
+          [id, body.kind, candidate, body.label, body.numericValue ?? null, body.isActive]
+        );
+        row = ins.rows[0];
+        break;
+      } catch (err) {
+        const pgCode = (err as { code?: string }).code;
+        if (pgCode === "23505") continue;
+        throw err;
+      }
+    }
+
+    if (!row) {
       throw new AppError(
         409,
-        "DUPLICATE_ATTRIBUTE",
-        `Attribute "${body.code}" already exists in ${body.kind}`
+        "ATTRIBUTE_CODE_EXHAUSTED",
+        "Could not generate a unique code for this attribute. Please adjust the label."
       );
     }
-    const id = `cat_${generateNonSequentialId(16)}`;
-    const ins = await deps.pool.query<{
-      id: string;
-      kind: string;
-      code: string;
-      label: string;
-      numeric_value: number | null;
-      is_active: boolean;
-      created_at: Date;
-      updated_at: Date;
-    }>(
-      `INSERT INTO commerce.catalog_attributes (id, kind, code, label, numeric_value, is_active)
-       VALUES ($1,$2,$3,$4,$5,$6)
-       RETURNING id, kind, code, label, numeric_value, is_active, created_at, updated_at`,
-      [id, body.kind, body.code, body.label, body.numericValue ?? null, body.isActive]
-    );
-    const row = ins.rows[0]!;
     await appendAuditLog(deps.pool, {
       actorId: staff.id,
       actorRole: staff.role,

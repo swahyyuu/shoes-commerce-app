@@ -9,6 +9,10 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import {
+  buildCouponTermsSummaryList,
+  COUPON_CUSTOMER_NOTE_MAX_LENGTH,
+} from "@aus/shared/contracts/checkout";
 import type { DiscountType } from "@aus/shared/contracts/common";
 import { formatDateWib, formatIdr } from "@aus/shared/utils/format";
 import { generateNonSequentialId } from "@aus/shared/utils/ids";
@@ -89,12 +93,21 @@ interface CouponFormState {
   discountType: DiscountType;
   discountValue: string;
   maxDiscountIdr: string;
+  enableMinBuy: boolean;
   minOrderIdr: string;
+  enableMinQty: boolean;
+  minQty: string;
+  enableSpecificProducts: boolean;
   applicableProductIds: string[];
+  enableSpecificCategories: boolean;
+  applicableCategories: string[];
   firstOrderOnly: boolean;
-  customRules: string;
-  globalUsageLimit: string;
+  enableMaxUsesPerCustomer: boolean;
   perUserLimit: string;
+  enableGlobalUsageLimit: boolean;
+  globalUsageLimit: string;
+  customerNote: string;
+  customRules: string;
   startsAtLocal: string;
   expiresAtLocal: string;
   isDraft: boolean;
@@ -109,12 +122,21 @@ function emptyCouponForm(defaults: CouponSettings): CouponFormState {
     discountType: "percentage",
     discountValue: "10",
     maxDiscountIdr: "150000",
+    enableMinBuy: defaults.defaultMinOrderIdr > 0,
     minOrderIdr: String(defaults.defaultMinOrderIdr),
+    enableMinQty: false,
+    minQty: "2",
+    enableSpecificProducts: false,
     applicableProductIds: [],
+    enableSpecificCategories: false,
+    applicableCategories: [],
     firstOrderOnly: false,
-    customRules: "",
-    globalUsageLimit: "500",
+    enableMaxUsesPerCustomer: true,
     perUserLimit: String(defaults.defaultPerUserLimit),
+    enableGlobalUsageLimit: true,
+    globalUsageLimit: "500",
+    customerNote: "",
+    customRules: "",
     startsAtLocal: toDatetimeLocalValue(now.toISOString()),
     expiresAtLocal: toDatetimeLocalValue(nextMonth.toISOString()),
     isDraft: false,
@@ -127,12 +149,18 @@ export function AdminCouponsPage() {
     role,
     staffUser,
     products,
+    catalogAttributes,
     coupons,
     saveCoupon,
     couponSettings,
     refreshCoupons,
     appendAudit,
   } = useOps();
+
+  const categoryOptions = useMemo(
+    () => catalogAttributes.filter((a) => a.kind === "category" && a.isActive),
+    [catalogAttributes]
+  );
 
   // v1.8.0 FR-180-12: Mutations & Generate Report strictly gated to Admin Manager & Developer (Basic Admin -> 403)
   const canWrite = role === "admin_manager" || role === "developer";
@@ -379,6 +407,11 @@ export function AdminCouponsPage() {
     setErrorMsg(null);
     setProductSearch("");
     setOpenMenuId(null);
+    const minBuyVal = Math.max(Number(c.minBuyIdr ?? 0), Number(c.minOrderIdr ?? 0));
+    const prodIds = Array.isArray(c.applicableProductIds) ? c.applicableProductIds : [];
+    const cats = Array.isArray(c.applicableCategories) ? c.applicableCategories : [];
+    const minQtyVal = c.minQty ?? null;
+    const perCustVal = c.maxUsesPerCustomer ?? c.perUserLimit;
     setForm({
       id: c.id,
       code: c.code,
@@ -386,12 +419,21 @@ export function AdminCouponsPage() {
       discountType: c.discountType,
       discountValue: String(c.discountValue),
       maxDiscountIdr: c.maxDiscountIdr !== null && c.maxDiscountIdr !== undefined ? String(c.maxDiscountIdr) : "",
-      minOrderIdr: String(c.minBuyIdr ?? c.minOrderIdr),
-      applicableProductIds: Array.isArray(c.applicableProductIds) ? c.applicableProductIds : [],
-      firstOrderOnly: Boolean(c.termsJson?.firstOrderOnly),
+      enableMinBuy: minBuyVal > 0,
+      minOrderIdr: String(minBuyVal),
+      enableMinQty: minQtyVal !== null && minQtyVal >= 1,
+      minQty: String(minQtyVal ?? 2),
+      enableSpecificProducts: prodIds.length > 0,
+      applicableProductIds: prodIds,
+      enableSpecificCategories: cats.length > 0,
+      applicableCategories: cats,
+      firstOrderOnly: Boolean(c.firstOrderOnly ?? c.termsJson?.firstOrderOnly),
+      enableMaxUsesPerCustomer: perCustVal >= 1,
+      perUserLimit: String(perCustVal),
+      enableGlobalUsageLimit: true,
+      globalUsageLimit: String(c.usageLimit ?? c.globalUsageLimit),
+      customerNote: c.customerNote ?? "",
       customRules: typeof c.termsJson?.customRules === "string" ? c.termsJson.customRules : "",
-      globalUsageLimit: String(c.globalUsageLimit),
-      perUserLimit: String(c.perUserLimit),
       startsAtLocal: toDatetimeLocalValue(c.startsAt),
       expiresAtLocal: toDatetimeLocalValue(c.expiresAt),
       isDraft: Boolean(c.isDraft || !c.isActive),
@@ -401,21 +443,20 @@ export function AdminCouponsPage() {
 
   const submitCouponForm = () => {
     const code = form.code.trim().toUpperCase();
-    const termsSummary = form.termsSummary.trim();
     const discountValue = Number(form.discountValue);
-    const minOrderIdr = Number(form.minOrderIdr || "0");
-    const globalUsageLimit = Number(form.globalUsageLimit);
-    const perUserLimit = Number(form.perUserLimit || "1");
+    const minOrderIdr = form.enableMinBuy ? Number(form.minOrderIdr || "0") : 0;
+    const minQty = form.enableMinQty ? Number(form.minQty || "0") : null;
+    const applicableProductIds = form.enableSpecificProducts ? form.applicableProductIds : [];
+    const applicableCategories = form.enableSpecificCategories ? form.applicableCategories : [];
+    const globalUsageLimit = form.enableGlobalUsageLimit ? Number(form.globalUsageLimit) : 10000;
+    const perUserLimit = form.enableMaxUsesPerCustomer ? Number(form.perUserLimit || "1") : 100;
+    const customerNote = form.customerNote.trim().slice(0, COUPON_CUSTOMER_NOTE_MAX_LENGTH);
     const maxDiscountIdr = form.maxDiscountIdr.trim() ? Number(form.maxDiscountIdr) : null;
     const startsAt = wibLocalToIso(form.startsAtLocal);
     const expiresAt = wibLocalToIso(form.expiresAtLocal);
 
     if (!/^[A-Z0-9_-]{3,32}$/.test(code)) {
       setErrorMsg("Coupon code must be 3–32 uppercase alphanumeric characters.");
-      return;
-    }
-    if (termsSummary.length < 5) {
-      setErrorMsg("Terms summary must be at least 5 characters.");
       return;
     }
     if (!Number.isInteger(discountValue) || discountValue <= 0) {
@@ -426,18 +467,39 @@ export function AdminCouponsPage() {
       setErrorMsg("Percentage discount cannot exceed 100%.");
       return;
     }
-    if (!Number.isInteger(minOrderIdr) || minOrderIdr < 0) {
-      setErrorMsg("Minimum order must be a non-negative integer IDR value.");
+    if (form.enableMinBuy && (!Number.isInteger(minOrderIdr) || minOrderIdr < 0)) {
+      setErrorMsg("Minimum purchase amount must be a non-negative integer IDR value.");
       return;
     }
-    if (!Number.isInteger(globalUsageLimit) || globalUsageLimit < 1) {
-      setErrorMsg("Usage quota must be at least 1.");
+    if (form.enableMinQty && (minQty === null || !Number.isInteger(minQty) || minQty < 1)) {
+      setErrorMsg("Minimum number of items must be an integer of at least 1.");
+      return;
+    }
+    if (form.enableGlobalUsageLimit && (!Number.isInteger(globalUsageLimit) || globalUsageLimit < 1)) {
+      setErrorMsg("Total campaign redemption cap must be at least 1.");
+      return;
+    }
+    if (form.enableMaxUsesPerCustomer && (!Number.isInteger(perUserLimit) || perUserLimit < 1)) {
+      setErrorMsg("Max redemptions per customer must be at least 1.");
       return;
     }
     if (Date.parse(expiresAt) <= Date.parse(startsAt)) {
       setErrorMsg("Expiry date must be after start date.");
       return;
     }
+
+    const termsSummaryList = buildCouponTermsSummaryList({
+      minBuyIdr: minOrderIdr,
+      minQty,
+      applicableProductIds,
+      applicableCategories,
+      firstOrderOnly: form.firstOrderOnly,
+      maxUsesPerCustomer: perUserLimit,
+    });
+    const termsSummary =
+      form.termsSummary.trim().length >= 5
+        ? form.termsSummary.trim()
+        : termsSummaryList.join(" · ").slice(0, 240);
 
     const existing = form.id ? coupons.find((c) => c.id === form.id) : undefined;
     const nextCoupon: OpsCoupon = {
@@ -449,16 +511,23 @@ export function AdminCouponsPage() {
       maxDiscountIdr,
       minOrderIdr,
       minBuyIdr: minOrderIdr,
-      applicableProductIds: form.applicableProductIds,
+      minQty,
+      applicableProductIds,
+      applicableCategories,
+      firstOrderOnly: form.firstOrderOnly,
+      maxUsesPerCustomer: perUserLimit,
+      usageLimit: globalUsageLimit,
+      customerNote: customerNote || null,
+      termsSummaryList,
       termsJson: {
         firstOrderOnly: form.firstOrderOnly,
-        perCustomerLimit: Number.isInteger(perUserLimit) && perUserLimit >= 1 ? perUserLimit : 1,
+        perCustomerLimit: perUserLimit,
         ...(form.customRules.trim() ? { customRules: form.customRules.trim() } : {}),
       },
       scopeOrigin: existing?.scopeOrigin ?? null,
       scopeGender: existing?.scopeGender ?? null,
       scopeBrand: existing?.scopeBrand ?? null,
-      perUserLimit: Number.isInteger(perUserLimit) && perUserLimit >= 1 ? perUserLimit : 1,
+      perUserLimit,
       globalUsageLimit,
       globalUsedCount: existing?.globalUsedCount ?? 0,
       startsAt,
@@ -764,6 +833,26 @@ export function AdminCouponsPage() {
                       <p className="text-[12px] text-[var(--text-secondary)] truncate">
                         Min. spend {formatIdr(c.minOrderIdr)} · {c.termsSummary}
                       </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {buildCouponTermsSummaryList({
+                          minBuyIdr: c.minBuyIdr ?? c.minOrderIdr,
+                          minQty: c.minQty,
+                          applicableProductIds: c.applicableProductIds,
+                          applicableCategories: c.applicableCategories,
+                          firstOrderOnly: c.firstOrderOnly ?? c.termsJson?.firstOrderOnly,
+                          maxUsesPerCustomer: c.maxUsesPerCustomer ?? c.perUserLimit,
+                          scopeOrigin: c.scopeOrigin,
+                          scopeGender: c.scopeGender,
+                          scopeBrand: c.scopeBrand,
+                        }).slice(0, 4).map((tag) => (
+                          <span
+                            key={tag}
+                            className="px-2 py-0.5 rounded-full text-[10.5px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-[11.5px] font-mono-num text-[var(--text-secondary)]">
                           <span>
@@ -915,6 +1004,16 @@ export function AdminCouponsPage() {
                         <dt className="text-[var(--text-secondary)]">Anti-Abuse Checks</dt>
                         <dd className="font-semibold text-[var(--status-success-ink)]">Drafts blocked (422)</dd>
                       </div>
+                      {inspected.customerNote && (
+                        <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1">
+                          <dt className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                            Customer Note
+                          </dt>
+                          <dd className="text-[12px] text-[var(--text-primary)] leading-snug">
+                            {inspected.customerNote}
+                          </dd>
+                        </div>
+                      )}
                     </dl>
                     <button
                       type="button"
@@ -1050,47 +1149,6 @@ export function AdminCouponsPage() {
                 />
               </label>
               <label className="block">
-                <span className="font-medium block mb-1">Minimum Buy (IDR)</span>
-                <input
-                  type="number"
-                  min={0}
-                  data-testid="coupon-min-buy-input"
-                  value={form.minOrderIdr}
-                  onChange={(e) => setForm((f) => ({ ...f, minOrderIdr: e.target.value }))}
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-                />
-              </label>
-              <label className="block">
-                <span className="font-medium block mb-1">Global Quota</span>
-                <input
-                  type="number"
-                  min={1}
-                  value={form.globalUsageLimit}
-                  onChange={(e) => setForm((f) => ({ ...f, globalUsageLimit: e.target.value }))}
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-                />
-              </label>
-              <label className="block">
-                <span className="font-medium block mb-1">Per-Customer Limit</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={20}
-                  value={form.perUserLimit}
-                  onChange={(e) => setForm((f) => ({ ...f, perUserLimit: e.target.value }))}
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-                />
-              </label>
-              <label className="inline-flex items-center gap-2 self-end pb-2.5">
-                <input
-                  type="checkbox"
-                  checked={form.firstOrderOnly}
-                  onChange={(e) => setForm((f) => ({ ...f, firstOrderOnly: e.target.checked }))}
-                  className="w-4 h-4 accent-[var(--brand-primary-aa)]"
-                />
-                <span>First-order customers only</span>
-              </label>
-              <label className="block">
                 <span className="font-medium block mb-1">Starts (WIB)</span>
                 <input
                   type="datetime-local"
@@ -1108,89 +1166,307 @@ export function AdminCouponsPage() {
                   className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
                 />
               </label>
-              <div className="sm:col-span-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-[12.5px]">
-                    Specific Product(s) ({form.applicableProductIds.length === 0 ? "All eligible non-flash products" : `${form.applicableProductIds.length} selected`})
-                  </span>
-                  {form.applicableProductIds.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setForm((f) => ({ ...f, applicableProductIds: [] }))}
-                      className="text-[11.5px] font-semibold brand-link hover:underline cursor-pointer"
-                    >
-                      Clear selection
-                    </button>
+
+              {/* Checklist Terms & Conditions Card (v1.10.0 W3 #10) */}
+              <div
+                data-testid="coupon-tc-checklist"
+                className="sm:col-span-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 space-y-3"
+              >
+                <p className="font-semibold text-[13px] text-[var(--text-primary)]">
+                  Checklist Terms &amp; Conditions (System-Enforced)
+                </p>
+
+                {/* 1. Minimum purchase amount (IDR) */}
+                <div className="space-y-1.5">
+                  <label className="inline-flex items-center gap-2 text-[12.5px] font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      data-testid="coupon-chk-min-buy"
+                      checked={form.enableMinBuy}
+                      onChange={(e) => setForm((f) => ({ ...f, enableMinBuy: e.target.checked }))}
+                      className="w-4 h-4 accent-[var(--brand-primary-aa)]"
+                    />
+                    <span>Minimum purchase amount (IDR)</span>
+                  </label>
+                  {form.enableMinBuy && (
+                    <input
+                      type="number"
+                      min={0}
+                      data-testid="coupon-min-buy-input"
+                      aria-label="Minimum purchase amount in IDR"
+                      value={form.minOrderIdr}
+                      onChange={(e) => setForm((f) => ({ ...f, minOrderIdr: e.target.value }))}
+                      placeholder="e.g., 500000"
+                      className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12.5px]"
+                    />
                   )}
                 </div>
-                <AdminSearchAutocomplete
-                  ariaLabel="Search catalog shoes for coupon"
-                  value={productSearch}
-                  onChange={setProductSearch}
-                  suggestions={products.map(
-                    (p): AutocompleteSuggestion => ({
-                      id: `cpn-pick-${p.id}`,
-                      value: p.name,
-                      label: p.name,
-                      meta: `${p.brand} · ${p.skuBaseCode}`,
-                      keywords: [p.brand, p.skuBaseCode],
-                    })
+
+                {/* 2. Minimum number of items (qty) */}
+                <div className="space-y-1.5">
+                  <label className="inline-flex items-center gap-2 text-[12.5px] font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      data-testid="coupon-chk-min-qty"
+                      checked={form.enableMinQty}
+                      onChange={(e) => setForm((f) => ({ ...f, enableMinQty: e.target.checked }))}
+                      className="w-4 h-4 accent-[var(--brand-primary-aa)]"
+                    />
+                    <span>Minimum number of items (qty)</span>
+                  </label>
+                  {form.enableMinQty && (
+                    <input
+                      type="number"
+                      min={1}
+                      data-testid="coupon-min-qty-input"
+                      aria-label="Minimum number of items"
+                      value={form.minQty}
+                      onChange={(e) => setForm((f) => ({ ...f, minQty: e.target.value }))}
+                      className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12.5px]"
+                    />
                   )}
-                  placeholder="Search catalog shoes by name, brand, or SKU..."
-                  testId="coupon-product-search-input"
-                  className="relative w-full"
-                  inputClassName="w-full h-9 pl-9 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-                />
-                <div className="max-h-36 overflow-y-auto divide-y divide-[var(--border-subtle)] rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
-                  {filteredPickerProducts.slice(0, 25).map((p) => {
-                    const checked = form.applicableProductIds.includes(p.id);
-                    return (
-                      <label
-                        key={p.id}
-                        className="px-2.5 py-1.5 flex items-center gap-2 text-[12px] hover:bg-[var(--bg-surface)] cursor-pointer"
+                </div>
+
+                {/* 3. Specific product(s) */}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-2 text-[12.5px] font-medium cursor-pointer">
+                      <input
+                        type="checkbox"
+                        data-testid="coupon-chk-products"
+                        checked={form.enableSpecificProducts}
+                        onChange={(e) =>
+                          setForm((f) => ({
+                            ...f,
+                            enableSpecificProducts: e.target.checked,
+                            applicableProductIds: e.target.checked ? f.applicableProductIds : [],
+                          }))
+                        }
+                        className="w-4 h-4 accent-[var(--brand-primary-aa)]"
+                      />
+                      <span>
+                        Specific product(s){" "}
+                        {form.enableSpecificProducts && form.applicableProductIds.length > 0
+                          ? `(${form.applicableProductIds.length} selected)`
+                          : ""}
+                      </span>
+                    </label>
+                    {form.enableSpecificProducts && form.applicableProductIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setForm((f) => ({ ...f, applicableProductIds: [] }))}
+                        className="text-[11.5px] font-semibold brand-link hover:underline cursor-pointer"
                       >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setForm((f) => ({
-                              ...f,
-                              applicableProductIds: checked
-                                ? f.applicableProductIds.filter((id) => id !== p.id)
-                                : [...f.applicableProductIds, p.id],
-                            }))
-                          }
-                          className="w-3.5 h-3.5 accent-[var(--brand-primary-aa)]"
-                        />
-                        <span className="truncate flex-1">{p.name}</span>
-                        <span className="font-mono text-[11px] text-[var(--text-muted)] shrink-0">
-                          {p.skuBaseCode}
-                        </span>
-                      </label>
-                    );
-                  })}
+                        Clear selection
+                      </button>
+                    )}
+                  </div>
+                  {form.enableSpecificProducts && (
+                    <div className="space-y-1.5">
+                      <AdminSearchAutocomplete
+                        ariaLabel="Search catalog shoes for coupon"
+                        value={productSearch}
+                        onChange={setProductSearch}
+                        suggestions={products.map(
+                          (p): AutocompleteSuggestion => ({
+                            id: `cpn-pick-${p.id}`,
+                            value: p.name,
+                            label: p.name,
+                            meta: `${p.brand} · ${p.skuBaseCode}`,
+                            keywords: [p.brand, p.skuBaseCode],
+                          })
+                        )}
+                        placeholder="Search catalog shoes by name, brand, or SKU..."
+                        testId="coupon-product-search-input"
+                        className="relative w-full"
+                        inputClassName="w-full h-9 pl-9 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                      />
+                      <div className="max-h-32 overflow-y-auto divide-y divide-[var(--border-subtle)] rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+                        {filteredPickerProducts.slice(0, 25).map((p) => {
+                          const checked = form.applicableProductIds.includes(p.id);
+                          return (
+                            <label
+                              key={p.id}
+                              className="px-2.5 py-1.5 flex items-center gap-2 text-[12px] hover:bg-[var(--bg-surface)] cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setForm((f) => ({
+                                    ...f,
+                                    applicableProductIds: checked
+                                      ? f.applicableProductIds.filter((id) => id !== p.id)
+                                      : [...f.applicableProductIds, p.id],
+                                  }))
+                                }
+                                className="w-3.5 h-3.5 accent-[var(--brand-primary-aa)]"
+                              />
+                              <span className="truncate flex-1">{p.name}</span>
+                              <span className="font-mono text-[11px] text-[var(--text-muted)] shrink-0">
+                                {p.skuBaseCode}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 4. Specific category */}
+                <div className="space-y-1.5">
+                  <label className="inline-flex items-center gap-2 text-[12.5px] font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      data-testid="coupon-chk-categories"
+                      checked={form.enableSpecificCategories}
+                      onChange={(e) =>
+                        setForm((f) => ({
+                          ...f,
+                          enableSpecificCategories: e.target.checked,
+                          applicableCategories: e.target.checked ? f.applicableCategories : [],
+                        }))
+                      }
+                      className="w-4 h-4 accent-[var(--brand-primary-aa)]"
+                    />
+                    <span>
+                      Specific category{" "}
+                      {form.enableSpecificCategories && form.applicableCategories.length > 0
+                        ? `(${form.applicableCategories.length} selected)`
+                        : ""}
+                    </span>
+                  </label>
+                  {form.enableSpecificCategories && (
+                    <div className="flex flex-wrap gap-2">
+                      {categoryOptions.map((cat) => {
+                        const code = cat.code.toLowerCase();
+                        const checked = form.applicableCategories.includes(code);
+                        return (
+                          <label
+                            key={cat.id}
+                            className={`px-2.5 py-1 rounded-full border text-[12px] inline-flex items-center gap-1.5 cursor-pointer ${
+                              checked
+                                ? "border-[var(--brand-primary-aa)] bg-[var(--bg-peach-soft)] text-[var(--text-primary)] font-semibold"
+                                : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setForm((f) => ({
+                                  ...f,
+                                  applicableCategories: checked
+                                    ? f.applicableCategories.filter((x) => x !== code)
+                                    : [...f.applicableCategories, code],
+                                }))
+                              }
+                              className="w-3.5 h-3.5 accent-[var(--brand-primary-aa)]"
+                            />
+                            {cat.label}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* 5. First-time buyer / new customer only */}
+                <label className="inline-flex items-center gap-2 text-[12.5px] font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="coupon-chk-first-order"
+                    checked={form.firstOrderOnly}
+                    onChange={(e) => setForm((f) => ({ ...f, firstOrderOnly: e.target.checked }))}
+                    className="w-4 h-4 accent-[var(--brand-primary-aa)]"
+                  />
+                  <span>First-time buyer / new customer only</span>
+                </label>
+
+                {/* 6. Max redemptions per customer */}
+                <div className="space-y-1.5">
+                  <label className="inline-flex items-center gap-2 text-[12.5px] font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      data-testid="coupon-chk-per-customer"
+                      checked={form.enableMaxUsesPerCustomer}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, enableMaxUsesPerCustomer: e.target.checked }))
+                      }
+                      className="w-4 h-4 accent-[var(--brand-primary-aa)]"
+                    />
+                    <span>Max redemptions per customer</span>
+                  </label>
+                  {form.enableMaxUsesPerCustomer && (
+                    <input
+                      type="number"
+                      min={1}
+                      max={1000}
+                      data-testid="coupon-per-customer-input"
+                      aria-label="Max redemptions per customer"
+                      value={form.perUserLimit}
+                      onChange={(e) => setForm((f) => ({ ...f, perUserLimit: e.target.value }))}
+                      className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12.5px]"
+                    />
+                  )}
+                </div>
+
+                {/* 7. Total campaign redemption cap */}
+                <div className="space-y-1.5">
+                  <label className="inline-flex items-center gap-2 text-[12.5px] font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      data-testid="coupon-chk-global-cap"
+                      checked={form.enableGlobalUsageLimit}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, enableGlobalUsageLimit: e.target.checked }))
+                      }
+                      className="w-4 h-4 accent-[var(--brand-primary-aa)]"
+                    />
+                    <span>Total campaign redemption cap</span>
+                  </label>
+                  {form.enableGlobalUsageLimit && (
+                    <input
+                      type="number"
+                      min={1}
+                      data-testid="coupon-global-cap-input"
+                      aria-label="Total campaign redemption cap"
+                      value={form.globalUsageLimit}
+                      onChange={(e) => setForm((f) => ({ ...f, globalUsageLimit: e.target.value }))}
+                      className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12.5px]"
+                    />
+                  )}
                 </div>
               </div>
+
+              {/* Customer Notes (How This Coupon Works) */}
               <label className="block sm:col-span-2">
-                <span className="font-medium block mb-1">Terms &amp; Description</span>
+                <span className="flex items-center justify-between gap-2 font-medium mb-1">
+                  <span>Customer Notes (How This Coupon Works)</span>
+                  <span
+                    data-testid="coupon-customer-note-counter"
+                    className="font-mono text-[11.5px] text-[var(--text-muted)] tabular-nums whitespace-nowrap shrink-0"
+                  >
+                    {form.customerNote.length} / {COUPON_CUSTOMER_NOTE_MAX_LENGTH}
+                  </span>
+                </span>
                 <textarea
-                  rows={2}
-                  value={form.termsSummary}
-                  onChange={(e) => setForm((f) => ({ ...f, termsSummary: e.target.value }))}
-                  placeholder="Orders from Rp 400.000, capped at Rp 120.000."
-                  className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                  rows={3}
+                  maxLength={COUPON_CUSTOMER_NOTE_MAX_LENGTH}
+                  data-testid="coupon-customer-note-input"
+                  value={form.customerNote}
+                  onChange={(e) =>
+                    setForm((f) => ({
+                      ...f,
+                      customerNote: e.target.value.slice(0, COUPON_CUSTOMER_NOTE_MAX_LENGTH),
+                    }))
+                  }
+                  placeholder="Write clear instructions for shoppers (e.g., valid on full-price running shoes, cannot combine with Flash Sale items)."
+                  className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12.5px]"
                 />
               </label>
-              <label className="block sm:col-span-2">
-                <span className="font-medium block mb-1">Additional Rule Note (optional)</span>
-                <input
-                  type="text"
-                  value={form.customRules}
-                  onChange={(e) => setForm((f) => ({ ...f, customRules: e.target.value }))}
-                  placeholder="Non-stackable with Flash Sale drops."
-                  className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px]"
-                />
-              </label>
+
               <label className="inline-flex items-center gap-2 sm:col-span-2">
                 <input
                   type="checkbox"
@@ -1255,7 +1531,13 @@ export function AdminCouponsPage() {
                       maxDiscountIdr: c.maxDiscountIdr ?? null,
                       minOrderIdr: c.minOrderIdr,
                       minBuyIdr: c.minBuyIdr ?? c.minOrderIdr,
+                      minQty: c.minQty ?? null,
                       applicableProductIds: c.applicableProductIds ?? [],
+                      applicableCategories: c.applicableCategories ?? [],
+                      firstOrderOnly: Boolean(c.firstOrderOnly),
+                      maxUsesPerCustomer: c.maxUsesPerCustomer ?? c.perUserLimit,
+                      usageLimit: c.usageLimit ?? c.globalUsageLimit,
+                      customerNote: c.customerNote ?? null,
                       termsJson: c.termsJson ?? {},
                       perUserLimit: c.perUserLimit,
                       globalUsageLimit: c.globalUsageLimit,
@@ -1277,7 +1559,13 @@ export function AdminCouponsPage() {
                       maxDiscountIdr: c.maxDiscountIdr ?? null,
                       minOrderIdr: c.minOrderIdr,
                       minBuyIdr: c.minBuyIdr ?? c.minOrderIdr,
+                      minQty: c.minQty ?? null,
                       applicableProductIds: c.applicableProductIds ?? [],
+                      applicableCategories: c.applicableCategories ?? [],
+                      firstOrderOnly: Boolean(c.firstOrderOnly),
+                      maxUsesPerCustomer: c.maxUsesPerCustomer ?? c.perUserLimit,
+                      usageLimit: c.usageLimit ?? c.globalUsageLimit,
+                      customerNote: c.customerNote ?? null,
                       termsJson: c.termsJson ?? {},
                       perUserLimit: c.perUserLimit,
                       globalUsageLimit: c.globalUsageLimit,

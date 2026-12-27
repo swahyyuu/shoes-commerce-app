@@ -831,7 +831,7 @@ export const opsLiveApi = {
         allowCouponOverlap: boolean;
       };
     }>(`/flash-sales/${encodeURIComponent(slugOrId)}`),
-  uploadFlashSaleBanner: (payload: { filename?: string; dataBase64: string }) =>
+  uploadFlashSaleBanner: (payload: { filename?: string; mimeType?: string; dataBase64: string }) =>
     opsJson<{
       url: string;
       publicUrl: string;
@@ -840,6 +840,18 @@ export const opsLiveApi = {
       height: number;
       sizeBytes: number;
     }>("/flash-sales/banner", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  uploadProductImage: (payload: { filename?: string; mimeType?: string; dataBase64: string }) =>
+    opsJson<{
+      url: string;
+      publicUrl: string;
+      filename: string;
+      width: number;
+      height: number;
+      sizeBytes: number;
+    }>("/products/image", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
@@ -856,7 +868,7 @@ export const opsLiveApi = {
     }>(`/catalog-attributes${kind ? `?kind=${encodeURIComponent(kind)}` : ""}`),
   createCatalogAttribute: (payload: {
     kind: "brand" | "brand_origin" | "fit" | "category" | "low_stock_threshold";
-    code: string;
+    code?: string;
     label: string;
     numericValue?: number | null;
     isActive?: boolean;
@@ -1248,6 +1260,31 @@ export const opsLiveApi = {
     return {
       blob,
       filename: match?.[1] ?? `${devMode ? "aus-admin-audit" : "aus-staff-audit"}.${format}`,
+    };
+  },
+  exportScopedAuditBinary: async (
+    scope: "order" | "product" | "chat",
+    format: "csv" | "html" | "pdf",
+    params?: {
+      q?: string;
+      eventType?: string;
+      actorRole?: string;
+      startDate?: string;
+      endDate?: string;
+    }
+  ) => {
+    const qs = toQueryString({ format, ...(params ?? {}) });
+    const res = await fetch(`${getOpsApiBase()}/audit/${scope}/export${qs}`, {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!res.ok) throw new OpsApiError(`Audit export failed (${res.status})`, res.status);
+    const blob = await res.blob();
+    const cd = res.headers.get("content-disposition") ?? "";
+    const match = /filename="?([^"]+)"?/i.exec(cd);
+    return {
+      blob,
+      filename: match?.[1] ?? `aus-${scope}-audit.${format}`,
     };
   },
   getPlatformSettings: () =>

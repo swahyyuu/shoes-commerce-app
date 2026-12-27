@@ -3,8 +3,8 @@ import type { CustomerOrder } from "../data/mockData";
 
 export const MAX_EVIDENCE_FILES = 3;
 export const MAX_EVIDENCE_BYTES = 5 * 1024 * 1024;
-export const ALLOWED_EVIDENCE_MIME_TYPES = new Set(["image/jpeg", "image/png"]);
-export const ALLOWED_EVIDENCE_EXTENSIONS = /\.(jpe?g|png)$/i;
+export const ALLOWED_EVIDENCE_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+export const ALLOWED_EVIDENCE_EXTENSIONS = /\.(jpe?g|png|webp)$/i;
 const RETURN_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const MOCK_TICKETS_STORAGE_KEY = "aus:customer:mock-tickets";
 
@@ -337,7 +337,7 @@ export function validateEvidenceFiles(
   if (currentCount + incoming.length > MAX_EVIDENCE_FILES) {
     return {
       ok: false,
-      error: `You can attach up to ${MAX_EVIDENCE_FILES} JPG or PNG photos per ticket.`,
+      error: `You can attach up to ${MAX_EVIDENCE_FILES} JPG, PNG, or WebP photos per ticket.`,
     };
   }
   for (const file of incoming) {
@@ -347,7 +347,7 @@ export function validateEvidenceFiles(
     if (!validMime || !ALLOWED_EVIDENCE_EXTENSIONS.test(file.name)) {
       return {
         ok: false,
-        error: `"${file.name}" rejected — JPG or PNG photos only.`,
+        error: `"${file.name}" rejected — JPG, PNG, or WebP photos only.`,
       };
     }
     if (file.size <= 0) {

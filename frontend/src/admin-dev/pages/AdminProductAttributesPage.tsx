@@ -6,7 +6,7 @@ import {
   StatusBadge,
   ValidationSummary,
 } from "@common/components/States";
-import { generateNonSequentialId } from "@aus/shared/utils/ids";
+import { generateAttributeCode, generateNonSequentialId } from "@aus/shared/utils/ids";
 import { useOps } from "../context/OpsContext";
 import type { CatalogAttribute, CatalogAttributeKind } from "../data/mockData";
 import { createAuditEntry } from "../services/opsApi";
@@ -43,7 +43,6 @@ export function AdminProductAttributesPage() {
 
   const [selectedKind, setSelectedKind] = useState<CatalogAttributeKind>("brand");
   const [newLabel, setNewLabel] = useState("");
-  const [newCode, setNewCode] = useState("");
   const [newNumeric, setNewNumeric] = useState("5");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editLabel, setEditLabel] = useState("");
@@ -63,60 +62,65 @@ export function AdminProductAttributesPage() {
 
   const activeGroup = TAXONOMY_GROUPS.find((g) => g.kind === selectedKind) ?? TAXONOMY_GROUPS[0]!;
   const items = catalogAttributes.filter((a) => a.kind === selectedKind);
+  const numericPreviewVal = activeGroup.hasNumeric ? Math.max(0, Math.round(Number(newNumeric) || 0)) : null;
+  const previewCode =
+    newLabel.trim() || activeGroup.hasNumeric
+      ? generateAttributeCode(
+          selectedKind,
+          newLabel.trim() || `${numericPreviewVal ?? 0}`,
+          numericPreviewVal
+        )
+      : "";
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     const label = newLabel.trim();
-    const rawCode =
-      newCode.trim().toLowerCase() ||
-      (activeGroup.hasNumeric
-        ? String(Number(newNumeric) || 5)
-        : label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""));
-    if (!label || !rawCode) {
-      setErrorMsg("Enter a valid label and code.");
+    if (!label) {
+      setErrorMsg("Enter a valid option label.");
       return;
     }
     const numericValue = activeGroup.hasNumeric ? Math.max(0, Math.round(Number(newNumeric) || 0)) : null;
+    const baseCode = generateAttributeCode(selectedKind, label, numericValue);
     setErrorMsg(null);
 
     if (liveMode) {
       try {
-        await opsLiveApi.createCatalogAttribute({
+        const res = await opsLiveApi.createCatalogAttribute({
           kind: selectedKind,
-          code: rawCode,
           label,
           numericValue,
           isActive: true,
         });
         await refreshCatalogAttributes();
         setNewLabel("");
-        setNewCode("");
-        setToast(`Added "${label}" to ${activeGroup.label}.`);
+        setToast(`Added "${label}" (${res.attribute.code}) to ${activeGroup.label}.`);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : "Failed to create attribute.");
       }
       return;
     }
     if (!staffUser) return;
-    if (items.some((i) => i.code === rawCode)) {
-      setErrorMsg(`Option "${rawCode}" already exists in ${activeGroup.label}.`);
-      return;
+    const existingCodes = new Set(items.map((i) => i.code.toLowerCase()));
+    let resolvedCode = baseCode;
+    let suffix = 2;
+    while (existingCodes.has(resolvedCode.toLowerCase())) {
+      resolvedCode = `${baseCode.slice(0, 44)}-${suffix}`;
+      suffix += 1;
     }
     const created: CatalogAttribute = {
       id: `cat_${generateNonSequentialId(16)}`,
       kind: selectedKind,
-      code: rawCode,
+      code: resolvedCode,
       label,
       numericValue,
       isActive: true,
     };
     saveCatalogAttribute(
       created,
-      createAuditEntry("products", "CATALOG_ATTRIBUTE_CREATED", staffUser, `${selectedKind}:${rawCode}`, "—", label)
+      createAuditEntry("products", "CATALOG_ATTRIBUTE_CREATED", staffUser, `${selectedKind}:${resolvedCode}`, "—", label)
     );
     setNewLabel("");
-    setNewCode("");
-    setToast(`Added "${label}" to ${activeGroup.label}.`);
+    setToast(`Added "${label}" (${resolvedCode}) to ${activeGroup.label}.`);
   };
 
   const handleSaveEdit = async (attr: CatalogAttribute) => {
@@ -257,7 +261,7 @@ export function AdminProductAttributesPage() {
           </div>
 
           <form onSubmit={(e) => void handleAdd(e)} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end text-[13px]">
-            <label className={`block ${activeGroup.hasNumeric ? "sm:col-span-5" : "sm:col-span-6"}`}>
+            <label className={`block ${activeGroup.hasNumeric ? "sm:col-span-4" : "sm:col-span-5"}`}>
               <span className="text-[12px] font-medium block mb-1">Display Label</span>
               <input
                 type="text"
@@ -268,9 +272,9 @@ export function AdminProductAttributesPage() {
                 className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
               />
             </label>
-            {activeGroup.hasNumeric ? (
-              <label className="block sm:col-span-4">
-                <span className="text-[12px] font-medium block mb-1">Pairs Threshold</span>
+            {activeGroup.hasNumeric && (
+              <label className="block sm:col-span-2">
+                <span className="text-[12px] font-medium block mb-1">Pairs</span>
                 <input
                   type="number"
                   min={0}
@@ -281,19 +285,19 @@ export function AdminProductAttributesPage() {
                   className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
                 />
               </label>
-            ) : (
-              <label className="block sm:col-span-3">
-                <span className="text-[12px] font-medium block mb-1">Code (auto if blank)</span>
-                <input
-                  type="text"
-                  data-testid="taxonomy-add-code"
-                  value={newCode}
-                  onChange={(e) => setNewCode(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, "-"))}
-                  placeholder="auto"
-                  className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[12px]"
-                />
-              </label>
             )}
+            <label className={`block ${activeGroup.hasNumeric ? "sm:col-span-3" : "sm:col-span-4"}`}>
+              <span className="text-[12px] font-medium block mb-1">Code (auto-generated)</span>
+              <input
+                type="text"
+                readOnly
+                tabIndex={-1}
+                data-testid="taxonomy-add-code"
+                value={previewCode}
+                placeholder="AUTO-PREVIEW"
+                className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] font-mono text-[12px] cursor-default"
+              />
+            </label>
             <button
               type="submit"
               data-testid="taxonomy-add-submit"

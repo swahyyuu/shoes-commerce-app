@@ -46,6 +46,8 @@ export const CourierSchema = z.object({
   serviceTiers: z.array(CourierServiceTierSchema).min(1),
 });
 
+export const COUPON_CUSTOMER_NOTE_MAX_LENGTH = 500;
+
 export const CouponSchema = z.object({
   id: NonSequentialIdSchema,
   code: z.string().trim().toUpperCase().min(3).max(32),
@@ -54,6 +56,15 @@ export const CouponSchema = z.object({
   discountValue: z.number().int().positive(),
   maxDiscountIdr: IdrIntSchema.nullable().optional(),
   minOrderIdr: IdrIntSchema.default(0),
+  minBuyIdr: IdrIntSchema.optional(),
+  minQty: z.number().int().min(1).nullable().optional(),
+  applicableProductIds: z.array(z.string().min(1).max(64)).max(200).optional(),
+  applicableCategories: z.array(z.string().min(1).max(60)).max(50).optional(),
+  firstOrderOnly: z.boolean().optional(),
+  maxUsesPerCustomer: z.number().int().min(1).nullable().optional(),
+  usageLimit: z.number().int().min(1).optional(),
+  customerNote: z.string().trim().max(COUPON_CUSTOMER_NOTE_MAX_LENGTH).nullable().optional(),
+  termsSummaryList: z.array(z.string()).optional(),
   scopeOrigin: BrandOriginSchema.nullable().optional(),
   scopeGender: GenderSchema.nullable().optional(),
   scopeBrand: z.string().nullable().optional(),
@@ -64,6 +75,60 @@ export const CouponSchema = z.object({
   expiresAt: z.string().datetime(),
   isActive: z.boolean().default(true),
 });
+
+export interface CouponTermsSummaryInput {
+  minBuyIdr?: number | null;
+  minOrderIdr?: number | null;
+  minQty?: number | null;
+  applicableProductIds?: string[] | null;
+  applicableCategories?: string[] | null;
+  firstOrderOnly?: boolean | null;
+  maxUsesPerCustomer?: number | null;
+  perUserLimit?: number | null;
+  scopeOrigin?: string | null;
+  scopeGender?: string | null;
+  scopeBrand?: string | null;
+}
+
+/** Build concise, customer-friendly checklist condition labels for a coupon. */
+export function buildCouponTermsSummaryList(input: CouponTermsSummaryInput): string[] {
+  const out: string[] = [];
+  const minBuy = Math.max(Number(input.minBuyIdr ?? 0), Number(input.minOrderIdr ?? 0));
+  if (minBuy > 0) {
+    out.push(`Min. purchase Rp ${Math.round(minBuy).toLocaleString("id-ID")}`);
+  }
+  if (typeof input.minQty === "number" && input.minQty >= 1) {
+    out.push(`Min. ${input.minQty} item${input.minQty === 1 ? "" : "s"}`);
+  }
+  const prodCount = Array.isArray(input.applicableProductIds) ? input.applicableProductIds.length : 0;
+  if (prodCount > 0) {
+    out.push(`${prodCount} selected product${prodCount === 1 ? "" : "s"}`);
+  }
+  const cats = Array.isArray(input.applicableCategories)
+    ? input.applicableCategories.filter((c) => c.trim().length > 0)
+    : [];
+  if (cats.length > 0) {
+    out.push(`Categories: ${cats.map((c) => c.replace(/_/g, " ")).join(", ")}`);
+  }
+  if (input.firstOrderOnly) {
+    out.push("First-time buyers only");
+  }
+  const perCust = input.maxUsesPerCustomer ?? input.perUserLimit ?? null;
+  if (typeof perCust === "number" && perCust >= 1) {
+    out.push(`Max ${perCust}× per customer`);
+  }
+  if (input.scopeOrigin) {
+    out.push(input.scopeOrigin === "local" ? "Local brands" : "Imported brands");
+  }
+  if (input.scopeGender) {
+    out.push(input.scopeGender);
+  }
+  if (input.scopeBrand) {
+    out.push(input.scopeBrand);
+  }
+  out.push("Not valid with Flash Sale items");
+  return out;
+}
 
 export const FeeConfigSchema = z.object({
   taxEnabled: z.boolean(),

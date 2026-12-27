@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PaymentChannel } from "@aus/shared/contracts/common";
 import { SandboxIdrPaymentAdapter } from "../../../src/common/adapters/payment-gateway.js";
@@ -116,16 +117,33 @@ describe("LocalDiskStorageAdapter (IStorageAdapter)", () => {
     expect(() => new LocalDiskStorageAdapter(forbidden)).toThrow(/public/i);
   });
 
-  it("accepts valid JPEG, PNG, and WebP magic bytes and writes random server filenames", async () => {
+  it("accepts valid JPEG, PNG, and WebP images, converts all to EXIF-stripped WebP, and writes random filenames", async () => {
     const storage = new LocalDiskStorageAdapter(TEST_UPLOAD_ROOT);
     expect(detectImageSignature(VALID_PNG)?.mimeType).toBe("image/png");
     expect(detectImageSignature(VALID_JPEG)?.mimeType).toBe("image/jpeg");
     expect(detectImageSignature(VALID_WEBP)?.mimeType).toBe("image/webp");
 
+    const realPng = await sharp({
+      create: { width: 12, height: 12, channels: 4, background: { r: 20, g: 120, b: 200, alpha: 1 } },
+    })
+      .png()
+      .toBuffer();
+    const realJpeg = await sharp({
+      create: { width: 12, height: 12, channels: 3, background: { r: 185, g: 28, b: 46 } },
+    })
+      .withExif({ IFD0: { Copyright: "TEST-EXIF-GPS-SECRET" } })
+      .jpeg()
+      .toBuffer();
+    const realWebp = await sharp({
+      create: { width: 12, height: 12, channels: 3, background: { r: 40, g: 160, b: 80 } },
+    })
+      .webp()
+      .toBuffer();
+
     const samples = [
-      { buf: VALID_PNG, name: "photo.png", expectedExt: ".png", expectedMime: "image/png" },
-      { buf: VALID_JPEG, name: "receipt.jpg", expectedExt: ".jpg", expectedMime: "image/jpeg" },
-      { buf: VALID_WEBP, name: "shoe.webp", expectedExt: ".webp", expectedMime: "image/webp" },
+      { buf: realPng, name: "photo.png" },
+      { buf: realJpeg, name: "receipt.jpg" },
+      { buf: realWebp, name: "shoe.webp" },
     ];
 
     for (const s of samples) {
@@ -134,15 +152,17 @@ describe("LocalDiskStorageAdapter (IStorageAdapter)", () => {
         originalFilename: s.name,
         folder: "returns",
       });
-      expect(stored.mimeType).toBe(s.expectedMime);
-      expect(stored.sizeBytes).toBe(s.buf.length);
+      expect(stored.mimeType).toBe("image/webp");
+      expect(stored.sizeBytes).toBeGreaterThan(0);
       expect(stored.storageKey.startsWith("returns/")).toBe(true);
-      expect(stored.storageKey.endsWith(s.expectedExt)).toBe(true);
+      expect(stored.storageKey.endsWith(".webp")).toBe(true);
       expect(stored.storageKey).not.toContain(s.name);
 
       const diskPath = storage.resolveSafePath(stored.storageKey);
       const written = await fs.readFile(diskPath);
-      expect(written.equals(s.buf)).toBe(true);
+      expect(detectImageSignature(written)?.mimeType).toBe("image/webp");
+      const meta = await sharp(written).metadata();
+      expect(meta.exif).toBeUndefined();
 
       await storage.deleteFile(stored.storageKey);
       await expect(fs.access(diskPath)).rejects.toThrow();

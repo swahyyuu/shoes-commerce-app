@@ -2,6 +2,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { SEED_ACTIVE_FLASH_SALE, SEED_COURIERS, SEED_PRODUCTS } from "@aus/shared/fixtures";
+import sharp from "sharp";
 import { Redis } from "ioredis";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -21,14 +22,8 @@ import {
 
 const TEST_UPLOAD_DIR = path.join(REPO_ROOT, "tmp", `test-returns-uploads-${Date.now()}`);
 
-const VALID_PNG_B64 = Buffer.from([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
-  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-]).toString("base64");
-
-const VALID_JPEG_B64 = Buffer.from([
-  0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
-]).toString("base64");
+let VALID_PNG_B64 = "";
+let VALID_JPEG_B64 = "";
 
 const loadTestEnv = (): AppEnv => loadSharedTestEnv({ UPLOAD_DIR: TEST_UPLOAD_DIR });
 const extractCookieValue = (header: string | string[] | undefined, prefix = "aus_cust."): string =>
@@ -144,6 +139,16 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
   }
 
   beforeAll(async () => {
+    VALID_PNG_B64 = (
+      await sharp({ create: { width: 8, height: 8, channels: 4, background: { r: 100, g: 120, b: 200, alpha: 1 } } })
+        .png()
+        .toBuffer()
+    ).toString("base64");
+    VALID_JPEG_B64 = (
+      await sharp({ create: { width: 8, height: 8, channels: 3, background: { r: 185, g: 28, b: 46 } } })
+        .jpeg()
+        .toBuffer()
+    ).toString("base64");
     env = loadTestEnv();
     migrator = new Client({ connectionString: env.DATABASE_URL_MIGRATOR });
     await migrator.connect();
@@ -717,8 +722,12 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
     for (const key of retBody.proofPhotos) {
       expect(key).not.toContain("unworn-sole");
       expect(key).not.toContain("original-box");
+      expect(key).toMatch(/\.webp$/);
       const fullPath = path.join(TEST_UPLOAD_DIR, key);
       expect(fs.existsSync(fullPath)).toBe(true);
+      const raw = fs.readFileSync(fullPath);
+      expect(raw.subarray(0, 4).toString("ascii")).toBe("RIFF");
+      expect(raw.subarray(8, 12).toString("ascii")).toBe("WEBP");
     }
 
     // Duplicate active request on same order item -> 409

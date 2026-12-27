@@ -1283,7 +1283,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await page.getByTestId("taxonomy-group-brand").click();
     await page.getByTestId("taxonomy-add-label").fill("Ortuseight");
     await page.getByTestId("taxonomy-add-submit").click();
-    await expect(page.getByTestId("taxonomy-item-ortuseight")).toBeVisible();
+    await expect(page.getByTestId("taxonomy-item-ORTUSEIGHT")).toBeVisible();
     if (isDesktop) {
       await page.screenshot({ path: "../tmp/v180-w4/ops-products-taxonomy-split.png", fullPage: true });
     }
@@ -1349,7 +1349,9 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
 
     await page.getByTestId("coupons-create-btn").click();
     await expect(page.getByTestId("coupons-form-modal")).toBeVisible();
+    await page.getByTestId("coupon-chk-min-buy").check();
     await expect(page.getByTestId("coupon-min-buy-input")).toBeVisible();
+    await page.getByTestId("coupon-chk-products").check();
     await expect(page.getByTestId("coupon-product-search-input")).toBeVisible();
     if (isDesktop) {
       await page.screenshot({ path: "../tmp/v180-w5/ops-coupons-terms-report.png", fullPage: true });
@@ -1952,6 +1954,141 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth
     );
     expect(overflow).toBeLessThanOrEqual(0);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("J-26 @mock v1.10.0 Wave 3 — Attribute Auto-Code, Option 1B Upload Pickers, Checklist Coupons & Customer Notes, and Audit Generate Report (.html/.pdf/.csv)", async ({
+    page,
+  }, testInfo) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const isDesktop = (page.viewportSize()?.width ?? 1440) >= 1024;
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await page.evaluate((t) => {
+        window.localStorage.setItem("aus-theme", t);
+        document.documentElement.setAttribute("data-theme", t);
+        document.documentElement.style.colorScheme = t;
+      }, theme);
+      await page.waitForTimeout(100);
+      const result = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze();
+      const severe = result.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(
+        severe,
+        `${label} [${theme}] severe axe violations: ${severe.map((v) => v.id).join(", ")}`
+      ).toEqual([]);
+    };
+
+    const shell = new StaffAuthAndShellPage(page);
+    const spaGo = async (path: string) => {
+      await page.evaluate((p) => {
+        window.history.pushState({}, "", p);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, path);
+    };
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "654321");
+    await expect(shell.roleBadge).toContainText("Admin Manager");
+    await spaGo("/admin/products/attributes");
+    await expect(page.getByTestId("products-taxonomy-page")).toBeVisible();
+
+    // 1. #8 Auto-generated uppercase Code live preview on Add Option
+    await page.getByTestId("taxonomy-add-label").fill("Ortuseight Trail!");
+    await expect(page.getByTestId("taxonomy-add-code")).toHaveValue("ORTUSEIGHT-TRAIL");
+    await expect(page.getByTestId("taxonomy-add-code")).toHaveAttribute("readonly", "");
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w3/ops-attributes-autocode.png",
+        fullPage: true,
+      });
+    }
+
+    // 2. #9 Standardized Option 1B accept attribute on Admin Product New & Flash Sales Banner pickers
+    await spaGo("/admin/products/new");
+    await expect(page.getByTestId("product-webp-upload")).toHaveAttribute(
+      "accept",
+      "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+    );
+    await spaGo("/admin/flash-sales/new");
+    await expect(page.getByTestId("flash-banner-upload")).toHaveAttribute(
+      "accept",
+      "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+    );
+
+    // 3. #10 Checklist T&C + Customer Notes live Geist Mono counter on /admin/coupons
+    await spaGo("/admin/coupons");
+    await page.getByTestId("coupons-create-btn").click();
+    await expect(page.getByTestId("coupon-tc-checklist")).toBeVisible();
+    await page.getByTestId("coupon-chk-min-buy").check();
+    await expect(page.getByTestId("coupon-min-buy-input")).toBeVisible();
+    await page.getByTestId("coupon-chk-min-qty").check();
+    await expect(page.getByTestId("coupon-min-qty-input")).toBeVisible();
+    await page.getByTestId("coupon-chk-products").check();
+    await expect(page.getByTestId("coupon-product-search-input")).toBeVisible();
+    await page.getByTestId("coupon-chk-categories").check();
+    await page.getByTestId("coupon-chk-first-order").check();
+    await expect(page.getByTestId("coupon-per-customer-input")).toBeVisible();
+    await expect(page.getByTestId("coupon-global-cap-input")).toBeVisible();
+
+    const sampleNote = "Applies to eligible running shoes from Rp 500.000. Cannot be combined with Flash Sale.";
+    await page.getByTestId("coupon-customer-note-input").fill(sampleNote);
+    await expect(page.getByTestId("coupon-customer-note-counter")).toHaveText(
+      `${sampleNote.length} / 500`
+    );
+
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w3/ops-coupons-checklist-notes.png",
+        fullPage: false,
+      });
+    } else {
+      await page.screenshot({
+        path: "../tmp/v1100-w3/ops-w3-mobile.png",
+        fullPage: false,
+      });
+    }
+    await assertCleanAxe("admin:/admin/coupons:modal", "light");
+    await assertCleanAxe("admin:/admin/coupons:modal", "dark");
+    await page.getByRole("button", { name: "Close coupon modal" }).click();
+
+    // 4. #14 Multi-format Generate Report on Order, Product, and Chat Audit (Manager/Dev visible; Basic Admin hidden)
+    for (const scope of ["orders", "products", "chats"] as const) {
+      await spaGo(`/admin/audit/${scope}`);
+      await expect(page.getByTestId(`audit-generate-report-btn-${scope}`)).toBeVisible();
+      if (scope === "orders") {
+        await page.getByTestId(`audit-generate-report-btn-${scope}`).click();
+        await expect(page.getByTestId("audit-generate-report-btn-orders-html")).toBeVisible();
+        await expect(page.getByTestId("audit-generate-report-btn-orders-pdf")).toBeVisible();
+        await expect(page.getByTestId("audit-generate-report-btn-orders-csv")).toBeVisible();
+        if (isDesktop) {
+          await page.screenshot({
+            path: "../tmp/v1100-w3/ops-audit-generate-report.png",
+            fullPage: false,
+          });
+        }
+        await page.keyboard.press("Escape");
+      }
+    }
+
+    // Basic Admin MUST be blocked (403 guard) and never see Generate Report
+    await shell.switchRole("ordinary_admin", "/admin/audit/orders");
+    await expect(page.getByTestId("audit-generate-report-btn-orders")).toHaveCount(0);
+
+    // Zero horizontal overflow
+    await spaGo("/admin/products/attributes");
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow, `${testInfo.project.name} horizontal overflow`).toBeLessThanOrEqual(0);
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });

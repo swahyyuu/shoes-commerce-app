@@ -225,6 +225,14 @@ export interface LivePublicCoupon {
   discountValue: number;
   maxDiscountIdr: number | null;
   minOrderIdr: number;
+  minBuyIdr?: number;
+  minQty?: number | null;
+  applicableProductIds?: string[];
+  applicableCategories?: string[];
+  firstOrderOnly?: boolean;
+  maxUsesPerCustomer?: number | null;
+  customerNote?: string | null;
+  termsSummaryList?: string[];
   scopeOrigin: "local" | "imported" | null;
   scopeGender: "men" | "women" | "unisex" | "kids" | null;
   scopeBrand: string | null;
@@ -795,6 +803,8 @@ export const customerLiveApi = {
       valid: boolean;
       couponCode: string;
       termsSummary: string;
+      customerNote?: string | null;
+      termsSummaryList?: string[];
       discountAmountIdr: number;
     }>("/coupons/validate", {
       method: "POST",

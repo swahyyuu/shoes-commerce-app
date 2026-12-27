@@ -155,7 +155,7 @@ export async function buildAdminDevApp(
     rateLimiter,
   });
   await registerDashboardAndNotificationRoutes(app, { pool, realm });
-  await registerProductsRoutes(app, { pool, realm });
+  await registerProductsRoutes(app, { pool, realm, storage });
   await registerOrdersRoutes(app, { env, pool, realm, shippingAdapter });
   await registerOpsCatalogPromosRoutes(app, { pool, realm, shippingAdapter, storage });
   await registerAnalyticsAndReportRoutes(app, { pool, analyticsPool, realm });

@@ -530,7 +530,14 @@ export interface OpsCoupon extends Coupon {
   isDraft?: boolean;
   discountGivenIdr?: number;
   minBuyIdr?: number;
+  minQty?: number | null;
   applicableProductIds?: string[];
+  applicableCategories?: string[];
+  firstOrderOnly?: boolean;
+  maxUsesPerCustomer?: number | null;
+  usageLimit?: number;
+  customerNote?: string | null;
+  termsSummaryList?: string[];
   termsJson?: {
     firstOrderOnly?: boolean;
     perCustomerLimit?: number;

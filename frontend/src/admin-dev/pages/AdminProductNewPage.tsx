@@ -107,25 +107,48 @@ export function AdminProductNewPage() {
     );
   }
 
-  const handleWebpFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleWebpFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const isWebpMime = file.type === "image/webp";
-    const isWebpExt = file.name.toLowerCase().endsWith(".webp");
-    if (!isWebpMime && !isWebpExt) {
-      setErrorMsg("Only WebP (.webp) product images are allowed.");
+    const allowedMime = ["image/jpeg", "image/jpg", "image/png", "image/webp"].includes(file.type);
+    const allowedExt = /\.(jpe?g|png|webp)$/i.test(file.name);
+    if (!allowedMime && !allowedExt) {
+      setErrorMsg("Only JPG, PNG, or WebP product images are allowed.");
       setUploadNotice(null);
       e.target.value = "";
       return;
     }
     if (file.size > 5 * 1024 * 1024) {
-      setErrorMsg("Product WebP image must be 5 MB or smaller.");
+      setErrorMsg("Product image must be 5 MB or smaller.");
       setUploadNotice(null);
       e.target.value = "";
       return;
     }
     setErrorMsg(null);
-    setUploadNotice(`Validated WebP asset: ${file.name} (${Math.round(file.size / 1024)} KB)`);
+    if (liveMode) {
+      try {
+        const dataBase64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ""));
+          reader.onerror = () => reject(new Error("Failed to read file"));
+          reader.readAsDataURL(file);
+        });
+        const uploaded = await opsLiveApi.uploadProductImage({
+          filename: file.name,
+          mimeType: file.type || undefined,
+          dataBase64,
+        });
+        setSelectedImageUrl(uploaded.publicUrl);
+        setUploadNotice(
+          `Converted & uploaded ${uploaded.width}×${uploaded.height} WebP (${Math.round(uploaded.sizeBytes / 1024)} KB)`
+        );
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Product image upload failed.");
+        setUploadNotice(null);
+      }
+      return;
+    }
+    setUploadNotice(`Selected ${file.name} (${Math.round(file.size / 1024)} KB) — auto-converted to optimized WebP`);
   };
 
   return (
@@ -393,9 +416,9 @@ export function AdminProductNewPage() {
               className="w-14 h-14 rounded-[var(--radius-md)] shoe-mat object-contain p-1 border border-[var(--border-subtle)] shrink-0"
             />
             <div className="min-w-0 space-y-1 text-[12.5px]">
-              <p className="font-semibold text-[var(--text-primary)]">Product Hero Image (WebP Only)</p>
+              <p className="font-semibold text-[var(--text-primary)]">Product Hero Image</p>
               <p className="text-[var(--text-muted)]">
-                Only .webp assets up to 5 MB are accepted to protect storefront LCP.
+                JPG, PNG, or WebP — auto-converted to optimized WebP (max 5 MB).
               </p>
             </div>
           </div>
@@ -412,12 +435,12 @@ export function AdminProductNewPage() {
             </select>
             <label className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-canvas)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer">
               <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-              Validate .webp
+              Upload Image
               <input
                 type="file"
-                accept=".webp,image/webp"
+                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
                 data-testid="product-webp-upload"
-                onChange={handleWebpFileChange}
+                onChange={(e) => void handleWebpFileChange(e)}
                 className="sr-only"
               />
             </label>
