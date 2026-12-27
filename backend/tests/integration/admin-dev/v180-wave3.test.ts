@@ -446,7 +446,7 @@ describe("v1.8.0 Wave 3: default_shoe_box, exclusive Focus Chat 2B + product URL
       method: "PATCH",
       url: `/api/ops/tickets/${szTicket.ticketCode}/priority`,
       headers: { cookie: staff1Cookie },
-      payload: { priority: "low" },
+      payload: { priority: "critical" },
     });
     expect(invalidPriority.statusCode).toBe(422);
 

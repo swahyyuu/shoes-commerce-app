@@ -56,6 +56,13 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
     await expectPgDenied(customer, "SELECT * FROM ops.pii_access_requests LIMIT 1");
     await expectPgDenied(customer, "SELECT * FROM ops.staff_verification_codes LIMIT 1");
     await expectPgDenied(customer, "SELECT * FROM ops.notifications LIMIT 1");
+    await expectPgDenied(customer, "SELECT * FROM commerce.support_ticket_status_history LIMIT 1");
+    await expectPgDenied(
+      customer,
+      `INSERT INTO commerce.support_ticket_status_history (
+         id, ticket_id, from_status, to_status, actor_display_name, actor_role
+       ) VALUES ('sth_deny_cust', 'tkt_sbx_01', NULL, 'open', 'Customer', 'Customer')`
+    );
   });
 
   it("keeps auth_customer.users strictly read-only for aus_ops_db_role", async () => {
@@ -122,6 +129,13 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
     await expectPgDenied(analyticsRo, "SELECT * FROM ops.notifications LIMIT 1");
     await expectPgDenied(analyticsRo, "SELECT * FROM ops.pii_access_requests LIMIT 1");
     await expectPgDenied(analyticsRo, "SELECT * FROM ops.staff_verification_codes LIMIT 1");
+    await expectPgDenied(analyticsRo, "SELECT * FROM commerce.support_ticket_status_history LIMIT 1");
+    await expectPgDenied(
+      analyticsRo,
+      `INSERT INTO commerce.support_ticket_status_history (
+         id, ticket_id, from_status, to_status, actor_display_name, actor_role
+       ) VALUES ('sth_deny_anl', 'tkt_sbx_01', NULL, 'open', 'Analytics', 'Analytics')`
+    );
   });
 
   it("enforces append-only ops.audit_logs against ALL app DB roles (UPDATE, DELETE, TRUNCATE)", async () => {
@@ -158,7 +172,25 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
        ) VALUES ('svo_role_check_01', 'hmac_check', 'hash_check', 'staff_create', 0, NOW() + INTERVAL '10 minutes')`
     );
     expect(otpCheck.rowCount).toBe(1);
+    const histRead = await ops.query(
+      "SELECT COUNT(*)::int AS count FROM commerce.support_ticket_status_history"
+    );
+    expect(histRead.rows[0]?.count).toBeGreaterThanOrEqual(0);
+    const histIns = await ops.query(
+      `INSERT INTO commerce.support_ticket_status_history (
+         id, ticket_id, from_status, to_status, actor_display_name, actor_role, note
+       ) VALUES ('sth_role_check_01', 'tkt_sbx_01', 'open', 'in_progress', 'Role Check', 'Basic Admin', 'role check')`
+    );
+    expect(histIns.rowCount).toBe(1);
     await ops.query("ROLLBACK");
+    await expectPgDenied(
+      ops,
+      "UPDATE commerce.support_ticket_status_history SET note = 'tampered' WHERE id = 'sth_role_check_01'"
+    );
+    await expectPgDenied(
+      ops,
+      "DELETE FROM commerce.support_ticket_status_history WHERE id = 'sth_role_check_01'"
+    );
     for (const [roleLabel, client] of [
       ["ops", ops],
       ["worker", worker],

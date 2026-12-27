@@ -1,3 +1,4 @@
+import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { StaffAuthAndShellPage } from "../../pages/admin-dev/StaffAuthAndShellPage";
 import { OpsWorkflowsPage } from "../../pages/admin-dev/OpsWorkflowsPage";
@@ -331,17 +332,20 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await page.getByTestId("ticket-priority-radio-urgent").click();
     await expect(page.getByTestId("ticket-priority-radio-urgent")).toBeChecked();
 
-    // Internal note tab available strictly on dedicated ticket detail page
-    await page.getByTestId("ticket-internal-note-tab").click();
-    await page.getByTestId("ticket-reply-input").fill("Internal box check before escalation.");
-    await page.getByTestId("ticket-reply-send").click();
-    await expect(page.getByText("Internal box check before escalation.")).toBeVisible();
+    // Internal note panel sits below the customer chat window (old inline tab removed in v1.10.0 W2)
+    await expect(page.getByTestId("ticket-internal-note-tab")).toHaveCount(0);
+    await expect(page.getByTestId("ticket-internal-note-panel")).toBeVisible();
+    await page.getByTestId("ticket-internal-note-input").fill("Internal box check before escalation.");
+    await page.getByTestId("ticket-internal-note-submit").click();
+    await expect(page.getByTestId("ticket-internal-note-panel")).toContainText("Internal box check before escalation.");
 
-    // Advance status forward -> Resolved (auto-closes and locks replies)
+    // Advance status forward -> Resolved (auto-closes and locks replies + priority)
     await page.getByTestId("ticket-advance-status-btn").click();
     await expect(page.getByTestId("ops-ticket-detail-page")).toContainText("Resolved");
     await expect(page.getByTestId("ticket-closed-lock-banner")).toBeVisible();
     await expect(page.getByTestId("ticket-reply-input")).toHaveCount(0);
+    await expect(page.getByTestId("ticket-priority-radiogroup")).toHaveCount(0);
+    await expect(page.getByTestId("ticket-priority-locked-notice")).toBeVisible();
 
     // Sign in as Developer -> strictly read-only (no reply, no priority radio, no escalate)
     await shell.switchRole("developer", "/admin/tickets/TKT-7P2M9K");
@@ -1731,6 +1735,223 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth
     );
     expect(finalOverflow).toBeLessThanOrEqual(0);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("J-25 @mock v1.10.0 Wave 2 Support Tickets Low priority, Closed priority lock & auto-close, separated Internal Note below chat, Status Change History timeline & kebab Oldest/Newest sort", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const vp = page.viewportSize()!;
+    const isDesktop = vp.width >= 1024;
+    const shell = new StaffAuthAndShellPage(page);
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await page.evaluate((t) => {
+        window.localStorage.setItem("aus-theme", t);
+        document.documentElement.setAttribute("data-theme", t);
+        document.documentElement.style.colorScheme = t;
+      }, theme);
+      await page.waitForTimeout(80);
+      const res = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze();
+      const blocking = res.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(blocking, `Expected 0 critical/serious axe violations on ${label} (${theme})`).toEqual([]);
+    };
+
+    // 1. Login as Basic Admin -> /admin/tickets list: kebab Oldest/Newest sort + Low priority (Apply-gated) + TKT- autocomplete
+    await shell.gotoLogin();
+    await shell.loginAs("staff1@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+    await navigateViaSidebar(page, "Support Tickets");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/tickets`);
+
+    // Default Newest First puts TKT-7P2M9K first and TKT-2L8N5Q (Low) last
+    const rows = page.locator('tbody tr[data-testid^="ticket-row-"]');
+    await expect(rows).toHaveCount(3);
+    await expect(rows.first()).toHaveAttribute("data-testid", "ticket-row-TKT-7P2M9K");
+    await expect(rows.last()).toHaveAttribute("data-testid", "ticket-row-TKT-2L8N5Q");
+    await expect(page.getByTestId("ticket-row-TKT-2L8N5Q")).toContainText("Low");
+
+    // Kebab filter is strictly Apply-gated: changing sort to Oldest does not reorder until Apply
+    await page.getByTestId("tickets-filter-kebab").click();
+    const filterPortal = page.getByTestId("filter-popover-portal");
+    await expect(filterPortal).toBeVisible();
+    await expect(filterPortal.getByTestId("tickets-filter-sort")).toBeVisible();
+    await expect(filterPortal.getByTestId("tickets-filter-priority").locator('option[value="low"]')).toHaveCount(1);
+    await filterPortal.getByTestId("tickets-filter-sort").selectOption("oldest");
+    await expect(rows.first()).toHaveAttribute("data-testid", "ticket-row-TKT-7P2M9K");
+    await filterPortal.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(rows.first()).toHaveAttribute("data-testid", "ticket-row-TKT-2L8N5Q");
+
+    // Filter by Low priority via Apply-gated kebab popover
+    await page.getByTestId("tickets-filter-kebab").click();
+    await page.getByTestId("filter-popover-portal").getByTestId("tickets-filter-priority").selectOption("low");
+    await page.getByTestId("filter-popover-portal").getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(rows).toHaveCount(1);
+    await expect(page.getByTestId("ticket-row-TKT-2L8N5Q")).toBeVisible();
+
+    // Reset filters back to defaults
+    await page.getByTestId("tickets-filter-kebab").click();
+    await page.getByTestId("filter-popover-portal").getByRole("button", { name: "Reset", exact: true }).click();
+    await expect(rows).toHaveCount(3);
+
+    // Search autocomplete TKT- selection on Enter
+    const searchInput = page.getByTestId("tickets-search-input");
+    await searchInput.fill("TKT-7P");
+    const listbox = page.getByTestId("tickets-search-input-listbox");
+    await expect(listbox).toBeVisible();
+    await expect(listbox).toContainText("TKT-7P2M9K");
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w2/ops-tickets-sort-and-autocomplete.png",
+        fullPage: false,
+      });
+    }
+    await searchInput.press("ArrowDown");
+    await searchInput.press("Enter");
+    await expect(searchInput).toHaveValue("TKT-7P2M9K");
+    await expect(page.getByTestId("ticket-row-TKT-7P2M9K")).toBeVisible();
+
+    // Light & Dark WCAG 2.1 AA on /admin/tickets
+    await assertCleanAxe("admin:/admin/tickets", "light");
+    await assertCleanAxe("admin:/admin/tickets", "dark");
+    await page.evaluate(() => {
+      window.localStorage.setItem("aus-theme", "light");
+      document.documentElement.setAttribute("data-theme", "light");
+      document.documentElement.style.colorScheme = "light";
+    });
+
+    // 2. Open TKT-7P2M9K as Basic Admin -> Take ticket -> Low priority radio -> Separated Internal Note BELOW chat -> Status Change History
+    await page.getByTestId("ticket-open-link-TKT-7P2M9K").click();
+    await expect(page).toHaveURL(/\/admin\/tickets\/TKT-7P2M9K$/);
+    await page.getByTestId("ticket-detail-take-btn").click();
+    await page.getByTestId("typed-confirm-input").fill("TKT-7P2M9K");
+    await page.getByTestId("typed-confirm-submit").click();
+    await expect(page.getByTestId("typed-confirm-modal")).toBeHidden();
+
+    // All 4 priority radios (Low, Normal, High, Urgent) work when active
+    await expect(page.getByTestId("ticket-priority-radiogroup")).toBeVisible();
+    await expect(page.getByTestId("ticket-priority-radio-low")).toBeVisible();
+    await expect(page.getByTestId("ticket-priority-radio-normal")).toBeVisible();
+    await expect(page.getByTestId("ticket-priority-radio-high")).toBeVisible();
+    await expect(page.getByTestId("ticket-priority-radio-urgent")).toBeVisible();
+    await page.getByTestId("ticket-priority-radio-low").click();
+    await expect(page.getByTestId("ticket-priority-radio-low")).toBeChecked();
+
+    // Internal Note panel is physically BELOW the customer chat window (old inline tab removed)
+    await expect(page.getByTestId("ticket-internal-note-tab")).toHaveCount(0);
+    const chatWindow = page.getByTestId("ticket-chat-window");
+    const internalPanel = page.getByTestId("ticket-internal-note-panel");
+    await expect(chatWindow).toBeVisible();
+    await expect(internalPanel).toBeVisible();
+    const chatBox = await chatWindow.boundingBox();
+    const internalBox = await internalPanel.boundingBox();
+    expect(chatBox).not.toBeNull();
+    expect(internalBox).not.toBeNull();
+    expect(internalBox!.y).toBeGreaterThan(chatBox!.y + chatBox!.height - 1);
+
+    // Save an internal note in the separated panel (must NOT appear inside chat window)
+    await page.getByTestId("ticket-internal-note-input").fill("Warehouse confirmed EU 43 stock on shelf B2.");
+    await page.getByTestId("ticket-internal-note-submit").click();
+    await expect(internalPanel).toContainText("Warehouse confirmed EU 43 stock on shelf B2.");
+    await expect(chatWindow).not.toContainText("Warehouse confirmed EU 43 stock on shelf B2.");
+
+    // Status Change History card renders actor name + Basic Admin role badge + transition
+    const historyCard = page.getByTestId("ticket-status-history-card");
+    await expect(historyCard).toBeVisible();
+    await expect(historyCard).toContainText("Budi Santoso");
+    await expect(historyCard).toContainText("Basic Admin");
+    await expect(historyCard).toContainText("Open → In-Progress");
+
+    if (isDesktop) {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.waitForTimeout(80);
+      await page.screenshot({
+        path: "../tmp/v1100-w2/ops-ticket-detail-internal-note-below.png",
+        fullPage: true,
+      });
+      // Capture Basic Admin Status Change History + separated Internal Note in Dark mode too
+      await page.evaluate(() => {
+        window.localStorage.setItem("aus-theme", "dark");
+        document.documentElement.setAttribute("data-theme", "dark");
+        document.documentElement.style.colorScheme = "dark";
+        window.scrollTo(0, 0);
+      });
+      await page.waitForTimeout(100);
+      await page.screenshot({
+        path: "../tmp/v1100-w2/ops-ticket-status-timeline-basic-admin.png",
+        fullPage: true,
+      });
+      await page.evaluate(() => {
+        window.localStorage.setItem("aus-theme", "light");
+        document.documentElement.setAttribute("data-theme", "light");
+        document.documentElement.style.colorScheme = "light";
+        window.scrollTo(0, 0);
+      });
+    } else {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.waitForTimeout(80);
+      await page.screenshot({
+        path: "../tmp/v1100-w2/ops-w2-mobile.png",
+        fullPage: true,
+      });
+    }
+
+    // 3. Click Mark Resolved -> immediately auto-closes to Closed & locks priority + composers + updates Status Change History
+    await page.getByTestId("ticket-advance-status-btn").click();
+    await expect(page.getByTestId("ticket-closed-lock-banner")).toBeVisible();
+    await expect(page.getByTestId("ticket-reply-input")).toHaveCount(0);
+    await expect(page.getByTestId("ticket-internal-note-input")).toHaveCount(0);
+    await expect(page.getByTestId("ticket-internal-note-readonly")).toBeVisible();
+    await expect(page.getByTestId("ticket-priority-radiogroup")).toHaveCount(0);
+    await expect(page.getByTestId("ticket-priority-locked-notice")).toContainText(
+      "Priority locked — ticket is closed"
+    );
+    await expect(historyCard).toContainText("In-Progress → Resolved");
+    await expect(historyCard).toContainText("Resolved → Closed");
+
+    if (isDesktop) {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({
+        path: "../tmp/v1100-w2/ops-ticket-detail-closed-locked.png",
+        fullPage: true,
+      });
+    }
+
+    // 4. Switch to Admin Manager on pre-closed Low-priority ticket TKT-2L8N5Q -> verifies Status History shows both Basic Admin & Admin Manager
+    await shell.switchRole("admin_manager", "/admin/tickets/TKT-2L8N5Q");
+    await expect(page.getByTestId("ops-ticket-detail-page")).toBeVisible();
+    await expect(page.getByTestId("ticket-priority-radiogroup")).toHaveCount(0);
+    await expect(page.getByTestId("ticket-priority-locked-notice")).toContainText(
+      "Priority locked — ticket is closed"
+    );
+    const mgrHistory = page.getByTestId("ticket-status-history-card");
+    await expect(mgrHistory).toContainText("Budi Santoso");
+    await expect(mgrHistory).toContainText("Basic Admin");
+    await expect(mgrHistory).toContainText("Rina Putri");
+    await expect(mgrHistory).toContainText("Admin Manager");
+    await expect(mgrHistory).toContainText("Resolved → Closed");
+
+    // Verify Light & Dark WCAG 2.1 AA on ticket detail page
+    await assertCleanAxe("admin:/admin/tickets/TKT-2L8N5Q", "light");
+    await assertCleanAxe("admin:/admin/tickets/TKT-2L8N5Q", "dark");
+
+    // Zero horizontal overflow on both 1440x900 & 390x844
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });

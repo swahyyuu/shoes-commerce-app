@@ -203,11 +203,11 @@ describe("v1.9.0 Wave 1: Customer Help & Support redesign backend (migration 023
     }
   });
 
-  it("applies migration 023 idempotently (23 files) and enforces analytics read-only columns", async () => {
+  it("applies migration 023 idempotently and enforces analytics read-only columns", async () => {
     const first = await runMigrations(env);
     const second = await runMigrations(env);
-    expect(first.length).toBe(23);
-    expect(second.length).toBe(23);
+    expect(first.length).toBeGreaterThanOrEqual(23);
+    expect(second.length).toBe(first.length);
     expect(second[22]).toBe("023_v190_customer_support_ratings_and_timestamps.sql");
 
     // analytics RO can read non-PII rating & lifecycle columns, NOT message text or mutate

@@ -106,6 +106,16 @@ export interface LiveOpsNotification {
   createdAtWib: string;
 }
 
+export interface LiveTicketStatusHistoryItem {
+  id: string;
+  fromStatus: string | null;
+  toStatus: string;
+  actorDisplayName: string;
+  actorRole: string;
+  note: string | null;
+  createdAt: string;
+}
+
 export interface LiveOpsChatThreadSummary {
   id: string;
   customerId: string;
@@ -1762,18 +1772,20 @@ export const opsLiveApi = {
       status: "open" | "in_progress" | "resolved" | "closed";
       assigneeStaffId: string;
       assigneeName: string;
+      inProgressAt?: string | null;
       updatedAt?: string;
+      historyEntries?: LiveTicketStatusHistoryItem[];
     }>(`/tickets/${encodeURIComponent(ticketCode)}/take`, {
       method: "POST",
       typedConfirmationToken,
     }),
   updateTicketPriority: (
     ticketCode: string,
-    priority: "normal" | "high" | "urgent"
+    priority: "low" | "normal" | "high" | "urgent"
   ) =>
     opsJson<{
       ticketCode: string;
-      priority: "normal" | "high" | "urgent";
+      priority: "low" | "normal" | "high" | "urgent";
       updatedAt: string;
     }>(`/tickets/${encodeURIComponent(ticketCode)}/priority`, {
       method: "PATCH",
@@ -1850,6 +1862,7 @@ export const opsLiveApi = {
           url: string;
           createdAt: string;
         }>;
+        statusHistory?: LiveTicketStatusHistoryItem[];
         createdAt: string;
         updatedAt: string;
         inProgressAt?: string | null;
@@ -1861,6 +1874,7 @@ export const opsLiveApi = {
     opsJson<{
       status: "open" | "in_progress" | "resolved" | "closed";
       assigneeStaffId?: string;
+      historyEntries?: LiveTicketStatusHistoryItem[];
       message: {
         id: string;
         senderRole: "staff";
@@ -1883,6 +1897,7 @@ export const opsLiveApi = {
     payload: { requestType: "refund" | "size_exchange"; reason?: string }
   ) =>
     opsJson<{
+      historyEntries?: LiveTicketStatusHistoryItem[];
       returnRequest: {
         id: string;
         returnCode: string;
@@ -1907,6 +1922,7 @@ export const opsLiveApi = {
       inProgressAt?: string | null;
       resolvedAt: string | null;
       closedAt?: string | null;
+      historyEntries?: LiveTicketStatusHistoryItem[];
     }>(`/tickets/${encodeURIComponent(ticketCode)}/status`, {
       method: "PATCH",
       body: JSON.stringify({ status }),

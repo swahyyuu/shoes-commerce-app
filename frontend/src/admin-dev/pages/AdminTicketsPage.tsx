@@ -4,11 +4,13 @@ import {
   ArrowUpRight,
   Check,
   Eye,
+  History,
   Lock,
   Package,
   Paperclip,
   RotateCcw,
   Send,
+  ShieldAlert,
   Star,
   UserCheck,
   X,
@@ -16,19 +18,25 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { isTicketCategoryEscalatable } from "@aus/shared/contracts/common";
+import {
+  isTicketCategoryEscalatable,
+  TICKET_PRIORITY_LABELS,
+  type StaffRole,
+  type TicketPriority,
+  type TicketSort,
+  type TicketStatus,
+} from "@aus/shared/contracts/common";
 import { StatusBadge } from "@common/components/States";
 import { formatDateWib, formatIdr } from "@common/format";
 import { useOps } from "../context/OpsContext";
-import { opsLiveApi } from "../services/liveClient";
+import { opsLiveApi, type LiveTicketStatusHistoryItem } from "../services/liveClient";
 import { getStaffInitials } from "../utils/opsHelpers";
 import { FilterPopover } from "../components/FilterPopover";
 import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 
-type TicketStatus = "open" | "in_progress" | "resolved" | "closed";
-type TicketPriority = "low" | "normal" | "high" | "urgent";
 type StatusFilter = "all" | TicketStatus;
+type OpsTicketStatusHistoryItem = LiveTicketStatusHistoryItem;
 
 interface OpsTicketSummary {
   id: string;
@@ -114,6 +122,7 @@ interface OpsTicketDetail {
     url: string;
     createdAt: string;
   }>;
+  statusHistory: OpsTicketStatusHistoryItem[];
   createdAt: string;
   updatedAt: string;
   inProgressAt?: string | null;
@@ -144,14 +153,54 @@ const NEXT_STEP_CTA: Record<TicketStatus, { next: TicketStatus; label: string } 
   closed: null,
 };
 
-const PRIORITY_LABELS: Record<TicketPriority, string> = {
-  low: "Low",
-  normal: "Normal",
-  high: "High",
-  urgent: "Urgent",
-};
+const PRIORITY_LABELS: Record<TicketPriority, string> = TICKET_PRIORITY_LABELS;
 
-const OWNER_PRIORITY_OPTIONS: Array<{ value: "normal" | "high" | "urgent"; label: string }> = [
+function priorityBadgeTone(
+  priority: TicketPriority
+): "danger" | "warning" | "info" | "neutral" {
+  switch (priority) {
+    case "urgent":
+      return "danger";
+    case "high":
+      return "warning";
+    case "normal":
+      return "info";
+    case "low":
+      return "neutral";
+  }
+}
+
+function formatActorRoleLabel(role: StaffRole | string): string {
+  switch (role) {
+    case "ordinary_admin":
+      return "Basic Admin";
+    case "admin_manager":
+      return "Admin Manager";
+    case "developer":
+      return "Developer";
+    case "customer":
+      return "Customer";
+    default:
+      return role;
+  }
+}
+
+function actorRoleBadgeTone(
+  roleLabel: string
+): "brand" | "info" | "neutral" | "success" {
+  if (roleLabel === "Admin Manager") return "brand";
+  if (roleLabel === "Basic Admin") return "info";
+  if (roleLabel === "Developer") return "success";
+  return "neutral";
+}
+
+function formatHistoryStatusLabel(status: string): string {
+  if (status in STATUS_LABELS) return STATUS_LABELS[status as TicketStatus];
+  return status.replace(/_/g, " ");
+}
+
+const OWNER_PRIORITY_OPTIONS: Array<{ value: TicketPriority; label: string }> = [
+  { value: "low", label: "Low" },
   { value: "normal", label: "Normal" },
   { value: "high", label: "High" },
   { value: "urgent", label: "Urgent" },
@@ -218,6 +267,17 @@ const INITIAL_MOCK_OPS_DETAILS: Record<string, OpsTicketDetail> = {
         createdAt: "2026-12-23T12:51:00.000Z",
       },
     ],
+    statusHistory: [
+      {
+        id: "sth_mock_open_1",
+        fromStatus: null,
+        toStatus: "open",
+        actorDisplayName: "Budi Hartono",
+        actorRole: "Customer",
+        note: "Support ticket submitted",
+        createdAt: "2026-12-23T12:51:00.000Z",
+      },
+    ],
     createdAt: "2026-12-23T12:51:00.000Z",
     updatedAt: "2026-12-23T12:51:00.000Z",
     resolvedAt: null,
@@ -249,9 +309,118 @@ const INITIAL_MOCK_OPS_DETAILS: Record<string, OpsTicketDetail> = {
       },
     ],
     attachments: [],
+    statusHistory: [
+      {
+        id: "sth_mock_res_1",
+        fromStatus: null,
+        toStatus: "open",
+        actorDisplayName: "Sari Kusuma",
+        actorRole: "Customer",
+        note: "Support ticket submitted",
+        createdAt: "2026-12-19T05:12:00.000Z",
+      },
+      {
+        id: "sth_mock_res_2",
+        fromStatus: "open",
+        toStatus: "in_progress",
+        actorDisplayName: "Budi Santoso",
+        actorRole: "Basic Admin",
+        note: "Claimed support ticket",
+        createdAt: "2026-12-19T05:18:00.000Z",
+      },
+      {
+        id: "sth_mock_res_3",
+        fromStatus: "in_progress",
+        toStatus: "resolved",
+        actorDisplayName: "Rina Putri",
+        actorRole: "Admin Manager",
+        note: "Marked resolved by staff",
+        createdAt: "2026-12-19T06:00:00.000Z",
+      },
+    ],
     createdAt: "2026-12-19T05:12:00.000Z",
     updatedAt: "2026-12-19T05:26:00.000Z",
+    inProgressAt: "2026-12-19T05:18:00.000Z",
     resolvedAt: "2026-12-19T06:00:00.000Z",
+  },
+  "TKT-2L8N5Q": {
+    id: "tkt_mock_low_3",
+    ticketCode: "TKT-2L8N5Q",
+    category: "account",
+    priority: "low",
+    assigneeStaffId: "stf_adm_H7cV5jNsT2mL9qKp",
+    assigneeName: "Budi Santoso",
+    canEscalateToReturn: false,
+    subject: "Newsletter preference & receipt email formatting",
+    message: "Quick question: can I keep order receipts enabled while unsubscribing from promo newsletters?",
+    status: "closed",
+    customer: {
+      fullName: "Raka Mahendra",
+      emailMasked: "r***@aus.local",
+      phoneMasked: "+628****2201",
+    },
+    linkedOrder: null,
+    messages: [
+      {
+        id: "tkm_mock_3_pub",
+        senderRole: "staff",
+        senderDisplayName: "Budi Santoso",
+        body: "Yes! Transactional order receipts always stay active regardless of newsletter preferences.",
+        createdAt: "2026-12-15T04:10:00.000Z",
+      },
+      {
+        id: "tkm_mock_3_int",
+        senderRole: "staff",
+        senderDisplayName: "Budi Santoso",
+        body: "Verified transactional receipt preference flag in customer profile; no escalation needed.",
+        isInternal: true,
+        createdAt: "2026-12-15T04:12:00.000Z",
+      },
+    ],
+    attachments: [],
+    statusHistory: [
+      {
+        id: "sth_mock_low_1",
+        fromStatus: null,
+        toStatus: "open",
+        actorDisplayName: "Raka Mahendra",
+        actorRole: "Customer",
+        note: "Support ticket submitted",
+        createdAt: "2026-12-15T03:20:00.000Z",
+      },
+      {
+        id: "sth_mock_low_2",
+        fromStatus: "open",
+        toStatus: "in_progress",
+        actorDisplayName: "Budi Santoso",
+        actorRole: "Basic Admin",
+        note: "Claimed support ticket",
+        createdAt: "2026-12-15T03:45:00.000Z",
+      },
+      {
+        id: "sth_mock_low_3",
+        fromStatus: "in_progress",
+        toStatus: "resolved",
+        actorDisplayName: "Rina Putri",
+        actorRole: "Admin Manager",
+        note: "Marked resolved by staff",
+        createdAt: "2026-12-15T04:20:00.000Z",
+      },
+      {
+        id: "sth_mock_low_4",
+        fromStatus: "resolved",
+        toStatus: "closed",
+        actorDisplayName: "Rina Putri",
+        actorRole: "Admin Manager",
+        note: "Auto-closed upon resolution",
+        createdAt: "2026-12-15T04:20:01.000Z",
+      },
+    ],
+    createdAt: "2026-12-15T03:20:00.000Z",
+    updatedAt: "2026-12-15T04:20:01.000Z",
+    inProgressAt: "2026-12-15T03:45:00.000Z",
+    resolvedAt: "2026-12-15T04:20:00.000Z",
+    closedAt: "2026-12-15T04:20:01.000Z",
   },
 };
 
@@ -295,12 +464,18 @@ export function AdminTicketsPage() {
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [priorityFilter, setPriorityFilter] = useState("all");
   const [assigneeFilter, setAssigneeFilter] = useState("all");
-  const [draftFilters, setDraftFilters] = useState({
+  const [sortOrder, setSortOrder] = useState<TicketSort>("newest");
+  const [draftFilters, setDraftFilters] = useState<{
+    category: string;
+    priority: string;
+    assignee: string;
+    sort: TicketSort;
+  }>({
     category: "all",
     priority: "all",
     assignee: "all",
+    sort: "newest",
   });
-  const [sortOrder, setSortOrder] = useState<"oldest" | "newest">("oldest");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
 
@@ -308,6 +483,7 @@ export function AdminTicketsPage() {
     ...mockTicketsStore,
   }));
   const [liveTickets, setLiveTickets] = useState<OpsTicketSummary[]>([]);
+  const [knownLiveTickets, setKnownLiveTickets] = useState<OpsTicketSummary[]>([]);
   const [avgResponseMinutes, setAvgResponseMinutes] = useState<number | null>(null);
   const [staffOptions, setStaffOptions] = useState<Array<{ id: string; fullName: string; role: string }>>([]);
   const [takeTarget, setTakeTarget] = useState<OpsTicketSummary | null>(null);
@@ -355,14 +531,18 @@ export function AdminTicketsPage() {
       .then((res) => {
         if (!active) return;
         setAvgResponseMinutes(res.avgResponseMinutes ?? null);
-        setLiveTickets(
-          res.tickets.map((t) => ({
-            ...t,
-            priority: t.priority ?? "normal",
-            assigneeStaffId: t.assigneeStaffId ?? null,
-            assigneeName: t.assigneeName ?? null,
-          }))
-        );
+        const mapped: OpsTicketSummary[] = res.tickets.map((t) => ({
+          ...t,
+          priority: t.priority ?? "normal",
+          assigneeStaffId: t.assigneeStaffId ?? null,
+          assigneeName: t.assigneeName ?? null,
+        }));
+        setLiveTickets(mapped);
+        setKnownLiveTickets((prev) => {
+          const byCode = new Map(prev.map((item) => [item.ticketCode, item]));
+          for (const item of mapped) byCode.set(item.ticketCode, item);
+          return [...byCode.values()];
+        });
       })
       .catch((err) => {
         if (active) setErrorMsg(err instanceof Error ? err.message : "Failed to load tickets.");
@@ -428,10 +608,16 @@ export function AdminTicketsPage() {
     );
   }, [liveMode, liveTickets, allTickets, statusFilter, categoryFilter, priorityFilter, assigneeFilter, debouncedSearch, sortOrder]);
 
+  const autocompleteTickets = useMemo(
+    () => (liveMode ? (knownLiveTickets.length > 0 ? knownLiveTickets : liveTickets) : allTickets),
+    [liveMode, knownLiveTickets, liveTickets, allTickets]
+  );
+
   const activeFilterCount =
     (categoryFilter !== "all" ? 1 : 0) +
     (priorityFilter !== "all" ? 1 : 0) +
-    (assigneeFilter !== "all" ? 1 : 0);
+    (assigneeFilter !== "all" ? 1 : 0) +
+    (sortOrder !== "newest" ? 1 : 0);
 
   const handleConfirmTake = async (token: string) => {
     if (!takeTarget || !canMutate) return;
@@ -454,12 +640,31 @@ export function AdminTicketsPage() {
       } else {
         const existing = mockTicketsStore[takeTarget.ticketCode];
         if (existing) {
+          const nowIso = new Date().toISOString();
+          const nextStatus: TicketStatus = existing.status === "open" ? "in_progress" : existing.status;
+          const nextHistory =
+            existing.status !== nextStatus
+              ? [
+                  ...existing.statusHistory,
+                  {
+                    id: `sth_mock_${Date.now()}`,
+                    fromStatus: existing.status,
+                    toStatus: nextStatus,
+                    actorDisplayName: staffUser?.fullName ?? "Staff",
+                    actorRole: formatActorRoleLabel(role),
+                    note: "Claimed support ticket",
+                    createdAt: nowIso,
+                  },
+                ]
+              : existing.statusHistory;
           const updated: OpsTicketDetail = {
             ...existing,
-            status: existing.status === "open" ? "in_progress" : existing.status,
+            status: nextStatus,
             assigneeStaffId: staffUser?.id ?? "stf_me",
             assigneeName: staffUser?.fullName ?? "Staff",
-            updatedAt: new Date().toISOString(),
+            inProgressAt: existing.inProgressAt ?? nowIso,
+            statusHistory: nextHistory,
+            updatedAt: nowIso,
           };
           mockTicketsStore = { ...mockTicketsStore, [takeTarget.ticketCode]: updated };
           setMockDetails({ ...mockTicketsStore });
@@ -562,7 +767,7 @@ export function AdminTicketsPage() {
             ariaLabel="Search tickets"
             value={search}
             onChange={setSearch}
-            suggestions={allTickets.map(
+            suggestions={autocompleteTickets.map(
               (t): AutocompleteSuggestion => ({
                 id: `tkt-${t.id}`,
                 value: t.ticketCode,
@@ -571,19 +776,10 @@ export function AdminTicketsPage() {
                 keywords: [t.subject, t.orderLookupCode ?? "", t.customerName, t.category],
               })
             )}
-            placeholder="Search tickets, orders, or customers..."
+            placeholder="Search TKT- code, order, or customer..."
             testId="tickets-search-input"
-            className="relative min-w-[200px] flex-1 sm:flex-none sm:w-[240px]"
+            className="relative min-w-[200px] flex-1 sm:flex-none sm:w-[260px]"
           />
-          <select
-            aria-label="Sort ticket queue"
-            value={sortOrder}
-            onChange={(e) => setSortOrder(e.target.value as "oldest" | "newest")}
-            className="h-8 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px] text-[var(--text-secondary)] cursor-pointer"
-          >
-            <option value="oldest">Oldest</option>
-            <option value="newest">Newest</option>
-          </select>
           <FilterPopover
             variant="kebab"
             label="Filter tickets"
@@ -593,31 +789,56 @@ export function AdminTicketsPage() {
             hasDraftChanges={
               draftFilters.category !== categoryFilter ||
               draftFilters.priority !== priorityFilter ||
-              draftFilters.assignee !== assigneeFilter
+              draftFilters.assignee !== assigneeFilter ||
+              draftFilters.sort !== sortOrder
             }
             onOpen={() =>
               setDraftFilters({
                 category: categoryFilter,
                 priority: priorityFilter,
                 assignee: assigneeFilter,
+                sort: sortOrder,
               })
             }
             onApply={() => {
               setCategoryFilter(draftFilters.category);
               setPriorityFilter(draftFilters.priority);
               setAssigneeFilter(draftFilters.assignee);
+              setSortOrder(draftFilters.sort);
             }}
             onReset={() => {
-              setDraftFilters({ category: "all", priority: "all", assignee: "all" });
+              setDraftFilters({
+                category: "all",
+                priority: "all",
+                assignee: "all",
+                sort: "newest",
+              });
               setCategoryFilter("all");
               setPriorityFilter("all");
               setAssigneeFilter("all");
+              setSortOrder("newest");
             }}
           >
+            <label className="block">
+              <span className="font-medium block mb-1">Oldest or Newest</span>
+              <select
+                aria-label="Sort tickets oldest or newest"
+                data-testid="tickets-filter-sort"
+                value={draftFilters.sort}
+                onChange={(e) =>
+                  setDraftFilters((d) => ({ ...d, sort: e.target.value as TicketSort }))
+                }
+                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              >
+                <option value="newest">Newest First</option>
+                <option value="oldest">Oldest First</option>
+              </select>
+            </label>
             <label className="block">
               <span className="font-medium block mb-1">Category</span>
               <select
                 aria-label="Filter by category"
+                data-testid="tickets-filter-category"
                 value={draftFilters.category}
                 onChange={(e) => setDraftFilters((d) => ({ ...d, category: e.target.value }))}
                 className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
@@ -635,6 +856,7 @@ export function AdminTicketsPage() {
               <span className="font-medium block mb-1">Priority Level</span>
               <select
                 aria-label="Filter by priority level"
+                data-testid="tickets-filter-priority"
                 value={draftFilters.priority}
                 onChange={(e) => setDraftFilters((d) => ({ ...d, priority: e.target.value }))}
                 className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
@@ -643,12 +865,14 @@ export function AdminTicketsPage() {
                 <option value="urgent">Urgent</option>
                 <option value="high">High</option>
                 <option value="normal">Normal</option>
+                <option value="low">Low</option>
               </select>
             </label>
             <label className="block">
               <span className="font-medium block mb-1">Assignee</span>
               <select
                 aria-label="Filter by assignee"
+                data-testid="tickets-filter-assignee"
                 value={draftFilters.assignee}
                 onChange={(e) => setDraftFilters((d) => ({ ...d, assignee: e.target.value }))}
                 className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
@@ -741,7 +965,7 @@ export function AdminTicketsPage() {
                       {CATEGORY_LABELS[t.category] ?? t.category}
                     </td>
                     <td className="py-3.5 px-4 whitespace-nowrap">
-                      <StatusBadge tone={t.priority === "urgent" ? "danger" : t.priority === "high" ? "warning" : "info"}>
+                      <StatusBadge tone={priorityBadgeTone(t.priority)}>
                         {PRIORITY_LABELS[t.priority]}
                       </StatusBadge>
                     </td>
@@ -820,8 +1044,8 @@ export function AdminTicketDetailPage() {
     liveMode ? null : (mockTicketsStore[normalizedCode] ?? null)
   );
   const [loading, setLoading] = useState(liveMode);
-  const [composerMode, setComposerMode] = useState<"public" | "internal">("public");
   const [replyDraft, setReplyDraft] = useState("");
+  const [internalNoteDraft, setInternalNoteDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -851,6 +1075,7 @@ export function AdminTicketDetailPage() {
           priority: res.ticket.priority ?? "normal",
           assigneeStaffId: res.ticket.assigneeStaffId ?? null,
           assigneeName: res.ticket.assigneeName ?? null,
+          statusHistory: res.ticket.statusHistory ?? [],
         });
       })
       .catch((err) => {
@@ -888,12 +1113,30 @@ export function AdminTicketDetailPage() {
   }
 
   const isUnassigned = !detail.assigneeStaffId;
+  const isClosedOrInactive = detail.status === "closed" || detail.status === "resolved";
   const isOwner = Boolean(canMutate && detail.assigneeStaffId && staffUser?.id && detail.assigneeStaffId === staffUser.id);
   const isOwnedByOther = Boolean(canMutate && detail.assigneeStaffId && staffUser?.id && detail.assigneeStaffId !== staffUser.id);
+  const publicMessages = detail.messages.filter((m) => !m.isInternal);
+  const internalNotes = detail.messages.filter((m) => Boolean(m.isInternal));
+  const statusHistory: OpsTicketStatusHistoryItem[] =
+    detail.statusHistory.length > 0
+      ? detail.statusHistory
+      : [
+          {
+            id: `sth_init_${detail.id}`,
+            fromStatus: null,
+            toStatus: "open",
+            actorDisplayName: detail.customer.fullName || "Customer",
+            actorRole: "Customer",
+            note: "Support ticket submitted",
+            createdAt: detail.createdAt,
+          },
+        ];
   const activeStepIdx = STEP_ORDER.indexOf(detail.status);
   const nextStep = NEXT_STEP_CTA[detail.status];
   const canEscalate = Boolean(
     isOwner &&
+      !isClosedOrInactive &&
       (detail.canEscalateToReturn ??
         (isTicketCategoryEscalatable(detail.category) &&
           !detail.linkedReturnId &&
@@ -912,16 +1155,40 @@ export function AdminTicketDetailPage() {
                 status: res.status,
                 assigneeStaffId: res.assigneeStaffId,
                 assigneeName: res.assigneeName,
+                inProgressAt: res.inProgressAt ?? prev.inProgressAt,
+                statusHistory:
+                  res.historyEntries && res.historyEntries.length > 0
+                    ? [...prev.statusHistory, ...res.historyEntries]
+                    : prev.statusHistory,
               }
             : prev
         );
       } else {
+        const nowIso = new Date().toISOString();
+        const nextStatus: TicketStatus = detail.status === "open" ? "in_progress" : detail.status;
+        const nextHistory =
+          detail.status !== nextStatus
+            ? [
+                ...detail.statusHistory,
+                {
+                  id: `sth_mock_${Date.now()}`,
+                  fromStatus: detail.status,
+                  toStatus: nextStatus,
+                  actorDisplayName: staffUser?.fullName ?? "Staff",
+                  actorRole: formatActorRoleLabel(role),
+                  note: "Claimed support ticket",
+                  createdAt: nowIso,
+                },
+              ]
+            : detail.statusHistory;
         syncMock({
           ...detail,
-          status: detail.status === "open" ? "in_progress" : detail.status,
+          status: nextStatus,
           assigneeStaffId: staffUser?.id ?? "stf_me",
           assigneeName: staffUser?.fullName ?? "Staff",
-          updatedAt: new Date().toISOString(),
+          inProgressAt: detail.inProgressAt ?? nowIso,
+          statusHistory: nextHistory,
+          updatedAt: nowIso,
         });
       }
       setToast(`Ticket ${detail.ticketCode} claimed and marked In-Progress on both admin and customer views.`);
@@ -932,16 +1199,23 @@ export function AdminTicketDetailPage() {
 
   const handleReply = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!replyDraft.trim() || !isOwner || busy) return;
+    if (!replyDraft.trim() || !isOwner || isClosedOrInactive || busy) return;
     setBusy(true);
     setErrorMsg(null);
-    const isInternal = composerMode === "internal";
     try {
       if (liveMode) {
-        const res = await opsLiveApi.replyTicket(detail.ticketCode, replyDraft.trim(), isInternal);
+        const res = await opsLiveApi.replyTicket(detail.ticketCode, replyDraft.trim(), false);
         setDetail((prev) =>
           prev
-            ? { ...prev, status: res.status, messages: [...prev.messages, res.message] }
+            ? {
+                ...prev,
+                status: res.status,
+                messages: [...prev.messages, res.message],
+                statusHistory:
+                  res.historyEntries && res.historyEntries.length > 0
+                    ? [...prev.statusHistory, ...res.historyEntries]
+                    : prev.statusHistory,
+              }
             : prev
         );
       } else {
@@ -950,7 +1224,7 @@ export function AdminTicketDetailPage() {
           senderRole: "staff" as const,
           senderDisplayName: staffUser?.fullName ?? "Support Staff",
           body: replyDraft.trim(),
-          isInternal,
+          isInternal: false,
           createdAt: new Date().toISOString(),
         };
         syncMock({
@@ -960,16 +1234,51 @@ export function AdminTicketDetailPage() {
         });
       }
       setReplyDraft("");
-      setToast(isInternal ? "Internal note saved (staff-only)." : "Reply sent to customer.");
+      setToast("Reply sent to customer.");
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to send message.");
+      setErrorMsg(err instanceof Error ? err.message : "Failed to send reply.");
     } finally {
       setBusy(false);
     }
   };
 
-  const handlePriorityChange = async (nextPriority: "normal" | "high" | "urgent") => {
-    if (!isOwner || busy || nextPriority === detail.priority) return;
+  const handleSaveInternalNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!internalNoteDraft.trim() || !isOwner || isClosedOrInactive || busy) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      if (liveMode) {
+        const res = await opsLiveApi.replyTicket(detail.ticketCode, internalNoteDraft.trim(), true);
+        setDetail((prev) =>
+          prev ? { ...prev, status: res.status, messages: [...prev.messages, res.message] } : prev
+        );
+      } else {
+        const msg = {
+          id: `tkm_note_${Date.now()}`,
+          senderRole: "staff" as const,
+          senderDisplayName: staffUser?.fullName ?? "Support Staff",
+          body: internalNoteDraft.trim(),
+          isInternal: true,
+          createdAt: new Date().toISOString(),
+        };
+        syncMock({
+          ...detail,
+          messages: [...detail.messages, msg],
+          updatedAt: msg.createdAt,
+        });
+      }
+      setInternalNoteDraft("");
+      setToast("Internal note saved (admin-only).");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to save internal note.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePriorityChange = async (nextPriority: TicketPriority) => {
+    if (!isOwner || isClosedOrInactive || busy || nextPriority === detail.priority) return;
     setErrorMsg(null);
     try {
       if (liveMode) {
@@ -1000,6 +1309,10 @@ export function AdminTicketDetailPage() {
                 inProgressAt: res.inProgressAt ?? prev.inProgressAt,
                 resolvedAt: res.resolvedAt,
                 closedAt: res.closedAt ?? prev.closedAt,
+                statusHistory:
+                  res.historyEntries && res.historyEntries.length > 0
+                    ? [...prev.statusHistory, ...res.historyEntries]
+                    : prev.statusHistory,
               }
             : prev
         );
@@ -1009,19 +1322,57 @@ export function AdminTicketDetailPage() {
             : `${detail.ticketCode} marked ${STATUS_LABELS[res.status]}.`
         );
       } else {
-        const nowIso = new Date().toISOString();
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const closedIso = new Date(nowMs + 1000).toISOString();
         const autoClose = nextStatus === "resolved" || nextStatus === "closed";
         const persisted: TicketStatus = autoClose ? "closed" : nextStatus;
+        const actorDisplayName = staffUser?.fullName ?? "Staff";
+        const actorRole = formatActorRoleLabel(role);
+        const appended: OpsTicketStatusHistoryItem[] =
+          nextStatus === "resolved" && detail.status !== "resolved"
+            ? [
+                {
+                  id: `sth_mock_res_${nowMs}`,
+                  fromStatus: detail.status,
+                  toStatus: "resolved",
+                  actorDisplayName,
+                  actorRole,
+                  note: "Marked resolved by staff",
+                  createdAt: nowIso,
+                },
+                {
+                  id: `sth_mock_cls_${nowMs}`,
+                  fromStatus: "resolved",
+                  toStatus: "closed",
+                  actorDisplayName,
+                  actorRole,
+                  note: "Auto-closed upon resolution",
+                  createdAt: closedIso,
+                },
+              ]
+            : [
+                {
+                  id: `sth_mock_st_${nowMs}`,
+                  fromStatus: detail.status,
+                  toStatus: persisted,
+                  actorDisplayName,
+                  actorRole,
+                  note: persisted === "closed" ? "Closed by staff" : "Moved to In-Progress by staff",
+                  createdAt: nowIso,
+                },
+              ];
         syncMock({
           ...detail,
           status: persisted,
-          updatedAt: nowIso,
+          updatedAt: closedIso,
           inProgressAt:
             persisted === "in_progress" || persisted === "closed"
               ? detail.inProgressAt ?? nowIso
               : detail.inProgressAt,
           resolvedAt: autoClose ? detail.resolvedAt ?? nowIso : detail.resolvedAt,
-          closedAt: autoClose ? detail.closedAt ?? nowIso : detail.closedAt,
+          closedAt: autoClose ? detail.closedAt ?? closedIso : detail.closedAt,
+          statusHistory: [...detail.statusHistory, ...appended],
         });
         setToast(
           nextStatus === "resolved"
@@ -1055,18 +1406,40 @@ export function AdminTicketDetailPage() {
                 linkedReturnCode: r.returnCode,
                 linkedReturnStatus: r.status,
                 canEscalateToReturn: false,
+                statusHistory:
+                  res.historyEntries && res.historyEntries.length > 0
+                    ? [...prev.statusHistory, ...res.historyEntries]
+                    : prev.statusHistory,
               }
             : prev
         );
         setToast(`Escalated to ${r.returnCode} in Returns & Size Product Exchange.`);
       } else {
         const code = `RET-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+        const nowIso = new Date().toISOString();
+        const escalatedStatus: TicketStatus = detail.status === "open" ? "in_progress" : detail.status;
         syncMock({
           ...detail,
+          status: escalatedStatus,
           linkedReturnId: `ret_${Date.now()}`,
           linkedReturnCode: code,
           linkedReturnStatus: "pending_review",
           canEscalateToReturn: false,
+          statusHistory:
+            detail.status === "open"
+              ? [
+                  ...detail.statusHistory,
+                  {
+                    id: `sth_mock_esc_${Date.now()}`,
+                    fromStatus: "open",
+                    toStatus: "in_progress",
+                    actorDisplayName: staffUser?.fullName ?? "Staff",
+                    actorRole: formatActorRoleLabel(role),
+                    note: `Escalated to ${code}`,
+                    createdAt: nowIso,
+                  },
+                ]
+              : detail.statusHistory,
         });
         setToast(`Escalated to ${code} (Pending Review).`);
       }
@@ -1109,281 +1482,353 @@ export function AdminTicketDetailPage() {
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* Main Thread & Composer */}
-        <section className="lg:col-span-8 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex flex-col overflow-hidden">
-          <div className="p-4 sm:p-5 border-b border-[var(--border-subtle)] space-y-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-mono text-[12px] font-bold text-[var(--text-secondary)]">
-                {detail.ticketCode}
-              </span>
-              <StatusBadge tone={STATUS_BADGE_TONE[detail.status]}>
-                {STATUS_LABELS[detail.status]}
-              </StatusBadge>
-              <StatusBadge tone={detail.priority === "urgent" ? "danger" : detail.priority === "high" ? "warning" : "info"}>
-                {PRIORITY_LABELS[detail.priority]}
-              </StatusBadge>
-              <StatusBadge tone="neutral">
-                {CATEGORY_LABELS[detail.category] ?? detail.category}
-              </StatusBadge>
-            </div>
-
-            <h1 className="font-display text-[20px] sm:text-[22px] font-bold text-[var(--text-primary)]">
-              {detail.subject}
-            </h1>
-
-            {/* 4-Step Horizontal Progress Stepper */}
-            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-              <ol aria-label="Ticket progress" className="flex items-center gap-2 sm:gap-4 flex-1 min-w-[220px]">
-                {STEP_ORDER.map((st, idx) => {
-                  const done = idx < activeStepIdx;
-                  const current = idx === activeStepIdx;
-                  return (
-                    <li key={st} className="flex items-center gap-1.5 flex-1 last:flex-none">
-                      <span
-                        className={`w-5 h-5 rounded-full border-2 flex items-center justify-center text-[10px] shrink-0 ${
-                          done
-                            ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)] text-[#FFFDF9]"
-                            : current
-                              ? "border-[var(--brand-primary-aa)] bg-[var(--bg-elevated)]"
-                              : "border-[var(--border-strong)] bg-[var(--bg-elevated)]"
-                        }`}
-                      >
-                        {done ? (
-                          <Check className="w-3 h-3" aria-hidden="true" />
-                        ) : current ? (
-                          <span className="w-2 h-2 rounded-full bg-[var(--brand-primary-aa)]" />
-                        ) : null}
-                      </span>
-                      <span
-                        className={`text-[11px] font-semibold hidden sm:inline whitespace-nowrap ${
-                          current || done ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"
-                        }`}
-                      >
-                        {STATUS_LABELS[st]}
-                      </span>
-                      {idx < STEP_ORDER.length - 1 && (
-                        <span
-                          className={`h-[2px] min-w-[20px] flex-1 rounded ${
-                            done ? "bg-[var(--brand-primary-aa)]" : "bg-[var(--border-subtle)]"
-                          }`}
-                        />
-                      )}
-                    </li>
-                  );
-                })}
-              </ol>
-              {isOwner && nextStep && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  data-testid="ticket-advance-status-btn"
-                  onClick={() => void handleStatusChange(nextStep.next)}
-                  className="h-8 px-3 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
-                >
-                  {nextStep.label}
-                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Conversation Thread */}
-          <div className="p-4 sm:p-5 space-y-3.5">
-            <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="w-7 h-7 rounded-full bg-[var(--bg-peach)] text-[var(--brand-link-aa)] text-[11px] font-bold flex items-center justify-center">
-                    {getStaffInitials(detail.customer.fullName)}
-                  </span>
-                  <span className="text-[12.5px] font-bold">{detail.customer.fullName}</span>
-                  <StatusBadge tone="neutral">Customer</StatusBadge>
-                </div>
-                <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                  {formatDateWib(detail.createdAt, true)}
+        {/* Left Column: Customer Chat Window + Separated Admin-Only Internal Notes Below */}
+        <div className="lg:col-span-8 space-y-4">
+          <section
+            data-testid="ticket-chat-window"
+            aria-label="Customer conversation"
+            className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex flex-col overflow-hidden"
+          >
+            <div className="p-4 sm:p-5 border-b border-[var(--border-subtle)] space-y-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-mono text-[12px] font-bold text-[var(--text-secondary)]">
+                  {detail.ticketCode}
                 </span>
+                <StatusBadge tone={STATUS_BADGE_TONE[detail.status]}>
+                  {STATUS_LABELS[detail.status]}
+                </StatusBadge>
+                <StatusBadge tone={priorityBadgeTone(detail.priority)}>
+                  {PRIORITY_LABELS[detail.priority]}
+                </StatusBadge>
+                <StatusBadge tone="neutral">
+                  {CATEGORY_LABELS[detail.category] ?? detail.category}
+                </StatusBadge>
               </div>
-              <p className="text-[13px] leading-relaxed text-[var(--text-primary)]">{detail.message}</p>
-              {detail.attachments.length > 0 && (
-                <div className="space-y-1.5 pt-1">
-                  <div className="flex flex-wrap gap-2">
-                    {detail.attachments.map((att) => (
-                      <button
-                        key={att.id}
-                        type="button"
-                        onClick={() => setLightbox({ url: att.url, name: att.originalName })}
-                        className="w-16 h-16 rounded-[var(--radius-md)] overflow-hidden border border-[var(--border-strong)] bg-[var(--bg-elevated)] cursor-pointer hover:opacity-90"
-                        title={`Inspect ${att.originalName}`}
-                      >
-                        <img src={att.url} alt={att.originalName} className="w-full h-full object-cover" />
-                      </button>
-                    ))}
-                  </div>
-                  <p className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
-                    <Paperclip className="w-3 h-3" aria-hidden="true" />
-                    {detail.attachments.length} private WebP attachment(s)
-                  </p>
-                </div>
-              )}
+
+              <h1 className="font-display text-[20px] sm:text-[22px] font-bold text-[var(--text-primary)]">
+                {detail.subject}
+              </h1>
+
+              {/* 4-Step Horizontal Progress Stepper */}
+              <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <ol aria-label="Ticket progress" className="flex items-center gap-2 sm:gap-4 flex-1 min-w-[220px]">
+                  {STEP_ORDER.map((st, idx) => {
+                    const done = idx < activeStepIdx;
+                    const current = idx === activeStepIdx;
+                    return (
+                      <li key={st} className="flex items-center gap-1.5 flex-1 last:flex-none">
+                        <span
+                          className={`w-5 h-5 rounded-full border-2 flex items-center justify-center text-[10px] shrink-0 ${
+                            done
+                              ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)] text-[#FFFDF9]"
+                              : current
+                                ? "border-[var(--brand-primary-aa)] bg-[var(--bg-elevated)]"
+                                : "border-[var(--border-strong)] bg-[var(--bg-elevated)]"
+                          }`}
+                        >
+                          {done ? (
+                            <Check className="w-3 h-3" aria-hidden="true" />
+                          ) : current ? (
+                            <span className="w-2 h-2 rounded-full bg-[var(--brand-primary-aa)]" />
+                          ) : null}
+                        </span>
+                        <span
+                          className={`text-[11px] font-semibold hidden sm:inline whitespace-nowrap ${
+                            current || done ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"
+                          }`}
+                        >
+                          {STATUS_LABELS[st]}
+                        </span>
+                        {idx < STEP_ORDER.length - 1 && (
+                          <span
+                            className={`h-[2px] min-w-[20px] flex-1 rounded ${
+                              done ? "bg-[var(--brand-primary-aa)]" : "bg-[var(--border-subtle)]"
+                            }`}
+                          />
+                        )}
+                      </li>
+                    );
+                  })}
+                </ol>
+                {isOwner && nextStep && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    data-testid="ticket-advance-status-btn"
+                    onClick={() => void handleStatusChange(nextStep.next)}
+                    className="h-8 px-3 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
+                  >
+                    {nextStep.label}
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             </div>
 
-            {detail.messages.length === 0 ? (
-              <p className="text-center text-[12px] text-[var(--text-muted)] py-3">
-                No replies yet.
-              </p>
-            ) : (
-              detail.messages.map((m) => (
-                <div
-                  key={m.id}
-                  className={`rounded-[var(--radius-lg)] border p-3.5 space-y-1 ${
-                    m.isInternal
-                      ? "border-amber-500/40 bg-amber-500/10"
-                      : m.senderRole === "staff"
-                        ? "border-[var(--border-strong)] bg-[var(--bg-peach-soft)] ml-6"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] mr-6"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5">
-                      {m.senderDisplayName}
-                      {m.isInternal ? (
-                        <StatusBadge tone="warning">Internal Note</StatusBadge>
-                      ) : (
-                        <StatusBadge tone={m.senderRole === "staff" ? "info" : "neutral"}>
-                          {m.senderRole === "staff" ? "Staff" : "Customer"}
-                        </StatusBadge>
-                      )}
+            {/* Public Customer Conversation Thread */}
+            <div className="p-4 sm:p-5 space-y-3.5">
+              <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="w-7 h-7 rounded-full bg-[var(--bg-peach)] text-[var(--brand-link-aa)] text-[11px] font-bold flex items-center justify-center">
+                      {getStaffInitials(detail.customer.fullName)}
                     </span>
-                    <span className="font-mono text-[var(--text-muted)]">
-                      {formatDateWib(m.createdAt, true)}
-                    </span>
+                    <span className="text-[12.5px] font-bold">{detail.customer.fullName}</span>
+                    <StatusBadge tone="neutral">Customer</StatusBadge>
                   </div>
-                  <p className="text-[13px] leading-relaxed text-[var(--text-primary)]">{m.body}</p>
-                  {m.attachments && m.attachments.length > 0 && (
-                    <div className="flex flex-wrap gap-2 pt-1.5">
-                      {m.attachments.map((att) => (
+                  <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                    {formatDateWib(detail.createdAt, true)}
+                  </span>
+                </div>
+                <p className="text-[13px] leading-relaxed text-[var(--text-primary)]">{detail.message}</p>
+                {detail.attachments.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex flex-wrap gap-2">
+                      {detail.attachments.map((att) => (
                         <button
                           key={att.id}
                           type="button"
                           onClick={() => setLightbox({ url: att.url, name: att.originalName })}
-                          className="w-14 h-14 rounded-[var(--radius-md)] overflow-hidden border border-[var(--border-strong)] bg-[var(--bg-elevated)] cursor-pointer hover:opacity-90"
+                          className="w-16 h-16 rounded-[var(--radius-md)] overflow-hidden border border-[var(--border-strong)] bg-[var(--bg-elevated)] cursor-pointer hover:opacity-90"
                           title={`Inspect ${att.originalName}`}
                         >
                           <img src={att.url} alt={att.originalName} className="w-full h-full object-cover" />
                         </button>
                       ))}
                     </div>
-                  )}
-                </div>
-              ))
-            )}
-          </div>
+                    <p className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                      <Paperclip className="w-3 h-3" aria-hidden="true" />
+                      {detail.attachments.length} private WebP attachment(s)
+                    </p>
+                  </div>
+                )}
+              </div>
 
-          {/* Ownership-Gated Reply & Internal Note Composer */}
-          <div className="p-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/40 space-y-2.5">
-            {!canMutate ? (
-              <p
-                data-testid="tickets-developer-readonly-notice"
-                className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[12px] text-[var(--text-secondary)]"
-              >
-                Developer Audit Mode: Support Tickets are strictly read-only.
-              </p>
-            ) : isUnassigned ? (
-              <div
-                data-testid="ticket-unassigned-lock-banner"
-                className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-4 py-3 text-[13px]"
-              >
-                <span className="text-[var(--text-secondary)] inline-flex items-center gap-2">
-                  <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  Take this support ticket to reply, save internal notes, or change priority.
-                </span>
-                <button
-                  type="button"
-                  data-testid="ticket-detail-take-btn"
-                  onClick={() => setTakeConfirmOpen(true)}
-                  className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              {publicMessages.length === 0 ? (
+                <p className="text-center text-[12px] text-[var(--text-muted)] py-3">
+                  No customer replies yet.
+                </p>
+              ) : (
+                publicMessages.map((m) => (
+                  <div
+                    key={m.id}
+                    className={`rounded-[var(--radius-lg)] border p-3.5 space-y-1 ${
+                      m.senderRole === "staff"
+                        ? "border-[var(--border-strong)] bg-[var(--bg-peach-soft)] ml-6"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] mr-6"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5">
+                        {m.senderDisplayName}
+                        <StatusBadge tone={m.senderRole === "staff" ? "info" : "neutral"}>
+                          {m.senderRole === "staff" ? "Staff" : "Customer"}
+                        </StatusBadge>
+                      </span>
+                      <span className="font-mono text-[var(--text-muted)]">
+                        {formatDateWib(m.createdAt, true)}
+                      </span>
+                    </div>
+                    <p className="text-[13px] leading-relaxed text-[var(--text-primary)]">{m.body}</p>
+                    {m.attachments && m.attachments.length > 0 && (
+                      <div className="flex flex-wrap gap-2 pt-1.5">
+                        {m.attachments.map((att) => (
+                          <button
+                            key={att.id}
+                            type="button"
+                            onClick={() => setLightbox({ url: att.url, name: att.originalName })}
+                            className="w-14 h-14 rounded-[var(--radius-md)] overflow-hidden border border-[var(--border-strong)] bg-[var(--bg-elevated)] cursor-pointer hover:opacity-90"
+                            title={`Inspect ${att.originalName}`}
+                          >
+                            <img src={att.url} alt={att.originalName} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Ownership-Gated Public Customer Reply Composer */}
+            <div className="p-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/40 space-y-2.5">
+              {!canMutate ? (
+                <p
+                  data-testid="tickets-developer-readonly-notice"
+                  className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[12px] text-[var(--text-secondary)]"
                 >
-                  <UserCheck className="w-4 h-4" aria-hidden="true" />
-                  Take Support Ticket
-                </button>
-              </div>
-            ) : detail.status === "resolved" || detail.status === "closed" ? (
-              <div
-                role="status"
-                data-testid="ticket-closed-lock-banner"
-                className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-[12.5px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-2"
-              >
-                <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
-                This ticket is resolved and auto-closed — further replies are locked.
-              </div>
-            ) : isOwnedByOther ? (
-              <div
-                role="status"
-                data-testid="ticket-ownership-lock-banner"
-                className="rounded-[var(--radius-md)] border border-[var(--status-warning-ink)]/40 bg-[var(--status-warning-bg)] px-3.5 py-2.5 text-[12.5px] font-medium text-[var(--status-warning-ink)] inline-flex items-center gap-2"
-              >
-                <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
-                Owned by <strong>{detail.assigneeName ?? "another admin"}</strong> — read-only mode.
-              </div>
-            ) : (
-              <form onSubmit={handleReply} className="space-y-2">
-                <div className="flex items-center gap-4 border-b border-[var(--border-subtle)]">
+                  Developer Audit Mode: Support Tickets are strictly read-only.
+                </p>
+              ) : isUnassigned ? (
+                <div
+                  data-testid="ticket-unassigned-lock-banner"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-4 py-3 text-[13px]"
+                >
+                  <span className="text-[var(--text-secondary)] inline-flex items-center gap-2">
+                    <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    Take this support ticket to reply, save internal notes, or change priority.
+                  </span>
                   <button
                     type="button"
-                    onClick={() => setComposerMode("public")}
-                    className={`pb-1.5 text-[12.5px] font-semibold border-b-2 cursor-pointer ${
-                      composerMode === "public"
-                        ? "border-[var(--brand-primary-aa)] text-[var(--text-primary)]"
-                        : "border-transparent text-[var(--text-muted)]"
-                    }`}
+                    data-testid="ticket-detail-take-btn"
+                    onClick={() => setTakeConfirmOpen(true)}
+                    className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    Public Reply
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="ticket-internal-note-tab"
-                    onClick={() => setComposerMode("internal")}
-                    className={`pb-1.5 text-[12.5px] font-semibold border-b-2 inline-flex items-center gap-1 cursor-pointer ${
-                      composerMode === "internal"
-                        ? "border-amber-600 text-[var(--text-primary)]"
-                        : "border-transparent text-[var(--text-muted)]"
-                    }`}
-                  >
-                    <Lock className="w-3 h-3" aria-hidden="true" />
-                    Internal Note
+                    <UserCheck className="w-4 h-4" aria-hidden="true" />
+                    Take Support Ticket
                   </button>
                 </div>
+              ) : isClosedOrInactive ? (
+                <div
+                  role="status"
+                  data-testid="ticket-closed-lock-banner"
+                  className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-[12.5px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-2"
+                >
+                  <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  This ticket is resolved and auto-closed — further replies are locked.
+                </div>
+              ) : isOwnedByOther ? (
+                <div
+                  role="status"
+                  data-testid="ticket-ownership-lock-banner"
+                  className="rounded-[var(--radius-md)] border border-[var(--status-warning-ink)]/40 bg-[var(--status-warning-bg)] px-3.5 py-2.5 text-[12.5px] font-medium text-[var(--status-warning-ink)] inline-flex items-center gap-2"
+                >
+                  <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  Owned by <strong>{detail.assigneeName ?? "another admin"}</strong> — read-only mode.
+                </div>
+              ) : (
+                <form onSubmit={handleReply} className="space-y-2">
+                  <label htmlFor="ticket-public-reply" className="block text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    Customer Reply
+                  </label>
+                  <textarea
+                    id="ticket-public-reply"
+                    rows={3}
+                    data-testid="ticket-reply-input"
+                    value={replyDraft}
+                    onChange={(e) => setReplyDraft(e.target.value)}
+                    placeholder={`Write a reply to ${detail.customer.fullName}...`}
+                    className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] disabled:opacity-60"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-[var(--text-muted)]">
+                      Visible to customer · customer notified on send
+                    </span>
+                    <button
+                      type="submit"
+                      disabled={busy || !replyDraft.trim()}
+                      data-testid="ticket-reply-send"
+                      className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      Send Reply
+                      <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          </section>
+
+          {/* Separated Admin-Only Internal Note Panel BELOW Customer Chat Window */}
+          <section
+            data-testid="ticket-internal-note-panel"
+            aria-label="Internal Notes"
+            className="rounded-[var(--radius-lg)] border border-[var(--status-warning-ink)]/35 bg-[var(--status-warning-bg)]/30 p-4 sm:p-5 space-y-3.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-7 h-7 rounded-[var(--radius-md)] bg-[var(--status-warning-bg)] text-[var(--status-warning-ink)] inline-flex items-center justify-center shrink-0">
+                  <ShieldAlert className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <h2 className="text-[15px] font-bold text-[var(--text-primary)]">
+                  Internal Notes
+                </h2>
+              </div>
+              <StatusBadge tone="warning">
+                Admin Only — Never Visible to Customer
+              </StatusBadge>
+            </div>
+
+            {internalNotes.length === 0 ? (
+              <p className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3 text-[12.5px] text-[var(--text-muted)]">
+                No internal notes yet. Notes saved here stay private to operations staff.
+              </p>
+            ) : (
+              <div className="space-y-2.5" data-testid="ticket-internal-notes-list">
+                {internalNotes.map((note) => (
+                  <div
+                    key={note.id}
+                    data-testid="ticket-internal-note-item"
+                    className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 space-y-1"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5">
+                        {note.senderDisplayName}
+                        <StatusBadge tone="warning">Internal Note</StatusBadge>
+                      </span>
+                      <span className="font-mono text-[var(--text-muted)]">
+                        {formatDateWib(note.createdAt, true)}
+                      </span>
+                    </div>
+                    <p className="text-[13px] leading-relaxed text-[var(--text-primary)]">
+                      {note.body}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {isOwner && !isClosedOrInactive ? (
+              <form onSubmit={handleSaveInternalNote} className="space-y-2 pt-1">
+                <label
+                  htmlFor="ticket-internal-note-textarea"
+                  className="block text-[12px] font-semibold text-[var(--text-primary)]"
+                >
+                  Add Internal Note
+                </label>
                 <textarea
-                  rows={3}
-                  data-testid="ticket-reply-input"
-                  value={replyDraft}
-                  onChange={(e) => setReplyDraft(e.target.value)}
-                  placeholder={
-                    composerMode === "internal"
-                      ? "Write a staff-only internal note (never visible to customer)..."
-                      : `Write a reply to ${detail.customer.fullName}...`
-                  }
-                  className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] disabled:opacity-60"
+                  id="ticket-internal-note-textarea"
+                  rows={2}
+                  data-testid="ticket-internal-note-input"
+                  value={internalNoteDraft}
+                  onChange={(e) => setInternalNoteDraft(e.target.value)}
+                  placeholder="Record staff-only context, warehouse checks, or handoff notes..."
+                  className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)]"
                 />
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-[var(--text-muted)]">
-                    {composerMode === "internal" ? "Staff-only · audit logged" : "Customer notified on send"}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-[var(--text-secondary)]">
+                    Staff-only · audit logged · never sent to customer
                   </span>
                   <button
                     type="submit"
-                    disabled={busy || !replyDraft.trim()}
-                    data-testid="ticket-reply-send"
-                    className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    disabled={busy || !internalNoteDraft.trim()}
+                    data-testid="ticket-internal-note-submit"
+                    className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[var(--text-primary)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                   >
-                    {composerMode === "internal" ? "Save Note" : "Send Reply"}
-                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                    <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                    Save Internal Note
                   </button>
                 </div>
               </form>
+            ) : (
+              <p
+                data-testid="ticket-internal-note-readonly"
+                className="text-[12px] text-[var(--text-secondary)] inline-flex items-center gap-1.5"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                {isClosedOrInactive
+                  ? "Internal notes are read-only because this ticket is closed."
+                  : !canMutate
+                    ? "Developer Audit Mode: Internal notes are read-only."
+                    : isUnassigned
+                      ? "Take this support ticket to add internal notes."
+                      : `Owned by ${detail.assigneeName ?? "another admin"} — internal notes are read-only.`}
+              </p>
             )}
-          </div>
-        </section>
+          </section>
+        </div>
 
-        {/* Right Context Panel: Ticket Details (NO Assignee), Customer & Linked Order */}
+        {/* Right Context Panel: Ticket Details, Status Change History, Customer & Linked Order */}
         <aside className="lg:col-span-4 space-y-3.5">
           <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 space-y-3">
             <h2 className="text-[14px] font-bold">Ticket Details</h2>
@@ -1436,7 +1881,7 @@ export function AdminTicketDetailPage() {
 
               <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
                 <span className="text-[var(--text-muted)] block font-medium">Priority</span>
-                {isOwner ? (
+                {isOwner && !isClosedOrInactive ? (
                   <div
                     role="radiogroup"
                     aria-label="Ticket priority level"
@@ -1469,14 +1914,82 @@ export function AdminTicketDetailPage() {
                     })}
                   </div>
                 ) : (
-                  <div data-testid="ticket-priority-readonly">
-                    <StatusBadge tone={detail.priority === "urgent" ? "danger" : detail.priority === "high" ? "warning" : "info"}>
+                  <div data-testid="ticket-priority-readonly" className="space-y-1.5">
+                    <StatusBadge tone={priorityBadgeTone(detail.priority)}>
                       {PRIORITY_LABELS[detail.priority]}
                     </StatusBadge>
+                    {isClosedOrInactive && (
+                      <p
+                        data-testid="ticket-priority-locked-notice"
+                        className="text-[11.5px] text-[var(--text-muted)] flex items-center gap-1.5"
+                      >
+                        <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        Priority locked — ticket is closed
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
             </div>
+          </div>
+
+          {/* Status Change History Timeline (Visible to Basic Admin, Admin Manager & Developer) */}
+          <div
+            data-testid="ticket-status-history-card"
+            className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 space-y-3"
+          >
+            <div className="flex items-center gap-2">
+              <History className="w-4 h-4 text-[var(--text-secondary)] shrink-0" aria-hidden="true" />
+              <h2 className="text-[14px] font-bold">Status Change History</h2>
+            </div>
+            <ol
+              aria-label="Status change history"
+              className="relative space-y-3.5 pl-5 before:content-[''] before:absolute before:left-[6px] before:top-2 before:bottom-2 before:w-[2px] before:bg-[var(--border-subtle)]"
+            >
+              {statusHistory.map((entry, idx) => {
+                const isLatest = idx === statusHistory.length - 1;
+                const roleLabel = formatActorRoleLabel(entry.actorRole);
+                return (
+                  <li
+                    key={entry.id}
+                    data-testid="status-history-item"
+                    className="relative space-y-1 text-[12px]"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`absolute -left-5 top-1 w-3.5 h-3.5 rounded-full border-2 ${
+                        isLatest
+                          ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)]"
+                          : "border-[var(--border-strong)] bg-[var(--bg-elevated)]"
+                      }`}
+                    />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        {entry.fromStatus
+                          ? `${formatHistoryStatusLabel(entry.fromStatus)} → ${formatHistoryStatusLabel(entry.toStatus)}`
+                          : `Opened (${formatHistoryStatusLabel(entry.toStatus)})`}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[var(--text-secondary)] font-medium">
+                        {entry.actorDisplayName}
+                      </span>
+                      <StatusBadge tone={actorRoleBadgeTone(roleLabel)}>
+                        {roleLabel}
+                      </StatusBadge>
+                    </div>
+                    {entry.note && (
+                      <p className="text-[11.5px] text-[var(--text-muted)] leading-snug">
+                        {entry.note}
+                      </p>
+                    )}
+                    <p className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                      {formatDateWib(entry.createdAt, true)}
+                    </p>
+                  </li>
+                );
+              })}
+            </ol>
           </div>
 
           <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 space-y-3">

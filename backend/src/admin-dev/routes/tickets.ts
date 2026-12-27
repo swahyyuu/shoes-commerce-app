@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import {
   AppError,
@@ -13,7 +13,13 @@ import {
   type AppEnv,
   type IStorageAdapter,
 } from "../../common/index.js";
-import { isTicketCategoryEscalatable } from "@aus/shared/contracts/common";
+import {
+  isTicketCategoryEscalatable,
+  OpsTicketListQuerySchema,
+  TicketPrioritySchema,
+  TicketStatusSchema,
+  type TicketStatus,
+} from "@aus/shared/contracts/common";
 import { formatDateWib } from "@aus/shared/utils/format";
 import { appendAuditLog } from "../audit.js";
 import { emitOpsNotification } from "../notifications.js";
@@ -24,16 +30,6 @@ import {
 } from "../typed-confirmation.js";
 import type { StaffAuthRealm } from "../auth-realm.js";
 
-const TicketStatusSchema = z.enum(["open", "in_progress", "resolved", "closed"]);
-const TicketPrioritySchema = z.enum(["low", "normal", "high", "urgent"]);
-const TicketListQuerySchema = z.object({
-  status: z.enum(["all", "open", "in_progress", "resolved", "closed"]).default("all"),
-  priority: z.enum(["all", "low", "normal", "high", "urgent"]).default("all"),
-  assigneeStaffId: z.string().trim().max(64).optional(),
-  category: z.string().trim().max(64).optional(),
-  sort: z.enum(["oldest", "newest"]).default("oldest"),
-  q: z.string().trim().max(80).optional(),
-});
 const StaffReplySchema = z.object({
   body: z.string().trim().min(1).max(2000),
   isInternal: z.boolean().default(false),
@@ -45,7 +41,7 @@ const EscalateReturnSchema = z.object({
   reason: z.string().trim().max(500).optional(),
 });
 const OwnerPrioritySchema = z.object({
-  priority: z.enum(["normal", "high", "urgent"]),
+  priority: TicketPrioritySchema,
 });
 const StatusPatchSchema = z.object({
   status: TicketStatusSchema,
@@ -83,12 +79,81 @@ const TicketCodeParamSchema = z.object({
     .regex(/^TKT-[A-Z0-9]{6}$/, "Invalid ticket code"),
 });
 
-const ALLOWED_TICKET_TRANSITIONS: Record<z.infer<typeof TicketStatusSchema>, Array<z.infer<typeof TicketStatusSchema>>> = {
+const ALLOWED_TICKET_TRANSITIONS: Record<TicketStatus, TicketStatus[]> = {
   open: ["in_progress", "resolved", "closed"],
   in_progress: ["resolved", "closed"],
   resolved: ["closed"],
   closed: [],
 };
+
+interface TicketStatusHistoryItem {
+  id: string;
+  fromStatus: string | null;
+  toStatus: string;
+  actorDisplayName: string;
+  actorRole: string;
+  note: string | null;
+  createdAt: string;
+}
+
+function formatTicketActorRole(role: string): string {
+  switch (role) {
+    case "ordinary_admin":
+      return "Basic Admin";
+    case "admin_manager":
+      return "Admin Manager";
+    case "developer":
+      return "Developer";
+    case "customer":
+      return "Customer";
+    default:
+      return role;
+  }
+}
+
+async function appendTicketStatusHistory(
+  executor: Pool | PoolClient,
+  entry: {
+    ticketId: string;
+    fromStatus: string | null;
+    toStatus: string;
+    actorStaffId: string | null;
+    actorDisplayName: string;
+    actorRole: string;
+    note?: string | null;
+    createdAtOffsetMs?: number;
+  }
+): Promise<TicketStatusHistoryItem> {
+  const id = `sth_${generateNonSequentialId(16)}`;
+  const roleLabel = formatTicketActorRole(entry.actorRole);
+  const offsetMs = entry.createdAtOffsetMs ?? 0;
+  const res = await executor.query<{ created_at: Date }>(
+    `INSERT INTO commerce.support_ticket_status_history (
+       id, ticket_id, from_status, to_status, actor_staff_id, actor_display_name, actor_role, note, created_at
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8, NOW() + ($9::double precision * INTERVAL '1 millisecond'))
+     RETURNING created_at`,
+    [
+      id,
+      entry.ticketId,
+      entry.fromStatus,
+      entry.toStatus,
+      entry.actorStaffId,
+      entry.actorDisplayName,
+      roleLabel,
+      entry.note ?? null,
+      offsetMs,
+    ]
+  );
+  return {
+    id,
+    fromStatus: entry.fromStatus,
+    toStatus: entry.toStatus,
+    actorDisplayName: entry.actorDisplayName,
+    actorRole: roleLabel,
+    note: entry.note ?? null,
+    createdAt: res.rows[0]!.created_at.toISOString(),
+  };
+}
 
 interface OpsAttachmentRow {
   id: string;
@@ -127,7 +192,7 @@ export async function registerOpsTicketRoutes(
   // List/filter all customer tickets (ordinary_admin, admin_manager, developer read-only audit)
   app.get("/api/ops/tickets", async (req, reply) => {
     await deps.realm.requireStaffSession(req, reply);
-    const query = parseOrThrow(TicketListQuerySchema, req.query ?? {});
+    const query = parseOrThrow(OpsTicketListQuerySchema, req.query ?? {});
     const params: unknown[] = [];
     const where: string[] = [];
 
@@ -201,7 +266,7 @@ export async function registerOpsTicketRoutes(
        LEFT JOIN auth_staff.staff_accounts sa ON sa.id = st.assignee_staff_id
        LEFT JOIN commerce.return_exchange_requests r ON r.id = st.linked_return_id
        ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
-       ORDER BY st.created_at ${query.sort === "newest" ? "DESC" : "ASC"}
+       ORDER BY st.created_at ${query.sort === "oldest" ? "ASC" : "DESC"}, st.id ${query.sort === "oldest" ? "ASC" : "DESC"}
        LIMIT 100`,
       params
     );
@@ -436,6 +501,16 @@ export async function registerOpsTicketRoutes(
       ]
     );
 
+    await appendTicketStatusHistory(deps.pool, {
+      ticketId,
+      fromStatus: null,
+      toStatus: "open",
+      actorStaffId: staff.id,
+      actorDisplayName: staff.full_name,
+      actorRole: staff.role,
+      note: "Ticket created by staff",
+    });
+
     await appendAuditLog(deps.pool, {
       actorId: staff.id,
       actorRole: staff.role,
@@ -528,7 +603,7 @@ export async function registerOpsTicketRoutes(
       throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
     }
 
-    const [msgRes, attRes] = await Promise.all([
+    const [msgRes, attRes, histRes] = await Promise.all([
       deps.pool.query<{
         id: string;
         sender_role: "customer" | "staff";
@@ -550,7 +625,43 @@ export async function registerOpsTicketRoutes(
          ORDER BY created_at ASC`,
         [row.id]
       ),
+      deps.pool.query<{
+        id: string;
+        from_status: string | null;
+        to_status: string;
+        actor_display_name: string;
+        actor_role: string;
+        note: string | null;
+        created_at: Date;
+      }>(
+        `SELECT id, from_status, to_status, actor_display_name, actor_role, note, created_at
+         FROM commerce.support_ticket_status_history
+         WHERE ticket_id = $1
+         ORDER BY created_at ASC, id ASC`,
+        [row.id]
+      ),
     ]);
+
+    const statusHistory: TicketStatusHistoryItem[] = histRes.rows.map((h) => ({
+      id: h.id,
+      fromStatus: h.from_status,
+      toStatus: h.to_status,
+      actorDisplayName: h.actor_display_name,
+      actorRole: formatTicketActorRole(h.actor_role),
+      note: h.note,
+      createdAt: h.created_at.toISOString(),
+    }));
+    if (!statusHistory.some((h) => h.fromStatus === null && h.toStatus === "open")) {
+      statusHistory.unshift({
+        id: `sth_init_${row.id}`,
+        fromStatus: null,
+        toStatus: "open",
+        actorDisplayName: "Customer",
+        actorRole: "Customer",
+        note: "Support ticket submitted",
+        createdAt: row.created_at.toISOString(),
+      });
+    }
 
     const attByMsg = new Map<string, ReturnType<typeof serializeOpsAttachment>[]>();
     const serializedAllAtts = attRes.rows.map((a) => {
@@ -611,6 +722,7 @@ export async function registerOpsTicketRoutes(
           createdAt: m.created_at.toISOString(),
         })),
         attachments: serializedAllAtts,
+        statusHistory,
         createdAt: row.created_at.toISOString(),
         updatedAt: row.updated_at.toISOString(),
         inProgressAt: row.in_progress_at ? row.in_progress_at.toISOString() : null,
@@ -686,8 +798,8 @@ export async function registerOpsTicketRoutes(
         if (!ticket) {
           throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
         }
-        if (ticket.status === "closed") {
-          throw new AppError(409, "TICKET_CLOSED", "Cannot take a closed ticket.");
+        if (ticket.status === "resolved" || ticket.status === "closed") {
+          throw new AppError(409, "TICKET_CLOSED", "Cannot take a resolved or closed ticket.");
         }
         if (ticket.assignee_staff_id && ticket.assignee_staff_id !== staff.id) {
           throw new AppError(
@@ -723,6 +835,21 @@ export async function registerOpsTicketRoutes(
             409,
             "TICKET_OWNED_BY_OTHER_ADMIN",
             "This ticket was just claimed by another admin."
+          );
+        }
+
+        const historyEntries: TicketStatusHistoryItem[] = [];
+        if (ticket.status !== nextStatus) {
+          historyEntries.push(
+            await appendTicketStatusHistory(client, {
+              ticketId: ticket.id,
+              fromStatus: ticket.status,
+              toStatus: nextStatus,
+              actorStaffId: staff.id,
+              actorDisplayName: staff.full_name,
+              actorRole: staff.role,
+              note: "Claimed support ticket",
+            })
           );
         }
 
@@ -768,6 +895,7 @@ export async function registerOpsTicketRoutes(
           assigneeName: staff.full_name,
           inProgressAt: updRes.rows[0].in_progress_at ? updRes.rows[0].in_progress_at.toISOString() : null,
           updatedAt: updRes.rows[0].updated_at.toISOString(),
+          historyEntries,
         };
       } catch (err) {
         await client.query("ROLLBACK").catch(() => undefined);
@@ -778,7 +906,7 @@ export async function registerOpsTicketRoutes(
     }
   );
 
-  // Owner-only ticket priority update (single choice: normal | high | urgent; Developer -> 403)
+  // Owner-only ticket priority update (single choice: low | normal | high | urgent; locked when resolved/closed; Developer -> 403)
   app.patch<{ Params: { ticketCode: string } }>(
     "/api/ops/tickets/:ticketCode/priority",
     async (req, reply) => {
@@ -794,15 +922,23 @@ export async function registerOpsTicketRoutes(
       const cur = await deps.pool.query<{
         id: string;
         ticket_code: string;
+        status: string;
         priority: string;
         assignee_staff_id: string | null;
       }>(
-        "SELECT id, ticket_code, priority, assignee_staff_id FROM commerce.support_tickets WHERE ticket_code = $1 LIMIT 1",
+        "SELECT id, ticket_code, status, priority, assignee_staff_id FROM commerce.support_tickets WHERE ticket_code = $1 LIMIT 1",
         [paramParsed.data.ticketCode]
       );
       const existing = cur.rows[0];
       if (!existing) {
         throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
+      }
+      if (existing.status === "closed" || existing.status === "resolved") {
+        throw new AppError(
+          409,
+          "TICKET_CLOSED",
+          "Priority cannot be changed once a support ticket is resolved or closed."
+        );
       }
       if (!existing.assignee_staff_id) {
         throw new AppError(
@@ -918,6 +1054,21 @@ export async function registerOpsTicketRoutes(
         [ticket.id, nextStatus, nextAssignee]
       );
 
+      const historyEntries: TicketStatusHistoryItem[] = [];
+      if (ticket.status !== nextStatus) {
+        historyEntries.push(
+          await appendTicketStatusHistory(deps.pool, {
+            ticketId: ticket.id,
+            fromStatus: ticket.status,
+            toStatus: nextStatus,
+            actorStaffId: staff.id,
+            actorDisplayName: staff.full_name,
+            actorRole: staff.role,
+            note: "Moved to In-Progress on first staff reply",
+          })
+        );
+      }
+
       if (isInternal) {
         await appendAuditLog(deps.pool, {
           actorId: staff.id,
@@ -947,6 +1098,7 @@ export async function registerOpsTicketRoutes(
       return reply.status(201).send({
         status: nextStatus,
         assigneeStaffId: nextAssignee,
+        historyEntries,
         message: {
           id: msgId,
           senderRole: "staff",
@@ -1155,6 +1307,21 @@ export async function registerOpsTicketRoutes(
           [ticket.id, returnId, staff.id, staff.full_name]
         );
 
+        const historyEntries: TicketStatusHistoryItem[] = [];
+        if (ticket.status === "open") {
+          historyEntries.push(
+            await appendTicketStatusHistory(client, {
+              ticketId: ticket.id,
+              fromStatus: "open",
+              toStatus: "in_progress",
+              actorStaffId: staff.id,
+              actorDisplayName: staff.full_name,
+              actorRole: staff.role,
+              note: `Escalated to ${returnCode} (${body.requestType === "size_exchange" ? "Size Exchange" : "Return"})`,
+            })
+          );
+        }
+
         const ipSummary = summarizeIp(req.ip);
         await appendAuditLog(client, {
           actorId: staff.id,
@@ -1210,6 +1377,7 @@ export async function registerOpsTicketRoutes(
 
         await client.query("COMMIT");
         return reply.status(201).send({
+          historyEntries,
           returnRequest: {
             id: returnId,
             returnCode,
@@ -1245,10 +1413,11 @@ export async function registerOpsTicketRoutes(
       const cur = await deps.pool.query<{
         id: string;
         ticket_code: string;
+        status: string;
         priority: string;
         assignee_staff_id: string | null;
       }>(
-        "SELECT id, ticket_code, priority, assignee_staff_id FROM commerce.support_tickets WHERE ticket_code = $1 LIMIT 1",
+        "SELECT id, ticket_code, status, priority, assignee_staff_id FROM commerce.support_tickets WHERE ticket_code = $1 LIMIT 1",
         [paramParsed.data.ticketCode]
       );
       const existing = cur.rows[0];
@@ -1256,6 +1425,13 @@ export async function registerOpsTicketRoutes(
         throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
       }
       if (body.priority !== undefined) {
+        if (existing.status === "closed" || existing.status === "resolved") {
+          throw new AppError(
+            409,
+            "TICKET_CLOSED",
+            "Priority cannot be changed once a support ticket is resolved or closed."
+          );
+        }
         if (!existing.assignee_staff_id) {
           throw new AppError(
             409,
@@ -1320,7 +1496,7 @@ export async function registerOpsTicketRoutes(
     }
   );
 
-  // Strict forward status transitions (open -> in_progress -> resolved -> closed), Developer -> 403
+  // Strict forward status transitions (open -> in_progress -> resolved -> auto-closed), Developer -> 403
   app.patch<{ Params: { ticketCode: string } }>(
     "/api/ops/tickets/:ticketCode/status",
     async (req, reply) => {
@@ -1333,113 +1509,170 @@ export async function registerOpsTicketRoutes(
       }
       const { status: nextStatus } = parseOrThrow(StatusPatchSchema, req.body);
 
-      const tRes = await deps.pool.query<{
-        id: string;
-        ticket_code: string;
-        user_id: string;
-        status: z.infer<typeof TicketStatusSchema>;
-        assignee_staff_id: string | null;
-        resolved_at: Date | null;
-        closed_at: Date | null;
-      }>(
-        `SELECT id, ticket_code, user_id, status, assignee_staff_id, resolved_at, closed_at
-         FROM commerce.support_tickets
-         WHERE ticket_code = $1
-         LIMIT 1`,
-        [paramParsed.data.ticketCode]
-      );
-      const ticket = tRes.rows[0];
-      if (!ticket) {
-        throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
-      }
-      if (ticket.assignee_staff_id && ticket.assignee_staff_id !== staff.id) {
-        throw new AppError(
-          409,
-          "TICKET_OWNED_BY_OTHER_ADMIN",
-          "This ticket is assigned to another admin. Reassign it explicitly before changing status."
+      const client = await deps.pool.connect();
+      try {
+        await client.query("BEGIN");
+        const tRes = await client.query<{
+          id: string;
+          ticket_code: string;
+          user_id: string;
+          status: TicketStatus;
+          assignee_staff_id: string | null;
+          resolved_at: Date | null;
+          closed_at: Date | null;
+        }>(
+          `SELECT id, ticket_code, user_id, status, assignee_staff_id, resolved_at, closed_at
+           FROM commerce.support_tickets
+           WHERE ticket_code = $1
+           FOR UPDATE`,
+          [paramParsed.data.ticketCode]
         );
-      }
-      if (ticket.status === nextStatus) {
+        const ticket = tRes.rows[0];
+        if (!ticket) {
+          throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
+        }
+        if (ticket.assignee_staff_id && ticket.assignee_staff_id !== staff.id) {
+          throw new AppError(
+            409,
+            "TICKET_OWNED_BY_OTHER_ADMIN",
+            "This ticket is assigned to another admin. Reassign it explicitly before changing status."
+          );
+        }
+        // Idempotent no-op for already-finalized closed or same non-resolved status
+        if (ticket.status === nextStatus && nextStatus !== "resolved") {
+          await client.query("COMMIT");
+          return {
+            ticketCode: ticket.ticket_code,
+            status: ticket.status,
+            resolvedAt: ticket.resolved_at ? ticket.resolved_at.toISOString() : null,
+            closedAt: ticket.closed_at ? ticket.closed_at.toISOString() : null,
+            autoClosed: false,
+            historyEntries: [] as TicketStatusHistoryItem[],
+          };
+        }
+        const isLegacyResolveAutoClose = ticket.status === "resolved" && nextStatus === "resolved";
+        if (!isLegacyResolveAutoClose && !ALLOWED_TICKET_TRANSITIONS[ticket.status].includes(nextStatus)) {
+          throw new AppError(
+            409,
+            "INVALID_STATUS_TRANSITION",
+            `Cannot transition ticket from ${ticket.status} to ${nextStatus}`
+          );
+        }
+
+        // Locked terminal rule: resolving a ticket atomically auto-closes it (resolved_at + closed_at + status='closed')
+        const autoClose = nextStatus === "resolved" || nextStatus === "closed";
+        const persistedStatus: TicketStatus = autoClose ? "closed" : nextStatus;
+
+        const upd = await client.query<{
+          updated_at: Date;
+          in_progress_at: Date | null;
+          resolved_at: Date | null;
+          closed_at: Date | null;
+        }>(
+          `UPDATE commerce.support_tickets
+           SET status = $2,
+               in_progress_at = CASE WHEN $2 IN ('in_progress', 'closed') THEN COALESCE(in_progress_at, NOW()) ELSE in_progress_at END,
+               resolved_at = CASE WHEN $2 = 'closed' THEN COALESCE(resolved_at, NOW()) ELSE resolved_at END,
+               closed_at = CASE WHEN $2 = 'closed' THEN COALESCE(closed_at, NOW()) ELSE closed_at END,
+               updated_at = NOW()
+           WHERE id = $1
+           RETURNING updated_at, in_progress_at, resolved_at, closed_at`,
+          [ticket.id, persistedStatus]
+        );
+
+        const historyEntries: TicketStatusHistoryItem[] = [];
+        if (nextStatus === "resolved" && ticket.status !== "resolved") {
+          historyEntries.push(
+            await appendTicketStatusHistory(client, {
+              ticketId: ticket.id,
+              fromStatus: ticket.status,
+              toStatus: "resolved",
+              actorStaffId: staff.id,
+              actorDisplayName: staff.full_name,
+              actorRole: staff.role,
+              note: "Marked resolved by staff",
+            })
+          );
+          historyEntries.push(
+            await appendTicketStatusHistory(client, {
+              ticketId: ticket.id,
+              fromStatus: "resolved",
+              toStatus: "closed",
+              actorStaffId: staff.id,
+              actorDisplayName: staff.full_name,
+              actorRole: staff.role,
+              note: "Auto-closed upon resolution",
+              createdAtOffsetMs: 1,
+            })
+          );
+        } else {
+          historyEntries.push(
+            await appendTicketStatusHistory(client, {
+              ticketId: ticket.id,
+              fromStatus: ticket.status,
+              toStatus: persistedStatus,
+              actorStaffId: staff.id,
+              actorDisplayName: staff.full_name,
+              actorRole: staff.role,
+              note:
+                persistedStatus === "closed"
+                  ? "Closed by staff"
+                  : "Moved to In-Progress by staff",
+            })
+          );
+        }
+
+        await appendAuditLog(client, {
+          actorId: staff.id,
+          actorRole: staff.role,
+          eventType: "SUPPORT_TICKET_STATUS_UPDATED",
+          targetType: "support_ticket",
+          targetId: ticket.ticket_code,
+          beforeJson: { status: ticket.status },
+          afterJson: {
+            requestedStatus: nextStatus,
+            status: persistedStatus,
+            autoClosed: nextStatus === "resolved",
+          },
+          ipSummary: summarizeIp(req.ip),
+          reason:
+            nextStatus === "resolved"
+              ? "Staff resolved ticket (auto-closed and locked)"
+              : "Staff updated support ticket status",
+        });
+
+        if (autoClose) {
+          await client.query(
+            `INSERT INTO commerce.notifications (
+               id, recipient_type, recipient_id, event_type, title, body, link_path
+             ) VALUES ($1,'customer',$2,'SUPPORT_TICKET_RESOLVED',$3,$4,$5)`,
+            [
+              `ntf_${generateNonSequentialId(16)}`,
+              ticket.user_id,
+              `Ticket ${ticket.ticket_code} resolved`,
+              "Your support ticket is resolved and closed. Open a new ticket if you still need help.",
+              `/account/support/tickets/${encodeURIComponent(ticket.ticket_code)}`,
+            ]
+          );
+        }
+
+        await client.query("COMMIT");
         return {
           ticketCode: ticket.ticket_code,
-          status: ticket.status,
-          resolvedAt: ticket.resolved_at ? ticket.resolved_at.toISOString() : null,
-          closedAt: ticket.closed_at ? ticket.closed_at.toISOString() : null,
-          autoClosed: false,
-        };
-      }
-      if (!ALLOWED_TICKET_TRANSITIONS[ticket.status].includes(nextStatus)) {
-        throw new AppError(
-          409,
-          "INVALID_STATUS_TRANSITION",
-          `Cannot transition ticket from ${ticket.status} to ${nextStatus}`
-        );
-      }
-
-      // Locked terminal rule: resolving a ticket atomically auto-closes it (resolved_at + closed_at + status='closed')
-      const autoClose = nextStatus === "resolved" || nextStatus === "closed";
-      const persistedStatus: z.infer<typeof TicketStatusSchema> = autoClose ? "closed" : nextStatus;
-
-      const upd = await deps.pool.query<{
-        updated_at: Date;
-        in_progress_at: Date | null;
-        resolved_at: Date | null;
-        closed_at: Date | null;
-      }>(
-        `UPDATE commerce.support_tickets
-         SET status = $2,
-             in_progress_at = CASE WHEN $2 IN ('in_progress', 'closed') THEN COALESCE(in_progress_at, NOW()) ELSE in_progress_at END,
-             resolved_at = CASE WHEN $2 = 'closed' THEN COALESCE(resolved_at, NOW()) ELSE resolved_at END,
-             closed_at = CASE WHEN $2 = 'closed' THEN COALESCE(closed_at, NOW()) ELSE closed_at END,
-             updated_at = NOW()
-         WHERE id = $1
-         RETURNING updated_at, in_progress_at, resolved_at, closed_at`,
-        [ticket.id, persistedStatus]
-      );
-
-      await appendAuditLog(deps.pool, {
-        actorId: staff.id,
-        actorRole: staff.role,
-        eventType: "SUPPORT_TICKET_STATUS_UPDATED",
-        targetType: "support_ticket",
-        targetId: ticket.ticket_code,
-        beforeJson: { status: ticket.status },
-        afterJson: {
-          requestedStatus: nextStatus,
           status: persistedStatus,
           autoClosed: nextStatus === "resolved",
-        },
-        ipSummary: summarizeIp(req.ip),
-        reason:
-          nextStatus === "resolved"
-            ? "Staff resolved ticket (auto-closed and locked)"
-            : "Staff updated support ticket status",
-      });
-
-      if (autoClose) {
-        await deps.pool.query(
-          `INSERT INTO commerce.notifications (
-             id, recipient_type, recipient_id, event_type, title, body, link_path
-           ) VALUES ($1,'customer',$2,'SUPPORT_TICKET_RESOLVED',$3,$4,$5)`,
-          [
-            `ntf_${generateNonSequentialId(16)}`,
-            ticket.user_id,
-            `Ticket ${ticket.ticket_code} resolved`,
-            "Your support ticket is resolved and closed. Open a new ticket if you still need help.",
-            `/account/support/tickets/${encodeURIComponent(ticket.ticket_code)}`,
-          ]
-        );
+          updatedAt: upd.rows[0]!.updated_at.toISOString(),
+          inProgressAt: upd.rows[0]!.in_progress_at ? upd.rows[0]!.in_progress_at.toISOString() : null,
+          resolvedAt: upd.rows[0]!.resolved_at ? upd.rows[0]!.resolved_at.toISOString() : null,
+          closedAt: upd.rows[0]!.closed_at ? upd.rows[0]!.closed_at.toISOString() : null,
+          historyEntries,
+        };
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw err;
+      } finally {
+        client.release();
       }
-
-      return {
-        ticketCode: ticket.ticket_code,
-        status: persistedStatus,
-        autoClosed: nextStatus === "resolved",
-        updatedAt: upd.rows[0]!.updated_at.toISOString(),
-        inProgressAt: upd.rows[0]!.in_progress_at ? upd.rows[0]!.in_progress_at.toISOString() : null,
-        resolvedAt: upd.rows[0]!.resolved_at ? upd.rows[0]!.resolved_at.toISOString() : null,
-        closedAt: upd.rows[0]!.closed_at ? upd.rows[0]!.closed_at.toISOString() : null,
-      };
     }
   );
 }
