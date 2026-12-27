@@ -116,7 +116,8 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByRole("button", { name: "Export Catalog" })).toHaveCount(0);
     await ops.openAddProductForm();
     await expect(page).toHaveURL(/\/admin\/products\/new$/);
-    await ops.fillProductDraftName("Draft Runner Pro", "DRF-RUN-01");
+    await ops.fillProductDraftName("Draft Runner Pro");
+    await expect(page.getByTestId("product-draft-sku")).toHaveValue(/^AUS-[A-Z0-9]+-[A-Z0-9]+-[A-Z0-9]+$/);
     await page.reload();
     await expect(page.getByTestId("product-draft-name")).toHaveValue(
       "Draft Runner Pro"
@@ -451,18 +452,23 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await page.getByTestId("copy-coupon-ALPHA10").click();
     await expect(page.getByTestId("copy-coupon-ALPHA10")).toContainText("COPIED");
 
-    // 2. Scheduled Flash Sales & Promo Banners (FR-add-06)
+    // 2. Redesigned 3-Route Flash Sales Overview (v1.8.0 FR-180-10)
     await navigateViaSidebar(page, "Flash Sales");
-    await expect(page.getByRole("heading", { name: /Scheduled Flash Sales/i })).toBeVisible();
-    await expect(page.getByTestId("flash-analytics-link")).toBeVisible();
-    await expect(page.getByTestId("flash-rules-btn")).toBeVisible();
-    await expect(page.getByTestId("flash-tab-ended_paused")).toBeVisible();
-    await expect(page.getByText("View telemetry not tracked")).toBeVisible();
+    await expect(page.getByRole("heading", { name: /^Flash Sales$/i })).toBeVisible();
+    await expect(page.getByTestId("flash-create-link")).toBeVisible();
+    await expect(page.getByTestId("flash-kpi-grid")).toBeVisible();
+    await expect(page.getByTestId("flash-live-status-card")).toBeVisible();
+    await expect(page.getByTestId("flash-rules-card")).toBeVisible();
+    await expect(page.getByTestId("flash-manage-settings-link")).toHaveAttribute("href", "/admin/settings");
+    await expect(page.getByTestId("flash-tab-live")).toBeVisible();
+    await expect(page.getByTestId("flash-tab-scheduled")).toBeVisible();
+    await expect(page.getByTestId("flash-tab-paused")).toBeVisible();
+    await expect(page.getByTestId("flash-tab-ended")).toBeVisible();
 
-    // Pause an active flash sale via double-confirm modal
-    const pauseBtn = page.getByRole("button", { name: "Pause Sale" }).first();
-    if (await pauseBtn.isVisible()) {
-      await pauseBtn.click();
+    // Verify destructive action triggers auto-CAPSLOCK double-confirm modal
+    const endEarlyBtn = page.getByRole("button", { name: "End Early" }).first();
+    if (await endEarlyBtn.isVisible()) {
+      await endEarlyBtn.click();
       const modal = page.getByTestId("typed-confirm-modal");
       await expect(modal).toBeVisible();
       await page.getByRole("button", { name: "Close confirmation modal" }).click();
@@ -849,9 +855,9 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByTestId("couriers-filter-btn")).toBeVisible();
     await expect(page.getByRole("region", { name: "Customer Checkout Preview" })).toBeVisible();
 
-    // 2. Flash Sales
+    // 2. Flash Sales (v1.8.0 3-route overview)
     await navigateViaSidebar(page, "Flash Sales");
-    await expect(page.getByRole("heading", { name: /Scheduled Flash Sales/i })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /^Flash Sales$/i })).toBeVisible();
     await expect(page.getByTestId("flash-filter-btn")).toBeVisible();
 
     // 3. Products + Separate /admin/products/new
@@ -1184,6 +1190,115 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     if (isDesktop) {
       await page.screenshot({ path: "../tmp/v180-w2/ops-return-review-open.png", fullPage: true });
     }
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+  });
+
+  test("O-15 @mock v1.8.0 Wave 4: 3-route Flash Sales redesign, Products 4A RBAC/Delete, Split-Screen Taxonomy & Auto-SKU", async ({
+    page,
+  }) => {
+    const isDesktop = (page.viewportSize()?.width ?? 1440) >= 1024;
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    // Enable dark theme for dark-mode reference screenshots on desktop
+    if (isDesktop) {
+      await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    }
+
+    // 1. Flash Sales Overview (/admin/flash-sales)
+    await navigateViaSidebar(page, "Flash Sales");
+    await expect(page.getByTestId("flash-sales-overview-page")).toBeVisible();
+    await expect(page.getByTestId("flash-live-status-card")).toHaveAttribute("data-state", "standby");
+    await expect(page.getByTestId("flash-rules-card")).toContainText("Non-stackable");
+    await expect(page.getByTestId("flash-manage-settings-link")).toHaveAttribute("href", "/admin/settings");
+    await expect(page.getByTestId("flash-tab-all")).toBeVisible();
+    await expect(page.getByTestId("flash-tab-live")).toBeVisible();
+    await expect(page.getByTestId("flash-tab-scheduled")).toBeVisible();
+    await expect(page.getByTestId("flash-tab-paused")).toBeVisible();
+    await expect(page.getByTestId("flash-tab-ended")).toBeVisible();
+    // Apply-gated filter check
+    await page.getByTestId("flash-filter-btn").click();
+    await page.getByRole("button", { name: "Apply", exact: true }).click();
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v180-w4/ops-flash-sales-overview-dark.png", fullPage: true });
+    } else {
+      await page.screenshot({ path: "../tmp/v180-w4/ops-w4-mobile.png", fullPage: true });
+    }
+
+    // 2. Standalone 2-Column Builder (/admin/flash-sales/new)
+    await page.getByTestId("flash-create-link").click();
+    await expect(page).toHaveURL(/\/admin\/flash-sales\/new$/);
+    await expect(page.getByTestId("flash-builder-page")).toBeVisible();
+    await expect(page.getByTestId("flash-schedule-btn")).toBeDisabled();
+    await expect(page.getByTestId("flash-save-draft-btn")).toBeEnabled();
+    await page.getByTestId("flash-builder-name").fill("New Year Sneaker Drop");
+    await expect(page.getByTestId("flash-live-preview")).toContainText("New Year Sneaker Drop");
+    // Quick-fill duration chip stays synced to actual date duration
+    await page.getByTestId("flash-duration-7d").click();
+    await expect(page.getByTestId("flash-duration-7d")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("flash-duration-weekend")).toHaveAttribute("aria-pressed", "false");
+    // Add a real shoe from catalog picker & toggle Per-Shoe Price
+    await page.getByTestId("flash-add-shoes-btn").click();
+    await page.getByTestId("flash-shoe-picker").getByRole("button", { name: "Add" }).first().click();
+    await page.getByTestId("flash-mode-pershoe").click();
+    await expect(page.getByTestId("flash-optional-extras")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v180-w4/ops-flash-sales-builder-dark.png", fullPage: true });
+    }
+
+    // 3. Flash Sale Detail / Ended Summary (/admin/flash-sales/:slug)
+    await page.goto(`${ADMIN_BASE_URL}/admin/flash-sales/year-end-local-drop`);
+    await expect(page.getByTestId("flash-detail-page")).toBeVisible();
+    await expect(page.getByTestId("flash-duplicate-btn")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v180-w4/ops-flash-sales-detail.png", fullPage: true });
+    }
+
+    // 4. Products Manager/Dev Actions (4A)
+    await navigateViaSidebar(page, "Products");
+    await expect(page.getByTestId("products-add-link")).toBeVisible();
+    await expect(page.getByTestId("products-attributes-link")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v180-w4/ops-products-admin-actions.png", fullPage: true });
+    }
+
+    // 5. Split-Screen Taxonomy (/admin/products/attributes)
+    await page.getByTestId("products-attributes-link").click();
+    await expect(page).toHaveURL(/\/admin\/products\/attributes$/);
+    await expect(page.getByTestId("products-taxonomy-page")).toBeVisible();
+    await page.getByTestId("taxonomy-group-brand").click();
+    await page.getByTestId("taxonomy-add-label").fill("Ortuseight");
+    await page.getByTestId("taxonomy-add-submit").click();
+    await expect(page.getByTestId("taxonomy-item-ortuseight")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v180-w4/ops-products-taxonomy-split.png", fullPage: true });
+    }
+
+    // 6. Add Product with Taxonomy Dropdowns + Auto-SKU (/admin/products/new via SPA link)
+    await page.getByRole("link", { name: "Add Product →" }).click();
+    await expect(page).toHaveURL(/\/admin\/products\/new$/);
+    await expect(page.getByTestId("admin-product-new-page")).toBeVisible();
+    await expect(page.getByTestId("product-draft-brand")).toContainText("Ortuseight");
+    await expect(page.getByTestId("product-draft-sku")).toHaveValue(/^AUS-[A-Z0-9]+-[A-Z0-9]+-[A-Z0-9]+$/);
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v180-w4/ops-products-new-autosku.png", fullPage: true });
+    }
+
+    // 7. Basic Admin strictly read-only on Products & 403 on /new, /attributes, /flash-sales
+    await shell.switchRole("ordinary_admin");
+    await page.goto(`${ADMIN_BASE_URL}/admin/products`);
+    await expect(page.getByTestId("products-add-link")).toHaveCount(0);
+    await expect(page.getByTestId("products-attributes-link")).toHaveCount(0);
+    await page.goto(`${ADMIN_BASE_URL}/admin/products/new`);
+    await expect(page.getByTestId("staff-permission-guard-403")).toBeVisible();
+    await page.goto(`${ADMIN_BASE_URL}/admin/products/attributes`);
+    await expect(page.getByTestId("staff-permission-guard-403")).toBeVisible();
 
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth

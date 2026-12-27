@@ -330,11 +330,11 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
       await migrator.query<{ count: number }>("SELECT COUNT(*)::int AS count FROM commerce.products")
     ).rows[0]!.count;
 
-    // 1. Missing typedConfirmationToken on product create -> 422
+    // 1. Missing typedConfirmationToken on product create -> 422 (v1.8.0 4A: Manager/Developer mutate; Basic Admin 403)
     const missingProd = await ctx.app.inject({
       method: "POST",
       url: "/api/ops/products",
-      headers: { cookie: staffCookie },
+      headers: { cookie: managerCookie },
       payload: {
         skuBaseCode: "TST-OPS-422",
         name: "Test Unconfirmed Shoe",
@@ -352,7 +352,7 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
     const wrongCaseProd = await ctx.app.inject({
       method: "POST",
       url: "/api/ops/products",
-      headers: { cookie: staffCookie },
+      headers: { cookie: managerCookie },
       payload: {
         skuBaseCode: "TST-OPS-422",
         name: "Test Unconfirmed Shoe",
@@ -383,7 +383,7 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
     const wrongCsvTok = await ctx.app.inject({
       method: "POST",
       url: "/api/ops/products/bulk-csv",
-      headers: { cookie: staffCookie },
+      headers: { cookie: managerCookie },
       payload: {
         dryRun: false,
         typedConfirmationToken: "WRONG-CSV",
@@ -489,12 +489,31 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
   });
 
   it("executes Products & Variants CRUD (create/update/soft-delete), flags low-stock <= 5, validates Bulk CSV dry-run with 0 writes, and commits Bulk CSV atomically with audit logs", async () => {
-    // 1. Create product with low-stock variant (stock 3 <= 5)
+    // 0. v1.8.0 4A: ordinary_admin is strictly read-only (403 on mutations)
     const sku = "TST-OPS-901";
-    const createRes = await ctx.app.inject({
+    const staffBlocked = await ctx.app.inject({
       method: "POST",
       url: "/api/ops/products",
       headers: { cookie: staffCookie },
+      payload: {
+        skuBaseCode: sku,
+        name: "Blocked Basic Admin Shoe",
+        brand: "Compass",
+        brandOrigin: "local",
+        gender: "unisex",
+        description: "Basic Admin must receive 403 on product creation.",
+        weightGrams: 940,
+        variants: [{ colorway: "Cream", sizeEu: 42, priceIdr: 538000, stockAvailable: 3, lowStockThreshold: 5 }],
+        typedConfirmationToken: sku,
+      },
+    });
+    expect(staffBlocked.statusCode).toBe(403);
+
+    // 1. Create product with low-stock variant (stock 3 <= 5) as admin_manager
+    const createRes = await ctx.app.inject({
+      method: "POST",
+      url: "/api/ops/products",
+      headers: { cookie: managerCookie },
       payload: {
         skuBaseCode: sku,
         name: "Compass Retrograde Low Cream",
@@ -541,11 +560,11 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
       )
     ).toBe(true);
 
-    // 3. Update variant stock to 14 (> 5 -> no longer low-stock)
+    // 3. Update variant stock to 14 (> 5 -> no longer low-stock) as developer (4A)
     const updateRes = await ctx.app.inject({
       method: "PATCH",
       url: `/api/ops/products/${created.product.id}`,
-      headers: { cookie: staffCookie },
+      headers: { cookie: devCookie },
       payload: {
         name: "Compass Retrograde Low Cream V2",
         variants: [
@@ -566,11 +585,11 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
       (updateRes.json() as { product: { hasLowStock: boolean } }).product.hasLowStock
     ).toBe(false);
 
-    // 4. Soft-delete product (archived_at set, row preserved)
+    // 4. Soft-delete product (archived_at set, row preserved) as admin_manager
     const archiveRes = await ctx.app.inject({
       method: "DELETE",
       url: `/api/ops/products/${created.product.id}`,
-      headers: { cookie: staffCookie },
+      headers: { cookie: managerCookie },
       payload: { typedConfirmationToken: sku },
     });
     expect(archiveRes.statusCode).toBe(200);
@@ -584,7 +603,7 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
     const badDryRun = await ctx.app.inject({
       method: "POST",
       url: "/api/ops/products/bulk-csv",
-      headers: { cookie: staffCookie },
+      headers: { cookie: managerCookie },
       payload: {
         dryRun: true,
         csvText: [
@@ -607,7 +626,7 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
     const okDryRun = await ctx.app.inject({
       method: "POST",
       url: "/api/ops/products/bulk-csv",
-      headers: { cookie: staffCookie },
+      headers: { cookie: managerCookie },
       payload: { dryRun: true, csvText: validCsv },
     });
     expect(okDryRun.statusCode).toBe(200);
@@ -622,7 +641,7 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
     const commitRes = await ctx.app.inject({
       method: "POST",
       url: "/api/ops/products/bulk-csv",
-      headers: { cookie: staffCookie },
+      headers: { cookie: managerCookie },
       payload: {
         dryRun: false,
         csvText: validCsv,
@@ -635,7 +654,7 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
     for (const p of committed.products) createdProductIds.push(p.id);
 
     const csvAudit = await migrator.query<{ count: number }>(
-      "SELECT COUNT(*)::int AS count FROM ops.audit_logs WHERE event_type = 'CSV_IMPORT_COMMITTED' AND actor_role = 'ordinary_admin'"
+      "SELECT COUNT(*)::int AS count FROM ops.audit_logs WHERE event_type = 'CSV_IMPORT_COMMITTED' AND actor_role = 'admin_manager'"
     );
     expect(csvAudit.rows[0]!.count).toBeGreaterThanOrEqual(1);
   });
@@ -978,15 +997,16 @@ describe("admin-dev-api typed confirmation 422 guard, dashboard, notifications &
     expect(rejectRefund.statusCode).toBe(200);
 
     // 4. Flash Sales RBAC: 403 for ordinary_admin, 201/200 for admin_manager and developer
+    const nonFlashProd = SEED_PRODUCTS[15] ?? seedProd;
     const promoPayload = {
       promoSlug: "ops-test-local-drop",
       title: "Ops Test Local Sneaker Drop",
       bannerSubtitle: "15% off top local vulcanized silhouettes",
       discountPercent: 15,
-      startsAt: "2026-12-24T00:00:00.000Z",
-      endsAt: "2026-12-31T16:59:59.000Z",
+      startsAt: new Date(Date.now() + 86_400_000 * 30).toISOString(),
+      endsAt: new Date(Date.now() + 86_400_000 * 35).toISOString(),
       status: "scheduled",
-      productIds: [seedProd.id],
+      productIds: [nonFlashProd.id],
       typedConfirmationToken: "ops-test-local-drop",
     };
 

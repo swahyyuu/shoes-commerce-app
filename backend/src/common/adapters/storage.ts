@@ -5,7 +5,7 @@ import sharp from "sharp";
 import { generateNonSequentialId } from "../crypto.js";
 import { AppError } from "../errors.js";
 
-export type AllowedImageFolder = "returns" | "reviews" | "chat" | "avatars" | "tickets";
+export type AllowedImageFolder = "returns" | "reviews" | "chat" | "avatars" | "tickets" | "banners";
 
 export const TICKET_EVIDENCE_MAX_FILES = 3;
 export const TICKET_EVIDENCE_MAX_BYTES = 5 * 1024 * 1024; // 5 MB per file (v1.4.0 Wave 3, 3A)
@@ -150,6 +150,60 @@ export async function readPrivateWebp(storage: IStorageAdapter, storageKey: stri
   } catch {
     throw new AppError(404, "ATTACHMENT_NOT_FOUND", "Evidence attachment file not found");
   }
+}
+
+/**
+ * Validates strict WebP magic bytes only (<= 5 MB), re-encodes via sharp to strip EXIF/metadata,
+ * and saves under banners/<uuid>.webp outside webroot.
+ */
+export async function savePromoBannerWebp(
+  storage: IStorageAdapter,
+  input: { buffer: Buffer; originalFilename?: string }
+): Promise<{ storageKey: string; filename: string; sizeBytes: number; width: number; height: number }> {
+  if (input.buffer.length === 0) {
+    throw new AppError(400, "EMPTY_FILE", "Promo banner file is empty");
+  }
+  if (input.buffer.length > TICKET_EVIDENCE_MAX_BYTES) {
+    throw new AppError(413, "FILE_TOO_LARGE", "Promo banner WebP must be 5 MB or smaller");
+  }
+  const sig = detectImageSignature(input.buffer);
+  if (!sig || sig.mimeType !== "image/webp") {
+    throw new AppError(
+      415,
+      "UNSUPPORTED_FILE_TYPE",
+      "Only valid WebP (.webp) images are accepted for Flash Sale promo banners"
+    );
+  }
+
+  let outputBuffer: Buffer;
+  let width: number;
+  let height: number;
+  try {
+    const result = await sharp(input.buffer, { limitInputPixels: 25_000_000, failOn: "error" })
+      .rotate()
+      .resize({ width: 1920, withoutEnlargement: true })
+      .webp({ quality: 84 })
+      .toBuffer({ resolveWithObject: true });
+    outputBuffer = result.data;
+    width = result.info.width;
+    height = result.info.height;
+  } catch {
+    throw new AppError(415, "CORRUPT_IMAGE", "Uploaded file could not be decoded as a valid WebP image");
+  }
+
+  const filename = `${crypto.randomUUID()}.webp`;
+  const storageKey = `banners/${filename}`;
+  const targetPath = storage.resolveSafePath(storageKey);
+  await fs.mkdir(path.dirname(targetPath), { recursive: true });
+  await fs.writeFile(targetPath, outputBuffer, { flag: "wx", mode: 0o600 });
+
+  return {
+    storageKey,
+    filename,
+    sizeBytes: outputBuffer.length,
+    width,
+    height,
+  };
 }
 
 function assertSafeFilename(filename: string | undefined): void {

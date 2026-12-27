@@ -71,6 +71,9 @@ const WishlistPage = lazy(() =>
 const SettingsPage = lazy(() =>
   import("./pages/UtilityPages").then((m) => ({ default: m.SettingsPage }))
 );
+const PromoLandingPage = lazy(() =>
+  import("./pages/PromoLandingPage").then((m) => ({ default: m.PromoLandingPage }))
+);
 
 function pickSkeletonVariant(pathname: string): StorefrontSkeletonVariant {
   if (pathname === "/") return "home";
@@ -155,6 +158,7 @@ function CustomerRoutes() {
             <Route path="/privacy" element={<PrivacyPage />} />
             <Route path="/support" element={<SupportPage />} />
             <Route path="/help" element={<HelpPage />} />
+            <Route path="/promo/:slug" element={<PromoLandingPage />} />
 
           {/* Protected Customer Routes (Zero-Flash RequireCustomerAuth) */}
           <Route

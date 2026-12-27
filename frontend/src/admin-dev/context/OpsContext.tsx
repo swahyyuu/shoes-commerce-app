@@ -22,6 +22,7 @@ import {
   INITIAL_OPS_FLASH_SALES,
   INITIAL_OPS_NOTIFICATIONS,
   INITIAL_OPS_STAFF,
+  INITIAL_CATALOG_ATTRIBUTES,
   OPS_ORDERS,
   OPS_RETURNS,
   SEED_COUPONS,
@@ -30,12 +31,14 @@ import {
   SEED_PRODUCTS,
   type ActivePiiGrant,
   type AuditLogEntry,
+  type CatalogAttribute,
   type CouponSettings,
   type DefaultShoeBox,
   type OpsChatThread,
   type OpsCoupon,
   type OpsCourier,
   type OpsFlashSale,
+  type OpsFlashSaleItem,
   type OpsNotification,
   type OpsOrder,
   type OpsProduct,
@@ -193,6 +196,7 @@ interface OpsContextValue {
   refreshCoupons: () => Promise<void>;
   refreshCouriers: () => Promise<void>;
   refreshFlashSales: () => Promise<void>;
+  refreshCatalogAttributes: () => Promise<void>;
   refreshStaffList: (devMode?: boolean) => Promise<void>;
   refreshPiiGrants: () => Promise<void>;
   refreshFeeConfig: () => Promise<void>;
@@ -240,9 +244,23 @@ interface OpsContextValue {
   saveDefaultShoeBox: (box: DefaultShoeBox, audit: AuditLogEntry) => void;
 
   flashSales: OpsFlashSale[];
+  flashSaleKpis: {
+    liveNow: number;
+    maxConcurrentSlots: number;
+    scheduled: number;
+    paused: number;
+    ended: number;
+    drafts: number;
+    promoOrders: number;
+    promoRevenueIdr: number;
+  };
   saveFlashSale: (promo: OpsFlashSale, audit: AuditLogEntry) => void;
   promoRules: PromoRules;
   savePromoRules: (settings: PromoRules, audit: AuditLogEntry) => void;
+
+  catalogAttributes: CatalogAttribute[];
+  saveCatalogAttribute: (attr: CatalogAttribute, audit: AuditLogEntry) => void;
+  toggleCatalogAttribute: (id: string, isActive: boolean, audit: AuditLogEntry) => void;
 
   chatThreads: OpsChatThread[];
   chatReplyDraft: string;
@@ -343,7 +361,20 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   const [flashSales, setFlashSales] = useState<OpsFlashSale[]>(
     liveMode ? [] : INITIAL_OPS_FLASH_SALES
   );
+  const [flashSaleKpis, setFlashSaleKpis] = useState({
+    liveNow: 0,
+    maxConcurrentSlots: 3,
+    scheduled: 0,
+    paused: 0,
+    ended: 0,
+    drafts: 0,
+    promoOrders: 0,
+    promoRevenueIdr: 0,
+  });
   const [promoRules, setPromoRules] = useState<PromoRules>(DEFAULT_PROMO_RULES);
+  const [catalogAttributes, setCatalogAttributes] = useState<CatalogAttribute[]>(
+    liveMode ? [] : INITIAL_CATALOG_ATTRIBUTES
+  );
   const [chatThreads, setChatThreads] = useState<OpsChatThread[]>(
     liveMode ? [] : INITIAL_OPS_CHAT_THREADS
   );
@@ -502,20 +533,34 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     setCouriers(res.couriers as unknown as OpsCourier[]);
   }, [liveMode]);
 
+  const refreshCatalogAttributes = useCallback(async () => {
+    if (!liveMode) return;
+    const res = await opsLiveApi.listCatalogAttributes();
+    setCatalogAttributes(res.attributes);
+  }, [liveMode]);
+
   const refreshFlashSales = useCallback(async () => {
     if (!liveMode) return;
     const [res, rulesRes] = await Promise.all([
       opsLiveApi.listFlashSales(),
       opsLiveApi.getPromoRules().catch(() => null),
     ]);
-    if (rulesRes?.settings) setPromoRules(rulesRes.settings);
+    if (res.promoRules) setPromoRules(res.promoRules);
+    else if (rulesRes?.settings) setPromoRules(rulesRes.settings);
+    if (res.kpis) setFlashSaleKpis(res.kpis);
     setFlashSales(
       res.flashSales.map((f) => ({
         id: String(f.id ?? ""),
         promoSlug: String(f.promoSlug ?? ""),
         title: String(f.title ?? ""),
-        bannerSubtitle: String(f.bannerSubtitle ?? ""),
+        subtitle: typeof f.subtitle === "string" ? f.subtitle : String(f.bannerSubtitle ?? ""),
+        bannerSubtitle: String(f.bannerSubtitle ?? f.subtitle ?? ""),
         bannerUrl: typeof f.bannerUrl === "string" ? f.bannerUrl : (typeof f.bannerImagePath === "string" ? f.bannerImagePath : null),
+        promoBannerUrl: typeof f.promoBannerUrl === "string" ? f.promoBannerUrl : (typeof f.bannerUrl === "string" ? f.bannerUrl : null),
+        showOnHomepage: typeof f.showOnHomepage === "boolean" ? f.showOnHomepage : true,
+        pricingMode: f.pricingMode === "per_shoe_price" ? "per_shoe_price" : "uniform_percent",
+        perCustomerLimit: typeof f.perCustomerLimit === "number" ? f.perCustomerLimit : null,
+        isDraft: Boolean(f.isDraft),
         campaignType:
           f.campaignType === "promo_banner" || f.campaignType === "seasonal_drop"
             ? f.campaignType
@@ -527,20 +572,25 @@ export function OpsProvider({ children }: { children: ReactNode }) {
         status: (f.status === "active" || f.status === "ended" || f.status === "cancelled"
           ? f.status
           : "scheduled") as OpsFlashSale["status"],
-        effectiveStatus: (f.effectiveStatus === "active" ||
+        effectiveStatus: (f.effectiveStatus === "draft" ||
+        f.effectiveStatus === "live" ||
+        f.effectiveStatus === "active" ||
         f.effectiveStatus === "paused" ||
         f.effectiveStatus === "ended" ||
         f.effectiveStatus === "cancelled"
           ? f.effectiveStatus
           : "scheduled") as OpsFlashSale["effectiveStatus"],
-        isActive: f.status === "active" && !f.isPaused,
+        isActive: f.status === "active" && !f.isPaused && !f.isDraft,
         isPaused: Boolean(f.isPaused),
         attributedRevenueIdr: Number(f.attributedRevenueIdr ?? 0),
+        promoOrderCount: Number(f.promoOrderCount ?? 0),
+        pairStockTotal: Number(f.pairStockTotal ?? 0),
         targetProductIds: Array.isArray(f.productIds)
           ? (f.productIds as string[])
           : Array.isArray(f.targetProductIds)
             ? (f.targetProductIds as string[])
             : [],
+        items: Array.isArray(f.items) ? (f.items as OpsFlashSaleItem[]) : [],
       }))
     );
   }, [liveMode]);
@@ -615,6 +665,7 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     if (!liveMode || !staffUser) return;
     void refreshOrders().catch(() => undefined);
     void refreshProducts().catch(() => undefined);
+    void refreshCatalogAttributes().catch(() => undefined);
     void refreshReturns().catch(() => undefined);
     void refreshCoupons().catch(() => undefined);
     void refreshCouriers().catch(() => undefined);
@@ -632,6 +683,7 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     staffUser?.role,
     refreshOrders,
     refreshProducts,
+    refreshCatalogAttributes,
     refreshReturns,
     refreshCoupons,
     refreshCouriers,
@@ -1191,6 +1243,28 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     [appendAudit]
   );
 
+  const saveCatalogAttribute = useCallback(
+    (attr: CatalogAttribute, audit: AuditLogEntry) => {
+      setCatalogAttributes((prev) => {
+        const idx = prev.findIndex((a) => a.id === attr.id);
+        if (idx === -1) return [...prev, attr];
+        return prev.map((a) => (a.id === attr.id ? attr : a));
+      });
+      appendAudit(audit);
+    },
+    [appendAudit]
+  );
+
+  const toggleCatalogAttribute = useCallback(
+    (id: string, isActive: boolean, audit: AuditLogEntry) => {
+      setCatalogAttributes((prev) =>
+        prev.map((a) => (a.id === id ? { ...a, isActive } : a))
+      );
+      appendAudit(audit);
+    },
+    [appendAudit]
+  );
+
   const sendNamedStaffReply = useCallback(
     (threadId: string, text: string) => {
       const trimmed = text.trim();
@@ -1514,6 +1588,7 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     hydrateLiveStaff,
     refreshOrders,
     refreshProducts,
+    refreshCatalogAttributes,
     refreshReturns,
     refreshCoupons,
     refreshCouriers,
@@ -1556,9 +1631,13 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     defaultShoeBox,
     saveDefaultShoeBox,
     flashSales,
+    flashSaleKpis,
     saveFlashSale,
     promoRules,
     savePromoRules,
+    catalogAttributes,
+    saveCatalogAttribute,
+    toggleCatalogAttribute,
     chatThreads,
     chatReplyDraft,
     setChatReplyDraft,

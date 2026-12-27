@@ -14,9 +14,11 @@ import {
   escapeLike,
   generateNonSequentialId,
   parseProductPathSlug,
+  readPrivateWebp,
   sha256Hex,
   summarizeIp,
   type IRateLimitStoreAdapter,
+  type IStorageAdapter,
 } from "../../common/index.js";
 
 const PAGE_SIZE = 12;
@@ -145,6 +147,7 @@ function formatProduct(p: ProductRow, variants: VariantRow[]) {
 export interface CatalogRouteDeps {
   pool: Pool;
   rateLimiter: IRateLimitStoreAdapter;
+  storage?: IStorageAdapter;
   catalogPerMin: number;
   searchPerMin: number;
 }
@@ -529,23 +532,31 @@ export async function registerCatalogRoutes(
     };
   });
 
-  // FR-22: Public active flash sale metadata for live countdown & promo banners
+  // FR-22 / v1.8.0 FR-180-10: Public active flash sale metadata for live countdown & homepage strip
   app.get("/api/store/flash-sales/active", async () => {
     const res = await deps.pool.query<{
       id: string;
       promo_slug: string | null;
       title: string;
       banner_subtitle: string;
+      subtitle: string | null;
+      promo_banner_url: string | null;
+      banner_url: string | null;
+      pricing_mode: string | null;
+      per_customer_limit: number | null;
       discount_percent: number;
       starts_at: Date;
       ends_at: Date;
       status: string;
       target_product_ids_json: string[];
     }>(
-      `SELECT id, promo_slug, title, banner_subtitle, discount_percent,
+      `SELECT id, promo_slug, title, banner_subtitle, subtitle, promo_banner_url, banner_url,
+              pricing_mode, per_customer_limit, discount_percent,
               starts_at, ends_at, status, target_product_ids_json
        FROM commerce.flash_sales
        WHERE status = 'active'
+         AND COALESCE(is_draft, FALSE) = FALSE
+         AND COALESCE(show_on_homepage, TRUE) = TRUE
          AND paused_at IS NULL
          AND starts_at <= NOW()
          AND ends_at > NOW()
@@ -554,12 +565,42 @@ export async function registerCatalogRoutes(
     );
     const row = res.rows[0];
     if (!row) return { flashSale: null };
+    const itemRes = await deps.pool.query<{
+      product_id: string;
+      promo_price_idr: string | null;
+      discount_percent: number | null;
+      name: string;
+      brand: string;
+      brand_origin: "local" | "imported";
+      seo_slug: string;
+      public_id_a: string;
+      public_id_b: string;
+      images_json: string[];
+      regular_price_idr: string;
+      pairs_left: number;
+    }>(
+      `SELECT fsi.product_id, fsi.promo_price_idr::text, fsi.discount_percent,
+              p.name, p.brand, p.brand_origin, p.seo_slug, p.public_id_a, p.public_id_b, p.images_json,
+              COALESCE((SELECT MIN(v.price_idr) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::bigint::text AS regular_price_idr,
+              COALESCE((SELECT SUM(v.stock_available) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::int AS pairs_left
+       FROM commerce.flash_sale_items fsi
+       JOIN commerce.products p ON p.id = fsi.product_id
+       WHERE fsi.flash_sale_id = $1
+         AND p.deleted_at IS NULL
+         AND p.archived_at IS NULL
+       ORDER BY fsi.created_at ASC`,
+      [row.id]
+    );
     return {
       flashSale: {
         id: row.id,
         promoSlug: row.promo_slug,
         title: row.title,
-        bannerSubtitle: row.banner_subtitle,
+        subtitle: row.subtitle ?? row.banner_subtitle,
+        bannerSubtitle: row.subtitle ?? row.banner_subtitle,
+        promoBannerUrl: row.promo_banner_url ?? row.banner_url ?? null,
+        pricingMode: row.pricing_mode ?? "uniform_percent",
+        perCustomerLimit: row.per_customer_limit ?? null,
         discountPercent: row.discount_percent,
         startsAt: row.starts_at.toISOString(),
         endsAt: row.ends_at.toISOString(),
@@ -567,9 +608,148 @@ export async function registerCatalogRoutes(
         targetProductIds: Array.isArray(row.target_product_ids_json)
           ? row.target_product_ids_json
           : [],
+        items: itemRes.rows.map((it) => {
+          const regularPriceIdr = Number(it.regular_price_idr);
+          const discountPct = it.discount_percent ?? row.discount_percent;
+          const promoPriceIdr = it.promo_price_idr
+            ? Number(it.promo_price_idr)
+            : Math.round((regularPriceIdr * (100 - discountPct)) / 100);
+          return {
+            productId: it.product_id,
+            name: it.name,
+            brand: it.brand,
+            image: Array.isArray(it.images_json) ? (it.images_json[0] ?? null) : null,
+            path: buildProductPath(it.brand_origin, it.seo_slug, it.public_id_a, it.public_id_b),
+            regularPriceIdr,
+            promoPriceIdr,
+            discountPercent: discountPct,
+            pairsLeft: it.pairs_left,
+          };
+        }),
       },
     };
   });
+
+  // Public /promo/:slug landing endpoint (never exposes drafts/cancelled)
+  app.get<{ Params: { slug: string } }>("/api/store/flash-sales/:slug", async (req) => {
+    const slug = (req.params.slug ?? "").trim().toLowerCase();
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) {
+      throw new AppError(404, "FLASH_SALE_NOT_FOUND", "Promotion not found");
+    }
+    const res = await deps.pool.query<{
+      id: string;
+      promo_slug: string;
+      title: string;
+      banner_subtitle: string;
+      subtitle: string | null;
+      promo_banner_url: string | null;
+      banner_url: string | null;
+      pricing_mode: string | null;
+      per_customer_limit: number | null;
+      discount_percent: number;
+      starts_at: Date;
+      ends_at: Date;
+      status: string;
+      paused_at: Date | null;
+      target_product_ids_json: string[];
+    }>(
+      `SELECT id, promo_slug, title, banner_subtitle, subtitle, promo_banner_url, banner_url,
+              pricing_mode, per_customer_limit, discount_percent,
+              starts_at, ends_at, status, paused_at, target_product_ids_json
+       FROM commerce.flash_sales
+       WHERE LOWER(promo_slug) = $1
+         AND COALESCE(is_draft, FALSE) = FALSE
+         AND status <> 'cancelled'
+       LIMIT 1`,
+      [slug]
+    );
+    const row = res.rows[0];
+    if (!row) {
+      throw new AppError(404, "FLASH_SALE_NOT_FOUND", "Promotion not found");
+    }
+    const itemRes = await deps.pool.query<{
+      product_id: string;
+      promo_price_idr: string | null;
+      discount_percent: number | null;
+      name: string;
+      brand: string;
+      brand_origin: "local" | "imported";
+      seo_slug: string;
+      public_id_a: string;
+      public_id_b: string;
+      images_json: string[];
+      regular_price_idr: string;
+      pairs_left: number;
+    }>(
+      `SELECT fsi.product_id, fsi.promo_price_idr::text, fsi.discount_percent,
+              p.name, p.brand, p.brand_origin, p.seo_slug, p.public_id_a, p.public_id_b, p.images_json,
+              COALESCE((SELECT MIN(v.price_idr) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::bigint::text AS regular_price_idr,
+              COALESCE((SELECT SUM(v.stock_available) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::int AS pairs_left
+       FROM commerce.flash_sale_items fsi
+       JOIN commerce.products p ON p.id = fsi.product_id
+       WHERE fsi.flash_sale_id = $1
+         AND p.deleted_at IS NULL
+         AND p.archived_at IS NULL
+       ORDER BY fsi.created_at ASC`,
+      [row.id]
+    );
+    const nowMs = Date.now();
+    const isLive =
+      row.status === "active" &&
+      !row.paused_at &&
+      row.starts_at.getTime() <= nowMs &&
+      row.ends_at.getTime() > nowMs;
+    return {
+      flashSale: {
+        id: row.id,
+        promoSlug: row.promo_slug,
+        title: row.title,
+        subtitle: row.subtitle ?? row.banner_subtitle,
+        promoBannerUrl: row.promo_banner_url ?? row.banner_url ?? null,
+        pricingMode: row.pricing_mode ?? "uniform_percent",
+        perCustomerLimit: row.per_customer_limit ?? null,
+        discountPercent: row.discount_percent,
+        startsAt: row.starts_at.toISOString(),
+        endsAt: row.ends_at.toISOString(),
+        status: row.paused_at ? "paused" : isLive ? "live" : row.status,
+        isLive,
+        items: itemRes.rows.map((it) => {
+          const regularPriceIdr = Number(it.regular_price_idr);
+          const discountPct = it.discount_percent ?? row.discount_percent;
+          const promoPriceIdr = it.promo_price_idr
+            ? Number(it.promo_price_idr)
+            : Math.round((regularPriceIdr * (100 - discountPct)) / 100);
+          return {
+            productId: it.product_id,
+            name: it.name,
+            brand: it.brand,
+            image: Array.isArray(it.images_json) ? (it.images_json[0] ?? null) : null,
+            path: buildProductPath(it.brand_origin, it.seo_slug, it.public_id_a, it.public_id_b),
+            regularPriceIdr,
+            promoPriceIdr,
+            discountPercent: discountPct,
+            pairsLeft: it.pairs_left,
+          };
+        }),
+      },
+    };
+  });
+
+  // Public WebP Promo Banner streaming (safe UUID filename check + nosniff)
+  app.get<{ Params: { filename: string } }>(
+    "/api/store/flash-sales/banners/:filename",
+    async (req, reply) => {
+      if (!deps.storage || !/^[0-9a-f-]{36}\.webp$/i.test(req.params.filename)) {
+        throw new AppError(404, "BANNER_NOT_FOUND", "Banner not found");
+      }
+      const bytes = await readPrivateWebp(deps.storage, `banners/${req.params.filename}`);
+      return reply
+        .header("Content-Type", "image/webp")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cache-Control", "public, max-age=3600")
+        .send(bytes);
+    }
+  );
 
   // Public featured verified buyer reviews for storefront Customer Experience deck (PRIV-120-01: zero city/region projection)
   app.get("/api/store/reviews/featured", async () => {

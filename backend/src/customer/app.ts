@@ -159,6 +159,7 @@ export async function buildCustomerApp(
   await registerCatalogRoutes(app, {
     pool,
     rateLimiter,
+    storage,
     catalogPerMin: options.rateLimits?.catalogPerMin ?? 120,
     searchPerMin: options.rateLimits?.searchPerMin ?? 60,
   });

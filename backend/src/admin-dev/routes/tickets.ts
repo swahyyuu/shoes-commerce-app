@@ -394,7 +394,7 @@ export async function registerOpsTicketRoutes(
     }
 
     const ticketId = `tkt_${generateNonSequentialId(16)}`;
-    const ticketCode = `TKT-${generateNonSequentialId(16).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6).padEnd(6, "X")}`;
+    const ticketCode = generateLookupCode("TKT");
     const ins = await deps.pool.query<{ created_at: Date }>(
       `INSERT INTO commerce.support_tickets (
          id, ticket_code, user_id, category, priority, assignee_staff_id,

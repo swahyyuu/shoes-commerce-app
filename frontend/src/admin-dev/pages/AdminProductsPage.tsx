@@ -119,7 +119,7 @@ export function AdminProductsPage() {
   const pageStart = (safePage - 1) * rowsPerPage;
   const pageRows = filtered.slice(pageStart, pageStart + rowsPerPage);
 
-  const canWrite = role !== "developer";
+  const canWrite = role === "admin_manager" || role === "developer";
   const activeFilterCount =
     (origin ? 1 : 0) +
     (genderFilter ? 1 : 0) +
@@ -166,14 +166,23 @@ export function AdminProductsPage() {
           </p>
         </div>
         {canWrite && (
-          <Link
-            to="/admin/products/new"
-            data-testid="products-add-link"
-            className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5"
-          >
-            <Plus className="w-4 h-4" aria-hidden="true" />
-            Add Product
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/admin/products/attributes"
+              data-testid="products-attributes-link"
+              className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-1.5"
+            >
+              Manage Attributes
+            </Link>
+            <Link
+              to="/admin/products/new"
+              data-testid="products-add-link"
+              className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5"
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              Add Products
+            </Link>
+          </div>
         )}
       </div>
 
@@ -466,13 +475,14 @@ export function AdminProductsPage() {
                               <button
                                 type="button"
                                 role="menuitem"
+                                data-testid={`product-delete-${p.skuBaseCode}`}
                                 onClick={() => {
                                   setOpenMenuId(null);
                                   setConfirmMode({ kind: "archive", product: p });
                                 }}
                                 className="w-full text-left px-3 py-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] font-semibold text-[var(--status-danger-ink)] cursor-pointer"
                               >
-                                {p.archivedAt ? "Restore" : "Soft-Delete"}
+                                {p.archivedAt ? "Restore" : "Delete"}
                               </button>
                             </div>
                           )}
@@ -534,7 +544,7 @@ export function AdminProductsPage() {
         <TypedConfirmCrudModal
           open
           onClose={() => setConfirmMode(null)}
-          title={`${confirmMode.product.archivedAt ? "Restore" : "Soft-Delete"} ${confirmMode.product.skuBaseCode}`}
+          title={`${confirmMode.product.archivedAt ? "Restore" : "Delete"} ${confirmMode.product.skuBaseCode}`}
           description="Ordered products are soft-deleted only; historical receipts remain intact."
           expectedToken={confirmMode.product.skuBaseCode}
           risk="destructive"

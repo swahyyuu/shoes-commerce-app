@@ -16,6 +16,7 @@ import {
   parseOrThrow,
   summarizeIp,
 } from "../../common/index.js";
+import { generateAutoSkuBaseCode } from "@aus/shared/utils/ids";
 import { appendAuditLog } from "../audit.js";
 import { emitOpsNotification } from "../notifications.js";
 import { buildCsv } from "../csv.js";
@@ -49,6 +50,7 @@ interface ProductRow {
   archived_at: Date | null;
   is_draft?: boolean;
   deleted_at?: Date | null;
+  low_stock_threshold?: number | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -99,7 +101,8 @@ const CreateProductSchema = z.object({
     .toUpperCase()
     .min(3)
     .max(40)
-    .regex(/^[A-Z0-9-]+$/, "SKU Base Code must be uppercase alphanumeric/hyphens"),
+    .regex(/^[A-Z0-9-]+$/, "SKU Base Code must be uppercase alphanumeric/hyphens")
+    .optional(),
   name: z.string().trim().min(2).max(120),
   brand: z.string().trim().min(2).max(60),
   brandOrigin: BrandOriginSchema,
@@ -107,6 +110,7 @@ const CreateProductSchema = z.object({
   activityCategory: ActivityCategorySchema.default("casual_lifestyle"),
   description: z.string().trim().min(10).max(2000),
   weightGrams: z.number().int().min(100).max(5000).default(950),
+  lowStockThreshold: z.number().int().min(0).max(500).nullable().optional(),
   images: z.array(z.string().min(1)).max(6).default(["/shoes-catalog/nike-air-force-1-low/01-hero.webp"]),
   isDraft: z.boolean().default(false),
   variants: z.array(VariantInputSchema).min(1),
@@ -120,10 +124,39 @@ const UpdateProductSchema = z.object({
   activityCategory: ActivityCategorySchema.optional(),
   description: z.string().trim().min(10).max(2000).optional(),
   weightGrams: z.number().int().min(100).max(5000).optional(),
+  lowStockThreshold: z.number().int().min(0).max(500).nullable().optional(),
   images: z.array(z.string().min(1)).max(6).optional(),
   isDraft: z.boolean().optional(),
   restore: z.boolean().optional(),
   variants: z.array(VariantInputSchema).min(1).optional(),
+});
+
+const CatalogAttributeKindSchema = z.enum([
+  "brand",
+  "brand_origin",
+  "fit",
+  "category",
+  "low_stock_threshold",
+]);
+
+const CreateCatalogAttributeSchema = z.object({
+  kind: CatalogAttributeKindSchema,
+  code: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .min(1)
+    .max(60)
+    .regex(/^[a-z0-9_-]+$/, "Code must be lowercase letters, digits, hyphens, or underscores"),
+  label: z.string().trim().min(1).max(80),
+  numericValue: z.number().int().min(0).max(1000).nullable().optional(),
+  isActive: z.boolean().default(true),
+});
+
+const UpdateCatalogAttributeSchema = z.object({
+  label: z.string().trim().min(1).max(80).optional(),
+  numericValue: z.number().int().min(0).max(1000).nullable().optional(),
+  isActive: z.boolean().optional(),
 });
 
 const BulkCsvBodySchema = z.object({
@@ -194,6 +227,7 @@ function formatProductWithVariants(p: ProductRow, variants: VariantRow[]) {
     ratingAvg: Number(p.rating_avg),
     ratingCount: p.rating_count,
     isDraft: Boolean(p.is_draft),
+    lowStockThreshold: p.low_stock_threshold ?? formattedVariants[0]?.lowStockThreshold ?? 5,
     archivedAt: p.archived_at ? new Date(p.archived_at).toISOString() : null,
     deletedAt: p.deleted_at ? new Date(p.deleted_at).toISOString() : null,
     hasLowStock: formattedVariants.some((v) => v.isLowStock),
@@ -562,34 +596,52 @@ export async function registerProductsRoutes(
 
   app.post("/api/ops/products", async (req, reply) => {
     const { staff } = await deps.realm.requireStaffSession(req, reply, {
-      allowedRoles: ["ordinary_admin", "admin_manager"],
+      allowedRoles: ["admin_manager", "developer"],
     });
 
-    const rawSku =
-      req.body && typeof req.body === "object" && "skuBaseCode" in req.body
-        ? String((req.body as Record<string, unknown>).skuBaseCode ?? "")
-            .trim()
-            .toUpperCase()
-        : "";
-    if (rawSku.length >= 2) {
-      assertTypedConfirmation(extractTypedConfirmationToken(req), rawSku);
+    const rawBody =
+      req.body && typeof req.body === "object"
+        ? (req.body as Record<string, unknown>)
+        : {};
+    const body = parseOrThrow(CreateProductSchema, rawBody, "Invalid product payload", true);
+
+    // Deterministic unique uppercase alphanumeric auto-SKU when omitted or "AUTO"
+    let resolvedSku = body.skuBaseCode?.trim().toUpperCase();
+    if (!resolvedSku || resolvedSku === "AUTO") {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const candidate = generateAutoSkuBaseCode({
+          brand: body.brand,
+          category: body.activityCategory,
+        });
+        const exists = await deps.pool.query<{ id: string }>(
+          "SELECT id FROM commerce.products WHERE UPPER(sku_base_code) = $1 LIMIT 1",
+          [candidate]
+        );
+        if (!exists.rows[0]) {
+          resolvedSku = candidate;
+          break;
+        }
+      }
+      if (!resolvedSku || resolvedSku === "AUTO") {
+        throw new AppError(409, "SKU_GENERATION_FAILED", "Could not generate a unique SKU code");
+      }
     }
 
-    const body = parseOrThrow(CreateProductSchema, req.body, "Invalid product payload", true);
-    assertTypedConfirmation(extractTypedConfirmationToken(req), body.skuBaseCode);
+    assertTypedConfirmation(extractTypedConfirmationToken(req), resolvedSku);
 
     const dup = await deps.pool.query<{ id: string }>(
       "SELECT id FROM commerce.products WHERE UPPER(sku_base_code) = $1 LIMIT 1",
-      [body.skuBaseCode]
+      [resolvedSku]
     );
     if (dup.rows[0]) {
-      throw new AppError(409, "DUPLICATE_SKU", `SKU Base Code "${body.skuBaseCode}" already exists`);
+      throw new AppError(409, "DUPLICATE_SKU", `SKU Base Code "${resolvedSku}" already exists`);
     }
 
     const productId = `prd_${generateNonSequentialId(18)}`;
     const publicIds = generatePublicProductIdPair();
     const seoSlug = slugify(body.name);
     const ipSummary = summarizeIp(req.ip);
+    const productLowStock = body.lowStockThreshold ?? body.variants[0]?.lowStockThreshold ?? 5;
 
     const client = await deps.pool.connect();
     try {
@@ -598,15 +650,16 @@ export async function registerProductsRoutes(
       const prodIns = await client.query<ProductRow>(
         `INSERT INTO commerce.products (
            id, public_id_a, public_id_b, seo_slug, sku_base_code, name, brand,
-           brand_origin, gender, activity_category, description, weight_grams, images_json, is_draft
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14)
+           brand_origin, gender, activity_category, description, weight_grams,
+           low_stock_threshold, images_json, is_draft
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15)
          RETURNING *`,
         [
           productId,
           publicIds.idA,
           publicIds.idB,
           seoSlug,
-          body.skuBaseCode,
+          resolvedSku,
           body.name,
           body.brand,
           body.brandOrigin,
@@ -614,6 +667,7 @@ export async function registerProductsRoutes(
           body.activityCategory,
           body.description,
           body.weightGrams,
+          productLowStock,
           JSON.stringify(body.images),
           Boolean(body.isDraft),
         ]
@@ -622,6 +676,7 @@ export async function registerProductsRoutes(
       const insertedVariants: VariantRow[] = [];
       for (const v of body.variants) {
         const sizes = deriveSizes(v.sizeEu, v);
+        const varLowStock = body.lowStockThreshold ?? v.lowStockThreshold ?? 5;
         const varRes = await client.query<VariantRow>(
           `INSERT INTO commerce.product_variants (
              id, product_id, colorway, size_eu, size_us, size_uk, size_cm,
@@ -639,7 +694,7 @@ export async function registerProductsRoutes(
             v.priceIdr,
             v.salePriceIdr ?? null,
             v.stockAvailable,
-            v.lowStockThreshold,
+            varLowStock,
           ]
         );
         const row = varRes.rows[0]!;
@@ -652,7 +707,7 @@ export async function registerProductsRoutes(
              ) VALUES ($1,'staff','role:ops_staff','LOW_STOCK_ALERT',$2,$3,'/admin/products?stockStatus=low')`,
             [
               `ntf_${generateNonSequentialId(18)}`,
-              `Low Stock: ${body.skuBaseCode} EU ${row.size_eu}`,
+              `Low Stock: ${resolvedSku} EU ${row.size_eu}`,
               `${body.name} (${row.colorway} EU ${row.size_eu}) has ${row.stock_available} pair(s) left.`,
             ]
           );
@@ -665,7 +720,7 @@ export async function registerProductsRoutes(
         actorRole: staff.role,
         eventType: "PRODUCT_CREATED",
         targetType: "product",
-        targetId: body.skuBaseCode,
+        targetId: resolvedSku,
         beforeJson: null,
         afterJson: formatted,
         ipSummary,
@@ -675,10 +730,10 @@ export async function registerProductsRoutes(
         recipientScope: "role:ops_staff",
         category: "products",
         eventType: "PRODUCT_CREATED",
-        title: `Product Added · ${body.skuBaseCode}`,
+        title: `Product Added · ${resolvedSku}`,
         body: `${body.name} was added by ${staff.full_name}.`,
-        linkPath: `/admin/products?q=${encodeURIComponent(body.skuBaseCode)}`,
-        metadata: { productId: formatted.id, skuBaseCode: body.skuBaseCode },
+        linkPath: `/admin/products?q=${encodeURIComponent(resolvedSku)}`,
+        metadata: { productId: formatted.id, skuBaseCode: resolvedSku },
       });
 
       await client.query("COMMIT");
@@ -695,7 +750,7 @@ export async function registerProductsRoutes(
     "/api/ops/products/:productId",
     async (req, reply) => {
       const { staff } = await deps.realm.requireStaffSession(req, reply, {
-        allowedRoles: ["ordinary_admin", "admin_manager"],
+        allowedRoles: ["admin_manager", "developer"],
       });
 
       const existingRes = await deps.pool.query<ProductRow>(
@@ -734,6 +789,7 @@ export async function registerProductsRoutes(
                weight_grams = $9,
                images_json = $10::jsonb,
                is_draft = $12,
+               low_stock_threshold = COALESCE($13, low_stock_threshold),
                archived_at = CASE WHEN $11::boolean THEN NULL ELSE archived_at END,
                deleted_at = CASE WHEN $11::boolean THEN NULL ELSE deleted_at END,
                updated_at = NOW()
@@ -752,6 +808,7 @@ export async function registerProductsRoutes(
             JSON.stringify(body.images ?? existing.images_json),
             Boolean(body.restore),
             body.isDraft !== undefined ? body.isDraft : Boolean(existing.is_draft),
+            body.lowStockThreshold !== undefined ? body.lowStockThreshold : null,
           ]
         );
 
@@ -866,7 +923,7 @@ export async function registerProductsRoutes(
     "/api/ops/products/:productId",
     async (req, reply) => {
       const { staff } = await deps.realm.requireStaffSession(req, reply, {
-        allowedRoles: ["ordinary_admin", "admin_manager"],
+        allowedRoles: ["admin_manager", "developer"],
       });
 
       const existingRes = await deps.pool.query<ProductRow>(
@@ -935,7 +992,7 @@ export async function registerProductsRoutes(
     forcedMode?: "dry_run" | "commit"
   ) => {
     const { staff } = await deps.realm.requireStaffSession(req, reply, {
-      allowedRoles: ["ordinary_admin", "admin_manager"],
+      allowedRoles: ["admin_manager", "developer"],
     });
 
     const parsedBody = parseOrThrow(BulkCsvBodySchema, req.body, "Invalid product payload", true);
@@ -1071,4 +1128,198 @@ export async function registerProductsRoutes(
   app.post("/api/ops/products/bulk-csv/commit", (req, reply) =>
     handleBulkCsv(req, reply, "commit")
   );
+
+  // =========================================================
+  // CATALOG ATTRIBUTES / TAXONOMY (v1.8.0 FR-180-11 — 4A RBAC)
+  // =========================================================
+  app.get("/api/ops/catalog-attributes", async (req, reply) => {
+    await deps.realm.requireStaffSession(req, reply);
+    const kindParam = (req.query as { kind?: string } | undefined)?.kind;
+    const params: unknown[] = [];
+    const where: string[] = [];
+    if (kindParam && CatalogAttributeKindSchema.safeParse(kindParam).success) {
+      params.push(kindParam);
+      where.push(`kind = $${params.length}`);
+    }
+    const res = await deps.pool.query<{
+      id: string;
+      kind: string;
+      code: string;
+      label: string;
+      numeric_value: number | null;
+      is_active: boolean;
+      created_at: Date;
+      updated_at: Date;
+    }>(
+      `SELECT id, kind, code, label, numeric_value, is_active, created_at, updated_at
+       FROM commerce.catalog_attributes
+       ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
+       ORDER BY kind ASC, COALESCE(numeric_value, 9999) ASC, label ASC`,
+      params
+    );
+    return {
+      attributes: res.rows.map((r) => ({
+        id: r.id,
+        kind: r.kind,
+        code: r.code,
+        label: r.label,
+        numericValue: r.numeric_value,
+        isActive: r.is_active,
+        createdAt: r.created_at.toISOString(),
+        updatedAt: r.updated_at.toISOString(),
+      })),
+    };
+  });
+
+  app.post("/api/ops/catalog-attributes", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["admin_manager", "developer"],
+    });
+    const body = parseOrThrow(CreateCatalogAttributeSchema, req.body, "Invalid attribute payload", true);
+    const dup = await deps.pool.query<{ id: string }>(
+      "SELECT id FROM commerce.catalog_attributes WHERE kind = $1 AND code = $2 LIMIT 1",
+      [body.kind, body.code]
+    );
+    if (dup.rows[0]) {
+      throw new AppError(
+        409,
+        "DUPLICATE_ATTRIBUTE",
+        `Attribute "${body.code}" already exists in ${body.kind}`
+      );
+    }
+    const id = `cat_${generateNonSequentialId(16)}`;
+    const ins = await deps.pool.query<{
+      id: string;
+      kind: string;
+      code: string;
+      label: string;
+      numeric_value: number | null;
+      is_active: boolean;
+      created_at: Date;
+      updated_at: Date;
+    }>(
+      `INSERT INTO commerce.catalog_attributes (id, kind, code, label, numeric_value, is_active)
+       VALUES ($1,$2,$3,$4,$5,$6)
+       RETURNING id, kind, code, label, numeric_value, is_active, created_at, updated_at`,
+      [id, body.kind, body.code, body.label, body.numericValue ?? null, body.isActive]
+    );
+    const row = ins.rows[0]!;
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "CATALOG_ATTRIBUTE_CREATED",
+      targetType: "catalog_attribute",
+      targetId: `${row.kind}:${row.code}`,
+      beforeJson: null,
+      afterJson: { label: row.label, numericValue: row.numeric_value, isActive: row.is_active },
+      ipSummary: summarizeIp(req.ip),
+    });
+    return reply.status(201).send({
+      attribute: {
+        id: row.id,
+        kind: row.kind,
+        code: row.code,
+        label: row.label,
+        numericValue: row.numeric_value,
+        isActive: row.is_active,
+        createdAt: row.created_at.toISOString(),
+        updatedAt: row.updated_at.toISOString(),
+      },
+    });
+  });
+
+  app.patch<{ Params: { id: string } }>("/api/ops/catalog-attributes/:id", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["admin_manager", "developer"],
+    });
+    const body = parseOrThrow(UpdateCatalogAttributeSchema, req.body, "Invalid attribute payload", true);
+    const cur = await deps.pool.query<{
+      id: string;
+      kind: string;
+      code: string;
+      label: string;
+      numeric_value: number | null;
+      is_active: boolean;
+    }>("SELECT * FROM commerce.catalog_attributes WHERE id = $1 LIMIT 1", [req.params.id]);
+    const existing = cur.rows[0];
+    if (!existing) {
+      throw new AppError(404, "ATTRIBUTE_NOT_FOUND", "Catalog attribute not found");
+    }
+    const upd = await deps.pool.query<{
+      id: string;
+      kind: string;
+      code: string;
+      label: string;
+      numeric_value: number | null;
+      is_active: boolean;
+      created_at: Date;
+      updated_at: Date;
+    }>(
+      `UPDATE commerce.catalog_attributes
+       SET label = $2,
+           numeric_value = $3,
+           is_active = $4,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING id, kind, code, label, numeric_value, is_active, created_at, updated_at`,
+      [
+        existing.id,
+        body.label ?? existing.label,
+        body.numericValue !== undefined ? body.numericValue : existing.numeric_value,
+        body.isActive !== undefined ? body.isActive : existing.is_active,
+      ]
+    );
+    const row = upd.rows[0]!;
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "CATALOG_ATTRIBUTE_UPDATED",
+      targetType: "catalog_attribute",
+      targetId: `${row.kind}:${row.code}`,
+      beforeJson: { label: existing.label, numericValue: existing.numeric_value, isActive: existing.is_active },
+      afterJson: { label: row.label, numericValue: row.numeric_value, isActive: row.is_active },
+      ipSummary: summarizeIp(req.ip),
+    });
+    return {
+      attribute: {
+        id: row.id,
+        kind: row.kind,
+        code: row.code,
+        label: row.label,
+        numericValue: row.numeric_value,
+        isActive: row.is_active,
+        createdAt: row.created_at.toISOString(),
+        updatedAt: row.updated_at.toISOString(),
+      },
+    };
+  });
+
+  app.delete<{ Params: { id: string } }>("/api/ops/catalog-attributes/:id", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["admin_manager", "developer"],
+    });
+    const cur = await deps.pool.query<{ id: string; kind: string; code: string; is_active: boolean }>(
+      "SELECT id, kind, code, is_active FROM commerce.catalog_attributes WHERE id = $1 LIMIT 1",
+      [req.params.id]
+    );
+    const existing = cur.rows[0];
+    if (!existing) {
+      throw new AppError(404, "ATTRIBUTE_NOT_FOUND", "Catalog attribute not found");
+    }
+    await deps.pool.query(
+      "UPDATE commerce.catalog_attributes SET is_active = FALSE, updated_at = NOW() WHERE id = $1",
+      [existing.id]
+    );
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "CATALOG_ATTRIBUTE_DEACTIVATED",
+      targetType: "catalog_attribute",
+      targetId: `${existing.kind}:${existing.code}`,
+      beforeJson: { isActive: existing.is_active },
+      afterJson: { isActive: false },
+      ipSummary: summarizeIp(req.ip),
+    });
+    return { deactivated: true, id: existing.id };
+  });
 }

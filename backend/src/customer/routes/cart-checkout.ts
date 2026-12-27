@@ -85,6 +85,7 @@ interface FlashSaleRow {
   id: string;
   discount_percent: number;
   target_product_ids_json: string[];
+  items?: Array<{ product_id: string; promo_price_idr: number | null; discount_percent: number | null }>;
 }
 
 interface CouponRow {
@@ -236,8 +237,14 @@ function computeEffectiveUnitPrice(
 ): number {
   let effective = salePriceIdr !== null ? Math.min(priceIdr, salePriceIdr) : priceIdr;
   for (const fs of activeFlashSales) {
+    const item = fs.items?.find((it) => it.product_id === productId);
+    if (item && item.promo_price_idr && item.promo_price_idr > 0) {
+      if (item.promo_price_idr < effective) effective = item.promo_price_idr;
+      continue;
+    }
     if (Array.isArray(fs.target_product_ids_json) && fs.target_product_ids_json.includes(productId)) {
-      const flashPrice = Math.round((priceIdr * (100 - fs.discount_percent)) / 100);
+      const pct = item?.discount_percent ?? fs.discount_percent;
+      const flashPrice = Math.round((priceIdr * (100 - pct)) / 100);
       if (flashPrice > 0 && flashPrice < effective) {
         effective = flashPrice;
       }
@@ -250,9 +257,35 @@ async function loadActiveFlashSales(db: Pool | PoolClient): Promise<FlashSaleRow
   const res = await db.query<FlashSaleRow>(
     `SELECT id, discount_percent, target_product_ids_json
      FROM commerce.flash_sales
-     WHERE status = 'active' AND paused_at IS NULL AND starts_at <= NOW() AND ends_at >= NOW()`
+     WHERE status = 'active'
+       AND COALESCE(is_draft, FALSE) = FALSE
+       AND paused_at IS NULL
+       AND starts_at <= NOW()
+       AND ends_at >= NOW()`
   );
-  return res.rows;
+  if (res.rows.length === 0) return [];
+  const itemRes = await db.query<{
+    flash_sale_id: string;
+    product_id: string;
+    promo_price_idr: string | null;
+    discount_percent: number | null;
+  }>(
+    `SELECT flash_sale_id, product_id, promo_price_idr::text, discount_percent
+     FROM commerce.flash_sale_items
+     WHERE flash_sale_id = ANY($1::text[])`,
+    [res.rows.map((r) => r.id)]
+  );
+  const byFs = new Map<string, Array<{ product_id: string; promo_price_idr: number | null; discount_percent: number | null }>>();
+  for (const it of itemRes.rows) {
+    const arr = byFs.get(it.flash_sale_id) ?? [];
+    arr.push({
+      product_id: it.product_id,
+      promo_price_idr: it.promo_price_idr ? Number(it.promo_price_idr) : null,
+      discount_percent: it.discount_percent,
+    });
+    byFs.set(it.flash_sale_id, arr);
+  }
+  return res.rows.map((r) => ({ ...r, items: byFs.get(r.id) ?? [] }));
 }
 
 async function loadActiveFeeConfig(db: Pool | PoolClient): Promise<FeeConfigRow> {
@@ -366,6 +399,24 @@ async function validateSingleCoupon(
       "COUPON_USER_LIMIT_REACHED",
       `Coupon "${coupon.code}" has already been used the maximum number of times for your account`
     );
+  }
+
+  // v1.8.0 locked rule: coupons are non-stackable with flash-sale items
+  const activeFlashSales = await loadActiveFlashSales(db);
+  if (activeFlashSales.length > 0) {
+    const flashProductIds = new Set<string>();
+    for (const fs of activeFlashSales) {
+      for (const pid of fs.target_product_ids_json ?? []) flashProductIds.add(pid);
+      for (const it of fs.items ?? []) flashProductIds.add(it.product_id);
+    }
+    const hasFlashItem = lines.some((l) => flashProductIds.has(l.productId));
+    if (hasFlashItem) {
+      throw new AppError(
+        422,
+        "COUPON_FLASH_SALE_NON_STACKABLE",
+        "Coupons cannot be stacked with active Flash Sale items"
+      );
+    }
   }
 
   let merchandiseSubtotal = 0;

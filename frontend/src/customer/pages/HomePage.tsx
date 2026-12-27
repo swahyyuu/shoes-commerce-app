@@ -1115,7 +1115,8 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
       {/* Gap 2: 4-Column Trust Benefits Strip */}
       <TrustBenefitsStrip />
 
-      {/* 3. Crimson FLASH SALE Card (Wave 4 redesign) */}
+      {/* 3. Crimson FLASH SALE Card (v1.8.0: hidden cleanly in live mode when no drop is live) */}
+      {(!liveMode || !liveFlashChecked || liveFlashSale) && (
       <section
         id="flash-sale"
         data-testid="flash-sale-band"
@@ -1143,13 +1144,15 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
               <span className="inline-flex items-center rounded-full bg-white px-3 py-1 text-[10.5px] font-bold uppercase tracking-[0.07em] text-[#B30E29]">
                 Limited Time Drop
               </span>
-              <h2 className="font-display text-[36px] sm:text-[42px] font-extrabold leading-[0.98] tracking-[-0.02em] uppercase text-white max-w-[155px]">
-                Flash Sale
+              <h2 className="font-display text-[36px] sm:text-[42px] font-extrabold leading-[0.98] tracking-[-0.02em] uppercase text-white max-w-[200px]">
+                {liveMode && liveFlashSale?.title ? liveFlashSale.title : "Flash Sale"}
               </h2>
               <p className="text-[13.5px] text-white/95 leading-snug max-w-[220px]">
-                {countdown.expired && liveFlashChecked
-                  ? "Next drop scheduling soon."
-                  : "Verified IDR discounts on selected pairs."}
+                {liveMode && liveFlashSale?.subtitle
+                  ? liveFlashSale.subtitle
+                  : countdown.expired && liveFlashChecked
+                    ? "Next drop scheduling soon."
+                    : "Verified IDR discounts on selected pairs."}
               </p>
 
               <div
@@ -1188,7 +1191,11 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
 
               <div className="pt-1">
                 <Link
-                  to="/catalog?onSaleOnly=true"
+                  to={
+                    liveMode && liveFlashSale?.promoSlug
+                      ? `/promo/${liveFlashSale.promoSlug}`
+                      : "/catalog?onSaleOnly=true"
+                  }
                   className="inline-flex items-center gap-2 h-10 px-5 rounded-full bg-white hover:bg-[#FFF2D8] text-[#1F1612] text-[12.5px] font-bold transition-colors shadow-sm"
                 >
                   Shop All Deals
@@ -1199,7 +1206,74 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
 
             {/* Right 4-Card White Product Grid */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4 flex-1 min-w-0">
-              {flashSaleProducts.map((p) => {
+              {liveMode && liveFlashSale?.items && liveFlashSale.items.length > 0
+                ? liveFlashSale.items.slice(0, 4).map((item) => {
+                    const stockBarPct = Math.min(100, Math.max(12, Math.round((item.pairsLeft / 60) * 100)));
+                    return (
+                      <Link
+                        key={item.productId}
+                        to={item.path}
+                        data-testid="flash-sale-card"
+                        className="group rounded-[14px] bg-white p-2.5 sm:p-3 flex flex-col justify-between shadow-sm hover:-translate-y-0.5 transition-transform duration-150 min-w-0"
+                      >
+                        <div className="relative rounded-[10px] bg-[#F4F5F7] flex items-center justify-center p-2.5 sm:p-3 overflow-hidden aspect-[4/3]">
+                          <img
+                            src={item.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp"}
+                            alt={item.name}
+                            loading="lazy"
+                            className="w-full h-full object-contain shoe-cutout-img group-hover:scale-105 transition-transform duration-200"
+                          />
+                          {item.discountPercent > 0 && (
+                            <span
+                              data-testid="flash-sale-discount-badge"
+                              className="absolute top-2 right-2 rounded-full bg-[#C41630] px-2 py-0.5 text-[10.5px] font-bold text-white font-mono-num"
+                            >
+                              -{item.discountPercent}%
+                            </span>
+                          )}
+                        </div>
+                        <div className="pt-2.5 space-y-1.5 flex-1 flex flex-col justify-between min-w-0">
+                          <div className="space-y-0.5">
+                            <p className="text-[10px] font-bold uppercase tracking-[0.05em] text-[#5C534C] truncate">
+                              {item.brand}
+                            </p>
+                            <h3 className="font-semibold text-[#1F1612] text-[12.5px] sm:text-[13px] leading-snug line-clamp-2">
+                              {item.name}
+                            </h3>
+                          </div>
+                          <div className="space-y-1.5 pt-1">
+                            <div className="flex items-baseline gap-x-1.5 gap-y-0.5 flex-wrap">
+                              <span
+                                data-testid="flash-sale-price"
+                                className="font-mono-num font-bold text-[#C41630] text-[12.5px] sm:text-[13px] tabular-nums"
+                              >
+                                {formatIdr(item.promoPriceIdr)}
+                              </span>
+                              <span
+                                data-testid="flash-sale-msrp"
+                                className="font-mono-num text-[10.5px] text-[#665B53] line-through tabular-nums"
+                              >
+                                <span className="sr-only">Original price </span>
+                                {formatIdr(item.regularPriceIdr)}
+                              </span>
+                            </div>
+                            <div className="space-y-1">
+                              <div className="h-1.5 rounded-full bg-[#F0E5E7] overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-[#C41630]"
+                                  style={{ width: `${stockBarPct}%` }}
+                                />
+                              </div>
+                              <p className="text-[10.5px] font-mono-num text-[#5C534C] text-right tabular-nums">
+                                {item.pairsLeft} pairs left
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      </Link>
+                    );
+                  })
+                : flashSaleProducts.map((p) => {
                 const saleVariant =
                   p.variants.find((v) => v.salePriceIdr && v.salePriceIdr < v.priceIdr) ??
                   p.variants[0]!;
@@ -1287,6 +1361,7 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
           </div>
         </div>
       </section>
+      )}
 
       {/* Remaining Home Sections with clean vertical rhythm */}
       <div className="space-y-12 pt-11 sm:pt-12">

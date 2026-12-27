@@ -212,7 +212,7 @@ describe("v1.6.0 Wave 1: Products drafts/export/soft-delete, Returns policy/staf
     const createRes = await ctx.app.inject({
       method: "POST",
       url: "/api/ops/products",
-      headers: { cookie: staffCookie, "x-typed-confirmation-token": draftSku },
+      headers: { cookie: devCookie, "x-typed-confirmation-token": draftSku },
       payload: {
         skuBaseCode: draftSku,
         name: "=CMD|Draft Sneaker",
@@ -250,7 +250,7 @@ describe("v1.6.0 Wave 1: Products drafts/export/soft-delete, Returns policy/staf
     const delRes = await ctx.app.inject({
       method: "DELETE",
       url: `/api/ops/products/${createdId}`,
-      headers: { cookie: staffCookie, "x-typed-confirmation-token": draftSku },
+      headers: { cookie: devCookie, "x-typed-confirmation-token": draftSku },
     });
     expect(delRes.statusCode).toBe(200);
     expect(delRes.json().deletedAt).toBeTruthy();

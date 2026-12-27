@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { SEED_COURIERS, SEED_PRODUCTS } from "@aus/shared/fixtures";
+import { SEED_ACTIVE_FLASH_SALE, SEED_COURIERS, SEED_PRODUCTS } from "@aus/shared/fixtures";
 import { Redis } from "ioredis";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -46,7 +46,8 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
   const savedCouponUsed = new Map<string, number>();
   const savedProductRatings = new Map<string, { avg: string | number; count: number }>();
 
-  const localProducts = SEED_PRODUCTS.filter((p) => p.brandOrigin === "local");
+  const flashIds = new Set(SEED_ACTIVE_FLASH_SALE.targetProductIds);
+  const localProducts = SEED_PRODUCTS.filter((p) => p.brandOrigin === "local" && !flashIds.has(p.id));
   const prodA = localProducts[0]!; // local product (supports LOCAL50K)
   const varA1 = prodA.variants.find((v) => v.sizeEu === 42) ?? prodA.variants[0]!;
   const varA2 = prodA.variants.find((v) => v.id !== varA1.id) ?? prodA.variants[1]!;

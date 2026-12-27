@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { NonSequentialIdSchema } from "../contracts/index.js";
 import {
   buildProductPath,
+  generateAutoSkuBaseCode,
   generateLookupCode,
   generateNonSequentialId,
   generateNumericId64,
@@ -51,5 +52,26 @@ describe("shared/utils/ids", () => {
   it("generates unambiguous prefixed lookup codes", () => {
     expect(generateLookupCode("AUS")).toMatch(/^AUS-[2-9A-HJ-NP-Z]{6}$/);
     expect(generateLookupCode("RET", 6)).toMatch(/^RET-[2-9A-HJ-NP-Z]{6}$/);
+    expect(generateLookupCode("TKT")).toMatch(/^TKT-[2-9A-HJ-NP-Z]{6}$/);
+  });
+
+  it("generates deterministic uppercase alphanumeric auto-SKU base codes", () => {
+    const sku1 = generateAutoSkuBaseCode({
+      brand: "New Balance",
+      category: "running",
+      suffix: "7K2P",
+    });
+    expect(sku1).toBe("AUS-NEW-RUN-7K2P");
+    expect(sku1).toMatch(/^[A-Z0-9-]+$/);
+
+    const skuRand = generateAutoSkuBaseCode({
+      brand: "ASICS",
+      category: "court_tennis",
+    });
+    expect(skuRand).toMatch(/^AUS-ASI-COU-[2-9A-HJ-NP-Z]{4}$/);
+    expect(skuRand).not.toContain("_");
+
+    const skuShort = generateAutoSkuBaseCode({ brand: "", category: "" });
+    expect(skuShort).toMatch(/^AUS-GEN-SHU-[2-9A-HJ-NP-Z]{4}$/);
   });
 });

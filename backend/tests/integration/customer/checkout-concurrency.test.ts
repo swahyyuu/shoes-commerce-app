@@ -1,4 +1,4 @@
-import { SEED_COURIERS, SEED_PRODUCTS } from "@aus/shared/fixtures";
+import { SEED_ACTIVE_FLASH_SALE, SEED_COURIERS, SEED_PRODUCTS } from "@aus/shared/fixtures";
 import { Redis } from "ioredis";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -36,9 +36,10 @@ describe("customer-api cart, coupons, integer pricing, checkout concurrency & pa
   const createdProductIds: string[] = [];
   const createdVariantIds: string[] = [];
 
-  const localProduct = SEED_PRODUCTS.find((p) => p.brandOrigin === "local")!;
+  const flashIds = new Set(SEED_ACTIVE_FLASH_SALE.targetProductIds);
+  const localProduct = SEED_PRODUCTS.find((p) => p.brandOrigin === "local" && !flashIds.has(p.id))!;
   const localVariant = localProduct.variants.find((v) => v.sizeEu === 42) ?? localProduct.variants[0]!;
-  const importedProduct = SEED_PRODUCTS.find((p) => p.brandOrigin === "imported")!;
+  const importedProduct = SEED_PRODUCTS.find((p) => p.brandOrigin === "imported" && !flashIds.has(p.id))!;
   const importedVariant = importedProduct.variants.find((v) => v.stockAvailable >= 5) ?? importedProduct.variants[0]!;
   const jneRegTierId = SEED_COURIERS[0]!.serviceTiers[0]!.id;
   const jneRegRate = SEED_COURIERS[0]!.serviceTiers[0]!.baseRateIdr;
@@ -839,6 +840,11 @@ describe("customer-api cart, coupons, integer pricing, checkout concurrency & pa
   });
 
   it("rejects signed payment webhook with mismatched amountIdr (422) and leaves order unpaid", async () => {
+    // Restore stock after prior SQL-only cancellation test drained the seeded variant.
+    await migrator.query(
+      "UPDATE commerce.product_variants SET stock_available = GREATEST(stock_available, 15) WHERE id = $1",
+      [localVariant.id]
+    );
     const buyer = await createCustomerWithAddress("mismatch");
     await ctx.app.inject({
       method: "POST",

@@ -591,60 +591,175 @@ export const DEFAULT_PROMO_RULES: PromoRules = {
   maxDiscountPercent: 50,
   maxConcurrentActive: 3,
   requireBannerPreview: false,
-  allowCouponOverlap: true,
+  allowCouponOverlap: false,
 };
+
+export interface OpsFlashSaleItem {
+  productId: string;
+  skuBaseCode: string;
+  name: string;
+  brand: string;
+  image: string | null;
+  regularPriceIdr: number;
+  promoPriceIdr: number;
+  discountPercent: number;
+  stockAvailable: number;
+}
 
 export interface OpsFlashSale {
   id: string;
   promoSlug: string;
   title: string;
+  subtitle?: string;
   bannerSubtitle: string;
   bannerUrl?: string | null;
+  promoBannerUrl?: string | null;
+  showOnHomepage?: boolean;
+  pricingMode?: "uniform_percent" | "per_shoe_price";
+  perCustomerLimit?: number | null;
+  isDraft?: boolean;
   campaignType?: "flash_sale" | "promo_banner" | "seasonal_drop";
   discountType: "percentage" | "fixed_idr";
   discountValue: number;
   startsAt: string;
   endsAt: string;
   status?: "scheduled" | "active" | "ended" | "cancelled";
-  effectiveStatus?: "scheduled" | "active" | "paused" | "ended" | "cancelled";
+  effectiveStatus?: "draft" | "scheduled" | "live" | "active" | "paused" | "ended" | "cancelled";
   isActive: boolean;
   isPaused?: boolean;
   attributedRevenueIdr?: number;
+  promoOrderCount?: number;
+  pairStockTotal?: number;
   targetProductIds: string[];
+  items?: OpsFlashSaleItem[];
 }
+
+export type CatalogAttributeKind =
+  | "brand"
+  | "brand_origin"
+  | "fit"
+  | "category"
+  | "low_stock_threshold";
+
+export interface CatalogAttribute {
+  id: string;
+  kind: CatalogAttributeKind;
+  code: string;
+  label: string;
+  numericValue: number | null;
+  isActive: boolean;
+}
+
+export const INITIAL_CATALOG_ATTRIBUTES: CatalogAttribute[] = [
+  { id: "cat_org_local", kind: "brand_origin", code: "local", label: "Local Indonesian", numericValue: null, isActive: true },
+  { id: "cat_org_imported", kind: "brand_origin", code: "imported", label: "Imported Global", numericValue: null, isActive: true },
+  { id: "cat_fit_men", kind: "fit", code: "men", label: "Men", numericValue: null, isActive: true },
+  { id: "cat_fit_women", kind: "fit", code: "women", label: "Women", numericValue: null, isActive: true },
+  { id: "cat_fit_unisex", kind: "fit", code: "unisex", label: "Unisex", numericValue: null, isActive: true },
+  { id: "cat_fit_kids", kind: "fit", code: "kids", label: "Kids", numericValue: null, isActive: true },
+  ...ACTIVITY_CATEGORIES.map((c) => ({
+    id: `cat_ctg_${c.value}`,
+    kind: "category" as const,
+    code: c.value,
+    label: c.label,
+    numericValue: null,
+    isActive: true,
+  })),
+  { id: "cat_lst_3", kind: "low_stock_threshold", code: "3", label: "3 pairs", numericValue: 3, isActive: true },
+  { id: "cat_lst_5", kind: "low_stock_threshold", code: "5", label: "5 pairs (Default)", numericValue: 5, isActive: true },
+  { id: "cat_lst_10", kind: "low_stock_threshold", code: "10", label: "10 pairs", numericValue: 10, isActive: true },
+  { id: "cat_lst_15", kind: "low_stock_threshold", code: "15", label: "15 pairs", numericValue: 15, isActive: true },
+  ...Array.from(new Set(SEED_PRODUCTS.map((p) => p.brand)))
+    .sort((a, b) => a.localeCompare(b))
+    .map((brand) => ({
+      id: `cat_brd_${brand.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+      kind: "brand" as const,
+      code: brand.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+      label: brand,
+      numericValue: null,
+      isActive: true,
+    })),
+];
 
 export const INITIAL_OPS_FLASH_SALES: OpsFlashSale[] = [
   {
-    id: SEED_ACTIVE_FLASH_SALE.id,
-    promoSlug: SEED_ACTIVE_FLASH_SALE.promoSlug,
-    title: SEED_ACTIVE_FLASH_SALE.title,
-    bannerSubtitle: SEED_ACTIVE_FLASH_SALE.bannerSubtitle,
-    bannerUrl: "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+    id: "fls_chr_K2mP7xLqR4vN9wTz",
+    promoSlug: "christmas-night-sale",
+    title: "Christmas Night Sale",
+    subtitle: "Verified IDR discounts on selected pairs.",
+    bannerSubtitle: "Verified IDR discounts on selected pairs.",
+    bannerUrl: null,
+    promoBannerUrl: null,
+    showOnHomepage: true,
+    pricingMode: "uniform_percent",
+    perCustomerLimit: 2,
+    isDraft: false,
     campaignType: "flash_sale",
     discountType: "percentage",
     discountValue: SEED_ACTIVE_FLASH_SALE.discountPercent,
     startsAt: SEED_ACTIVE_FLASH_SALE.startsAt,
     endsAt: SEED_ACTIVE_FLASH_SALE.endsAt,
     status: "active",
-    effectiveStatus: "active",
-    isActive: true,
-    isPaused: false,
+    effectiveStatus: "paused",
+    isActive: false,
+    isPaused: true,
     attributedRevenueIdr: 0,
-    targetProductIds: SEED_ACTIVE_FLASH_SALE.targetProductIds,
+    promoOrderCount: 0,
+    targetProductIds: SEED_ACTIVE_FLASH_SALE.targetProductIds.slice(0, 4),
+    items: SEED_PRODUCTS.filter((p) => SEED_ACTIVE_FLASH_SALE.targetProductIds.slice(0, 4).includes(p.id)).map((p) => {
+      const reg = p.variants[0]?.priceIdr ?? 0;
+      const pct = SEED_ACTIVE_FLASH_SALE.discountPercent;
+      return {
+        productId: p.id,
+        skuBaseCode: p.skuBaseCode,
+        name: p.name,
+        brand: p.brand,
+        image: p.images[0] ?? null,
+        regularPriceIdr: reg,
+        promoPriceIdr: Math.round((reg * (100 - pct)) / 100),
+        discountPercent: pct,
+        stockAvailable: p.variants.reduce((s, v) => s + v.stockAvailable, 0),
+      };
+    }),
   },
   {
     id: "fls_ny_9Q3wM7xKr2vN8tLz",
-    promoSlug: "new-year-court-drop",
-    title: "New Year Court Classic Drop — Rp 75.000 Off",
-    bannerSubtitle: "Scheduled promo on selected unisex court silhouettes",
-    bannerUrl: "/shoes-catalog/adidas-superstar/01-hero.webp",
+    promoSlug: "year-end-local-drop",
+    title: "Year-End Drop — Up to 25% Off",
+    subtitle: "Limited-time verified IDR markdowns on curated pairs.",
+    bannerSubtitle: "Limited-time verified IDR markdowns on curated pairs.",
+    bannerUrl: null,
+    promoBannerUrl: null,
+    showOnHomepage: true,
+    pricingMode: "per_shoe_price",
+    perCustomerLimit: 2,
+    isDraft: false,
     campaignType: "seasonal_drop",
-    discountType: "fixed_idr",
-    discountValue: 75000,
-    startsAt: "2026-12-31T17:00:00.000Z",
-    endsAt: "2027-01-05T16:59:59.000Z",
+    discountType: "percentage",
+    discountValue: 25,
+    startsAt: "2026-12-10T17:00:00.000Z",
+    endsAt: "2026-12-19T16:59:59.000Z",
+    status: "ended",
+    effectiveStatus: "ended",
     isActive: false,
-    targetProductIds: [SEED_PRODUCTS[1]?.id ?? ""],
+    isPaused: false,
+    attributedRevenueIdr: 0,
+    promoOrderCount: 0,
+    targetProductIds: SEED_PRODUCTS.slice(4, 8).map((p) => p.id),
+    items: SEED_PRODUCTS.slice(4, 8).map((p) => {
+      const reg = p.variants[0]?.priceIdr ?? 0;
+      return {
+        productId: p.id,
+        skuBaseCode: p.skuBaseCode,
+        name: p.name,
+        brand: p.brand,
+        image: p.images[0] ?? null,
+        regularPriceIdr: reg,
+        promoPriceIdr: Math.round((reg * 75) / 100),
+        discountPercent: 25,
+        stockAvailable: p.variants.reduce((s, v) => s + v.stockAvailable, 0),
+      };
+    }),
   },
 ];
 

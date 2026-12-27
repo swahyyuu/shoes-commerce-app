@@ -764,7 +764,100 @@ export const opsLiveApi = {
       typedConfirmationToken,
       body: JSON.stringify({ status, note, typedConfirmationToken }),
     }),
-  listFlashSales: () => opsJson<{ flashSales: Array<Record<string, unknown>> }>("/flash-sales"),
+  listFlashSales: () =>
+    opsJson<{
+      flashSales: Array<Record<string, unknown>>;
+      kpis?: {
+        liveNow: number;
+        maxConcurrentSlots: number;
+        scheduled: number;
+        paused: number;
+        ended: number;
+        drafts: number;
+        promoOrders: number;
+        promoRevenueIdr: number;
+      };
+      promoRules?: {
+        maxDiscountPercent: number;
+        maxConcurrentActive: number;
+        requireBannerPreview: boolean;
+        allowCouponOverlap: boolean;
+      };
+    }>("/flash-sales"),
+  getFlashSale: (slugOrId: string) =>
+    opsJson<{
+      flashSale: Record<string, unknown>;
+      promoRules: {
+        maxDiscountPercent: number;
+        maxConcurrentActive: number;
+        requireBannerPreview: boolean;
+        allowCouponOverlap: boolean;
+      };
+    }>(`/flash-sales/${encodeURIComponent(slugOrId)}`),
+  uploadFlashSaleBanner: (payload: { filename?: string; dataBase64: string }) =>
+    opsJson<{
+      url: string;
+      publicUrl: string;
+      filename: string;
+      width: number;
+      height: number;
+      sizeBytes: number;
+    }>("/flash-sales/banner", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listCatalogAttributes: (kind?: string) =>
+    opsJson<{
+      attributes: Array<{
+        id: string;
+        kind: "brand" | "brand_origin" | "fit" | "category" | "low_stock_threshold";
+        code: string;
+        label: string;
+        numericValue: number | null;
+        isActive: boolean;
+      }>;
+    }>(`/catalog-attributes${kind ? `?kind=${encodeURIComponent(kind)}` : ""}`),
+  createCatalogAttribute: (payload: {
+    kind: "brand" | "brand_origin" | "fit" | "category" | "low_stock_threshold";
+    code: string;
+    label: string;
+    numericValue?: number | null;
+    isActive?: boolean;
+  }) =>
+    opsJson<{
+      attribute: {
+        id: string;
+        kind: "brand" | "brand_origin" | "fit" | "category" | "low_stock_threshold";
+        code: string;
+        label: string;
+        numericValue: number | null;
+        isActive: boolean;
+      };
+    }>("/catalog-attributes", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateCatalogAttribute: (
+    id: string,
+    payload: { label?: string; numericValue?: number | null; isActive?: boolean }
+  ) =>
+    opsJson<{
+      attribute: {
+        id: string;
+        kind: "brand" | "brand_origin" | "fit" | "category" | "low_stock_threshold";
+        code: string;
+        label: string;
+        numericValue: number | null;
+        isActive: boolean;
+      };
+    }>(`/catalog-attributes/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deactivateCatalogAttribute: (id: string) =>
+    opsJson<{ deactivated: boolean; id: string }>(`/catalog-attributes/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
   saveFlashSale: (payload: Record<string, unknown>, typedConfirmationToken: string, id?: string) =>
     opsJson<{ flashSale: Record<string, unknown> }>(
       id ? `/flash-sales/${encodeURIComponent(id)}` : "/flash-sales",

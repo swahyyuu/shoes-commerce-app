@@ -1,12 +1,12 @@
-import { ArrowLeft, Upload } from "lucide-react";
-import { useState } from "react";
+import { ArrowLeft, RefreshCw, Upload } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
-  ACTIVITY_CATEGORIES,
   type ActivityCategory,
   type BrandOrigin,
   type Gender,
 } from "@aus/shared/contracts/common";
+import { generateAutoSkuBaseCode } from "@aus/shared/utils/ids";
 import {
   PermissionGuardCard,
   StatusBadge,
@@ -30,6 +30,7 @@ export function AdminProductNewPage() {
     role,
     staffUser,
     products,
+    catalogAttributes,
     upsertProduct,
     productDraft,
     updateProductDraft,
@@ -41,21 +42,70 @@ export function AdminProductNewPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [selectedImageUrl, setSelectedImageUrl] = useState(PRODUCT_IMAGE_PRESETS[0]!.url);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const [skuSeed, setSkuSeed] = useState(() =>
+    Math.random().toString(36).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4).padEnd(4, "2")
+  );
 
-  if (role === "developer") {
+  const brandOptions = useMemo(
+    () => catalogAttributes.filter((a) => a.kind === "brand" && a.isActive),
+    [catalogAttributes]
+  );
+  const originOptions = useMemo(
+    () => catalogAttributes.filter((a) => a.kind === "brand_origin" && a.isActive),
+    [catalogAttributes]
+  );
+  const fitOptions = useMemo(
+    () => catalogAttributes.filter((a) => a.kind === "fit" && a.isActive),
+    [catalogAttributes]
+  );
+  const categoryOptions = useMemo(
+    () => catalogAttributes.filter((a) => a.kind === "category" && a.isActive),
+    [catalogAttributes]
+  );
+  const thresholdOptions = useMemo(
+    () => catalogAttributes.filter((a) => a.kind === "low_stock_threshold" && a.isActive),
+    [catalogAttributes]
+  );
+
+  const activeEditingProduct = productDraft.editingProductId
+    ? products.find((p) => p.id === productDraft.editingProductId)
+    : undefined;
+
+  // Deterministic auto-generated SKU preview when creating a new product
+  const autoSku = useMemo(
+    () =>
+      generateAutoSkuBaseCode({
+        brand: productDraft.brand || brandOptions[0]?.label || "AUS",
+        category: productDraft.activityCategory || categoryOptions[0]?.code || "casual_lifestyle",
+        suffix: skuSeed,
+      }),
+    [productDraft.brand, productDraft.activityCategory, brandOptions, categoryOptions, skuSeed]
+  );
+
+  const effectiveSku = activeEditingProduct ? activeEditingProduct.skuBaseCode : autoSku;
+
+  useEffect(() => {
+    if (!activeEditingProduct && !productDraft.brand && brandOptions[0]?.label) {
+      updateProductDraft({ brand: brandOptions[0].label });
+    }
+  }, [activeEditingProduct, productDraft.brand, brandOptions, updateProductDraft]);
+
+  useEffect(() => {
+    if (!activeEditingProduct && productDraft.skuBaseCode !== autoSku) {
+      updateProductDraft({ skuBaseCode: autoSku });
+    }
+  }, [activeEditingProduct, productDraft.skuBaseCode, autoSku, updateProductDraft]);
+
+  if (role === "ordinary_admin") {
     return (
       <PermissionGuardCard
         asPageHeading
         code="403"
         title="Product Creation Restricted"
-        message="Developer governance role is read-only for catalog mutations. Use Basic Admin or Admin Manager."
+        message="Adding or editing products is restricted to Admin Manager and Developer."
       />
     );
   }
-
-  const activeEditingProduct = productDraft.editingProductId
-    ? products.find((p) => p.id === productDraft.editingProductId)
-    : undefined;
 
   const handleWebpFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -122,29 +172,58 @@ export function AdminProductNewPage() {
             />
           </div>
           <div>
-            <label htmlFor="prod-brand" className="block text-[12px] font-medium mb-1">
-              Brand
-            </label>
-            <input
+            <div className="flex items-center justify-between mb-1">
+              <label htmlFor="prod-brand" className="block text-[12px] font-medium">
+                Brand
+              </label>
+              <Link
+                to="/admin/products/attributes"
+                className="text-[11px] font-semibold text-[var(--brand-link-aa)] hover:underline"
+              >
+                Manage →
+              </Link>
+            </div>
+            <select
               id="prod-brand"
-              value={productDraft.brand}
+              data-testid="product-draft-brand"
+              value={productDraft.brand || brandOptions[0]?.label || ""}
               onChange={(e) => updateProductDraft({ brand: e.target.value })}
-              placeholder="Select or enter brand, e.g., Compass / Nike"
               className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            />
+            >
+              {brandOptions.map((b) => (
+                <option key={b.id} value={b.label}>
+                  {b.label}
+                </option>
+              ))}
+            </select>
           </div>
           <div>
-            <label htmlFor="prod-sku" className="block text-[12px] font-medium mb-1">
-              SKU Base Code
-            </label>
+            <div className="flex items-center justify-between mb-1">
+              <label htmlFor="prod-sku" className="block text-[12px] font-medium">
+                SKU Base Code (Auto)
+              </label>
+              {!activeEditingProduct && (
+                <button
+                  type="button"
+                  data-testid="product-sku-regenerate"
+                  onClick={() =>
+                    setSkuSeed(
+                      Math.random().toString(36).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4).padEnd(4, "2")
+                    )
+                  }
+                  className="text-[11px] font-semibold text-[var(--brand-link-aa)] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                  Regenerate
+                </button>
+              )}
+            </div>
             <input
               id="prod-sku"
-              value={productDraft.skuBaseCode}
-              onChange={(e) =>
-                updateProductDraft({ skuBaseCode: e.target.value.toUpperCase() })
-              }
-              placeholder="e.g., CMP-GZL-LW-BW"
-              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono"
+              data-testid="product-draft-sku"
+              readOnly
+              value={effectiveSku}
+              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] font-mono text-[var(--text-secondary)]"
             />
           </div>
           <div>
@@ -153,14 +232,18 @@ export function AdminProductNewPage() {
             </label>
             <select
               id="prod-origin"
+              data-testid="product-draft-origin"
               value={productDraft.brandOrigin}
               onChange={(e) =>
                 updateProductDraft({ brandOrigin: e.target.value as BrandOrigin })
               }
               className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
             >
-              <option value="local">Local Indonesian</option>
-              <option value="imported">Imported Global</option>
+              {originOptions.map((o) => (
+                <option key={o.id} value={o.code}>
+                  {o.label}
+                </option>
+              ))}
             </select>
           </div>
           <div>
@@ -169,24 +252,27 @@ export function AdminProductNewPage() {
             </label>
             <select
               id="prod-gender"
+              data-testid="product-draft-fit"
               value={productDraft.gender}
               onChange={(e) =>
                 updateProductDraft({ gender: e.target.value as Gender })
               }
               className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
             >
-              <option value="men">Men</option>
-              <option value="women">Women</option>
-              <option value="unisex">Unisex</option>
-              <option value="kids">Kids</option>
+              {fitOptions.map((f) => (
+                <option key={f.id} value={f.code}>
+                  {f.label}
+                </option>
+              ))}
             </select>
           </div>
           <div>
             <label htmlFor="prod-activity" className="block text-[12px] font-medium mb-1">
-              Activity Category
+              Category
             </label>
             <select
               id="prod-activity"
+              data-testid="product-draft-category"
               value={productDraft.activityCategory}
               onChange={(e) =>
                 updateProductDraft({
@@ -195,8 +281,8 @@ export function AdminProductNewPage() {
               }
               className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
             >
-              {ACTIVITY_CATEGORIES.map((c) => (
-                <option key={c.value} value={c.value}>
+              {categoryOptions.map((c) => (
+                <option key={c.id} value={c.code}>
                   {c.label}
                 </option>
               ))}
@@ -266,15 +352,21 @@ export function AdminProductNewPage() {
             <label htmlFor="prod-lowstock" className="block text-[12px] font-medium mb-1">
               Low-Stock Threshold
             </label>
-            <input
+            <select
               id="prod-lowstock"
-              value={productDraft.lowStockThreshold}
+              data-testid="product-draft-lowstock"
+              value={productDraft.lowStockThreshold || "5"}
               onChange={(e) =>
                 updateProductDraft({ lowStockThreshold: e.target.value })
               }
-              placeholder="e.g., 5"
               className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-            />
+            >
+              {thresholdOptions.map((t) => (
+                <option key={t.id} value={String(t.numericValue ?? t.code)}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
           </div>
           <div className="sm:col-span-2 lg:col-span-3">
             <label htmlFor="prod-desc" className="block text-[12px] font-medium mb-1">
@@ -357,10 +449,6 @@ export function AdminProductNewPage() {
             type="button"
             data-testid="product-new-save-btn"
             onClick={() => {
-              if (!productDraft.skuBaseCode.trim()) {
-                setErrorMsg("Enter a SKU Base Code before saving.");
-                return;
-              }
               if (!productDraft.name.trim()) {
                 setErrorMsg("Enter a Product Name before saving.");
                 return;
@@ -380,12 +468,12 @@ export function AdminProductNewPage() {
         onClose={() => setConfirmOpen(false)}
         title="Confirm Product Save"
         description="Requires exact SKU Base Code before committing catalog mutation."
-        expectedToken={productDraft.skuBaseCode.trim().toUpperCase() || "SKU"}
+        expectedToken={effectiveSku}
         diffs={[
           {
             field: "skuBaseCode",
             before: activeEditingProduct?.skuBaseCode ?? "—",
-            after: productDraft.skuBaseCode.trim().toUpperCase(),
+            after: effectiveSku,
           },
           {
             field: "name",
@@ -402,7 +490,7 @@ export function AdminProductNewPage() {
           if (liveMode) {
             try {
               const payload = {
-                skuBaseCode: productDraft.skuBaseCode.trim().toUpperCase(),
+                skuBaseCode: effectiveSku,
                 name: productDraft.name.trim(),
                 brand: productDraft.brand.trim(),
                 brandOrigin: productDraft.brandOrigin,
@@ -410,6 +498,7 @@ export function AdminProductNewPage() {
                 activityCategory: productDraft.activityCategory,
                 description: productDraft.description.trim(),
                 weightGrams: Number(productDraft.weightGrams) || 700,
+                lowStockThreshold: Number(productDraft.lowStockThreshold) || 5,
                 images: [selectedImageUrl],
                 isDraft: Boolean(productDraft.isDraft),
                 variants: [
@@ -437,7 +526,7 @@ export function AdminProductNewPage() {
           }
           if (!staffUser) return;
           const res = upsertProductMock({
-            draft: productDraft,
+            draft: { ...productDraft, skuBaseCode: effectiveSku },
             existing: activeEditingProduct,
             typedConfirmationToken: typedToken,
             actor: staffUser,

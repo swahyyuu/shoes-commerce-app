@@ -227,6 +227,9 @@ function isRouteActive(pathname: string, to: string): boolean {
     pathname === to ||
     (to === "/admin/orders" && pathname.startsWith("/admin/orders/")) ||
     (to === "/admin/returns" && pathname.startsWith("/admin/returns/")) ||
+    (to === "/admin/flash-sales" && pathname.startsWith("/admin/flash-sales/")) ||
+    (to === "/admin/products" && pathname.startsWith("/admin/products/")) ||
+    (to === "/admin/tickets" && pathname.startsWith("/admin/tickets/")) ||
     (to === "/admin/staff" && pathname.startsWith("/admin/staff/")) ||
     (to === "/dev/admins" && pathname.startsWith("/dev/admins/")) ||
     (to === "/dev/customers" && pathname.startsWith("/dev/customers/"))

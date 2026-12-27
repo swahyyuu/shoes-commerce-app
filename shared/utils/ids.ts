@@ -45,6 +45,22 @@ export function generateLookupCode(prefix = "AUS", length = 6): string {
   return `${prefix.toUpperCase()}-${randomChars(CODE_ALPHABET, length)}`;
 }
 
+/** Generate an uppercase alphanumeric SKU Base Code (`AUS-<BRAND3>-<CAT3>-<ALNUM4>`). */
+export function generateAutoSkuBaseCode(input: {
+  brand: string;
+  category: string;
+  suffix?: string;
+}): string {
+  const brandCode =
+    input.brand.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 3) || "GEN";
+  const catCode =
+    input.category.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 3) || "SHU";
+  const rawSuffix = input.suffix
+    ? input.suffix.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6)
+    : randomChars(CODE_ALPHABET, 4);
+  return `AUS-${brandCode}-${catCode}-${rawSuffix || randomChars(CODE_ALPHABET, 4)}`;
+}
+
 /** Build the Tokopedia-style two-layer product URL path. */
 export function buildProductPath(
   origin: BrandOrigin,

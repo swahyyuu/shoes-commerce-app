@@ -152,16 +152,34 @@ export interface LiveProduct extends Product {
   reviews?: LiveProductReview[];
 }
 
+export interface LiveFlashSaleItem {
+  productId: string;
+  name: string;
+  brand: string;
+  image: string | null;
+  path: string;
+  regularPriceIdr: number;
+  promoPriceIdr: number;
+  discountPercent: number;
+  pairsLeft: number;
+}
+
 export interface LiveFlashSale {
   id: string;
   promoSlug: string | null;
   title: string;
+  subtitle?: string;
   bannerSubtitle: string;
+  promoBannerUrl?: string | null;
+  pricingMode?: "uniform_percent" | "per_shoe_price";
+  perCustomerLimit?: number | null;
   discountPercent: number;
   startsAt: string;
   endsAt: string;
   status: string;
-  targetProductIds: string[];
+  isLive?: boolean;
+  targetProductIds?: string[];
+  items?: LiveFlashSaleItem[];
 }
 
 export interface LiveFeaturedReview {
@@ -605,6 +623,8 @@ export const customerLiveApi = {
     ),
   getActiveFlashSale: () =>
     apiJson<{ flashSale: LiveFlashSale | null }>("/flash-sales/active"),
+  getFlashSaleBySlug: (slug: string) =>
+    apiJson<{ flashSale: LiveFlashSale }>(`/flash-sales/${encodeURIComponent(slug)}`),
   getFeaturedReviews: () =>
     apiJson<{ reviews: LiveFeaturedReview[] }>("/reviews/featured"),
   searchSuggest: (q: string) =>

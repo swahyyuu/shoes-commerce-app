@@ -138,6 +138,7 @@
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;
   /* Warm Obsidian Dark Mode Parity */
   --bg-canvas: #15110F;
   --bg-surface: #1E1815;

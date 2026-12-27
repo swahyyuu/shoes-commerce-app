@@ -273,7 +273,7 @@ describe("v1.6.0 Wave 2: Coupons drafts/CSV/settings, Flash Sales pause/rules & 
         startsAt: new Date(Date.now() - 3600_000).toISOString(),
         endsAt: new Date(Date.now() + 86_400_000 * 5).toISOString(),
         status: "active",
-        productIds: [seedProd.id],
+        productIds: [SEED_PRODUCTS[16]?.id ?? seedProd.id],
         typedConfirmationToken: slug,
       },
     });

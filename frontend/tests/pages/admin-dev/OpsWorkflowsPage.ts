@@ -54,11 +54,8 @@ export class OpsWorkflowsPage {
     await this.page.getByTestId("products-add-link").click();
   }
 
-  async fillProductDraftName(name: string, sku?: string): Promise<void> {
+  async fillProductDraftName(name: string): Promise<void> {
     await this.page.getByTestId("product-draft-name").fill(name);
-    if (sku !== undefined) {
-      await this.page.getByLabel("SKU Base Code").fill(sku);
-    }
   }
 
   async openBulkCsv(): Promise<void> {

@@ -14,8 +14,11 @@ import {
   AppError,
   generateNonSequentialId,
   parseOrThrow,
+  readPrivateWebp,
+  savePromoBannerWebp,
   summarizeIp,
   type IShippingCourierAdapter,
+  type IStorageAdapter,
 } from "../../common/index.js";
 import { appendAuditLog } from "../audit.js";
 import { emitOpsNotification } from "../notifications.js";
@@ -30,6 +33,7 @@ export interface OpsCatalogPromosDeps {
   pool: Pool;
   realm: StaffAuthRealm;
   shippingAdapter: IShippingCourierAdapter;
+  storage?: IStorageAdapter;
 }
 
 const ServiceTierInputSchema = z
@@ -147,7 +151,7 @@ const DEFAULT_PROMO_RULES = {
   maxDiscountPercent: 50,
   maxConcurrentActive: 3,
   requireBannerPreview: false,
-  allowCouponOverlap: true,
+  allowCouponOverlap: false,
 };
 
 const DEFAULT_SHIPPING_RULES = {
@@ -250,6 +254,19 @@ const ReturnDecisionSchema = z.object({
   restockOriginal: z.boolean().default(false),
 });
 
+const FlashSaleItemInputSchema = z.object({
+  productId: z.string().min(6).max(40),
+  promoPriceIdr: z.number().int().positive().nullable().optional(),
+  discountPercent: z.number().int().min(1).max(80).nullable().optional(),
+});
+
+const PricingModeSchema = z.enum(["uniform_percent", "per_shoe_price"]);
+
+const UploadBannerBodySchema = z.object({
+  filename: z.string().trim().min(1).max(160).optional(),
+  dataBase64: z.string().min(8).max(8 * 1024 * 1024),
+});
+
 const CreateFlashSaleSchema = z
   .object({
     promoSlug: z
@@ -260,15 +277,22 @@ const CreateFlashSaleSchema = z
       .max(64)
       .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
     title: z.string().trim().min(3).max(120),
-    bannerSubtitle: z.string().trim().min(3).max(200).default("Limited-time scheduled flash sale"),
+    subtitle: z.string().trim().max(120).optional(),
+    bannerSubtitle: z.string().trim().min(1).max(200).default("Limited-time scheduled flash sale"),
     bannerImagePath: z.string().trim().max(260).nullable().optional(),
     bannerUrl: SafeBannerPathSchema.nullable().optional(),
+    promoBannerUrl: SafeBannerPathSchema.nullable().optional(),
+    showOnHomepage: z.boolean().default(true),
+    pricingMode: PricingModeSchema.default("uniform_percent"),
+    perCustomerLimit: z.number().int().min(1).max(20).nullable().optional(),
     campaignType: CampaignTypeSchema.default("flash_sale"),
-    discountPercent: z.number().int().min(1).max(80),
+    discountPercent: z.number().int().min(1).max(80).default(15),
     startsAt: z.string().datetime(),
     endsAt: z.string().datetime(),
     status: z.enum(["scheduled", "active", "ended", "cancelled"]).default("scheduled"),
+    isDraft: z.boolean().default(false),
     productIds: z.array(z.string().min(6).max(40)).default([]),
+    items: z.array(FlashSaleItemInputSchema).optional(),
   })
   .refine((p) => Date.parse(p.endsAt) > Date.parse(p.startsAt), {
     message: "Flash sale endsAt must be after startsAt",
@@ -276,16 +300,24 @@ const CreateFlashSaleSchema = z
 
 const UpdateFlashSaleSchema = z.object({
   title: z.string().trim().min(3).max(120).optional(),
-  bannerSubtitle: z.string().trim().min(3).max(200).optional(),
+  subtitle: z.string().trim().max(120).optional(),
+  bannerSubtitle: z.string().trim().min(1).max(200).optional(),
   bannerImagePath: z.string().trim().max(260).nullable().optional(),
   bannerUrl: SafeBannerPathSchema.nullable().optional(),
+  promoBannerUrl: SafeBannerPathSchema.nullable().optional(),
+  showOnHomepage: z.boolean().optional(),
+  pricingMode: PricingModeSchema.optional(),
+  perCustomerLimit: z.number().int().min(1).max(20).nullable().optional(),
   campaignType: CampaignTypeSchema.optional(),
   discountPercent: z.number().int().min(1).max(80).optional(),
   startsAt: z.string().datetime().optional(),
   endsAt: z.string().datetime().optional(),
   status: z.enum(["scheduled", "active", "ended", "cancelled"]).optional(),
+  isDraft: z.boolean().optional(),
   paused: z.boolean().optional(),
+  endEarly: z.boolean().optional(),
   productIds: z.array(z.string().min(6).max(40)).optional(),
+  items: z.array(FlashSaleItemInputSchema).optional(),
 });
 
 interface CouponRow {
@@ -336,9 +368,15 @@ interface FlashSaleRow {
   id: string;
   promo_slug: string;
   title: string;
+  subtitle?: string | null;
   banner_subtitle: string;
   banner_image_path: string | null;
   banner_url?: string | null;
+  promo_banner_url?: string | null;
+  show_on_homepage?: boolean;
+  pricing_mode?: "uniform_percent" | "per_shoe_price";
+  per_customer_limit?: number | null;
+  is_draft?: boolean;
   campaign_type?: "flash_sale" | "promo_banner" | "seasonal_drop";
   paused_at?: Date | null;
   discount_percent: number;
@@ -347,7 +385,20 @@ interface FlashSaleRow {
   status: "scheduled" | "active" | "ended" | "cancelled";
   target_product_ids_json: string[];
   attributed_revenue_idr?: string | number | null;
+  promo_order_count?: string | number | null;
   created_at: Date;
+}
+
+interface FlashSaleEnrichedItem {
+  productId: string;
+  skuBaseCode: string;
+  name: string;
+  brand: string;
+  image: string | null;
+  regularPriceIdr: number;
+  promoPriceIdr: number;
+  discountPercent: number;
+  stockAvailable: number;
 }
 
 function formatCoupon(c: CouponRow) {
@@ -375,21 +426,43 @@ function formatCoupon(c: CouponRow) {
   };
 }
 
-function formatFlashSale(f: FlashSaleRow) {
+function formatFlashSale(f: FlashSaleRow, items: FlashSaleEnrichedItem[] = [], nowMs = Date.now()) {
+  const isDraft = Boolean(f.is_draft);
   const isPaused = Boolean(f.paused_at);
-  const effectiveStatus =
-    f.status === "cancelled" || f.status === "ended"
-      ? f.status
-      : isPaused
-        ? "paused"
-        : f.status;
+  const startMs = new Date(f.starts_at).getTime();
+  const endMs = new Date(f.ends_at).getTime();
+  let effectiveStatus: "draft" | "scheduled" | "live" | "paused" | "ended" | "cancelled";
+  if (isDraft) {
+    effectiveStatus = "draft";
+  } else if (f.status === "cancelled") {
+    effectiveStatus = "cancelled";
+  } else if (f.status === "ended" || (Number.isFinite(endMs) && endMs <= nowMs)) {
+    effectiveStatus = "ended";
+  } else if (isPaused) {
+    effectiveStatus = "paused";
+  } else if (f.status === "active" && startMs <= nowMs && endMs > nowMs) {
+    effectiveStatus = "live";
+  } else if (f.status === "scheduled" || startMs > nowMs) {
+    effectiveStatus = "scheduled";
+  } else {
+    effectiveStatus = "live";
+  }
+  const resolvedBanner = f.promo_banner_url ?? f.banner_url ?? f.banner_image_path ?? null;
+  const resolvedSubtitle = f.subtitle ?? f.banner_subtitle;
+  const pairStockTotal = items.reduce((s, it) => s + it.stockAvailable, 0);
   return {
     id: f.id,
     promoSlug: f.promo_slug,
     title: f.title,
-    bannerSubtitle: f.banner_subtitle,
+    subtitle: resolvedSubtitle,
+    bannerSubtitle: resolvedSubtitle,
     bannerImagePath: f.banner_image_path,
-    bannerUrl: f.banner_url ?? f.banner_image_path,
+    bannerUrl: resolvedBanner,
+    promoBannerUrl: resolvedBanner,
+    showOnHomepage: f.show_on_homepage ?? true,
+    pricingMode: f.pricing_mode ?? "uniform_percent",
+    perCustomerLimit: f.per_customer_limit ?? null,
+    isDraft,
     campaignType: f.campaign_type ?? "flash_sale",
     discountPercent: f.discount_percent,
     startsAt: new Date(f.starts_at).toISOString(),
@@ -401,7 +474,14 @@ function formatFlashSale(f: FlashSaleRow) {
     isPaused,
     pausedAt: f.paused_at ? new Date(f.paused_at).toISOString() : null,
     attributedRevenueIdr: Number(f.attributed_revenue_idr ?? 0),
-    productIds: Array.isArray(f.target_product_ids_json) ? f.target_product_ids_json : [],
+    promoOrderCount: Number(f.promo_order_count ?? 0),
+    pairStockTotal,
+    productIds: items.length > 0
+      ? items.map((i) => i.productId)
+      : Array.isArray(f.target_product_ids_json)
+        ? f.target_product_ids_json
+        : [],
+    items,
   };
 }
 
@@ -1764,27 +1844,359 @@ export async function registerOpsCatalogPromosRoutes(
   );
 
   // =========================================================
-  // 4. SCHEDULED FLASH SALES (FR-22 — Strictly Admin Manager & Developer; 403 Ordinary Admin)
+  // 4. SCHEDULED FLASH SALES V2 (FR-22 / v1.8.0 FR-180-10 — Manager & Developer; 403 Ordinary Admin)
   // =========================================================
+  async function loadPromoRules() {
+    const res = await deps.pool.query<{ value_json: Record<string, unknown> }>(
+      "SELECT value_json FROM ops.platform_settings WHERE key = 'promo_rules' LIMIT 1"
+    );
+    const raw = res.rows[0]?.value_json;
+    return {
+      maxDiscountPercent: Number(raw?.maxDiscountPercent ?? DEFAULT_PROMO_RULES.maxDiscountPercent),
+      maxConcurrentActive: Number(raw?.maxConcurrentActive ?? DEFAULT_PROMO_RULES.maxConcurrentActive),
+      requireBannerPreview: Boolean(raw?.requireBannerPreview ?? DEFAULT_PROMO_RULES.requireBannerPreview),
+      allowCouponOverlap: false, // Locked v1.8.0 policy: coupons non-stackable with flash sales
+    };
+  }
+
+  async function enrichFlashSaleItems(flashSales: FlashSaleRow[]): Promise<Map<string, FlashSaleEnrichedItem[]>> {
+    const out = new Map<string, FlashSaleEnrichedItem[]>();
+    if (flashSales.length === 0) return out;
+    const ids = flashSales.map((f) => f.id);
+    const itemRes = await deps.pool.query<{
+      flash_sale_id: string;
+      product_id: string;
+      promo_price_idr: string | null;
+      discount_percent: number | null;
+      sku_base_code: string;
+      name: string;
+      brand: string;
+      images_json: string[];
+      regular_price_idr: string;
+      stock_available: number;
+    }>(
+      `SELECT fsi.flash_sale_id, fsi.product_id, fsi.promo_price_idr::text, fsi.discount_percent,
+              p.sku_base_code, p.name, p.brand, p.images_json,
+              COALESCE((SELECT MIN(v.price_idr) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::bigint::text AS regular_price_idr,
+              COALESCE((SELECT SUM(v.stock_available) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::int AS stock_available
+       FROM commerce.flash_sale_items fsi
+       JOIN commerce.products p ON p.id = fsi.product_id
+       WHERE fsi.flash_sale_id = ANY($1::text[])
+       ORDER BY fsi.created_at ASC`,
+      [ids]
+    );
+    const fsById = new Map(flashSales.map((f) => [f.id, f]));
+    for (const r of itemRes.rows) {
+      const parent = fsById.get(r.flash_sale_id);
+      const regularPriceIdr = Number(r.regular_price_idr);
+      const discountPct =
+        r.discount_percent ??
+        (r.promo_price_idr && regularPriceIdr > 0
+          ? Math.max(0, Math.round(((regularPriceIdr - Number(r.promo_price_idr)) / regularPriceIdr) * 100))
+          : parent?.discount_percent ?? 0);
+      const promoPriceIdr = r.promo_price_idr
+        ? Number(r.promo_price_idr)
+        : Math.round((regularPriceIdr * (100 - discountPct)) / 100);
+      const arr = out.get(r.flash_sale_id) ?? [];
+      arr.push({
+        productId: r.product_id,
+        skuBaseCode: r.sku_base_code,
+        name: r.name,
+        brand: r.brand,
+        image: Array.isArray(r.images_json) ? (r.images_json[0] ?? null) : null,
+        regularPriceIdr,
+        promoPriceIdr,
+        discountPercent: discountPct,
+        stockAvailable: r.stock_available,
+      });
+      out.set(r.flash_sale_id, arr);
+    }
+
+    // Fallback for legacy rows that only have target_product_ids_json
+    const missingProductIds = new Set<string>();
+    for (const f of flashSales) {
+      if ((out.get(f.id)?.length ?? 0) === 0 && Array.isArray(f.target_product_ids_json)) {
+        for (const pid of f.target_product_ids_json) missingProductIds.add(pid);
+      }
+    }
+    if (missingProductIds.size > 0) {
+      const prodRes = await deps.pool.query<{
+        id: string;
+        sku_base_code: string;
+        name: string;
+        brand: string;
+        images_json: string[];
+        regular_price_idr: string;
+        stock_available: number;
+      }>(
+        `SELECT p.id, p.sku_base_code, p.name, p.brand, p.images_json,
+                COALESCE((SELECT MIN(v.price_idr) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::bigint::text AS regular_price_idr,
+                COALESCE((SELECT SUM(v.stock_available) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::int AS stock_available
+         FROM commerce.products p
+         WHERE p.id = ANY($1::text[])`,
+        [[...missingProductIds]]
+      );
+      const pMap = new Map(prodRes.rows.map((p) => [p.id, p]));
+      for (const f of flashSales) {
+        if ((out.get(f.id)?.length ?? 0) > 0) continue;
+        const arr: FlashSaleEnrichedItem[] = [];
+        for (const pid of f.target_product_ids_json ?? []) {
+          const p = pMap.get(pid);
+          if (!p) continue;
+          const regularPriceIdr = Number(p.regular_price_idr);
+          arr.push({
+            productId: p.id,
+            skuBaseCode: p.sku_base_code,
+            name: p.name,
+            brand: p.brand,
+            image: Array.isArray(p.images_json) ? (p.images_json[0] ?? null) : null,
+            regularPriceIdr,
+            promoPriceIdr: Math.round((regularPriceIdr * (100 - f.discount_percent)) / 100),
+            discountPercent: f.discount_percent,
+            stockAvailable: p.stock_available,
+          });
+        }
+        if (arr.length > 0) out.set(f.id, arr);
+      }
+    }
+    return out;
+  }
+
+  async function validateFlashSaleRules(input: {
+    excludeId?: string;
+    isDraft: boolean;
+    status: "scheduled" | "active" | "ended" | "cancelled";
+    startsAt: string;
+    endsAt: string;
+    pricingMode: "uniform_percent" | "per_shoe_price";
+    discountPercent: number;
+    items: Array<{ productId: string; promoPriceIdr?: number | null; discountPercent?: number | null }>;
+    isNewSchedule?: boolean;
+  }): Promise<{
+    resolvedItems: Array<{ productId: string; promoPriceIdr: number; discountPercent: number }>;
+  }> {
+    const rules = await loadPromoRules();
+    const startMs = Date.parse(input.startsAt);
+    const endMs = Date.parse(input.endsAt);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+      throw new AppError(422, "VALIDATION_ERROR", "Flash sale endsAt must be after startsAt");
+    }
+
+    // Load product prices & warehouse stock
+    const prodIds = [...new Set(input.items.map((i) => i.productId))];
+    const prodMap = new Map<string, { name: string; regularPriceIdr: number; stockAvailable: number; deleted: boolean }>();
+    if (prodIds.length > 0) {
+      const pRes = await deps.pool.query<{
+        id: string;
+        name: string;
+        deleted_at: Date | null;
+        regular_price_idr: string;
+        stock_available: number;
+      }>(
+        `SELECT p.id, p.name, p.deleted_at,
+                COALESCE((SELECT MIN(v.price_idr) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::bigint::text AS regular_price_idr,
+                COALESCE((SELECT SUM(v.stock_available) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::int AS stock_available
+         FROM commerce.products p
+         WHERE p.id = ANY($1::text[])`,
+        [prodIds]
+      );
+      for (const r of pRes.rows) {
+        prodMap.set(r.id, {
+          name: r.name,
+          regularPriceIdr: Number(r.regular_price_idr),
+          stockAvailable: r.stock_available,
+          deleted: Boolean(r.deleted_at),
+        });
+      }
+    }
+
+    const resolvedItems: Array<{ productId: string; promoPriceIdr: number; discountPercent: number }> = [];
+    for (const rawItem of input.items) {
+      const prod = prodMap.get(rawItem.productId);
+      if (!prod || prod.deleted) {
+        throw new AppError(422, "PRODUCT_NOT_FOUND", `Product ${rawItem.productId} is unavailable`);
+      }
+      if (!input.isDraft && (input.status === "scheduled" || input.status === "active") && prod.stockAvailable <= 0) {
+        throw new AppError(
+          422,
+          "PRODUCT_OUT_OF_STOCK",
+          `"${prod.name}" is out of stock and cannot be launched in a Flash Sale`
+        );
+      }
+
+      let promoPriceIdr: number;
+      let pct: number;
+      if (input.pricingMode === "per_shoe_price" && rawItem.promoPriceIdr && rawItem.promoPriceIdr > 0) {
+        promoPriceIdr = Math.round(rawItem.promoPriceIdr);
+        if (promoPriceIdr >= prod.regularPriceIdr) {
+          throw new AppError(
+            422,
+            "INVALID_PROMO_PRICE",
+            `Promo price for "${prod.name}" must be lower than its regular IDR price`
+          );
+        }
+        pct = Math.round(((prod.regularPriceIdr - promoPriceIdr) / prod.regularPriceIdr) * 100);
+      } else {
+        pct = rawItem.discountPercent ?? input.discountPercent;
+        promoPriceIdr = Math.max(1, Math.round((prod.regularPriceIdr * (100 - pct)) / 100));
+      }
+
+      if (!input.isDraft && pct > rules.maxDiscountPercent) {
+        throw new AppError(
+          422,
+          "DISCOUNT_EXCEEDS_CAP",
+          `Discount ${pct}% on "${prod.name}" exceeds Max Discount cap (${rules.maxDiscountPercent}%)`
+        );
+      }
+      resolvedItems.push({ productId: rawItem.productId, promoPriceIdr, discountPercent: pct });
+    }
+
+    if (input.isDraft || input.status === "ended" || input.status === "cancelled") {
+      return { resolvedItems };
+    }
+
+    if (input.discountPercent > rules.maxDiscountPercent) {
+      throw new AppError(
+        422,
+        "DISCOUNT_EXCEEDS_CAP",
+        `Discount ${input.discountPercent}% exceeds Max Discount cap (${rules.maxDiscountPercent}%)`
+      );
+    }
+
+    if (input.isNewSchedule && input.status === "scheduled" && startMs < Date.now() - 60_000) {
+      throw new AppError(
+        422,
+        "PAST_START_DATE",
+        "Scheduled flash sale start time must be in the future (WIB)"
+      );
+    }
+
+    // Overlapping active/scheduled campaigns check (slot cap + product conflict)
+    const overlapRes = await deps.pool.query<{
+      id: string;
+      promo_slug: string;
+      title: string;
+      target_product_ids_json: string[];
+    }>(
+      `SELECT f.id, f.promo_slug, f.title, f.target_product_ids_json
+       FROM commerce.flash_sales f
+       WHERE COALESCE(f.is_draft, FALSE) = FALSE
+         AND f.status IN ('active', 'scheduled')
+         AND f.ends_at > $1::timestamptz
+         AND f.starts_at < $2::timestamptz
+         ${input.excludeId ? "AND f.id <> $3" : ""}`,
+      input.excludeId
+        ? [input.startsAt, input.endsAt, input.excludeId]
+        : [input.startsAt, input.endsAt]
+    );
+
+    if (overlapRes.rows.length >= rules.maxConcurrentActive) {
+      throw new AppError(
+        409,
+        "FLASH_SALE_SLOT_LIMIT",
+        `Concurrent campaign limit (${rules.maxConcurrentActive}) reached for this schedule window`
+      );
+    }
+
+    if (prodIds.length > 0 && overlapRes.rows.length > 0) {
+      const overlapIds = overlapRes.rows.map((r) => r.id);
+      const itemOverlap = await deps.pool.query<{
+        flash_sale_id: string;
+        product_id: string;
+      }>(
+        `SELECT flash_sale_id, product_id
+         FROM commerce.flash_sale_items
+         WHERE flash_sale_id = ANY($1::text[]) AND product_id = ANY($2::text[])`,
+        [overlapIds, prodIds]
+      );
+      for (const hit of itemOverlap.rows) {
+        const conflict = overlapRes.rows.find((r) => r.id === hit.flash_sale_id);
+        const pName = prodMap.get(hit.product_id)?.name ?? hit.product_id;
+        throw new AppError(
+          409,
+          "FLASH_SALE_PRODUCT_CONFLICT",
+          `"${pName}" is already scheduled in overlapping campaign "${conflict?.title ?? conflict?.promo_slug}"`,
+          { conflictCampaignSlug: conflict?.promo_slug, conflictCampaignTitle: conflict?.title, productId: hit.product_id }
+        );
+      }
+      for (const ov of overlapRes.rows) {
+        const legacySet = new Set(Array.isArray(ov.target_product_ids_json) ? ov.target_product_ids_json : []);
+        const hitPid = prodIds.find((pid) => legacySet.has(pid));
+        if (hitPid) {
+          const pName = prodMap.get(hitPid)?.name ?? hitPid;
+          throw new AppError(
+            409,
+            "FLASH_SALE_PRODUCT_CONFLICT",
+            `"${pName}" is already scheduled in overlapping campaign "${ov.title}"`,
+            { conflictCampaignSlug: ov.promo_slug, conflictCampaignTitle: ov.title, productId: hitPid }
+          );
+        }
+      }
+    }
+
+    return { resolvedItems };
+  }
+
   app.get("/api/ops/flash-sales", async (req, reply) => {
     await deps.realm.requireStaffSession(req, reply, {
       allowedRoles: ["admin_manager", "developer"],
     });
-    const res = await deps.pool.query<FlashSaleRow>(
-      `SELECT f.*,
-              COALESCE((
-                SELECT SUM(oi.unit_price_idr * oi.quantity)
-                FROM commerce.order_items oi
-                JOIN commerce.orders o ON o.id = oi.order_id
-                WHERE o.status IN ('paid','packing','shipped','delivered')
-                  AND o.created_at BETWEEN f.starts_at AND f.ends_at
-                  AND jsonb_array_length(COALESCE(f.target_product_ids_json, '[]'::jsonb)) > 0
-                  AND f.target_product_ids_json ? oi.product_id
-              ), 0)::bigint AS attributed_revenue_idr
-       FROM commerce.flash_sales f
-       ORDER BY f.starts_at DESC`
-    );
-    return { flashSales: res.rows.map(formatFlashSale) };
+    const [res, rules] = await Promise.all([
+      deps.pool.query<FlashSaleRow>(
+        `SELECT f.*,
+                COALESCE((
+                  SELECT SUM(oi.unit_price_idr * oi.quantity)
+                  FROM commerce.order_items oi
+                  JOIN commerce.orders o ON o.id = oi.order_id
+                  WHERE o.status IN ('paid','packing','shipped','delivered')
+                    AND o.created_at BETWEEN f.starts_at AND f.ends_at
+                    AND (
+                      EXISTS (
+                        SELECT 1 FROM commerce.flash_sale_items fsi
+                        WHERE fsi.flash_sale_id = f.id AND fsi.product_id = oi.product_id
+                      )
+                      OR (
+                        jsonb_array_length(COALESCE(f.target_product_ids_json, '[]'::jsonb)) > 0
+                        AND f.target_product_ids_json ? oi.product_id
+                      )
+                    )
+                ), 0)::bigint AS attributed_revenue_idr,
+                COALESCE((
+                  SELECT COUNT(DISTINCT o.id)
+                  FROM commerce.order_items oi
+                  JOIN commerce.orders o ON o.id = oi.order_id
+                  WHERE o.status IN ('paid','packing','shipped','delivered')
+                    AND o.created_at BETWEEN f.starts_at AND f.ends_at
+                    AND (
+                      EXISTS (
+                        SELECT 1 FROM commerce.flash_sale_items fsi
+                        WHERE fsi.flash_sale_id = f.id AND fsi.product_id = oi.product_id
+                      )
+                      OR (
+                        jsonb_array_length(COALESCE(f.target_product_ids_json, '[]'::jsonb)) > 0
+                        AND f.target_product_ids_json ? oi.product_id
+                      )
+                    )
+                ), 0)::int AS promo_order_count
+         FROM commerce.flash_sales f
+         ORDER BY f.starts_at DESC`
+      ),
+      loadPromoRules(),
+    ]);
+
+    const itemsByFs = await enrichFlashSaleItems(res.rows);
+    const formatted = res.rows.map((f) => formatFlashSale(f, itemsByFs.get(f.id) ?? []));
+    const kpis = {
+      liveNow: formatted.filter((f) => f.effectiveStatus === "live").length,
+      maxConcurrentSlots: rules.maxConcurrentActive,
+      scheduled: formatted.filter((f) => f.effectiveStatus === "scheduled").length,
+      paused: formatted.filter((f) => f.effectiveStatus === "paused").length,
+      ended: formatted.filter((f) => f.effectiveStatus === "ended" || f.effectiveStatus === "cancelled").length,
+      drafts: formatted.filter((f) => f.effectiveStatus === "draft").length,
+      promoOrders: formatted.reduce((s, f) => s + f.promoOrderCount, 0),
+      promoRevenueIdr: formatted.reduce((s, f) => s + f.attributedRevenueIdr, 0),
+    };
+    return { flashSales: formatted, kpis, promoRules: rules };
   });
 
   app.get("/api/ops/flash-sales/settings", async (req, reply) => {
@@ -1849,6 +2261,122 @@ export async function registerOpsCatalogPromosRoutes(
     }
   });
 
+  // Separate 16:9 WebP Promo Banner upload strictly for /promo/<slug>
+  app.post("/api/ops/flash-sales/banner", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["admin_manager", "developer"],
+    });
+    if (!deps.storage) {
+      throw new AppError(500, "STORAGE_UNAVAILABLE", "Storage adapter not configured");
+    }
+    const body = parseOrThrow(UploadBannerBodySchema, req.body);
+    const cleanBase64 = body.dataBase64.replace(/^data:[^;]+;base64,/, "");
+    const buffer = Buffer.from(cleanBase64, "base64");
+    const saved = await savePromoBannerWebp(deps.storage, {
+      buffer,
+      originalFilename: body.filename,
+    });
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "PROMO_BANNER_UPLOADED",
+      targetType: "flash_sale_banner",
+      targetId: saved.filename,
+      beforeJson: null,
+      afterJson: { width: saved.width, height: saved.height, sizeBytes: saved.sizeBytes },
+      ipSummary: summarizeIp(req.ip),
+    });
+    return reply.status(201).send({
+      url: `/api/ops/flash-sales/banners/${saved.filename}`,
+      publicUrl: `/api/store/flash-sales/banners/${saved.filename}`,
+      filename: saved.filename,
+      width: saved.width,
+      height: saved.height,
+      sizeBytes: saved.sizeBytes,
+    });
+  });
+
+  app.get<{ Params: { filename: string } }>(
+    "/api/ops/flash-sales/banners/:filename",
+    async (req, reply) => {
+      await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["admin_manager", "developer"],
+      });
+      if (!deps.storage || !/^[0-9a-f-]{36}\.webp$/i.test(req.params.filename)) {
+        throw new AppError(404, "BANNER_NOT_FOUND", "Banner not found");
+      }
+      const bytes = await readPrivateWebp(deps.storage, `banners/${req.params.filename}`);
+      return reply
+        .header("Content-Type", "image/webp")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cache-Control", "private, max-age=300")
+        .send(bytes);
+    }
+  );
+
+  // Single Flash Sale Detail by ID or URL slug (for /admin/flash-sales/:slug)
+  app.get<{ Params: { slugOrId: string } }>(
+    "/api/ops/flash-sales/:slugOrId",
+    async (req, reply) => {
+      await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["admin_manager", "developer"],
+      });
+      const res = await deps.pool.query<FlashSaleRow>(
+        `SELECT f.*,
+                COALESCE((
+                  SELECT SUM(oi.unit_price_idr * oi.quantity)
+                  FROM commerce.order_items oi
+                  JOIN commerce.orders o ON o.id = oi.order_id
+                  WHERE o.status IN ('paid','packing','shipped','delivered')
+                    AND o.created_at BETWEEN f.starts_at AND f.ends_at
+                    AND (
+                      EXISTS (
+                        SELECT 1 FROM commerce.flash_sale_items fsi
+                        WHERE fsi.flash_sale_id = f.id AND fsi.product_id = oi.product_id
+                      )
+                      OR (
+                        jsonb_array_length(COALESCE(f.target_product_ids_json, '[]'::jsonb)) > 0
+                        AND f.target_product_ids_json ? oi.product_id
+                      )
+                    )
+                ), 0)::bigint AS attributed_revenue_idr,
+                COALESCE((
+                  SELECT COUNT(DISTINCT o.id)
+                  FROM commerce.order_items oi
+                  JOIN commerce.orders o ON o.id = oi.order_id
+                  WHERE o.status IN ('paid','packing','shipped','delivered')
+                    AND o.created_at BETWEEN f.starts_at AND f.ends_at
+                    AND (
+                      EXISTS (
+                        SELECT 1 FROM commerce.flash_sale_items fsi
+                        WHERE fsi.flash_sale_id = f.id AND fsi.product_id = oi.product_id
+                      )
+                      OR (
+                        jsonb_array_length(COALESCE(f.target_product_ids_json, '[]'::jsonb)) > 0
+                        AND f.target_product_ids_json ? oi.product_id
+                      )
+                    )
+                ), 0)::int AS promo_order_count
+         FROM commerce.flash_sales f
+         WHERE f.id = $1 OR LOWER(f.promo_slug) = LOWER($1)
+         LIMIT 1`,
+        [req.params.slugOrId]
+      );
+      const row = res.rows[0];
+      if (!row) {
+        throw new AppError(404, "FLASH_SALE_NOT_FOUND", "Flash sale not found");
+      }
+      const [itemsByFs, rules] = await Promise.all([
+        enrichFlashSaleItems([row]),
+        loadPromoRules(),
+      ]);
+      return {
+        flashSale: formatFlashSale(row, itemsByFs.get(row.id) ?? []),
+        promoRules: rules,
+      };
+    }
+  );
+
   app.post("/api/ops/flash-sales", async (req, reply) => {
     const { staff } = await deps.realm.requireStaffSession(req, reply, {
       allowedRoles: ["admin_manager", "developer"],
@@ -1875,38 +2403,82 @@ export async function registerOpsCatalogPromosRoutes(
       throw new AppError(409, "DUPLICATE_PROMO_SLUG", `Promo slug "${body.promoSlug}" already exists`);
     }
 
+    const rawItems =
+      body.items && body.items.length > 0
+        ? body.items
+        : body.productIds.map((productId) => ({
+            productId,
+            discountPercent: body.discountPercent,
+            promoPriceIdr: null,
+          }));
+
+    const { resolvedItems } = await validateFlashSaleRules({
+      isDraft: body.isDraft,
+      status: body.status,
+      startsAt: body.startsAt,
+      endsAt: body.endsAt,
+      pricingMode: body.pricingMode,
+      discountPercent: body.discountPercent,
+      items: rawItems,
+      isNewSchedule: !body.isDraft && body.status === "scheduled",
+    });
+
     const promoId = `fls_${generateNonSequentialId(18)}`;
+    const resolvedSubtitle = body.subtitle ?? body.bannerSubtitle;
+    const resolvedBanner = body.promoBannerUrl ?? body.bannerUrl ?? body.bannerImagePath ?? null;
     const ipSummary = summarizeIp(req.ip);
     const client = await deps.pool.connect();
     try {
       await client.query("BEGIN");
       const ins = await client.query<FlashSaleRow>(
         `INSERT INTO commerce.flash_sales (
-           id, promo_slug, title, banner_subtitle, banner_image_path, banner_url,
+           id, promo_slug, title, subtitle, banner_subtitle, banner_image_path, banner_url,
+           promo_banner_url, show_on_homepage, pricing_mode, per_customer_limit, is_draft,
            campaign_type, discount_percent, starts_at, ends_at, status, target_product_ids_json
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb)
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb)
          RETURNING *`,
         [
           promoId,
           body.promoSlug,
           body.title,
-          body.bannerSubtitle,
-          body.bannerImagePath ?? body.bannerUrl ?? null,
-          body.bannerUrl ?? body.bannerImagePath ?? null,
+          resolvedSubtitle,
+          resolvedSubtitle,
+          resolvedBanner,
+          resolvedBanner,
+          resolvedBanner,
+          body.showOnHomepage,
+          body.pricingMode,
+          body.perCustomerLimit ?? null,
+          body.isDraft,
           body.campaignType,
           body.discountPercent,
           body.startsAt,
           body.endsAt,
           body.status,
-          JSON.stringify(body.productIds),
+          JSON.stringify(resolvedItems.map((i) => i.productId)),
         ]
       );
-      const formatted = formatFlashSale(ins.rows[0]!);
+
+      for (const item of resolvedItems) {
+        await client.query(
+          `INSERT INTO commerce.flash_sale_items (
+             id, flash_sale_id, product_id, promo_price_idr, discount_percent
+           ) VALUES ($1,$2,$3,$4,$5)
+           ON CONFLICT (flash_sale_id, product_id) DO UPDATE SET
+             promo_price_idr = EXCLUDED.promo_price_idr,
+             discount_percent = EXCLUDED.discount_percent,
+             updated_at = NOW()`,
+          [`fsi_${generateNonSequentialId(16)}`, promoId, item.productId, item.promoPriceIdr, item.discountPercent]
+        );
+      }
+
+      const itemsByFs = await enrichFlashSaleItems([ins.rows[0]!]);
+      const formatted = formatFlashSale(ins.rows[0]!, itemsByFs.get(promoId) ?? []);
 
       await appendAuditLog(client, {
         actorId: staff.id,
         actorRole: staff.role,
-        eventType: "PROMO_CREATED",
+        eventType: body.isDraft ? "PROMO_DRAFT_SAVED" : "PROMO_CREATED",
         targetType: "flash_sale",
         targetId: body.promoSlug,
         beforeJson: null,
@@ -1918,9 +2490,9 @@ export async function registerOpsCatalogPromosRoutes(
         recipientScope: "role:ops_staff",
         category: "flash_sales",
         eventType: "FLASH_SALE_CREATED",
-        title: `Flash Sale Created · ${body.promoSlug}`,
-        body: `${body.title} was scheduled by ${staff.full_name}.`,
-        linkPath: "/admin/flash-sales",
+        title: `Flash Sale ${body.isDraft ? "Draft" : "Created"} · ${body.promoSlug}`,
+        body: `${body.title} was ${body.isDraft ? "saved as draft" : "scheduled"} by ${staff.full_name}.`,
+        linkPath: `/admin/flash-sales/${body.promoSlug}`,
         metadata: { flashSaleId: promoId, promoSlug: body.promoSlug },
       });
 
@@ -1942,7 +2514,7 @@ export async function registerOpsCatalogPromosRoutes(
       });
 
       const existingRes = await deps.pool.query<FlashSaleRow>(
-        "SELECT * FROM commerce.flash_sales WHERE id = $1 LIMIT 1",
+        "SELECT * FROM commerce.flash_sales WHERE id = $1 OR LOWER(promo_slug) = LOWER($1) LIMIT 1",
         [req.params.flashSaleId]
       );
       const existing = existingRes.rows[0];
@@ -1955,18 +2527,77 @@ export async function registerOpsCatalogPromosRoutes(
 
       const nextStartsAt = body.startsAt ?? existing.starts_at.toISOString();
       const nextEndsAt = body.endsAt ?? existing.ends_at.toISOString();
-      if (Date.parse(nextEndsAt) <= Date.parse(nextStartsAt)) {
-        throw new AppError(422, "VALIDATION_ERROR", "Flash sale endsAt must be after startsAt");
-      }
+      const nextPricingMode = body.pricingMode ?? existing.pricing_mode ?? "uniform_percent";
+      const nextDiscountPct = body.discountPercent ?? existing.discount_percent;
+      const nextIsDraft = body.isDraft !== undefined ? body.isDraft : Boolean(existing.is_draft);
+      const nextStatus = body.endEarly ? "ended" : (body.status ?? existing.status);
 
       const nextPausedAt =
-        body.paused === true
-          ? (existing.paused_at ?? new Date()).toISOString()
-          : body.paused === false
-            ? null
-            : existing.paused_at
-              ? existing.paused_at.toISOString()
-              : null;
+        body.endEarly
+          ? null
+          : body.paused === true
+            ? (existing.paused_at ?? new Date()).toISOString()
+            : body.paused === false
+              ? null
+              : existing.paused_at
+                ? existing.paused_at.toISOString()
+                : null;
+
+      let resolvedItems: Array<{ productId: string; promoPriceIdr: number; discountPercent: number }> | null = null;
+      const itemsProvided = body.items !== undefined || body.productIds !== undefined;
+      if (itemsProvided) {
+        const rawItems =
+          body.items !== undefined
+            ? body.items
+            : (body.productIds ?? []).map((productId) => ({
+                productId,
+                discountPercent: nextDiscountPct,
+                promoPriceIdr: null,
+              }));
+        const v = await validateFlashSaleRules({
+          excludeId: existing.id,
+          isDraft: nextIsDraft,
+          status: nextStatus,
+          startsAt: nextStartsAt,
+          endsAt: nextEndsAt,
+          pricingMode: nextPricingMode,
+          discountPercent: nextDiscountPct,
+          items: rawItems,
+        });
+        resolvedItems = v.resolvedItems;
+      } else if (!body.paused && !body.endEarly && nextStatus !== "ended" && nextStatus !== "cancelled") {
+        // Still validate discount cap / window if changed
+        const existingItems = await deps.pool.query<{ product_id: string; promo_price_idr: string | null; discount_percent: number | null }>(
+          "SELECT product_id, promo_price_idr::text, discount_percent FROM commerce.flash_sale_items WHERE flash_sale_id = $1",
+          [existing.id]
+        );
+        if (existingItems.rows.length > 0 && (body.startsAt || body.endsAt || body.discountPercent || body.status === "scheduled" || body.status === "active")) {
+          await validateFlashSaleRules({
+            excludeId: existing.id,
+            isDraft: nextIsDraft,
+            status: nextStatus,
+            startsAt: nextStartsAt,
+            endsAt: nextEndsAt,
+            pricingMode: nextPricingMode,
+            discountPercent: nextDiscountPct,
+            items: existingItems.rows.map((r) => ({
+              productId: r.product_id,
+              promoPriceIdr: r.promo_price_idr ? Number(r.promo_price_idr) : null,
+              discountPercent: r.discount_percent,
+            })),
+          });
+        }
+      }
+
+      const resolvedSubtitle = body.subtitle ?? body.bannerSubtitle ?? existing.subtitle ?? existing.banner_subtitle;
+      const resolvedBanner =
+        body.promoBannerUrl !== undefined
+          ? body.promoBannerUrl
+          : body.bannerUrl !== undefined
+            ? body.bannerUrl
+            : body.bannerImagePath !== undefined
+              ? body.bannerImagePath
+              : (existing.promo_banner_url ?? existing.banner_url ?? existing.banner_image_path);
 
       const ipSummary = summarizeIp(req.ip);
       const client = await deps.pool.connect();
@@ -1975,45 +2606,92 @@ export async function registerOpsCatalogPromosRoutes(
         const upd = await client.query<FlashSaleRow>(
           `UPDATE commerce.flash_sales
            SET title = $2,
+               subtitle = $3,
                banner_subtitle = $3,
                banner_image_path = $4,
-               banner_url = $5,
-               campaign_type = $6,
-               discount_percent = $7,
-               starts_at = $8,
-               ends_at = $9,
-               status = $10,
-               paused_at = $11,
-               target_product_ids_json = $12::jsonb
+               banner_url = $4,
+               promo_banner_url = $4,
+               show_on_homepage = $5,
+               pricing_mode = $6,
+               per_customer_limit = $7,
+               is_draft = $8,
+               campaign_type = $9,
+               discount_percent = $10,
+               starts_at = $11,
+               ends_at = $12,
+               status = $13,
+               paused_at = $14,
+               target_product_ids_json = $15::jsonb
            WHERE id = $1
            RETURNING *`,
           [
             existing.id,
             body.title ?? existing.title,
-            body.bannerSubtitle ?? existing.banner_subtitle,
-            body.bannerImagePath !== undefined ? body.bannerImagePath : existing.banner_image_path,
-            body.bannerUrl !== undefined ? body.bannerUrl : (existing.banner_url ?? existing.banner_image_path),
+            resolvedSubtitle,
+            resolvedBanner,
+            body.showOnHomepage !== undefined ? body.showOnHomepage : (existing.show_on_homepage ?? true),
+            nextPricingMode,
+            body.perCustomerLimit !== undefined ? body.perCustomerLimit : (existing.per_customer_limit ?? null),
+            nextIsDraft,
             body.campaignType ?? existing.campaign_type ?? "flash_sale",
-            body.discountPercent ?? existing.discount_percent,
+            nextDiscountPct,
             nextStartsAt,
             nextEndsAt,
-            body.status ?? existing.status,
+            nextStatus,
             nextPausedAt,
-            JSON.stringify(body.productIds ?? existing.target_product_ids_json),
+            JSON.stringify(
+              resolvedItems
+                ? resolvedItems.map((i) => i.productId)
+                : existing.target_product_ids_json
+            ),
           ]
         );
-        const formatted = formatFlashSale(upd.rows[0]!);
+
+        if (resolvedItems) {
+          await client.query("DELETE FROM commerce.flash_sale_items WHERE flash_sale_id = $1", [existing.id]);
+          for (const item of resolvedItems) {
+            await client.query(
+              `INSERT INTO commerce.flash_sale_items (
+                 id, flash_sale_id, product_id, promo_price_idr, discount_percent
+               ) VALUES ($1,$2,$3,$4,$5)`,
+              [`fsi_${generateNonSequentialId(16)}`, existing.id, item.productId, item.promoPriceIdr, item.discountPercent]
+            );
+          }
+        }
+
+        const itemsByFs = await enrichFlashSaleItems([upd.rows[0]!]);
+        const formatted = formatFlashSale(upd.rows[0]!, itemsByFs.get(existing.id) ?? []);
+
+        const eventType = body.endEarly
+          ? "PROMO_ENDED_EARLY"
+          : body.paused === true
+            ? "PROMO_PAUSED"
+            : body.paused === false
+              ? "PROMO_RESUMED"
+              : "PROMO_UPDATED";
 
         await appendAuditLog(client, {
           actorId: staff.id,
           actorRole: staff.role,
-          eventType: "PROMO_UPDATED",
+          eventType,
           targetType: "flash_sale",
           targetId: existing.promo_slug,
           beforeJson: formatFlashSale(existing),
           afterJson: formatted,
           ipSummary,
         });
+
+        if (body.endEarly || body.paused !== undefined) {
+          await emitOpsNotification(client, {
+            recipientScope: "role:ops_staff",
+            category: "flash_sales",
+            eventType,
+            title: `Flash Sale ${body.endEarly ? "Ended Early" : body.paused ? "Paused" : "Resumed"} · ${existing.promo_slug}`,
+            body: `${existing.title} updated by ${staff.full_name}.`,
+            linkPath: `/admin/flash-sales/${existing.promo_slug}`,
+            metadata: { flashSaleId: existing.id, promoSlug: existing.promo_slug },
+          });
+        }
 
         await client.query("COMMIT");
         return { flashSale: formatted };
@@ -2034,7 +2712,7 @@ export async function registerOpsCatalogPromosRoutes(
       });
 
       const existingRes = await deps.pool.query<FlashSaleRow>(
-        "SELECT * FROM commerce.flash_sales WHERE id = $1 LIMIT 1",
+        "SELECT * FROM commerce.flash_sales WHERE id = $1 OR LOWER(promo_slug) = LOWER($1) LIMIT 1",
         [req.params.flashSaleId]
       );
       const existing = existingRes.rows[0];
@@ -2049,7 +2727,7 @@ export async function registerOpsCatalogPromosRoutes(
         await client.query("BEGIN");
         const upd = await client.query<FlashSaleRow>(
           `UPDATE commerce.flash_sales
-           SET status = 'cancelled'
+           SET status = 'cancelled', paused_at = NULL
            WHERE id = $1
            RETURNING *`,
           [existing.id]
@@ -2065,6 +2743,16 @@ export async function registerOpsCatalogPromosRoutes(
           beforeJson: { status: existing.status },
           afterJson: { status: "cancelled" },
           ipSummary,
+        });
+
+        await emitOpsNotification(client, {
+          recipientScope: "role:ops_staff",
+          category: "flash_sales",
+          eventType: "PROMO_CANCELLED",
+          title: `Flash Sale Cancelled · ${existing.promo_slug}`,
+          body: `${existing.title} was cancelled by ${staff.full_name}.`,
+          linkPath: `/admin/flash-sales/${existing.promo_slug}`,
+          metadata: { flashSaleId: existing.id, promoSlug: existing.promo_slug },
         });
 
         await client.query("COMMIT");

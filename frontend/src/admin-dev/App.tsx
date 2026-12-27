@@ -39,6 +39,11 @@ const AdminProductNewPage = lazy(() =>
     default: m.AdminProductNewPage,
   }))
 );
+const AdminProductAttributesPage = lazy(() =>
+  import("./pages/AdminProductAttributesPage").then((m) => ({
+    default: m.AdminProductAttributesPage,
+  }))
+);
 const AdminReturnsPage = lazy(() =>
   import("./pages/AdminReturnsPage").then((m) => ({
     default: m.AdminReturnsPage,
@@ -74,9 +79,19 @@ const AdminTicketDetailPage = lazy(() =>
     default: m.AdminTicketDetailPage,
   }))
 );
-const AdminFlashSalesPage = lazy(() =>
-  import("./pages/PromosAndCouriersPages").then((m) => ({
-    default: m.AdminFlashSalesPage,
+const AdminFlashSalesOverviewPage = lazy(() =>
+  import("./pages/AdminFlashSalesPages").then((m) => ({
+    default: m.AdminFlashSalesOverviewPage,
+  }))
+);
+const AdminFlashSaleBuilderPage = lazy(() =>
+  import("./pages/AdminFlashSalesPages").then((m) => ({
+    default: m.AdminFlashSaleBuilderPage,
+  }))
+);
+const AdminFlashSaleDetailPage = lazy(() =>
+  import("./pages/AdminFlashSalesPages").then((m) => ({
+    default: m.AdminFlashSaleDetailPage,
   }))
 );
 const AnalyticsPage = lazy(() =>
@@ -178,7 +193,30 @@ export function App() {
                       element={<AdminOrderDetailPage />}
                     />
                     <Route path="/admin/products" element={<AdminProductsPage />} />
-                    <Route path="/admin/products/new" element={<AdminProductNewPage />} />
+                    <Route
+                      path="/admin/products/new"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["admin_manager", "developer"]}
+                          title="Product Creation Restricted"
+                          message="Adding or editing products is restricted to Admin Manager and Developer."
+                        >
+                          <AdminProductNewPage />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
+                      path="/admin/products/attributes"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["admin_manager", "developer"]}
+                          title="Taxonomy Management Restricted"
+                          message="Catalog attributes management is restricted to Admin Manager and Developer."
+                        >
+                          <AdminProductAttributesPage />
+                        </RequireStaffRole>
+                      }
+                    />
                     <Route path="/admin/returns" element={<AdminReturnsPage />} />
                     <Route path="/admin/returns/:returnCode" element={<AdminReturnDetailPage />} />
                     <Route path="/admin/coupons" element={<AdminCouponsPage />} />
@@ -196,7 +234,31 @@ export function App() {
                           title="Flash Sales Restricted"
                           message="Scheduled Flash Sales & Promo Banners are restricted to Admin Manager and Developer."
                         >
-                          <AdminFlashSalesPage />
+                          <AdminFlashSalesOverviewPage />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
+                      path="/admin/flash-sales/new"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["admin_manager", "developer"]}
+                          title="Flash Sales Restricted"
+                          message="Scheduled Flash Sales & Promo Banners are restricted to Admin Manager and Developer."
+                        >
+                          <AdminFlashSaleBuilderPage />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
+                      path="/admin/flash-sales/:slug"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["admin_manager", "developer"]}
+                          title="Flash Sales Restricted"
+                          message="Scheduled Flash Sales & Promo Banners are restricted to Admin Manager and Developer."
+                        >
+                          <AdminFlashSaleDetailPage />
                         </RequireStaffRole>
                       }
                     />
