@@ -175,7 +175,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(
       page
         .getByRole("region", { name: "Staff accounts table" })
-        .getByText("citra@aus.local", { exact: true })
+        .getByText("citra@aus.local")
     ).toBeVisible();
   });
 
@@ -441,11 +441,12 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await shell.loginAs("manager@aus.local", "482917");
     await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
 
-    // 1. Discount Coupons (FR-add-05)
+    // 1. Discount Coupons (FR-180-12: Generate Report replaces Export CSV; Coupon Settings moved to /admin/settings)
     await navigateViaSidebar(page, "Coupons");
     await expect(page.getByRole("heading", { name: "Discount Coupons" })).toBeVisible();
-    await expect(page.getByTestId("coupons-export-csv-btn")).toBeVisible();
-    await expect(page.getByTestId("coupons-settings-btn")).toBeVisible();
+    await expect(page.getByTestId("coupons-generate-report-btn")).toBeVisible();
+    await expect(page.getByTestId("coupons-export-csv-btn")).toHaveCount(0);
+    await expect(page.getByTestId("coupons-settings-btn")).toHaveCount(0);
     await expect(page.getByTestId("coupons-create-btn")).toBeVisible();
     await expect(page.getByTestId("coupons-tab-all")).toBeVisible();
     await expect(page.getByTestId("coupons-tab-drafts")).toBeVisible();
@@ -926,6 +927,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
 
     await page.goto(`${ADMIN_BASE_URL}/admin/pii-requests`);
     await expect(page.getByTestId("pii-requests-page")).toBeVisible();
+    await page.getByTestId("pii-req-scope-select").selectOption("full_directory");
     await page.getByTestId("pii-req-reason-input").fill("W5 dispute check for shipping pin verification");
     await page.getByTestId("pii-req-duration-input").fill("30");
     await page.getByTestId("pii-req-submit-btn").click();
@@ -1299,6 +1301,105 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByTestId("staff-permission-guard-403")).toBeVisible();
     await page.goto(`${ADMIN_BASE_URL}/admin/products/attributes`);
     await expect(page.getByTestId("staff-permission-guard-403")).toBeVisible();
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+  });
+
+  test("J-22 @mock v1.8.0 Wave 5 Coupons T&C/Reports, Staff More Actions/OTP/Password, Static Audit Filters, PII Customer Search & screenshots", async ({
+    page,
+  }) => {
+    const isDesktop = (page.viewportSize()?.width ?? 1440) >= 1024;
+    const shell = new StaffAuthAndShellPage(page);
+
+    // 1. Basic Admin cannot see Generate Report or Create Coupon on /admin/coupons, but CAN open Change Password
+    await shell.gotoLogin();
+    await shell.loginAs("staff1@aus.local", "482917");
+    await navigateViaSidebar(page, "Coupons");
+    await expect(page.getByTestId("coupons-generate-report-btn")).toHaveCount(0);
+    await expect(page.getByTestId("coupons-create-btn")).toHaveCount(0);
+    await expect(page.getByTestId("coupons-settings-btn")).toHaveCount(0);
+
+    await page.getByTestId("ops-account-menu-btn").click();
+    await page.getByTestId("ops-open-change-password-btn").click();
+    await expect(page.getByTestId("change-password-modal")).toBeVisible();
+    await page.getByTestId("cpw-new-input").fill("weak");
+    await expect(page.getByTestId("cpw-new-input-strength")).toHaveText("Weak");
+    await page.getByTestId("cpw-new-input").fill("StrongPass!2026");
+    await expect(page.getByTestId("cpw-new-input-strength")).toHaveText("Strong");
+    await page.keyboard.press("Escape");
+
+    // 2. Admin Manager: Coupons structured T&C + Generate Report (.pdf/.csv/.html)
+    await shell.switchRole("admin_manager", "/admin/coupons");
+    await expect(page.getByTestId("coupons-generate-report-btn")).toBeVisible();
+    await expect(page.getByTestId("coupons-settings-btn")).toHaveCount(0);
+    await page.getByTestId("coupons-generate-report-btn").click();
+    await expect(page.getByTestId("coupons-generate-report-btn-pdf")).toBeVisible();
+    await expect(page.getByTestId("coupons-generate-report-btn-csv")).toBeVisible();
+    await expect(page.getByTestId("coupons-generate-report-btn-html")).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await page.getByTestId("coupons-create-btn").click();
+    await expect(page.getByTestId("coupons-form-modal")).toBeVisible();
+    await expect(page.getByTestId("coupon-min-buy-input")).toBeVisible();
+    await expect(page.getByTestId("coupon-product-search-input")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v180-w5/ops-coupons-terms-report.png", fullPage: true });
+    }
+    await page.getByRole("button", { name: "Cancel" }).click();
+
+    // 3. Staff More Actions (⋮), no Configure Centralized Settings, Username + Email OTP + Password Guidance
+    await navigateViaSidebar(page, "Staff");
+    await expect(page).toHaveURL(/\/admin\/staff$/);
+    await expect(page.getByText("Configure Centralized Settings")).toHaveCount(0);
+    await expect(page.getByRole("columnheader", { name: "More Actions" })).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v180-w5/ops-staff-more-actions.png", fullPage: true });
+    }
+
+    await page.getByTestId("staff-add-link").click();
+    await expect(page).toHaveURL(/\/admin\/staff\/new$/);
+    await expect(page.getByTestId("add-staff-username-input")).toBeVisible();
+    await expect(page.getByTestId("add-staff-send-otp-btn")).toBeVisible();
+    await expect(page.getByTestId("add-staff-otp-input")).toBeVisible();
+    await page.getByTestId("add-staff-password-input").fill("StaffW5!Strong2026");
+    await expect(page.getByTestId("add-staff-password-input-strength")).toHaveText("Strong");
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v180-w5/ops-staff-new-otp.png", fullPage: true });
+    }
+
+    // 4. Static Predefined Audit Filter Options (Order / Product / Chat Audits)
+    for (const [label, scope] of [
+      ["Order Audit", "orders"],
+      ["Product Audit", "products"],
+      ["Chat Audit", "chats"],
+    ] as const) {
+      await navigateViaSidebar(page, label);
+      await page.getByTestId(`audit-filter-btn-${scope}`).click();
+      await expect(page.getByTestId(`audit-event-select-${scope}`)).toBeVisible();
+      if (isDesktop && scope === "orders") {
+        await page.screenshot({ path: "../tmp/v180-w5/ops-audit-static-filters.png", fullPage: true });
+      }
+      await page.keyboard.press("Escape");
+    }
+
+    // 5. PII Requests Apply-gated Masked Customer Search + single_customer target selection
+    await navigateViaSidebar(page, "PII Requests");
+    await expect(page).toHaveURL(/\/admin\/pii-requests$/);
+    await expect(page.getByTestId("pii-req-scope-select")).toHaveValue("single_customer");
+    await expect(page.getByTestId("pii-customer-search-input")).toBeVisible();
+    await expect(page.getByTestId("pii-customer-search-filter-btn")).toBeVisible();
+    await page.getByTestId("pii-customer-search-input").fill("Budi");
+    await page.getByTestId("pii-customer-search-apply-btn").click();
+    await page.getByRole("button", { name: /Budi Hartono/i }).first().click();
+    await expect(page.getByText(/Selected target: Budi Hartono/i)).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v180-w5/ops-pii-customer-search.png", fullPage: true });
+    } else {
+      await page.screenshot({ path: "../tmp/v180-w5/ops-w5-mobile.png", fullPage: true });
+    }
 
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth

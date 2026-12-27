@@ -580,6 +580,17 @@ export const opsLiveApi = {
     if (!res.ok) throw new OpsApiError(`Coupons export failed (${res.status})`, res.status);
     return res.text();
   },
+  exportCouponsReportBinary: async (format: "csv" | "html" | "pdf") => {
+    const res = await fetch(`${getOpsApiBase()}/coupons/report?format=${format}`, {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!res.ok) throw new OpsApiError(`Coupons report failed (${res.status})`, res.status);
+    const blob = await res.blob();
+    const cd = res.headers.get("content-disposition") ?? "";
+    const match = /filename="?([^"]+)"?/i.exec(cd);
+    return { blob, filename: match?.[1] ?? `aus-coupons-report.${format}` };
+  },
   createCoupon: (payload: Record<string, unknown>, typedConfirmationToken: string) =>
     opsJson<{ coupon: Record<string, unknown> }>("/coupons", {
       method: "POST",
@@ -1085,8 +1096,35 @@ export const opsLiveApi = {
         accountModifications: number;
       };
     }>(devMode ? "/dev/admins" : "/staff"),
+  requestStaffVerificationCode: (payload: { email: string; fullName?: string }) =>
+    opsJson<{ sent: boolean; email: string; expiresInMinutes: number }>("/staff/verification-code", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  requestPasswordChangeCode: () =>
+    opsJson<{ sent: boolean; expiresInMinutes: number }>("/account/password-code", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  changeOwnPassword: (payload: {
+    currentPassword: string;
+    verificationCode: string;
+    newPassword: string;
+  }) =>
+    opsJson<{ changed: boolean }>("/account/change-password", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   createStaff: (
-    payload: { fullName: string; email: string; role?: StaffRole; typedConfirmationToken: string },
+    payload: {
+      fullName: string;
+      username?: string;
+      email: string;
+      role?: StaffRole;
+      password?: string;
+      verificationCode?: string;
+      typedConfirmationToken: string;
+    },
     devMode = false
   ) =>
     opsJson<{ staff: LiveStaffProfile }>(devMode ? "/dev/admins" : "/staff", {
@@ -1393,6 +1431,27 @@ export const opsLiveApi = {
     const match = /filename="?([^"]+)"?/i.exec(cd);
     return { blob, filename: match?.[1] ?? `aus-pii-vault-access-log.${format}` };
   },
+  searchCustomersMasked: (params?: {
+    q?: string;
+    status?: "all" | "active" | "dormant" | "suspended";
+    orderActivity?: "all" | "with_orders" | "no_orders";
+    sort?: "name" | "newest" | "last_active" | "orders";
+    limit?: number;
+  }) =>
+    opsJson<{
+      masked: true;
+      customers: Array<{
+        id: string;
+        fullName: string;
+        emailMasked: string;
+        phoneMasked: string;
+        status: string;
+        orderCount: number;
+        isDormant30Days: boolean;
+        lastActiveAt: string;
+        lastActiveAtWib: string;
+      }>;
+    }>(`/pii/customers/search${toQueryString(params ?? {})}`),
   listBreakGlassRequests: () =>
     opsJson<{
       requests: Array<{
@@ -1400,6 +1459,10 @@ export const opsLiveApi = {
         requesterStaffId: string;
         requesterName: string;
         requesterEmail: string | null;
+        scope: PiiAccessScope;
+        targetCustomerId: string | null;
+        targetCustomerName: string | null;
+        targetCustomerEmailMasked: string | null;
         reason: string;
         durationMinutes: number;
         status: "pending" | "approved" | "denied" | "revoked" | "expired";

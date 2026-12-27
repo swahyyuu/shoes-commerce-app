@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
+import PDFDocument from "pdfkit";
 import { z } from "zod";
 import {
   BrandOriginSchema,
@@ -9,7 +10,7 @@ import {
   normalizeReturnStatus,
   type ReturnLifecycleStatus,
 } from "@aus/shared/contracts/common";
-import { formatDateWib } from "@aus/shared/utils/format";
+import { formatDateWib, formatIdr } from "@aus/shared/utils/format";
 import {
   AppError,
   generateNonSequentialId,
@@ -22,7 +23,8 @@ import {
 } from "../../common/index.js";
 import { appendAuditLog } from "../audit.js";
 import { emitOpsNotification } from "../notifications.js";
-import { buildCsv } from "../csv.js";
+import { buildCsv, type CsvCellValue } from "../csv.js";
+import { buildPrintableHtmlReport } from "../report-export.js";
 import type { StaffAuthRealm } from "../auth-realm.js";
 import {
   assertTypedConfirmation,
@@ -168,6 +170,16 @@ const DEFAULT_SHOE_BOX = {
   weightGrams: 1100,
 };
 
+const CouponTermsJsonSchema = z
+  .object({
+    firstOrderOnly: z.boolean().optional(),
+    perCustomerLimit: z.number().int().min(1).max(20).optional(),
+    customRules: z.string().trim().max(300).optional(),
+  })
+  .default({});
+
+const CouponReportFormatSchema = z.enum(["csv", "html", "pdf"]).default("csv");
+
 const CreateCouponSchema = z
   .object({
     code: z
@@ -182,6 +194,9 @@ const CreateCouponSchema = z
     discountValue: z.number().int().positive(),
     maxDiscountIdr: z.number().int().nonnegative().nullable().optional(),
     minOrderIdr: z.number().int().nonnegative().default(0),
+    minBuyIdr: z.number().int().nonnegative().optional(),
+    applicableProductIds: z.array(z.string().min(4).max(64)).max(200).default([]),
+    termsJson: CouponTermsJsonSchema.optional(),
     scopeOrigin: BrandOriginSchema.nullable().optional(),
     scopeGender: GenderSchema.nullable().optional(),
     scopeBrand: z.string().trim().max(60).nullable().optional(),
@@ -204,6 +219,9 @@ const UpdateCouponSchema = z.object({
   discountValue: z.number().int().positive().optional(),
   maxDiscountIdr: z.number().int().nonnegative().nullable().optional(),
   minOrderIdr: z.number().int().nonnegative().optional(),
+  minBuyIdr: z.number().int().nonnegative().optional(),
+  applicableProductIds: z.array(z.string().min(4).max(64)).max(200).optional(),
+  termsJson: CouponTermsJsonSchema.optional(),
   perUserLimit: z.number().int().min(1).optional(),
   globalUsageLimit: z.number().int().min(1).optional(),
   startsAt: z.string().datetime().optional(),
@@ -328,6 +346,9 @@ interface CouponRow {
   discount_value: number;
   max_discount_idr: string | number | null;
   min_order_idr: string | number;
+  min_buy_idr?: string | number | null;
+  applicable_product_ids?: string[] | null;
+  terms_json?: Record<string, unknown> | null;
   scope_origin: "local" | "imported" | null;
   scope_gender: "men" | "women" | "unisex" | "kids" | null;
   scope_brand: string | null;
@@ -402,6 +423,7 @@ interface FlashSaleEnrichedItem {
 }
 
 function formatCoupon(c: CouponRow) {
+  const minBuy = Math.max(Number(c.min_buy_idr ?? 0), Number(c.min_order_idr ?? 0));
   return {
     id: c.id,
     code: c.code,
@@ -409,7 +431,10 @@ function formatCoupon(c: CouponRow) {
     discountType: c.discount_type,
     discountValue: c.discount_value,
     maxDiscountIdr: c.max_discount_idr !== null ? Number(c.max_discount_idr) : null,
-    minOrderIdr: Number(c.min_order_idr),
+    minOrderIdr: minBuy,
+    minBuyIdr: minBuy,
+    applicableProductIds: Array.isArray(c.applicable_product_ids) ? c.applicable_product_ids : [],
+    termsJson: c.terms_json && typeof c.terms_json === "object" ? c.terms_json : {},
     scopeOrigin: c.scope_origin,
     scopeGender: c.scope_gender,
     scopeBrand: c.scope_brand,
@@ -424,6 +449,33 @@ function formatCoupon(c: CouponRow) {
     isActive: c.is_active,
     isDraft: Boolean(c.is_draft),
   };
+}
+
+async function renderCouponPdfBuffer(
+  title: string,
+  subtitle: string,
+  headers: string[],
+  rows: CsvCellValue[][]
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const doc = new PDFDocument({ size: "A4", margin: 36, layout: "landscape" });
+    const chunks: Buffer[] = [];
+    doc.on("data", (chunk: Buffer) => chunks.push(chunk));
+    doc.on("end", () => resolve(Buffer.concat(chunks)));
+    doc.on("error", reject);
+
+    doc.fontSize(15).font("Helvetica-Bold").text(title);
+    doc.fontSize(9).font("Helvetica").text(`${subtitle} | Generated ${formatDateWib(new Date(), true)}`);
+    doc.moveDown(0.75);
+    doc.fontSize(8).font("Helvetica-Bold").text(headers.join(" | "));
+    doc.moveDown(0.3);
+    doc.font("Helvetica");
+    for (const row of rows.slice(0, 300)) {
+      doc.text(row.map((c) => (c === null || c === undefined ? "" : String(c))).join(" | ").slice(0, 260));
+      if (doc.y > 540) doc.addPage();
+    }
+    doc.end();
+  });
 }
 
 function formatFlashSale(f: FlashSaleRow, items: FlashSaleEnrichedItem[] = [], nowMs = Date.now()) {
@@ -926,8 +978,18 @@ export async function registerOpsCatalogPromosRoutes(
     return { coupons: res.rows.map(formatCoupon) };
   });
 
-  app.get("/api/ops/coupons/export", async (req, reply) => {
-    const { staff } = await deps.realm.requireStaffSession(req, reply);
+  async function handleCouponReportExport(
+    req: import("fastify").FastifyRequest,
+    reply: import("fastify").FastifyReply
+  ) {
+    // v1.8.0 FR-180-12: Strictly Admin Manager & Developer only (Basic Admin -> 403)
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["admin_manager", "developer"],
+    });
+    const format = parseOrThrow(
+      CouponReportFormatSchema,
+      (req.query as { format?: string } | undefined)?.format
+    );
     const res = await deps.pool.query<CouponRow>(
       `SELECT c.*,
               COALESCE((
@@ -938,50 +1000,99 @@ export async function registerOpsCatalogPromosRoutes(
        FROM commerce.coupons c
        ORDER BY c.created_at DESC`
     );
-    const csv = buildCsv(
-      [
-        "code",
-        "termsSummary",
-        "discountType",
-        "discountValue",
-        "minOrderIdr",
-        "globalUsedCount",
-        "globalUsageLimit",
-        "discountGivenIdr",
-        "status",
-        "expiresAtWib",
-      ],
-      res.rows.map((c) => [
+
+    const headers = [
+      "code",
+      "termsSummary",
+      "discountType",
+      "discountValue",
+      "minBuyIdr",
+      "productScope",
+      "globalUsedCount",
+      "globalUsageLimit",
+      "discountGivenIdr",
+      "status",
+      "expiresAtWib",
+    ];
+    const rows: CsvCellValue[][] = res.rows.map((c) => {
+      const minBuy = Math.max(Number(c.min_buy_idr ?? 0), Number(c.min_order_idr ?? 0));
+      const prodCount = Array.isArray(c.applicable_product_ids) ? c.applicable_product_ids.length : 0;
+      return [
         c.code,
         c.terms_summary,
         c.discount_type,
         c.discount_value,
-        Number(c.min_order_idr),
+        minBuy,
+        prodCount > 0 ? `${prodCount} specific product(s)` : "All eligible non-flash products",
         c.global_used_count,
         c.global_usage_limit,
         Number(c.discount_given_idr ?? 0),
         c.is_draft ? "draft" : c.is_active ? "active" : "paused",
         formatDateWib(c.expires_at, false),
-      ])
-    );
+      ];
+    });
 
+    const filename = `aus-coupons-report.${format}`;
     await appendAuditLog(deps.pool, {
       actorId: staff.id,
       actorRole: staff.role,
-      eventType: "COUPONS_EXPORTED",
-      targetType: "coupon_csv",
-      targetId: `EXPORT:${res.rows.length}`,
+      eventType: "COUPONS_REPORT_EXPORTED",
+      targetType: "coupon_report",
+      targetId: `REPORT:${format.toUpperCase()}:${res.rows.length}`,
       beforeJson: null,
-      afterJson: { rowCount: res.rows.length },
+      afterJson: { format, rowCount: res.rows.length, rawPiiIncluded: false },
       ipSummary: summarizeIp(req.ip),
     });
 
+    await emitOpsNotification(deps.pool, {
+      recipientScope: "role:staff_managers_devs",
+      category: "reports",
+      eventType: "REPORT_GENERATED",
+      title: `Coupons Report Generated (${format.toUpperCase()})`,
+      body: `${staff.full_name} downloaded ${filename} (${res.rows.length} coupon rows).`,
+      linkPath: "/admin/coupons",
+      metadata: { filename, format, rowCount: res.rows.length },
+    }).catch(() => undefined);
+
     reply
-      .header("Content-Type", "text/csv; charset=utf-8")
-      .header("Content-Disposition", 'attachment; filename="aus-coupons.csv"')
-      .header("X-Content-Type-Options", "nosniff");
-    return reply.send(csv);
-  });
+      .header("X-Content-Type-Options", "nosniff")
+      .header("Content-Disposition", `attachment; filename="${filename}"`);
+
+    if (format === "html") {
+      const totalDiscount = res.rows.reduce((s, c) => s + Number(c.discount_given_idr ?? 0), 0);
+      const html = buildPrintableHtmlReport({
+        title: "Alpha Operations — Discount Coupons Report",
+        subtitle: "Promotional rules, redemption quotas & discount spend (zero customer PII)",
+        generatedAtWib: formatDateWib(new Date(), true),
+        summaryPairs: [
+          { label: "Total Coupons", value: res.rows.length },
+          { label: "Active", value: res.rows.filter((c) => c.is_active && !c.is_draft).length },
+          { label: "Discount Given", value: formatIdr(totalDiscount) },
+          { label: "Customer PII", value: "Excluded" },
+        ],
+        headers,
+        rows,
+        footerNote: "Non-stackable with Flash Sale items. Zero raw customer emails, phones, or credentials.",
+      });
+      return reply.header("Content-Type", "text/html; charset=utf-8").send(html);
+    }
+
+    if (format === "pdf") {
+      const pdfBuf = await renderCouponPdfBuffer(
+        "Alpha Operations — Discount Coupons Report",
+        "Promotional rules & redemption summary (zero customer PII)",
+        headers,
+        rows
+      );
+      return reply.header("Content-Type", "application/pdf").send(pdfBuf);
+    }
+
+    const csv = buildCsv(headers, rows);
+    return reply.header("Content-Type", "text/csv; charset=utf-8").send(csv);
+  }
+
+  app.get("/api/ops/coupons/report", handleCouponReportExport);
+  app.get("/api/ops/coupons/export", handleCouponReportExport);
 
   app.get("/api/ops/coupons/settings", async (req, reply) => {
     await deps.realm.requireStaffSession(req, reply);
@@ -997,7 +1108,7 @@ export async function registerOpsCatalogPromosRoutes(
 
   app.patch("/api/ops/coupons/settings", async (req, reply) => {
     const { staff } = await deps.realm.requireStaffSession(req, reply, {
-      allowedRoles: ["ordinary_admin", "admin_manager"],
+      allowedRoles: ["admin_manager", "developer"],
     });
     assertTypedConfirmation(extractTypedConfirmationToken(req), "COUPON-SETTINGS");
     const body = parseOrThrow(CouponSettingsSchema, req.body);
@@ -1071,16 +1182,20 @@ export async function registerOpsCatalogPromosRoutes(
     const couponId = `cpn_${generateNonSequentialId(18)}`;
     const ipSummary = summarizeIp(req.ip);
     const effectiveActive = body.isDraft ? false : body.isActive;
+    const minBuy = Math.round(body.minBuyIdr ?? body.minOrderIdr ?? 0);
+    const productIds = Array.from(new Set(body.applicableProductIds ?? []));
+    const termsJson = body.termsJson ?? {};
     const client = await deps.pool.connect();
     try {
       await client.query("BEGIN");
       const ins = await client.query<CouponRow>(
         `INSERT INTO commerce.coupons (
            id, code, terms_summary, discount_type, discount_value, max_discount_idr,
-           min_order_idr, scope_origin, scope_gender, scope_brand,
+           min_order_idr, min_buy_idr, applicable_product_ids, terms_json,
+           scope_origin, scope_gender, scope_brand,
            per_user_limit, global_usage_limit, global_used_count,
            starts_at, expires_at, is_active, is_draft
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,0,$13,$14,$15,$16)
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8::jsonb,$9::jsonb,$10,$11,$12,$13,$14,0,$15,$16,$17,$18)
          RETURNING *`,
         [
           couponId,
@@ -1089,7 +1204,9 @@ export async function registerOpsCatalogPromosRoutes(
           body.discountType,
           body.discountValue,
           body.maxDiscountIdr ?? null,
-          body.minOrderIdr,
+          minBuy,
+          JSON.stringify(productIds),
+          JSON.stringify(termsJson),
           body.scopeOrigin ?? null,
           body.scopeGender ?? null,
           body.scopeBrand ?? null,
@@ -1156,6 +1273,17 @@ export async function registerOpsCatalogPromosRoutes(
 
       const nextDraft = body.isDraft ?? Boolean(existing.is_draft);
       const nextActive = nextDraft ? false : (body.isActive ?? existing.is_active);
+      const nextMinBuy = Math.round(
+        body.minBuyIdr ?? body.minOrderIdr ?? Math.max(Number(existing.min_buy_idr ?? 0), Number(existing.min_order_idr ?? 0))
+      );
+      const nextProductIds =
+        body.applicableProductIds !== undefined
+          ? Array.from(new Set(body.applicableProductIds))
+          : Array.isArray(existing.applicable_product_ids)
+            ? existing.applicable_product_ids
+            : [];
+      const nextTermsJson =
+        body.termsJson !== undefined ? body.termsJson : (existing.terms_json ?? {});
       const client = await deps.pool.connect();
       try {
         await client.query("BEGIN");
@@ -1165,12 +1293,15 @@ export async function registerOpsCatalogPromosRoutes(
                discount_value = $3,
                max_discount_idr = $4,
                min_order_idr = $5,
-               per_user_limit = $6,
-               global_usage_limit = $7,
-               starts_at = $8,
-               expires_at = $9,
-               is_active = $10,
-               is_draft = $11,
+               min_buy_idr = $5,
+               applicable_product_ids = $6::jsonb,
+               terms_json = $7::jsonb,
+               per_user_limit = $8,
+               global_usage_limit = $9,
+               starts_at = $10,
+               expires_at = $11,
+               is_active = $12,
+               is_draft = $13,
                updated_at = NOW()
            WHERE id = $1
            RETURNING *`,
@@ -1179,7 +1310,9 @@ export async function registerOpsCatalogPromosRoutes(
             body.termsSummary ?? existing.terms_summary,
             body.discountValue ?? existing.discount_value,
             body.maxDiscountIdr !== undefined ? body.maxDiscountIdr : existing.max_discount_idr,
-            body.minOrderIdr ?? Number(existing.min_order_idr),
+            nextMinBuy,
+            JSON.stringify(nextProductIds),
+            JSON.stringify(nextTermsJson),
             body.perUserLimit ?? existing.per_user_limit,
             body.globalUsageLimit ?? existing.global_usage_limit,
             body.startsAt ?? existing.starts_at.toISOString(),

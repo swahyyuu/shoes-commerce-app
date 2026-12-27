@@ -4,7 +4,7 @@ import {
   ChevronRight,
   Download,
   Lock,
-  MoreHorizontal,
+  MoreVertical,
   Plus,
   Search,
   Settings2,
@@ -46,6 +46,7 @@ import { ExportFormatMenu, type ExportFormat } from "../components/ExportFormatM
 import { FilterPopover } from "../components/FilterPopover";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 import { PiiBreakGlassModal } from "../components/PiiBreakGlassModal";
+import { PasswordGuidanceInput, evaluateStaffPassword } from "../components/PasswordGuidanceInput";
 import { useDialogFocusTrap } from "../components/useDialogFocusTrap";
 import { buildCsv, downloadCsvFile } from "../utils/csv";
 import {
@@ -135,8 +136,61 @@ interface BreakGlassRequestItem {
   expiresAt: string | null;
   createdAt: string;
   scope?: PiiAccessScope;
-  targetCustomerId?: string;
+  targetCustomerId?: string | null;
+  targetCustomerName?: string | null;
+  targetCustomerEmailMasked?: string | null;
 }
+
+const STATIC_AUDIT_EVENT_OPTIONS: Record<"orders" | "products" | "chats" | "all", Array<{ value: string; label: string }>> = {
+  orders: [
+    { value: "ORDER_STATUS_UPDATED", label: "Order Status Updated" },
+    { value: "ORDER_SHIPPED", label: "Order Shipped" },
+    { value: "ORDER_CANCELLED", label: "Order Cancelled" },
+    { value: "ORDER_REFUNDED", label: "Order Refunded" },
+    { value: "ORDER_RETURN_UPDATED", label: "Order Return Updated" },
+    { value: "ORDER_RETURN_ESCALATED", label: "Order Return Escalated" },
+    { value: "RETURN_UPDATED", label: "Return Updated" },
+    { value: "RETURN_REJECTED", label: "Return Rejected" },
+    { value: "RETURN_NOTES_UPDATED", label: "Return Notes Updated" },
+    { value: "RETURN_ESCALATED_FROM_TICKET", label: "Return Escalated from Ticket" },
+  ],
+  products: [
+    { value: "PRODUCT_CREATED", label: "Product Created" },
+    { value: "PRODUCT_UPDATED", label: "Product Updated" },
+    { value: "PRODUCT_STATUS_CHANGED", label: "Product Status Changed" },
+    { value: "PRODUCT_STOCK_UPDATED", label: "Product Stock Updated" },
+    { value: "PRODUCT_ARCHIVED", label: "Product Archived" },
+    { value: "PRODUCT_DELETED", label: "Product Deleted" },
+    { value: "CATALOG_ATTRIBUTE_CREATED", label: "Taxonomy Attribute Created" },
+    { value: "CATALOG_ATTRIBUTE_UPDATED", label: "Taxonomy Attribute Updated" },
+    { value: "CATALOG_ATTRIBUTE_DEACTIVATED", label: "Taxonomy Attribute Deactivated" },
+    { value: "CSV_IMPORT_COMMITTED", label: "CSV Import Committed" },
+  ],
+  chats: [
+    { value: "CHAT_CREATED_BY_STAFF", label: "Chat Opened / Created" },
+    { value: "CHAT_CLAIMED", label: "Chat Claimed" },
+    { value: "CHAT_FOCUSED", label: "Chat Focused (Locked)" },
+    { value: "CHAT_UNFOCUSED", label: "Chat Unfocused (Released)" },
+    { value: "CHAT_FOCUS_REASSIGNED", label: "Chat Focus Reassigned" },
+    { value: "CHAT_REPLIED", label: "Chat Replied" },
+    { value: "CHAT_STATUS_UPDATED", label: "Chat Status Updated" },
+    { value: "CHAT_SETTINGS_UPDATED", label: "Chat Settings Updated" },
+  ],
+  all: [
+    { value: "ORDER_STATUS_UPDATED", label: "Order Status Updated" },
+    { value: "PRODUCT_CREATED", label: "Product Created" },
+    { value: "PRODUCT_UPDATED", label: "Product Updated" },
+    { value: "PRODUCT_DELETED", label: "Product Deleted" },
+    { value: "CHAT_FOCUSED", label: "Chat Focused" },
+    { value: "CHAT_REPLIED", label: "Chat Replied" },
+    { value: "ACCOUNT_CREATED", label: "Staff Account Created" },
+    { value: "STAFF_PASSWORD_CHANGED", label: "Staff Password Changed" },
+    { value: "PII_ACCESS_REQUESTED", label: "PII Access Requested" },
+    { value: "PII_ACCESS_GRANTED", label: "PII Access Granted" },
+    { value: "PII_MUTATION_BLOCKED", label: "PII Mutation Blocked (405)" },
+    { value: "FEE_CONFIG_UPDATED", label: "Fee Config Updated" },
+  ],
+};
 
 function KpiCard({
   label,
@@ -749,7 +803,7 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
                   <th className="py-2.5 px-4 font-medium">Role Tier</th>
                   <th className="py-2.5 px-4 font-medium">Authentication / Status</th>
                   <th className="py-2.5 px-4 font-medium">Last Seen (WIB)</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Action</th>
+                  <th className="py-2.5 px-4 font-medium text-right">More Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -772,7 +826,9 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
                             </span>
                             <span className="leading-tight">
                               <span className="block font-semibold text-[var(--text-primary)]">{s.fullName}</span>
-                              <span className="block font-mono text-[11.5px] text-[var(--text-muted)]">{s.email}</span>
+                              <span className="block font-mono text-[11.5px] text-[var(--text-muted)]">
+                                @{s.username || s.email.split("@")[0]} · {s.email}
+                              </span>
                             </span>
                           </span>
                         </td>
@@ -803,14 +859,14 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
                               <button
                                 type="button"
                                 data-testid={`staff-action-menu-${s.id}`}
-                                aria-label={`Action for ${s.email}`}
+                                aria-label={`More actions for ${s.email}`}
+                                title="More Actions"
                                 aria-expanded={menuOpenId === s.id}
                                 aria-haspopup="menu"
                                 onClick={() => setMenuOpenId((prev) => (prev === s.id ? null : s.id))}
-                                className="h-8 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                className="w-8 h-8 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] inline-flex items-center justify-center cursor-pointer"
                               >
-                                <span>Action</span>
-                                <MoreHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                                <MoreVertical className="w-4 h-4" aria-hidden="true" />
                               </button>
                               {menuOpenId === s.id && (
                                 <div
@@ -930,12 +986,6 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
                 <dd className="font-mono text-[11px] font-semibold text-[var(--status-success-ink)]">HTTP 403</dd>
               </div>
             </dl>
-            <Link
-              to="/admin/settings"
-              className="inline-flex text-[12px] font-semibold brand-link hover:underline pt-1"
-            >
-              Configure Centralized Settings →
-            </Link>
           </div>
         </aside>
       </div>
@@ -1395,7 +1445,13 @@ export function AdminStaffNewPage({ devMode = false }: { devMode?: boolean }) {
   const navigate = useNavigate();
   const { liveMode, role, staffUser, applyStaffMutation, refreshStaffList } = useOps();
   const [fullName, setFullName] = useState("");
+  const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
+  const [verificationCode, setVerificationCode] = useState("");
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpBusy, setOtpBusy] = useState(false);
+  const [otpMsg, setOtpMsg] = useState<string | null>(null);
+  const [initialPassword, setInitialPassword] = useState("");
   const [targetRole, setTargetRole] = useState<StaffRole>("ordinary_admin");
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -1416,16 +1472,54 @@ export function AdminStaffNewPage({ devMode = false }: { devMode?: boolean }) {
   const backPath = devMode ? "/dev/admins" : "/admin/staff";
   const perms = rolePermissions(effectiveRole);
 
+  const handleSendOtp = async () => {
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setErrorMsg("Enter a valid internal staff email before sending a verification code.");
+      return;
+    }
+    setErrorMsg(null);
+    setOtpMsg(null);
+    setOtpBusy(true);
+    try {
+      if (liveMode) {
+        await opsLiveApi.requestStaffVerificationCode({
+          email: normalizedEmail,
+          fullName: fullName.trim() || undefined,
+        });
+      }
+      setOtpSent(true);
+      setOtpMsg(`6-digit verification code sent to ${normalizedEmail} (expires in 10 minutes).`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to send verification code.");
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedName = fullName.trim();
+    const normalizedUsername = username.trim().toLowerCase();
     const normalizedEmail = email.trim().toLowerCase();
     if (trimmedName.length < 2) {
       setErrorMsg("Enter the staff member's full name (minimum 2 characters).");
       return;
     }
+    if (!/^[a-z0-9._-]{3,32}$/.test(normalizedUsername)) {
+      setErrorMsg("Username must be 3–32 characters (letters, numbers, dot, underscore, or hyphen).");
+      return;
+    }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
       setErrorMsg("Enter a valid internal staff email address.");
+      return;
+    }
+    if (!/^\d{6}$/.test(verificationCode.trim())) {
+      setErrorMsg("Enter the 6-digit email verification code sent to the staff email.");
+      return;
+    }
+    if (!evaluateStaffPassword(initialPassword).isValid) {
+      setErrorMsg("Initial password must meet all live validation requirements.");
       return;
     }
     if (!canManageStaffTarget(role, effectiveRole) && !(devMode && role === "developer")) {
@@ -1451,11 +1545,19 @@ export function AdminStaffNewPage({ devMode = false }: { devMode?: boolean }) {
         </h1>
         <p className="text-[13px] text-[var(--text-secondary)]">
           {devMode
-            ? "Provision a new internal account across Basic Admin, Admin Manager, or Developer tiers with onboarding verification."
-            : "Invite a new Basic Admin team member. An onboarding verification email expires after 24 hours."}
+            ? "Provision a verified internal account with unique username, email OTP check, and strong initial password."
+            : "Create a verified Basic Admin account with a unique username, email OTP verification, and strong password."}
         </p>
       </div>
 
+      {otpMsg && (
+        <p
+          role="status"
+          className="rounded-[var(--radius-md)] border border-[var(--status-success-ink)]/30 bg-[var(--status-success-bg)] px-3.5 py-2 text-[12.5px] font-medium text-[var(--status-success-ink)] break-words"
+        >
+          {otpMsg}
+        </p>
+      )}
       {errorMsg && <ValidationSummary errors={[errorMsg]} />}
 
       <form
@@ -1463,7 +1565,7 @@ export function AdminStaffNewPage({ devMode = false }: { devMode?: boolean }) {
         className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 sm:p-6 space-y-5"
       >
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <label className="block space-y-1.5 sm:col-span-2">
+          <label className="block space-y-1.5">
             <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">Full Name</span>
             <input
               data-testid="add-staff-name-input"
@@ -1474,17 +1576,63 @@ export function AdminStaffNewPage({ devMode = false }: { devMode?: boolean }) {
             />
           </label>
           <label className="block space-y-1.5">
-            <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">Staff Email</span>
+            <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">Username</span>
             <input
-              data-testid="add-staff-email-input"
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="staff@aus.local"
+              data-testid="add-staff-username-input"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="e.g., eka.putra"
               className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[13px]"
             />
           </label>
+          <label className="block space-y-1.5 min-w-0">
+            <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">Staff Email</span>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                data-testid="add-staff-email-input"
+                type="email"
+                value={email}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  setOtpSent(false);
+                }}
+                placeholder="staff@aus.local"
+                className="flex-1 min-w-0 h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[13px]"
+              />
+              <button
+                type="button"
+                data-testid="add-staff-send-otp-btn"
+                disabled={otpBusy}
+                onClick={() => void handleSendOtp()}
+                className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-muted)] text-[12px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {otpSent ? "Resend Code" : "Send Code"}
+              </button>
+            </div>
+          </label>
           <label className="block space-y-1.5">
+            <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">Email Verification Code</span>
+            <input
+              data-testid="add-staff-otp-input"
+              type="text"
+              inputMode="numeric"
+              maxLength={6}
+              value={verificationCode}
+              onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, ""))}
+              placeholder="6-digit code"
+              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num tracking-[0.25em] text-[13px]"
+            />
+          </label>
+          <div className="sm:col-span-2">
+            <PasswordGuidanceInput
+              id="add-staff-password"
+              label="General Initial Password"
+              testId="add-staff-password-input"
+              value={initialPassword}
+              onChange={setInitialPassword}
+            />
+          </div>
+          <label className="block space-y-1.5 sm:col-span-2">
             <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">Role Tier</span>
             {devMode ? (
               <select
@@ -1543,10 +1691,11 @@ export function AdminStaffNewPage({ devMode = false }: { devMode?: boolean }) {
         open={confirmOpen}
         onClose={() => setConfirmOpen(false)}
         title={`Confirm Provision · ${email.trim().toLowerCase()}`}
-        description="Provisioning sends a 24-hour onboarding link and records ACCOUNT_CREATED in immutable audit logs."
+        description="Creates the verified staff account using Argon2id password hashing and records ACCOUNT_CREATED in immutable audit logs."
         expectedToken={email.trim().toLowerCase()}
         diffs={[
           { field: "fullName", before: "—", after: fullName.trim() },
+          { field: "username", before: "—", after: username.trim().toLowerCase() },
           { field: "email", before: "—", after: email.trim().toLowerCase() },
           { field: "roleTier", before: "—", after: formatRoleLabel(effectiveRole) },
         ]}
@@ -1557,8 +1706,11 @@ export function AdminStaffNewPage({ devMode = false }: { devMode?: boolean }) {
               await opsLiveApi.createStaff(
                 {
                   fullName: fullName.trim(),
+                  username: username.trim().toLowerCase(),
                   email: normalizedEmail,
                   role: effectiveRole,
+                  password: initialPassword,
+                  verificationCode: verificationCode.trim(),
                   typedConfirmationToken: typedToken,
                 },
                 devMode
@@ -1585,7 +1737,13 @@ export function AdminStaffNewPage({ devMode = false }: { devMode?: boolean }) {
           }
           applyStaffMutation({
             audit: res.audit,
-            createdStaff: res.staff,
+            createdStaff: res.staff
+              ? {
+                  ...res.staff,
+                  username: username.trim().toLowerCase(),
+                  emailVerified: true,
+                }
+              : undefined,
             targetEmail: normalizedEmail,
           });
           navigate(backPath);
@@ -2934,12 +3092,20 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
             </label>
             <label className="block space-y-1">
               <span className="font-medium text-[var(--text-secondary)]">Action / Status Change</span>
-              <input
+              <select
+                data-testid={`audit-event-select-${scope}`}
+                aria-label="Filter action or status change"
                 value={draftAuditFilters.eventType}
-                onChange={(e) => setDraftAuditFilters((d) => ({ ...d, eventType: e.target.value.toUpperCase() }))}
-                placeholder="e.g., ORDER_STATUS_UPDATED"
-                className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[12px]"
-              />
+                onChange={(e) => setDraftAuditFilters((d) => ({ ...d, eventType: e.target.value }))}
+                className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px]"
+              >
+                <option value="">All Actions</option>
+                {STATIC_AUDIT_EVENT_OPTIONS[scope].map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
             </label>
             {scope === "all" && (
               <label className="block space-y-1">
@@ -3413,9 +3579,36 @@ export function DevFeesPage() {
 // =====================================================================
 export function PiiRequestsPage() {
   const { liveMode, role, piiRequests, piiGrant, piiRemainingLabel, submitPiiRequest } = useOps();
-  const [scope, setScope] = useState<PiiAccessScope>("full_directory");
+  const [scope, setScope] = useState<PiiAccessScope>("single_customer");
   const [durationMinutes, setDurationMinutes] = useState(30);
   const [reason, setReason] = useState("");
+  const [targetCustomerId, setTargetCustomerId] = useState<string>("");
+  const [custSearchInput, setCustSearchInput] = useState("");
+  const [custFilterStatus, setCustFilterStatus] = useState<"all" | "active" | "dormant" | "suspended">("all");
+  const [custFilterOrders, setCustFilterOrders] = useState<"all" | "with_orders" | "no_orders">("all");
+  const [custFilterSort, setCustFilterSort] = useState<"name" | "newest" | "last_active" | "orders">("name");
+  const [draftCustFilters, setDraftCustFilters] = useState({
+    status: "all" as "all" | "active" | "dormant" | "suspended",
+    orderActivity: "all" as "all" | "with_orders" | "no_orders",
+    sort: "name" as "name" | "newest" | "last_active" | "orders",
+  });
+  const [appliedCustQuery, setAppliedCustQuery] = useState({
+    q: "",
+    status: "all" as "all" | "active" | "dormant" | "suspended",
+    orderActivity: "all" as "all" | "with_orders" | "no_orders",
+    sort: "name" as "name" | "newest" | "last_active" | "orders",
+  });
+  const [directoryCustomers, setDirectoryCustomers] = useState<
+    Array<{
+      id: string;
+      fullName: string;
+      emailMasked: string;
+      phoneMasked: string;
+      status: string;
+      orderCount: number;
+      isDormant30Days: boolean;
+    }>
+  >([]);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [liveRequests, setLiveRequests] = useState<BreakGlassRequestItem[]>([]);
   const [toast, setToast] = useState<string | null>(null);
@@ -3434,6 +3627,53 @@ export function PiiRequestsPage() {
       active = false;
     };
   }, [liveMode, allowed]);
+
+  useEffect(() => {
+    if (!allowed) return;
+    if (liveMode) {
+      let active = true;
+      opsLiveApi
+        .searchCustomersMasked({
+          q: appliedCustQuery.q || undefined,
+          status: appliedCustQuery.status,
+          orderActivity: appliedCustQuery.orderActivity,
+          sort: appliedCustQuery.sort,
+        })
+        .then((res) => active && setDirectoryCustomers(res.customers))
+        .catch(() => undefined);
+      return () => {
+        active = false;
+      };
+    }
+    const q = appliedCustQuery.q.trim().toLowerCase();
+    const list = OPS_CUSTOMER_PII_DETAILS.map((c) => ({
+      id: c.id,
+      fullName: c.fullName,
+      emailMasked: maskEmailForVault(c.email),
+      phoneMasked: maskPhoneForVault(c.phone),
+      status: "active",
+      orderCount: c.ordersCount,
+      isDormant30Days: c.isDormant30Days,
+    })).filter((c) => {
+      if (appliedCustQuery.status === "dormant" && !c.isDormant30Days) return false;
+      if (appliedCustQuery.status === "active" && c.isDormant30Days) return false;
+      if (appliedCustQuery.orderActivity === "with_orders" && c.orderCount === 0) return false;
+      if (appliedCustQuery.orderActivity === "no_orders" && c.orderCount > 0) return false;
+      if (
+        q &&
+        !c.id.toLowerCase().includes(q) &&
+        !c.fullName.toLowerCase().includes(q) &&
+        !c.emailMasked.toLowerCase().includes(q) &&
+        !c.phoneMasked.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+    if (appliedCustQuery.sort === "orders") list.sort((a, b) => b.orderCount - a.orderCount);
+    else list.sort((a, b) => a.fullName.localeCompare(b.fullName));
+    setDirectoryCustomers(list);
+  }, [liveMode, allowed, appliedCustQuery]);
 
   if (!allowed) {
     return (
@@ -3460,10 +3700,17 @@ export function PiiRequestsPage() {
         expiresAt: r.expiresAt ?? null,
         createdAt: r.createdAt,
         scope: r.scope,
+        targetCustomerId: r.targetCustomerId ?? null,
       }));
+
+  const selectedCustomer = directoryCustomers.find((c) => c.id === targetCustomerId) ?? null;
 
   const submitForm = (e: React.FormEvent) => {
     e.preventDefault();
+    if (scope === "single_customer" && !targetCustomerId) {
+      setErrorMsg("Search and select a target customer below for single-customer PII access.");
+      return;
+    }
     if (reason.trim().length < 10) {
       setErrorMsg("Enter an operational justification (minimum 10 characters).");
       return;
@@ -3535,12 +3782,13 @@ export function PiiRequestsPage() {
                 <label className="block space-y-1">
                   <span className="font-medium">Access Scope</span>
                   <select
+                    data-testid="pii-req-scope-select"
                     value={scope}
                     onChange={(e) => setScope(e.target.value as PiiAccessScope)}
                     className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
                   >
-                    <option value="full_directory">Full Directory (Read-Only)</option>
                     <option value="single_customer">Single Customer (Read-Only)</option>
+                    <option value="full_directory">Full Directory (Read-Only)</option>
                   </select>
                 </label>
                 <label className="block space-y-1">
@@ -3556,6 +3804,177 @@ export function PiiRequestsPage() {
                   />
                 </label>
               </div>
+              {scope === "single_customer" && (
+                <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                      Target Customer (Masked Directory Search)
+                    </span>
+                    <FilterPopover
+                      label="Filters"
+                      testId="pii-customer-search-filter-btn"
+                      activeCount={
+                        (custFilterStatus !== "all" ? 1 : 0) +
+                        (custFilterOrders !== "all" ? 1 : 0) +
+                        (custFilterSort !== "name" ? 1 : 0)
+                      }
+                      hasDraftChanges={
+                        draftCustFilters.status !== custFilterStatus ||
+                        draftCustFilters.orderActivity !== custFilterOrders ||
+                        draftCustFilters.sort !== custFilterSort
+                      }
+                      onOpen={() =>
+                        setDraftCustFilters({
+                          status: custFilterStatus,
+                          orderActivity: custFilterOrders,
+                          sort: custFilterSort,
+                        })
+                      }
+                      onApply={() => {
+                        setCustFilterStatus(draftCustFilters.status);
+                        setCustFilterOrders(draftCustFilters.orderActivity);
+                        setCustFilterSort(draftCustFilters.sort);
+                        setAppliedCustQuery({
+                          q: custSearchInput.trim(),
+                          status: draftCustFilters.status,
+                          orderActivity: draftCustFilters.orderActivity,
+                          sort: draftCustFilters.sort,
+                        });
+                      }}
+                      onReset={() => {
+                        setDraftCustFilters({ status: "all", orderActivity: "all", sort: "name" });
+                        setCustFilterStatus("all");
+                        setCustFilterOrders("all");
+                        setCustFilterSort("name");
+                        setCustSearchInput("");
+                        setAppliedCustQuery({ q: "", status: "all", orderActivity: "all", sort: "name" });
+                      }}
+                    >
+                      <label className="block space-y-1">
+                        <span className="font-medium text-[var(--text-secondary)]">Account Status</span>
+                        <select
+                          aria-label="Filter customer account status"
+                          value={draftCustFilters.status}
+                          onChange={(e) =>
+                            setDraftCustFilters((d) => ({
+                              ...d,
+                              status: e.target.value as typeof custFilterStatus,
+                            }))
+                          }
+                          className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                        >
+                          <option value="all">All Statuses</option>
+                          <option value="active">Active</option>
+                          <option value="dormant">Dormant (30d+)</option>
+                          <option value="suspended">Suspended</option>
+                        </select>
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="font-medium text-[var(--text-secondary)]">Order Activity</span>
+                        <select
+                          aria-label="Filter customer order activity"
+                          value={draftCustFilters.orderActivity}
+                          onChange={(e) =>
+                            setDraftCustFilters((d) => ({
+                              ...d,
+                              orderActivity: e.target.value as typeof custFilterOrders,
+                            }))
+                          }
+                          className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                        >
+                          <option value="all">Any Activity</option>
+                          <option value="with_orders">Has Orders</option>
+                          <option value="no_orders">No Orders Yet</option>
+                        </select>
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="font-medium text-[var(--text-secondary)]">Sort By</span>
+                        <select
+                          aria-label="Sort customers"
+                          value={draftCustFilters.sort}
+                          onChange={(e) =>
+                            setDraftCustFilters((d) => ({
+                              ...d,
+                              sort: e.target.value as typeof custFilterSort,
+                            }))
+                          }
+                          className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                        >
+                          <option value="name">Name (A–Z)</option>
+                          <option value="orders">Most Orders</option>
+                          <option value="last_active">Last Active</option>
+                          <option value="newest">Newest Account</option>
+                        </select>
+                      </label>
+                    </FilterPopover>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="search"
+                      data-testid="pii-customer-search-input"
+                      aria-label="Search masked customers"
+                      value={custSearchInput}
+                      onChange={(e) => setCustSearchInput(e.target.value)}
+                      placeholder="Search customer name, ID, or masked email/phone..."
+                      className="flex-1 min-w-0 h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px]"
+                    />
+                    <button
+                      type="button"
+                      data-testid="pii-customer-search-apply-btn"
+                      onClick={() =>
+                        setAppliedCustQuery({
+                          q: custSearchInput.trim(),
+                          status: custFilterStatus,
+                          orderActivity: custFilterOrders,
+                          sort: custFilterSort,
+                        })
+                      }
+                      className="h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-canvas)] text-[12px] font-semibold cursor-pointer"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                  <div className="max-h-40 overflow-y-auto divide-y divide-[var(--border-subtle)] rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+                    {directoryCustomers.length === 0 ? (
+                      <p className="p-3 text-center text-[12px] text-[var(--text-muted)]">
+                        No matching masked customer records.
+                      </p>
+                    ) : (
+                      directoryCustomers.map((c) => {
+                        const selected = targetCustomerId === c.id;
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            data-testid={`pii-pick-customer-${c.id}`}
+                            onClick={() => setTargetCustomerId(c.id)}
+                            className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 text-[12px] cursor-pointer ${
+                              selected ? "bg-[var(--brand-soft)]" : "hover:bg-[var(--bg-surface)]"
+                            }`}
+                          >
+                            <span className="min-w-0">
+                              <span className="block font-semibold text-[var(--text-primary)] truncate">
+                                {c.fullName}
+                              </span>
+                              <span className="block font-mono text-[11px] text-[var(--text-muted)] truncate">
+                                {c.emailMasked} · {c.phoneMasked || "—"}
+                              </span>
+                            </span>
+                            <span className="text-[11px] font-mono-num text-[var(--text-secondary)] shrink-0">
+                              {c.orderCount} orders{selected ? " · Selected" : ""}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                  {selectedCustomer && (
+                    <p className="text-[11.5px] text-[var(--status-success-ink)] font-medium">
+                      Selected target: {selectedCustomer.fullName} ({selectedCustomer.emailMasked})
+                    </p>
+                  )}
+                </div>
+              )}
               <label className="block space-y-1">
                 <span className="font-medium">Operational Justification (min 10 chars)</span>
                 <textarea
@@ -3607,6 +4026,11 @@ export function PiiRequestsPage() {
                           {r.status}
                         </StatusBadge>
                         <span className="font-mono-num text-[12px] font-semibold">{r.durationMinutes}m</span>
+                        <StatusBadge tone="info">
+                          {r.scope === "single_customer"
+                            ? `Single: ${r.targetCustomerName ?? r.targetCustomerEmailMasked ?? r.targetCustomerId ?? "customer"}`
+                            : "Full Directory"}
+                        </StatusBadge>
                       </div>
                       <p className="text-[var(--text-primary)]">{r.reason}</p>
                       {r.reviewNote && (
@@ -3657,13 +4081,21 @@ export function PiiRequestsPage() {
         diffs={[
           { field: "durationMinutes", before: "—", after: `${durationMinutes}m` },
           { field: "scope", before: "—", after: scope },
+          ...(scope === "single_customer" && selectedCustomer
+            ? [{ field: "targetCustomer", before: "—", after: `${selectedCustomer.fullName} (${selectedCustomer.emailMasked})` }]
+            : []),
           { field: "reason", before: "—", after: reason.trim().slice(0, 60) },
         ]}
         onConfirm={async (tok) => {
           try {
             if (liveMode) {
               await opsLiveApi.submitBreakGlassRequest(
-                { reason: reason.trim(), durationMinutes, scope },
+                {
+                  reason: reason.trim(),
+                  durationMinutes,
+                  scope,
+                  ...(scope === "single_customer" ? { targetCustomerId } : {}),
+                },
                 tok
               );
               const refreshed = await opsLiveApi.listBreakGlassRequests();
@@ -3671,6 +4103,7 @@ export function PiiRequestsPage() {
             } else {
               const res = submitPiiRequest({
                 scope,
+                ...(scope === "single_customer" ? { targetCustomerId } : {}),
                 durationMinutes,
                 reason: reason.trim(),
               });
@@ -3736,10 +4169,14 @@ export function DevCustomersVaultPage() {
   const [denyTargetId, setDenyTargetId] = useState<string | null>(null);
   const [denyNote, setDenyNote] = useState("");
   const [approveQueueReq, setApproveQueueReq] = useState<BreakGlassRequestItem | null>(null);
+  const [approveQueueTotp, setApproveQueueTotp] = useState("");
+  const [approveQueueToken, setApproveQueueToken] = useState("");
 
   const [selectedId, setSelectedId] = useState<string | null>(customerId ?? null);
   const [recQuery, setRecQuery] = useState("");
   const [recFilter, setRecFilter] = useState<"all" | "active" | "dormant">("all");
+  const [draftRecQuery, setDraftRecQuery] = useState("");
+  const [draftRecFilter, setDraftRecFilter] = useState<"all" | "active" | "dormant">("all");
   const [histQuery, setHistQuery] = useState("");
   const [histCat, setHistCat] = useState("all");
   const [histRole, setHistRole] = useState("");
@@ -4164,28 +4601,52 @@ export function DevCustomersVaultPage() {
                       Protected directory. Zero edit/delete buttons exist; HTTP 405 enforced server-side.
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                     <label className="relative">
                       <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
                       <input
                         type="search"
                         aria-label="Search customer records"
-                        value={recQuery}
-                        onChange={(e) => setRecQuery(e.target.value)}
+                        value={draftRecQuery}
+                        onChange={(e) => setDraftRecQuery(e.target.value)}
                         placeholder="Search customer, email, or phone..."
                         className="h-8 pl-8 pr-3 w-[210px] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]"
                       />
                     </label>
-                    <select
-                      aria-label="Filter customer status"
-                      value={recFilter}
-                      onChange={(e) => setRecFilter(e.target.value as "all" | "active" | "dormant")}
-                      className="h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]"
+                    <FilterPopover
+                      label="Filters"
+                      testId="pii-directory-filter-btn"
+                      activeCount={(recFilter !== "all" ? 1 : 0) + (recQuery ? 1 : 0)}
+                      hasDraftChanges={draftRecFilter !== recFilter || draftRecQuery !== recQuery}
+                      onOpen={() => {
+                        setDraftRecFilter(recFilter);
+                        setDraftRecQuery(recQuery);
+                      }}
+                      onApply={() => {
+                        setRecFilter(draftRecFilter);
+                        setRecQuery(draftRecQuery);
+                      }}
+                      onReset={() => {
+                        setDraftRecFilter("all");
+                        setDraftRecQuery("");
+                        setRecFilter("all");
+                        setRecQuery("");
+                      }}
                     >
-                      <option value="all">All Records</option>
-                      <option value="active">Active</option>
-                      <option value="dormant">Dormant (30d)</option>
-                    </select>
+                      <label className="block space-y-1">
+                        <span className="font-medium text-[var(--text-secondary)]">Record Status</span>
+                        <select
+                          aria-label="Filter customer status"
+                          value={draftRecFilter}
+                          onChange={(e) => setDraftRecFilter(e.target.value as "all" | "active" | "dormant")}
+                          className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px]"
+                        >
+                          <option value="all">All Records</option>
+                          <option value="active">Active</option>
+                          <option value="dormant">Dormant (30d)</option>
+                        </select>
+                      </label>
+                    </FilterPopover>
                   </div>
                 </div>
                 <div tabIndex={0} role="region" aria-label="Customer PII vault table" className="overflow-x-auto">
@@ -4319,6 +4780,11 @@ export function DevCustomersVaultPage() {
                             {r.status}
                           </StatusBadge>
                           <span className="font-mono-num text-[12px] text-[var(--text-muted)]">{r.durationMinutes}m</span>
+                          <StatusBadge tone="info">
+                            {r.scope === "single_customer"
+                              ? `Single: ${r.targetCustomerName ?? r.targetCustomerEmailMasked ?? r.targetCustomerId ?? "customer"}`
+                              : "Full Directory"}
+                          </StatusBadge>
                         </div>
                         <p className="text-[var(--text-secondary)]">{r.reason}</p>
                         {r.reviewNote && (
@@ -4656,36 +5122,98 @@ export function DevCustomersVaultPage() {
         </div>
       </ModalShell>
 
-      {/* Live Queue Approve Confirm */}
-      {approveQueueReq && (
-        <TypedConfirmCrudModal
-          open
-          onClose={() => setApproveQueueReq(null)}
-          title={`Approve Break-Glass · ${approveQueueReq.requesterName}`}
-          description={`Activates a ${approveQueueReq.durationMinutes}-minute timed read-only unmasking session and logs PII_ACCESS_GRANTED.`}
-          expectedToken="GRANT-PII-ACCESS"
-          risk="destructive"
-          diffs={[
-            { field: "requester", before: "pending", after: approveQueueReq.requesterName },
-            { field: "duration", before: "locked", after: `${approveQueueReq.durationMinutes} minutes` },
-          ]}
-          onConfirm={async (tok) => {
-            try {
-              await opsLiveApi.approveBreakGlassRequest(
-                approveQueueReq.id,
-                { reviewNote: "Approved via Developer Review Queue" },
-                tok
-              );
-              const res = await opsLiveApi.listBreakGlassRequests();
-              setLiveQueue(res.requests);
-              await refreshPiiGrants();
-              setToast("Approved Break-Glass request.");
-            } catch (err) {
-              setVaultError(err instanceof Error ? err.message : "Failed to approve request.");
-            }
-          }}
-        />
-      )}
+      {/* Live Queue Approve Confirm (Unconditional Enrolled TOTP + GRANT-PII-ACCESS) */}
+      <ModalShell
+        open={Boolean(approveQueueReq)}
+        title={`Approve Break-Glass · ${approveQueueReq?.requesterName ?? ""}`}
+        onClose={() => {
+          setApproveQueueReq(null);
+          setApproveQueueToken("");
+          setApproveQueueTotp("");
+        }}
+      >
+        {approveQueueReq && (
+          <div className="space-y-3.5">
+            <p className="text-[var(--text-secondary)]">
+              Activates a <strong>{approveQueueReq.durationMinutes}-minute</strong> read-only session scoped strictly to{" "}
+              <strong>
+                {approveQueueReq.scope === "single_customer"
+                  ? `Single Customer (${approveQueueReq.targetCustomerName ?? approveQueueReq.targetCustomerEmailMasked ?? approveQueueReq.targetCustomerId})`
+                  : "Full Directory"}
+              </strong>
+              .
+            </p>
+            <label className="block space-y-1">
+              <span className="font-medium">
+                Type exact token <code className="font-mono">GRANT-PII-ACCESS</code>
+              </span>
+              <input
+                type="text"
+                data-testid="pii-approve-token-input"
+                value={approveQueueToken}
+                onChange={(e) => setApproveQueueToken(e.target.value.toUpperCase())}
+                placeholder="GRANT-PII-ACCESS"
+                className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono uppercase"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="font-medium">6-Digit Google Authenticator TOTP Code</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                data-testid="pii-approve-totp-input"
+                value={approveQueueTotp}
+                onChange={(e) => setApproveQueueTotp(e.target.value.replace(/\D/g, ""))}
+                placeholder="000000"
+                className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num tracking-[0.3em]"
+              />
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setApproveQueueReq(null);
+                  setApproveQueueToken("");
+                  setApproveQueueTotp("");
+                }}
+                className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="pii-approve-confirm-btn"
+                disabled={approveQueueToken !== "GRANT-PII-ACCESS" || (Boolean(staffUser?.totpEnabled) && !/^\d{6}$/.test(approveQueueTotp))}
+                onClick={async () => {
+                  try {
+                    await opsLiveApi.approveBreakGlassRequest(
+                      approveQueueReq.id,
+                      {
+                        reviewNote: "Approved via Developer Review Queue",
+                        ...(approveQueueTotp ? { totpCode: approveQueueTotp } : {}),
+                      },
+                      approveQueueToken
+                    );
+                    const res = await opsLiveApi.listBreakGlassRequests();
+                    setLiveQueue(res.requests);
+                    await refreshPiiGrants();
+                    setApproveQueueReq(null);
+                    setApproveQueueToken("");
+                    setApproveQueueTotp("");
+                    setToast("Approved Break-Glass request.");
+                  } catch (err) {
+                    setVaultError(err instanceof Error ? err.message : "Failed to approve request.");
+                  }
+                }}
+                className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--status-danger-solid)] text-[#FFFDF9] font-semibold disabled:opacity-40 cursor-pointer"
+              >
+                Approve &amp; Grant
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalShell>
 
       {/* Vault Policies Modal */}
       <ModalShell open={policiesOpen} title="PII Vault Access Policies" onClose={() => setPoliciesOpen(false)}>

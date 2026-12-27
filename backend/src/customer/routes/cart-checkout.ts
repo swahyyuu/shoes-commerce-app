@@ -96,6 +96,13 @@ interface CouponRow {
   discount_value: number;
   max_discount_idr: string | number | null;
   min_order_idr: string | number;
+  min_buy_idr?: string | number | null;
+  applicable_product_ids?: string[] | null;
+  terms_json?: {
+    firstOrderOnly?: boolean;
+    perCustomerLimit?: number;
+    customRules?: string;
+  } | null;
   scope_origin: "local" | "imported" | null;
   scope_gender: "men" | "women" | "unisex" | "kids" | null;
   scope_brand: string | null;
@@ -388,17 +395,38 @@ async function validateSingleCoupon(
     throw new AppError(422, "COUPON_LIMIT_REACHED", `Coupon "${coupon.code}" has reached its usage limit`);
   }
 
+  const termsJson = coupon.terms_json && typeof coupon.terms_json === "object" ? coupon.terms_json : {};
+  const effectivePerUserLimit =
+    typeof termsJson.perCustomerLimit === "number" && termsJson.perCustomerLimit >= 1
+      ? Math.min(coupon.per_user_limit, termsJson.perCustomerLimit)
+      : coupon.per_user_limit;
+
   const userUsedRes = await db.query<{ count: number }>(
     `SELECT COUNT(*)::int AS count FROM commerce.orders
      WHERE user_id = $1 AND coupon_id = $2 AND status NOT IN ('cancelled','refunded')`,
     [userId, coupon.id]
   );
-  if ((userUsedRes.rows[0]?.count ?? 0) >= coupon.per_user_limit) {
+  if ((userUsedRes.rows[0]?.count ?? 0) >= effectivePerUserLimit) {
     throw new AppError(
       422,
       "COUPON_USER_LIMIT_REACHED",
       `Coupon "${coupon.code}" has already been used the maximum number of times for your account`
     );
+  }
+
+  if (termsJson.firstOrderOnly === true) {
+    const priorRes = await db.query<{ count: number }>(
+      `SELECT COUNT(*)::int AS count FROM commerce.orders
+       WHERE user_id = $1 AND status NOT IN ('cancelled','refunded')`,
+      [userId]
+    );
+    if ((priorRes.rows[0]?.count ?? 0) > 0) {
+      throw new AppError(
+        422,
+        "COUPON_FIRST_ORDER_ONLY",
+        `Coupon "${coupon.code}" is valid for first-time orders only`
+      );
+    }
   }
 
   // v1.8.0 locked rule: coupons are non-stackable with flash-sale items
@@ -419,16 +447,21 @@ async function validateSingleCoupon(
     }
   }
 
+  const applicableProducts = Array.isArray(coupon.applicable_product_ids)
+    ? new Set(coupon.applicable_product_ids.filter((id) => typeof id === "string" && id.trim().length > 0))
+    : new Set<string>();
+
   let merchandiseSubtotal = 0;
   let eligibleSubtotal = 0;
   for (const line of lines) {
     const lineTotal = line.unitPriceIdr * line.quantity;
     merchandiseSubtotal += lineTotal;
+    const matchesProduct = applicableProducts.size === 0 || applicableProducts.has(line.productId);
     const matchesOrigin = !coupon.scope_origin || line.brandOrigin === coupon.scope_origin;
     const matchesGender = !coupon.scope_gender || line.gender === coupon.scope_gender;
     const matchesBrand =
       !coupon.scope_brand || line.brand.toLowerCase() === coupon.scope_brand.toLowerCase();
-    if (matchesOrigin && matchesGender && matchesBrand) {
+    if (matchesProduct && matchesOrigin && matchesGender && matchesBrand) {
       eligibleSubtotal += lineTotal;
     }
   }
@@ -437,16 +470,18 @@ async function validateSingleCoupon(
     throw new AppError(
       422,
       "COUPON_SCOPE_MISMATCH",
-      `Coupon "${coupon.code}" does not apply to the items in your cart`
+      applicableProducts.size > 0
+        ? `Coupon "${coupon.code}" only applies to selected specific product(s)`
+        : `Coupon "${coupon.code}" does not apply to the items in your cart`
     );
   }
 
-  const minOrder = Number(coupon.min_order_idr);
+  const minOrder = Math.max(Number(coupon.min_buy_idr ?? 0), Number(coupon.min_order_idr ?? 0));
   if (eligibleSubtotal < minOrder) {
     throw new AppError(
       422,
       "COUPON_MIN_ORDER_UNMET",
-      `Coupon "${coupon.code}" requires a minimum eligible order of ${formatIdr(minOrder)}`
+      `Coupon "${coupon.code}" requires a minimum eligible purchase of ${formatIdr(minOrder)}`
     );
   }
 

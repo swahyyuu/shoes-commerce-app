@@ -54,6 +54,7 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
     await expectPgDenied(customer, "SELECT * FROM ops.audit_logs LIMIT 1");
     await expectPgDenied(customer, "SELECT * FROM ops.pii_breakglass_grants LIMIT 1");
     await expectPgDenied(customer, "SELECT * FROM ops.pii_access_requests LIMIT 1");
+    await expectPgDenied(customer, "SELECT * FROM ops.staff_verification_codes LIMIT 1");
     await expectPgDenied(customer, "SELECT * FROM ops.notifications LIMIT 1");
   });
 
@@ -120,6 +121,7 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
     await expectPgDenied(analyticsRo, "SELECT * FROM auth_staff.staff_accounts LIMIT 1");
     await expectPgDenied(analyticsRo, "SELECT * FROM ops.notifications LIMIT 1");
     await expectPgDenied(analyticsRo, "SELECT * FROM ops.pii_access_requests LIMIT 1");
+    await expectPgDenied(analyticsRo, "SELECT * FROM ops.staff_verification_codes LIMIT 1");
   });
 
   it("enforces append-only ops.audit_logs against ALL app DB roles (UPDATE, DELETE, TRUNCATE)", async () => {
@@ -146,10 +148,16 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
     await ops.query("BEGIN");
     const reqCheck = await ops.query(
       `INSERT INTO ops.pii_access_requests (
-         id, requester_staff_id, reason, duration_minutes, status
-       ) VALUES ('preq_role_check_01', (SELECT id FROM auth_staff.staff_accounts LIMIT 1), 'Least privilege check', 15, 'pending')`
+         id, requester_staff_id, scope, reason, duration_minutes, status
+       ) VALUES ('preq_role_check_01', (SELECT id FROM auth_staff.staff_accounts LIMIT 1), 'full_directory', 'Least privilege check', 15, 'pending')`
     );
     expect(reqCheck.rowCount).toBe(1);
+    const otpCheck = await ops.query(
+      `INSERT INTO ops.staff_verification_codes (
+         id, email_hmac, code_hash, purpose, attempts, expires_at
+       ) VALUES ('svo_role_check_01', 'hmac_check', 'hash_check', 'staff_create', 0, NOW() + INTERVAL '10 minutes')`
+    );
+    expect(otpCheck.rowCount).toBe(1);
     await ops.query("ROLLBACK");
     for (const [roleLabel, client] of [
       ["ops", ops],

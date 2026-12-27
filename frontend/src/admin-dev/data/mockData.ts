@@ -529,6 +529,13 @@ export const AUDIT_LOGS: AuditLogEntry[] = [
 export interface OpsCoupon extends Coupon {
   isDraft?: boolean;
   discountGivenIdr?: number;
+  minBuyIdr?: number;
+  applicableProductIds?: string[];
+  termsJson?: {
+    firstOrderOnly?: boolean;
+    perCustomerLimit?: number;
+    customRules?: string;
+  };
 }
 
 export interface CouponSettings {

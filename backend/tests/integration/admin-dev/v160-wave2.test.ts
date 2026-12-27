@@ -206,24 +206,46 @@ describe("v1.6.0 Wave 2: Coupons drafts/CSV/settings, Flash Sales pause/rules & 
     });
     expect(validateDraft.statusCode).toBe(422);
 
-    // Formula-safe CSV export
-    const exportRes = await opsCtx.app.inject({
+    // v1.8.0 FR-180-12: Coupons export/report strictly gated to Admin Manager & Developer (Basic Admin -> 403)
+    const basicExportRes = await opsCtx.app.inject({
       method: "GET",
       url: "/api/ops/coupons/export",
       headers: { cookie: staffCookie },
+    });
+    expect(basicExportRes.statusCode).toBe(403);
+
+    // Formula-safe CSV export for Admin Manager
+    const exportRes = await opsCtx.app.inject({
+      method: "GET",
+      url: "/api/ops/coupons/report?format=csv",
+      headers: { cookie: managerCookie },
     });
     expect(exportRes.statusCode).toBe(200);
     expect(exportRes.headers["content-type"]).toContain("text/csv");
     expect(exportRes.headers["x-content-type-options"]).toBe("nosniff");
     expect(exportRes.body).toContain("'=CMD|' /C calc'!A0 formula draft promo");
 
-    // Settings GET/PATCH + Developer read-only 403
+    // Settings GET/PATCH (v1.8.0: Basic Admin 403, Admin Manager & Developer 200)
     const getSettings = await opsCtx.app.inject({
       method: "GET",
       url: "/api/ops/coupons/settings",
       headers: { cookie: devCookie },
     });
     expect(getSettings.statusCode).toBe(200);
+
+    const basicPatchSettings = await opsCtx.app.inject({
+      method: "PATCH",
+      url: "/api/ops/coupons/settings",
+      headers: { cookie: staffCookie },
+      payload: {
+        allowStacking: false,
+        defaultPerUserLimit: 2,
+        expiringSoonDays: 21,
+        defaultMinOrderIdr: 200000,
+        typedConfirmationToken: "COUPON-SETTINGS",
+      },
+    });
+    expect(basicPatchSettings.statusCode).toBe(403);
 
     const devPatchSettings = await opsCtx.app.inject({
       method: "PATCH",
@@ -237,7 +259,7 @@ describe("v1.6.0 Wave 2: Coupons drafts/CSV/settings, Flash Sales pause/rules & 
         typedConfirmationToken: "COUPON-SETTINGS",
       },
     });
-    expect(devPatchSettings.statusCode).toBe(403);
+    expect(devPatchSettings.statusCode).toBe(200);
 
     const mgrPatchSettings = await opsCtx.app.inject({
       method: "PATCH",

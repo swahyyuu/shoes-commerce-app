@@ -3,11 +3,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
-  Download,
   MoreHorizontal,
   Plus,
   Search,
-  Settings2,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -31,7 +29,13 @@ import {
 import { opsLiveApi } from "../services/liveClient";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 import { FilterPopover } from "../components/FilterPopover";
+import { ExportFormatMenu, type ExportFormat } from "../components/ExportFormatMenu";
 import { buildCsv, downloadCsvFile } from "../utils/csv";
+import {
+  buildPrintableHtmlReport,
+  buildSimplePdfBlob,
+  downloadBlobFile,
+} from "../utils/reportExport";
 import {
   formatShoeBoxLabel,
   getCouponStatus,
@@ -86,6 +90,9 @@ interface CouponFormState {
   discountValue: string;
   maxDiscountIdr: string;
   minOrderIdr: string;
+  applicableProductIds: string[];
+  firstOrderOnly: boolean;
+  customRules: string;
   globalUsageLimit: string;
   perUserLimit: string;
   startsAtLocal: string;
@@ -103,6 +110,9 @@ function emptyCouponForm(defaults: CouponSettings): CouponFormState {
     discountValue: "10",
     maxDiscountIdr: "150000",
     minOrderIdr: String(defaults.defaultMinOrderIdr),
+    applicableProductIds: [],
+    firstOrderOnly: false,
+    customRules: "",
     globalUsageLimit: "500",
     perUserLimit: String(defaults.defaultPerUserLimit),
     startsAtLocal: toDatetimeLocalValue(now.toISOString()),
@@ -116,15 +126,15 @@ export function AdminCouponsPage() {
     liveMode,
     role,
     staffUser,
+    products,
     coupons,
     saveCoupon,
     couponSettings,
-    saveCouponSettings,
     refreshCoupons,
     appendAudit,
   } = useOps();
 
-  // v1.7.0 FR-add-13: Technical courier config strictly gated to Admin Manager & Developer (Basic Admin -> 403)
+  // v1.8.0 FR-180-12: Mutations & Generate Report strictly gated to Admin Manager & Developer (Basic Admin -> 403)
   const canWrite = role === "admin_manager" || role === "developer";
   const [activeTab, setActiveTab] = useState<CouponTab>("all");
   const [search, setSearch] = useState("");
@@ -142,11 +152,8 @@ export function AdminCouponsPage() {
   const [selectedCouponId, setSelectedCouponId] = useState<string | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsDraft, setSettingsDraft] = useState<CouponSettings>(couponSettings);
-  const [confirmSettings, setConfirmSettings] = useState(false);
-
   const [formOpen, setFormOpen] = useState(false);
+  const [productSearch, setProductSearch] = useState("");
   const [form, setForm] = useState<CouponFormState>(() => emptyCouponForm(couponSettings));
   const [pendingCoupon, setPendingCoupon] = useState<{
     mode: "create" | "edit" | "toggle_draft" | "deactivate";
@@ -157,9 +164,21 @@ export function AdminCouponsPage() {
   const [toast, setToast] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    setSettingsDraft(couponSettings);
-  }, [couponSettings]);
+  const activeCatalogProducts = useMemo(
+    () => products.filter((p) => !p.deletedAt),
+    [products]
+  );
+
+  const filteredPickerProducts = useMemo(() => {
+    const q = productSearch.trim().toLowerCase();
+    return activeCatalogProducts.filter(
+      (p) =>
+        !q ||
+        p.name.toLowerCase().includes(q) ||
+        p.brand.toLowerCase().includes(q) ||
+        p.skuBaseCode.toLowerCase().includes(q)
+    );
+  }, [activeCatalogProducts, productSearch]);
 
   useEffect(() => {
     setPage(1);
@@ -266,68 +285,99 @@ export function AdminCouponsPage() {
     }, 1500);
   };
 
-  const handleExportCsv = async () => {
+  const handleGenerateReport = async (format: ExportFormat) => {
     setErrorMsg(null);
+    if (!canWrite) return;
     if (liveMode) {
       try {
-        const csv = await opsLiveApi.exportCouponsCsv();
-        downloadCsvFile("aus-coupons.csv", csv);
-        setToast("Coupons CSV exported (formula-safe).");
+        const { blob, filename } = await opsLiveApi.exportCouponsReportBinary(format);
+        downloadBlobFile(filename, blob);
+        setToast(`Generated coupon report (${filename}).`);
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : "Coupon export failed.");
+        setErrorMsg(err instanceof Error ? err.message : "Coupon report generation failed.");
       }
       return;
     }
-    const csv = buildCsv(
-      [
-        "code",
-        "termsSummary",
-        "discountType",
-        "discountValue",
-        "minOrderIdr",
-        "globalUsedCount",
-        "globalUsageLimit",
-        "discountGivenIdr",
-        "status",
-        "expiresAtWib",
-      ],
-      filtered.map((c) => [
-        c.code,
-        c.termsSummary,
-        c.discountType,
-        c.discountValue,
-        c.minOrderIdr,
-        c.globalUsedCount,
-        c.globalUsageLimit,
-        c.estimatedDiscountGiven,
-        c.derivedStatus,
-        formatDateWib(c.expiresAt, false),
-      ])
-    );
-    downloadCsvFile("aus-coupons.csv", csv);
+    const headers = [
+      "code",
+      "termsSummary",
+      "discountType",
+      "discountValue",
+      "minBuyIdr",
+      "productScope",
+      "globalUsedCount",
+      "globalUsageLimit",
+      "discountGivenIdr",
+      "status",
+      "expiresAtWib",
+    ];
+    const rows = filtered.map((c) => [
+      c.code,
+      c.termsSummary,
+      c.discountType,
+      c.discountValue,
+      c.minBuyIdr ?? c.minOrderIdr,
+      (c.applicableProductIds?.length ?? 0) > 0
+        ? `${c.applicableProductIds!.length} specific product(s)`
+        : "All eligible non-flash products",
+      c.globalUsedCount,
+      c.globalUsageLimit,
+      c.estimatedDiscountGiven,
+      c.derivedStatus,
+      formatDateWib(c.expiresAt, false),
+    ]);
+    const filename = `aus-coupons-report.${format}`;
+    if (format === "csv") {
+      downloadCsvFile(filename, buildCsv(headers, rows));
+    } else if (format === "html") {
+      const html = buildPrintableHtmlReport({
+        title: "Alpha Operations — Discount Coupons Report",
+        subtitle: "Promotional rules, redemption quotas & discount spend (zero customer PII)",
+        generatedAtWib: formatDateWib(new Date(), true),
+        summaryPairs: [
+          { label: "Total Coupons", value: filtered.length },
+          { label: "Active", value: counts.active },
+          { label: "Discount Given", value: formatIdr(kpis.totalDiscountGiven) },
+          { label: "Customer PII", value: "Excluded" },
+        ],
+        headers,
+        rows,
+        footerNote: "Non-stackable with Flash Sale items. Zero raw customer PII included.",
+      });
+      downloadBlobFile(filename, new Blob([html], { type: "text/html;charset=utf-8" }));
+    } else {
+      const lines = [
+        `Promotional rules & redemption summary · Generated ${formatDateWib(new Date(), true)}`,
+        headers.join(" | "),
+        ...rows.slice(0, 35).map((r) => r.map((v) => String(v ?? "")).join(" | ").slice(0, 120)),
+      ];
+      downloadBlobFile(filename, buildSimplePdfBlob("Alpha Operations — Discount Coupons Report", lines));
+    }
     if (staffUser) {
       appendAudit(
         createAuditEntry(
           "governance",
-          "COUPONS_EXPORTED",
+          "COUPONS_REPORT_EXPORTED",
           staffUser,
-          `EXPORT (${filtered.length})`,
+          `REPORT:${format.toUpperCase()} (${filtered.length})`,
           "—",
-          "Sanitized CSV downloaded"
+          `Generated ${filename} (zero PII)`
         )
       );
     }
-    setToast(`Exported ${filtered.length} coupon(s) to sanitized CSV.`);
+    setToast(`Generated ${filename} (${filtered.length} coupons, zero PII).`);
   };
 
   const openCreateModal = () => {
     setErrorMsg(null);
+    setProductSearch("");
     setForm(emptyCouponForm(couponSettings));
     setFormOpen(true);
   };
 
   const openEditModal = (c: OpsCoupon) => {
     setErrorMsg(null);
+    setProductSearch("");
     setOpenMenuId(null);
     setForm({
       id: c.id,
@@ -336,7 +386,10 @@ export function AdminCouponsPage() {
       discountType: c.discountType,
       discountValue: String(c.discountValue),
       maxDiscountIdr: c.maxDiscountIdr !== null && c.maxDiscountIdr !== undefined ? String(c.maxDiscountIdr) : "",
-      minOrderIdr: String(c.minOrderIdr),
+      minOrderIdr: String(c.minBuyIdr ?? c.minOrderIdr),
+      applicableProductIds: Array.isArray(c.applicableProductIds) ? c.applicableProductIds : [],
+      firstOrderOnly: Boolean(c.termsJson?.firstOrderOnly),
+      customRules: typeof c.termsJson?.customRules === "string" ? c.termsJson.customRules : "",
       globalUsageLimit: String(c.globalUsageLimit),
       perUserLimit: String(c.perUserLimit),
       startsAtLocal: toDatetimeLocalValue(c.startsAt),
@@ -395,6 +448,13 @@ export function AdminCouponsPage() {
       discountValue,
       maxDiscountIdr,
       minOrderIdr,
+      minBuyIdr: minOrderIdr,
+      applicableProductIds: form.applicableProductIds,
+      termsJson: {
+        firstOrderOnly: form.firstOrderOnly,
+        perCustomerLimit: Number.isInteger(perUserLimit) && perUserLimit >= 1 ? perUserLimit : 1,
+        ...(form.customRules.trim() ? { customRules: form.customRules.trim() } : {}),
+      },
       scopeOrigin: existing?.scopeOrigin ?? null,
       scopeGender: existing?.scopeGender ?? null,
       scopeBrand: existing?.scopeBrand ?? null,
@@ -429,37 +489,23 @@ export function AdminCouponsPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            data-testid="coupons-export-csv-btn"
-            onClick={() => void handleExportCsv()}
-            className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-4 h-4" aria-hidden="true" />
-            Export CSV
-          </button>
-          <button
-            type="button"
-            data-testid="coupons-settings-btn"
-            onClick={() => {
-              setSettingsDraft(couponSettings);
-              setSettingsOpen(true);
-            }}
-            className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Settings2 className="w-4 h-4" aria-hidden="true" />
-            Coupon Settings
-          </button>
           {canWrite && (
-            <button
-              type="button"
-              data-testid="coupons-create-btn"
-              onClick={openCreateModal}
-              className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" aria-hidden="true" />
-              Create Coupon
-            </button>
+            <>
+              <ExportFormatMenu
+                label="Generate Report"
+                testId="coupons-generate-report-btn"
+                onSelect={(fmt) => void handleGenerateReport(fmt)}
+              />
+              <button
+                type="button"
+                data-testid="coupons-create-btn"
+                onClick={openCreateModal}
+                className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" aria-hidden="true" />
+                Create Coupon
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -500,7 +546,14 @@ export function AdminCouponsPage() {
         </div>
       </div>
 
-      {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
+      {toast && (
+        <p
+          role="status"
+          className="rounded-[var(--radius-md)] border border-[var(--status-success-ink)]/30 bg-[var(--status-success-bg)] px-3.5 py-2 text-[12.5px] font-medium text-[var(--status-success-ink)] break-words"
+        >
+          {toast}
+        </p>
+      )}
       {errorMsg && <ValidationSummary errors={[errorMsg]} />}
 
       {/* Table Card */}
@@ -920,114 +973,6 @@ export function AdminCouponsPage() {
         </div>
       </section>
 
-      {/* Coupon Settings Modal */}
-      {settingsOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#15110F]/55">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Coupon Settings"
-            data-testid="coupons-settings-modal"
-            className="w-full max-w-[460px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-6 space-y-4"
-            style={{ boxShadow: "var(--shadow-modal)" }}
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h2 className="text-[18px] font-bold">Coupon Settings</h2>
-                <p className="text-[12px] text-[var(--text-muted)]">
-                  Single non-stackable rule is enforced across customer checkout.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(false)}
-                aria-label="Close coupon settings"
-                className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
-            <div className="space-y-3 text-[13px]">
-              <label className="block">
-                <span className="font-medium block mb-1">Default Per-User Redemption Limit</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={20}
-                  disabled={!canWrite}
-                  value={settingsDraft.defaultPerUserLimit}
-                  onChange={(e) =>
-                    setSettingsDraft((d) => ({
-                      ...d,
-                      defaultPerUserLimit: Math.max(1, Number(e.target.value) || 1),
-                    }))
-                  }
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-                />
-              </label>
-              <label className="block">
-                <span className="font-medium block mb-1">Expiring-Soon Warning Threshold (Days)</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={180}
-                  disabled={!canWrite}
-                  value={settingsDraft.expiringSoonDays}
-                  onChange={(e) =>
-                    setSettingsDraft((d) => ({
-                      ...d,
-                      expiringSoonDays: Math.max(1, Number(e.target.value) || 30),
-                    }))
-                  }
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-                />
-              </label>
-              <label className="block">
-                <span className="font-medium block mb-1">Default Minimum Order (Integer IDR)</span>
-                <input
-                  type="number"
-                  min={0}
-                  step={10000}
-                  disabled={!canWrite}
-                  value={settingsDraft.defaultMinOrderIdr}
-                  onChange={(e) =>
-                    setSettingsDraft((d) => ({
-                      ...d,
-                      defaultMinOrderIdr: Math.max(0, Math.round(Number(e.target.value) || 0)),
-                    }))
-                  }
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-                />
-              </label>
-              <p className="text-[12px] rounded-[var(--radius-md)] bg-[var(--bg-surface)] px-3 py-2 border border-[var(--border-subtle)] text-[var(--text-secondary)]">
-                Stacking policy: <strong>Disabled (locked single coupon per order)</strong>
-              </p>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(false)}
-                className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] text-[13px] font-semibold cursor-pointer"
-              >
-                Close
-              </button>
-              {canWrite && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSettingsOpen(false);
-                    setConfirmSettings(true);
-                  }}
-                  className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
-                >
-                  Save Settings
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Create / Edit Coupon Modal */}
       {formOpen && canWrite && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#15110F]/55">
@@ -1101,10 +1046,11 @@ export function AdminCouponsPage() {
                 />
               </label>
               <label className="block">
-                <span className="font-medium block mb-1">Minimum Order (IDR)</span>
+                <span className="font-medium block mb-1">Minimum Buy (IDR)</span>
                 <input
                   type="number"
                   min={0}
+                  data-testid="coupon-min-buy-input"
                   value={form.minOrderIdr}
                   onChange={(e) => setForm((f) => ({ ...f, minOrderIdr: e.target.value }))}
                   className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
@@ -1119,6 +1065,26 @@ export function AdminCouponsPage() {
                   onChange={(e) => setForm((f) => ({ ...f, globalUsageLimit: e.target.value }))}
                   className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
                 />
+              </label>
+              <label className="block">
+                <span className="font-medium block mb-1">Per-Customer Limit</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={form.perUserLimit}
+                  onChange={(e) => setForm((f) => ({ ...f, perUserLimit: e.target.value }))}
+                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+                />
+              </label>
+              <label className="inline-flex items-center gap-2 self-end pb-2.5">
+                <input
+                  type="checkbox"
+                  checked={form.firstOrderOnly}
+                  onChange={(e) => setForm((f) => ({ ...f, firstOrderOnly: e.target.checked }))}
+                  className="w-4 h-4 accent-[var(--brand-primary-aa)]"
+                />
+                <span>First-order customers only</span>
               </label>
               <label className="block">
                 <span className="font-medium block mb-1">Starts (WIB)</span>
@@ -1138,6 +1104,59 @@ export function AdminCouponsPage() {
                   className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
                 />
               </label>
+              <div className="sm:col-span-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-[12.5px]">
+                    Specific Product(s) ({form.applicableProductIds.length === 0 ? "All eligible non-flash products" : `${form.applicableProductIds.length} selected`})
+                  </span>
+                  {form.applicableProductIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setForm((f) => ({ ...f, applicableProductIds: [] }))}
+                      className="text-[11.5px] font-semibold brand-link hover:underline cursor-pointer"
+                    >
+                      Clear selection
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="search"
+                  data-testid="coupon-product-search-input"
+                  value={productSearch}
+                  onChange={(e) => setProductSearch(e.target.value)}
+                  placeholder="Search catalog shoes by name, brand, or SKU..."
+                  className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px]"
+                />
+                <div className="max-h-36 overflow-y-auto divide-y divide-[var(--border-subtle)] rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+                  {filteredPickerProducts.slice(0, 25).map((p) => {
+                    const checked = form.applicableProductIds.includes(p.id);
+                    return (
+                      <label
+                        key={p.id}
+                        className="px-2.5 py-1.5 flex items-center gap-2 text-[12px] hover:bg-[var(--bg-surface)] cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setForm((f) => ({
+                              ...f,
+                              applicableProductIds: checked
+                                ? f.applicableProductIds.filter((id) => id !== p.id)
+                                : [...f.applicableProductIds, p.id],
+                            }))
+                          }
+                          className="w-3.5 h-3.5 accent-[var(--brand-primary-aa)]"
+                        />
+                        <span className="truncate flex-1">{p.name}</span>
+                        <span className="font-mono text-[11px] text-[var(--text-muted)] shrink-0">
+                          {p.skuBaseCode}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
               <label className="block sm:col-span-2">
                 <span className="font-medium block mb-1">Terms &amp; Description</span>
                 <textarea
@@ -1146,6 +1165,16 @@ export function AdminCouponsPage() {
                   onChange={(e) => setForm((f) => ({ ...f, termsSummary: e.target.value }))}
                   placeholder="Orders from Rp 400.000, capped at Rp 120.000."
                   className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                />
+              </label>
+              <label className="block sm:col-span-2">
+                <span className="font-medium block mb-1">Additional Rule Note (optional)</span>
+                <input
+                  type="text"
+                  value={form.customRules}
+                  onChange={(e) => setForm((f) => ({ ...f, customRules: e.target.value }))}
+                  placeholder="Non-stackable with Flash Sale drops."
+                  className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px]"
                 />
               </label>
               <label className="inline-flex items-center gap-2 sm:col-span-2">
@@ -1176,53 +1205,6 @@ export function AdminCouponsPage() {
             </div>
           </div>
         </div>
-      )}
-
-      {confirmSettings && (
-        <TypedConfirmCrudModal
-          open
-          onClose={() => setConfirmSettings(false)}
-          title="Save Coupon Settings"
-          description="Type COUPON-SETTINGS to confirm campaign policy update."
-          expectedToken="COUPON-SETTINGS"
-          diffs={[
-            {
-              field: "expiringSoonDays",
-              before: String(couponSettings.expiringSoonDays),
-              after: String(settingsDraft.expiringSoonDays),
-            },
-            {
-              field: "defaultMinOrderIdr",
-              before: formatIdr(couponSettings.defaultMinOrderIdr),
-              after: formatIdr(settingsDraft.defaultMinOrderIdr),
-            },
-          ]}
-          onConfirm={async (typedToken) => {
-            if (liveMode) {
-              try {
-                await opsLiveApi.updateCouponSettings(settingsDraft, typedToken);
-                await refreshCoupons();
-                setToast("Coupon settings saved and audited.");
-              } catch (err) {
-                setErrorMsg(err instanceof Error ? err.message : "Coupon settings update failed.");
-              }
-              return;
-            }
-            if (!staffUser) return;
-            saveCouponSettings(
-              settingsDraft,
-              createAuditEntry(
-                "governance",
-                "COUPON_SETTINGS_UPDATED",
-                staffUser,
-                "coupon_settings",
-                `warn ${couponSettings.expiringSoonDays}d`,
-                `warn ${settingsDraft.expiringSoonDays}d`
-              )
-            );
-            setToast("Coupon settings saved.");
-          }}
-        />
       )}
 
       {pendingCoupon && (
@@ -1258,6 +1240,9 @@ export function AdminCouponsPage() {
                       discountValue: c.discountValue,
                       maxDiscountIdr: c.maxDiscountIdr ?? null,
                       minOrderIdr: c.minOrderIdr,
+                      minBuyIdr: c.minBuyIdr ?? c.minOrderIdr,
+                      applicableProductIds: c.applicableProductIds ?? [],
+                      termsJson: c.termsJson ?? {},
                       perUserLimit: c.perUserLimit,
                       globalUsageLimit: c.globalUsageLimit,
                       startsAt: c.startsAt,
@@ -1277,6 +1262,9 @@ export function AdminCouponsPage() {
                       discountValue: c.discountValue,
                       maxDiscountIdr: c.maxDiscountIdr ?? null,
                       minOrderIdr: c.minOrderIdr,
+                      minBuyIdr: c.minBuyIdr ?? c.minOrderIdr,
+                      applicableProductIds: c.applicableProductIds ?? [],
+                      termsJson: c.termsJson ?? {},
                       perUserLimit: c.perUserLimit,
                       globalUsageLimit: c.globalUsageLimit,
                       startsAt: c.startsAt,

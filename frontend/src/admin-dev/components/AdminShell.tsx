@@ -8,6 +8,7 @@ import {
   ExternalLink,
   FileSpreadsheet,
   History,
+  KeyRound,
   LayoutDashboard,
   LifeBuoy,
   Lock,
@@ -42,6 +43,7 @@ import { useOps } from "../context/OpsContext";
 import { formatStaffRoleLabel, getStaffInitials, getStorefrontOrigin } from "../utils/opsHelpers";
 import { StaffIdleWarningModal } from "./StaffIdleWarningModal";
 import { TotpEnrollmentReminder } from "./TotpEnrollmentReminder";
+import { ChangePasswordModal } from "./ChangePasswordModal";
 
 interface NavItem {
   label: string;
@@ -300,8 +302,11 @@ export function AdminShell({ children }: { children: ReactNode }) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [bellCategory, setBellCategory] = useState<"all" | NotificationCategory>("all");
   const bellRef = useRef<HTMLDivElement | null>(null);
+  const accountRef = useRef<HTMLDivElement | null>(null);
   const isDevRoute = location.pathname.startsWith("/dev");
 
   const activeGroupId = useMemo(
@@ -325,11 +330,12 @@ export function AdminShell({ children }: { children: ReactNode }) {
     );
   }, [activeGroupId]);
 
-  // Escape closes mobile drawer and notification bell popover
+  // Escape closes mobile drawer, account menu, and notification bell popover
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setBellOpen(false);
+        setAccountMenuOpen(false);
         setMobileOpen(false);
       }
     };
@@ -341,6 +347,9 @@ export function AdminShell({ children }: { children: ReactNode }) {
     const onPointerDown = (e: MouseEvent) => {
       if (bellRef.current && !bellRef.current.contains(e.target as Node)) {
         setBellOpen(false);
+      }
+      if (accountRef.current && !accountRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
       }
     };
     document.addEventListener("mousedown", onPointerDown);
@@ -796,19 +805,73 @@ export function AdminShell({ children }: { children: ReactNode }) {
 
               <ThemeToggle compact />
 
-              <div className="hidden sm:flex items-center gap-2 pl-2 border-l border-[var(--border-subtle)]">
-                <span
-                  data-testid="ops-user-initials"
-                  className="w-8 h-8 rounded-full bg-[var(--brand-soft)] text-[var(--brand-link-aa)] text-[12px] font-bold flex items-center justify-center shrink-0"
+              <div ref={accountRef} className="relative pl-2 border-l border-[var(--border-subtle)]">
+                <button
+                  type="button"
+                  data-testid="ops-account-menu-btn"
+                  aria-expanded={accountMenuOpen}
+                  aria-haspopup="menu"
+                  title="Account menu"
+                  onClick={() => setAccountMenuOpen((v) => !v)}
+                  className="inline-flex items-center gap-2 rounded-full py-1 pl-1 pr-1.5 hover:bg-[var(--bg-muted)] cursor-pointer"
                 >
-                  {initials}
-                </span>
-                <div className="leading-tight hidden xl:block">
-                  <p className="text-[12.5px] font-semibold text-[var(--text-primary)]">
-                    {staffUser?.fullName ?? "Staff"}
-                  </p>
-                  <p className="text-[11px] text-[var(--text-muted)]">{roleLabel}</p>
-                </div>
+                  <span
+                    data-testid="ops-user-initials"
+                    className="w-8 h-8 rounded-full bg-[var(--brand-soft)] text-[var(--brand-link-aa)] text-[12px] font-bold flex items-center justify-center shrink-0"
+                  >
+                    {initials}
+                  </span>
+                  <span className="leading-tight hidden xl:block text-left">
+                    <span className="block text-[12.5px] font-semibold text-[var(--text-primary)]">
+                      {staffUser?.fullName ?? "Staff"}
+                    </span>
+                    <span className="block text-[11px] text-[var(--text-muted)]">{roleLabel}</span>
+                  </span>
+                  <span className="sr-only">Account menu</span>
+                </button>
+                {accountMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Staff account actions"
+                    className="absolute right-0 mt-2 w-56 rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 space-y-0.5 z-50"
+                    style={{ boxShadow: "var(--shadow-float)" }}
+                  >
+                    <div className="px-3 py-2 border-b border-[var(--border-subtle)] mb-1">
+                      <p className="text-[12.5px] font-semibold text-[var(--text-primary)] truncate">
+                        {staffUser?.fullName ?? "Staff"}
+                      </p>
+                      <p className="text-[11px] font-mono text-[var(--text-muted)] truncate">
+                        @{staffUser?.username ?? staffUser?.email?.split("@")[0] ?? "staff"}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="ops-open-change-password-btn"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setChangePasswordOpen(true);
+                      }}
+                      className="w-full px-3 py-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] text-[12.5px] font-medium flex items-center gap-2 cursor-pointer"
+                    >
+                      <KeyRound className="w-3.5 h-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+                      Change Password
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        signOut("manual");
+                        navigate("/admin/login");
+                      }}
+                      className="w-full px-3 py-2 rounded-[var(--radius-sm)] hover:bg-[var(--status-danger-bg)] text-[12.5px] font-medium text-[var(--status-danger-ink)] flex items-center gap-2 cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                      Sign Out
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </header>
@@ -818,6 +881,11 @@ export function AdminShell({ children }: { children: ReactNode }) {
           </main>
         </div>
       </div>
+
+      <ChangePasswordModal
+        open={changePasswordOpen}
+        onClose={() => setChangePasswordOpen(false)}
+      />
 
       <StaffIdleWarningModal
         open={idleWarningOpen}

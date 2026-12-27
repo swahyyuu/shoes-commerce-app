@@ -319,12 +319,30 @@ describe("v1.7.0 Wave 5: centralized Settings RBAC, Staff KPIs & multi-format ex
       ).statusCode
     ).toBe(403);
 
-    // Developer approves -> active timed unmasking session for Manager
+    // /ponytail-review #1: Enrolled Developer TOTP is REQUIRED unconditionally on /approve
+    const missingTotp = await opsCtx.app.inject({
+      method: "POST",
+      url: `/api/ops/pii/requests/${reqId}/approve`,
+      headers: { cookie: devCookie, "x-typed-confirmation-token": "GRANT-PII-ACCESS" },
+      payload: { reviewNote: "Missing TOTP attempt" },
+    });
+    expect(missingTotp.statusCode).toBe(422);
+
+    await migrator.query(
+      "UPDATE auth_staff.staff_accounts SET last_totp_step = NULL WHERE email = $1",
+      [DEV_EMAIL]
+    );
+    await resetRedisAuthKeys(redis);
+
+    // Developer approves with valid fresh TOTP -> active timed unmasking session for Manager
     const approve = await opsCtx.app.inject({
       method: "POST",
       url: `/api/ops/pii/requests/${reqId}/approve`,
       headers: { cookie: devCookie, "x-typed-confirmation-token": "GRANT-PII-ACCESS" },
-      payload: { reviewNote: "Approved for dispute check" },
+      payload: {
+        reviewNote: "Approved for dispute check",
+        totpCode: generateTotp(SEEDED_TOTP_BASE32, 0),
+      },
     });
     expect(approve.statusCode).toBe(200);
     expect((approve.json() as { request: { status: string; expiresAt: string } }).request.status).toBe("approved");

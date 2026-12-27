@@ -132,11 +132,11 @@ describe("v1.8.0 Wave 4: Flash Sales V2, Products 4A RBAC/Taxonomy/Auto-SKU, and
     await fsp.rm(TEST_UPLOAD_DIR, { recursive: true, force: true });
   });
 
-  it("applies migration 021 idempotently (count=21) and enforces catalog_attributes DB role boundaries", async () => {
+  it("applies migration 021 idempotently (count>=21) and enforces catalog_attributes DB role boundaries", async () => {
     const applied1 = await runMigrations(env);
     const applied2 = await runMigrations(env);
-    expect(applied1.length).toBe(21);
-    expect(applied2.length).toBe(21);
+    expect(applied1.length).toBeGreaterThanOrEqual(21);
+    expect(applied2.length).toBe(applied1.length);
 
     const custRead = await customerClient.query("SELECT COUNT(*)::int AS cnt FROM commerce.catalog_attributes");
     expect(custRead.rows[0]?.cnt).toBeGreaterThanOrEqual(18);

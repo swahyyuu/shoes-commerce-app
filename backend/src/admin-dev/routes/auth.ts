@@ -21,6 +21,10 @@ import {
 } from "../../common/index.js";
 import { appendAuditLog } from "../audit.js";
 import {
+  consumeStaffVerificationCode,
+  issueStaffVerificationCode,
+} from "../staff-otp.js";
+import {
   ROLE_IDLE_TIMEOUT_MINUTES,
   type StaffAccountRow,
   type StaffAuthRealm,
@@ -92,6 +96,19 @@ const StaffLoginSchema = z
   })
   .refine((d) => Boolean(d.identifier || d.email), {
     message: "Email or username is required",
+  });
+
+const PasswordCodeRequestSchema = z.object({}).default({});
+
+const ChangePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1).max(128),
+    verificationCode: z.string().regex(/^\d{6}$/, "Enter the 6-digit email verification code"),
+    newPassword: StaffPasswordSchema,
+  })
+  .refine((d) => d.newPassword !== d.currentPassword, {
+    path: ["newPassword"],
+    message: "New password must be different from your current password",
   });
 
 const HeartbeatSchema = z
@@ -922,6 +939,92 @@ export async function registerStaffAuthRoutes(
       lastSeenWib: row.last_seen_at ? formatDateWib(row.last_seen_at, true) : null,
       idleTimeoutMinutes: ROLE_IDLE_TIMEOUT_MINUTES[row.role],
     };
+  });
+
+  // Self-service password change email OTP (available to all authenticated staff for OWN account only)
+  app.post("/api/ops/account/password-code", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply);
+    parseOrThrow(PasswordCodeRequestSchema, req.body ?? {});
+
+    const limit = await deps.rateLimiter.consume(`rl:ops:pwcode:${staff.id}`, 5, 300);
+    if (!limit.allowed) {
+      reply.header("Retry-After", String(limit.retryAfterSeconds));
+      throw new AppError(429, "RATE_LIMITED", "Please wait before requesting another verification code");
+    }
+
+    const issued = await issueStaffVerificationCode({
+      pool: deps.pool,
+      env: deps.env,
+      notifications: deps.notifications,
+      email: staff.email,
+      purpose: "password_change",
+      staffId: staff.id,
+      recipientName: staff.full_name,
+    });
+
+    return { sent: true, expiresInMinutes: issued.expiresInMinutes };
+  });
+
+  app.post("/api/ops/account/change-password", async (req, reply) => {
+    const { staff, session } = await deps.realm.requireStaffSession(req, reply);
+    const body = parseOrThrow(ChangePasswordSchema, req.body, "Invalid password change request", true);
+
+    if (!staff.password_hash) {
+      throw new AppError(422, "PASSWORD_NOT_SET", "Initial password is not configured for this account");
+    }
+    const currentOk = await verifySecret(body.currentPassword, staff.password_hash);
+    if (!currentOk) {
+      throw new AppError(401, "INVALID_CREDENTIALS", "Current password is incorrect");
+    }
+
+    const newHash = await hashSecret(body.newPassword);
+    const client = await deps.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await consumeStaffVerificationCode({
+        db: client,
+        env: deps.env,
+        email: staff.email,
+        purpose: "password_change",
+        code: body.verificationCode,
+        staffId: staff.id,
+      });
+
+      await client.query(
+        `UPDATE auth_staff.staff_accounts
+         SET password_hash = $2, updated_at = NOW()
+         WHERE id = $1`,
+        [staff.id, newHash]
+      );
+
+      // Revoke other active sessions while keeping the current session alive for immediate feedback
+      await client.query(
+        `UPDATE auth_staff.staff_sessions
+         SET revoked_at = NOW(), revoked_reason = 'password_changed'
+         WHERE staff_id = $1 AND id <> $2 AND revoked_at IS NULL`,
+        [staff.id, session.id]
+      );
+
+      await appendAuditLog(client, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "STAFF_PASSWORD_CHANGED",
+        targetType: "staff_account",
+        targetId: staff.id,
+        beforeJson: { passwordChanged: false },
+        afterJson: { passwordChanged: true, method: "email_otp" },
+        ipSummary: summarizeIp(req.ip),
+      });
+
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    return { changed: true };
   });
 
   app.post("/api/ops/auth/logout", async (req, reply) => {

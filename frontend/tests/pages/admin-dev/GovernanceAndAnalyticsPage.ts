@@ -45,7 +45,12 @@ export class GovernanceAndAnalyticsPage {
     await this.page.getByTestId("staff-add-link").click();
     await expect(this.page).toHaveURL(/\/admin\/staff\/new$/);
     await this.page.getByTestId("add-staff-name-input").fill(name);
+    const derivedUser = email.split("@")[0]?.replace(/[^a-z0-9._-]/gi, "") || "newstaff";
+    await this.page.getByTestId("add-staff-username-input").fill(derivedUser);
     await this.page.getByTestId("add-staff-email-input").fill(email);
+    await this.page.getByTestId("add-staff-send-otp-btn").click();
+    await this.page.getByTestId("add-staff-otp-input").fill("123456");
+    await this.page.getByTestId("add-staff-password-input").fill("StaffW5!Strong2026");
     await this.page.getByTestId("add-staff-submit-btn").click();
     await this.confirmInput.fill("wrong@aus.local");
     await expect(this.confirmSubmit).toBeDisabled();
