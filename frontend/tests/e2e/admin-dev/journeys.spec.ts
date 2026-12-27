@@ -2092,4 +2092,299 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("J-27 @mock v1.10.0 Wave 4 BUG-1100-03 — First-click zero left-to-right position jump on FilterPopover, AdminSearchAutocomplete & Staff More Actions", async ({
+    page,
+  }, testInfo) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const shell = new StaffAuthAndShellPage(page);
+    const isDesktop = testInfo.project.name.includes("desktop");
+
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    const spaGo = async (routePath: string) => {
+      await page.evaluate((p) => {
+        window.history.pushState({}, "", p);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, routePath);
+      await page.waitForTimeout(100);
+    };
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await page.evaluate((t) => {
+        document.documentElement.setAttribute("data-theme", t);
+      }, theme);
+      const results = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze();
+      const severe = results.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(
+        severe,
+        `${label} (${theme}): ${severe.map((v) => `${v.id}: ${v.help}`).join("; ")}`
+      ).toEqual([]);
+    };
+
+    const samplePortalFirstFrame = async (
+      selector: string,
+      action: () => Promise<void>,
+      label: string
+    ) => {
+      await page.evaluate((sel) => {
+        const win = window as unknown as {
+          __j27Sample?: {
+            firstLeft: number | null;
+            firstInlineLeft: string | null;
+            firstVisibility: string | null;
+            transitionProperty: string | null;
+            settledLeft: number | null;
+          };
+          __j27Observer?: MutationObserver;
+        };
+        win.__j27Observer?.disconnect();
+        const sample = {
+          firstLeft: null as number | null,
+          firstInlineLeft: null as string | null,
+          firstVisibility: null as string | null,
+          transitionProperty: null as string | null,
+          settledLeft: null as number | null,
+        };
+        win.__j27Sample = sample;
+
+        const record = (el: HTMLElement) => {
+          if (sample.firstLeft !== null) return;
+          const rect = el.getBoundingClientRect();
+          const cs = window.getComputedStyle(el);
+          sample.firstLeft = rect.left;
+          sample.firstInlineLeft = el.style.left;
+          sample.firstVisibility = cs.visibility;
+          sample.transitionProperty = cs.transitionProperty;
+        };
+
+        const observer = new MutationObserver((mutations) => {
+          for (const m of mutations) {
+            for (const node of m.addedNodes) {
+              if (!(node instanceof HTMLElement)) continue;
+              if (node.matches(sel)) {
+                record(node);
+                return;
+              }
+              const nested = node.querySelector<HTMLElement>(sel);
+              if (nested) {
+                record(nested);
+                return;
+              }
+            }
+          }
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        win.__j27Observer = observer;
+      }, selector);
+
+      await action();
+      await expect(page.locator(selector).first()).toBeVisible();
+
+      const result = await page.evaluate(
+        (sel) =>
+          new Promise<{
+            firstLeft: number | null;
+            firstInlineLeft: string | null;
+            firstVisibility: string | null;
+            transitionProperty: string | null;
+            settledLeft: number | null;
+            transitionTokens: string[];
+          }>((resolve) => {
+            const win = window as unknown as {
+              __j27Sample?: {
+                firstLeft: number | null;
+                firstInlineLeft: string | null;
+                firstVisibility: string | null;
+                transitionProperty: string | null;
+                settledLeft: number | null;
+              };
+              __j27Observer?: MutationObserver;
+            };
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => {
+                win.__j27Observer?.disconnect();
+                const el = document.querySelector<HTMLElement>(sel);
+                const sample = win.__j27Sample ?? {
+                  firstLeft: null,
+                  firstInlineLeft: null,
+                  firstVisibility: null,
+                  transitionProperty: null,
+                  settledLeft: null,
+                };
+                if (el) {
+                  sample.settledLeft = el.getBoundingClientRect().left;
+                }
+                const tp = (sample.transitionProperty ?? "").toLowerCase();
+                const transitionTokens = tp
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean);
+                resolve({ ...sample, transitionTokens });
+              });
+            });
+          }),
+        selector
+      );
+
+      expect(result.firstLeft, `${label}: captured first-frame left`).not.toBeNull();
+      expect(result.settledLeft, `${label}: captured settled left`).not.toBeNull();
+      const delta = Math.abs((result.firstLeft ?? 0) - (result.settledLeft ?? 0));
+      expect(
+        delta,
+        `${label}: firstLeft=${result.firstLeft} settledLeft=${result.settledLeft} (inline=${result.firstInlineLeft}, visibility=${result.firstVisibility})`
+      ).toBeLessThanOrEqual(16);
+
+      const forbiddenProps = ["all", "left", "top", "right", "bottom", "width"];
+      for (const prop of forbiddenProps) {
+        expect(
+          result.transitionTokens.includes(prop),
+          `${label}: transitionProperty="${result.transitionProperty}" must not animate "${prop}"`
+        ).toBe(false);
+      }
+
+      return { label, ...result, delta };
+    };
+
+    const samples: Array<{
+      label: string;
+      firstLeft: number | null;
+      settledLeft: number | null;
+      delta: number;
+      transitionProperty: string | null;
+    }> = [];
+
+    // 1. Dashboard Recent Incoming Orders kebab FilterPopover
+    samples.push(
+      await samplePortalFirstFrame(
+        '[data-testid="filter-popover-portal"]',
+        () => page.getByTestId("recent-orders-kebab-btn").click(),
+        "dashboard:recent-orders-kebab"
+      )
+    );
+    await page.keyboard.press("Escape");
+
+    // 2. Staff Filters button + Staff More Actions (⋮) portal
+    await spaGo("/admin/staff");
+    samples.push(
+      await samplePortalFirstFrame(
+        '[data-testid="filter-popover-portal"]',
+        () => page.getByTestId("staff-table-filter-btn").click(),
+        "staff:filters"
+      )
+    );
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w4/ops-staff-filter-first-click.png",
+        fullPage: false,
+      });
+    }
+    await assertCleanAxe("admin:/admin/staff:filter-open", "light");
+    await assertCleanAxe("admin:/admin/staff:filter-open", "dark");
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    await page.keyboard.press("Escape");
+
+    const moreActionBtn = page.locator('[data-testid^="staff-action-menu-"]').first();
+    if ((await moreActionBtn.count()) > 0) {
+      await moreActionBtn.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(100);
+      samples.push(
+        await samplePortalFirstFrame(
+          '[data-testid="staff-action-portal-menu"]',
+          () => moreActionBtn.click(),
+          "staff:more-actions"
+        )
+      );
+      await page.keyboard.press("Escape");
+    }
+
+    // 3. Orders Filters button + AdminSearchAutocomplete
+    await spaGo("/admin/orders");
+    samples.push(
+      await samplePortalFirstFrame(
+        '[data-testid="filter-popover-portal"]',
+        () => page.getByTestId("orders-more-filters-btn").click(),
+        "orders:filters"
+      )
+    );
+    await page.keyboard.press("Escape");
+
+    samples.push(
+      await samplePortalFirstFrame(
+        '[data-testid="orders-search-input-listbox"]',
+        async () => {
+          const input = page.getByTestId("orders-search-input");
+          await input.click();
+          await input.fill("AUS");
+        },
+        "orders:search-autocomplete"
+      )
+    );
+    await page.keyboard.press("Escape");
+
+    // 4. Reports Reconciled Transactions Filters button
+    await spaGo("/admin/reports");
+    samples.push(
+      await samplePortalFirstFrame(
+        '[data-testid="filter-popover-portal"]',
+        () => page.getByTestId("reports-reconciled-filter-btn").click(),
+        "reports:reconciled-filters"
+      )
+    );
+    await page.keyboard.press("Escape");
+
+    // 5. Tickets search autocomplete
+    await spaGo("/admin/tickets");
+    samples.push(
+      await samplePortalFirstFrame(
+        '[data-testid="tickets-search-input-listbox"]',
+        async () => {
+          const input = page.getByTestId("tickets-search-input");
+          await input.click();
+          await input.fill("TKT");
+        },
+        "tickets:search-autocomplete"
+      )
+    );
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w4/ops-tickets-search-first-click.png",
+        fullPage: false,
+      });
+    }
+    await assertCleanAxe("admin:/admin/tickets:search-open", "light");
+    await assertCleanAxe("admin:/admin/tickets:search-open", "dark");
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    await page.keyboard.press("Escape");
+
+    // Print J-27 measured deltas for verification log
+    console.log(
+      `J-27[${testInfo.project.name}]: ` +
+        samples
+          .map(
+            (s) =>
+              `${s.label}(first=${Math.round(s.firstLeft ?? -1)},settled=${Math.round(s.settledLeft ?? -1)},d=${Math.round(s.delta)}px,tp=${s.transitionProperty})`
+          )
+          .join(" | ")
+    );
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow, `${testInfo.project.name} horizontal overflow`).toBeLessThanOrEqual(0);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

@@ -436,30 +436,28 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
   const triggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [roleUpdateTarget, setRoleUpdateTarget] = useState<{ staff: OpsStaffMember; nextRole: StaffRole } | null>(null);
 
-  useLayoutEffect(() => {
-    if (!openMenu) {
-      setMenuPos(null);
-      return;
-    }
-    const menuEl = menuRef.current;
+  const computeStaffMenuPos = (anchorRect: DOMRect, menuEl: HTMLDivElement | null) => {
     const menuW = menuEl?.offsetWidth || 204;
     const menuH = menuEl?.offsetHeight || (devMode ? 172 : 132);
     const pad = 8;
     const gap = 6;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const { anchorRect } = openMenu;
-
-    const left = Math.max(
-      pad,
-      Math.min(anchorRect.right - menuW, vw - menuW - pad)
-    );
+    const left = Math.max(pad, Math.min(anchorRect.right - menuW, vw - menuW - pad));
     const spaceBelow = vh - anchorRect.bottom - pad;
     const openUpward = spaceBelow < menuH + gap && anchorRect.top > menuH + gap + pad;
     const top = openUpward
       ? Math.max(pad, anchorRect.top - menuH - gap)
       : Math.max(pad, Math.min(anchorRect.bottom + gap, vh - menuH - pad));
-    setMenuPos({ top, left });
+    return { top, left };
+  };
+
+  useLayoutEffect(() => {
+    if (!openMenu) {
+      setMenuPos(null);
+      return;
+    }
+    setMenuPos(computeStaffMenuPos(openMenu.anchorRect, menuRef.current));
   }, [openMenu, devMode]);
 
   useEffect(() => {
@@ -943,9 +941,13 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
                               aria-haspopup="menu"
                               onClick={(e) => {
                                 const rect = e.currentTarget.getBoundingClientRect();
-                                setOpenMenu((prev) =>
-                                  prev?.staff.id === s.id ? null : { staff: s, anchorRect: rect }
-                                );
+                                if (openMenu?.staff.id === s.id) {
+                                  setOpenMenu(null);
+                                  setMenuPos(null);
+                                } else {
+                                  setMenuPos(computeStaffMenuPos(rect, null));
+                                  setOpenMenu({ staff: s, anchorRect: rect });
+                                }
                               }}
                               className="w-8 h-8 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] inline-flex items-center justify-center cursor-pointer"
                             >
@@ -1159,17 +1161,17 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
       </section>
 
       {openMenu &&
+        menuPos &&
         createPortal(
           <div
             ref={menuRef}
             role="menu"
             data-testid="staff-action-portal-menu"
             aria-label={`Actions for ${openMenu.staff.fullName}`}
-            className="fixed z-[70] w-[204px] max-w-[calc(100vw-16px)] rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 text-left space-y-0.5"
+            className="fixed z-[70] w-[204px] max-w-[calc(100vw-16px)] rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 text-left space-y-0.5 transition-none"
             style={{
-              top: menuPos?.top ?? Math.max(8, openMenu.anchorRect.bottom + 6),
-              left: menuPos?.left ?? Math.max(8, openMenu.anchorRect.right - 204),
-              visibility: menuPos ? "visible" : "hidden",
+              top: menuPos.top,
+              left: menuPos.left,
               boxShadow: "var(--shadow-float)",
             }}
           >

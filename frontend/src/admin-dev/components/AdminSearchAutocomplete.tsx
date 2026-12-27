@@ -46,6 +46,32 @@ const VIEWPORT_MARGIN = 8;
 const LIST_GAP = 4;
 const MAX_LIST_HEIGHT = 264;
 
+function computeListCoords(input: HTMLInputElement): ListCoords {
+  const rect = input.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const width = Math.min(Math.max(rect.width, 220), vw - VIEWPORT_MARGIN * 2);
+  const left = Math.max(VIEWPORT_MARGIN, Math.min(rect.left, vw - width - VIEWPORT_MARGIN));
+  const spaceBelow = Math.max(96, vh - rect.bottom - LIST_GAP - VIEWPORT_MARGIN);
+  const spaceAbove = Math.max(96, rect.top - LIST_GAP - VIEWPORT_MARGIN);
+  const openUp = spaceBelow < 180 && spaceAbove > spaceBelow;
+
+  if (openUp) {
+    return {
+      left,
+      width,
+      bottom: Math.max(VIEWPORT_MARGIN, vh - rect.top + LIST_GAP),
+      maxHeight: Math.min(MAX_LIST_HEIGHT, spaceAbove),
+    };
+  }
+  return {
+    left,
+    width,
+    top: Math.max(VIEWPORT_MARGIN, rect.bottom + LIST_GAP),
+    maxHeight: Math.min(MAX_LIST_HEIGHT, spaceBelow),
+  };
+}
+
 function renderHighlighted(text: string, query: string) {
   const q = query.trim();
   if (!q) return text;
@@ -112,30 +138,7 @@ export function AdminSearchAutocomplete({
   const updatePosition = useCallback(() => {
     const input = inputRef.current;
     if (!input) return;
-    const rect = input.getBoundingClientRect();
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const width = Math.min(Math.max(rect.width, 220), vw - VIEWPORT_MARGIN * 2);
-    const left = Math.max(VIEWPORT_MARGIN, Math.min(rect.left, vw - width - VIEWPORT_MARGIN));
-    const spaceBelow = Math.max(96, vh - rect.bottom - LIST_GAP - VIEWPORT_MARGIN);
-    const spaceAbove = Math.max(96, rect.top - LIST_GAP - VIEWPORT_MARGIN);
-    const openUp = spaceBelow < 180 && spaceAbove > spaceBelow;
-
-    if (openUp) {
-      setCoords({
-        left,
-        width,
-        bottom: Math.max(VIEWPORT_MARGIN, vh - rect.top + LIST_GAP),
-        maxHeight: Math.min(MAX_LIST_HEIGHT, spaceAbove),
-      });
-    } else {
-      setCoords({
-        left,
-        width,
-        top: Math.max(VIEWPORT_MARGIN, rect.bottom + LIST_GAP),
-        maxHeight: Math.min(MAX_LIST_HEIGHT, spaceBelow),
-      });
-    }
+    setCoords(computeListCoords(input));
   }, []);
 
   useLayoutEffect(() => {
@@ -174,12 +177,19 @@ export function AdminSearchAutocomplete({
     inputRef.current?.focus();
   };
 
+  const openWithCoords = () => {
+    if (inputRef.current) {
+      setCoords(computeListCoords(inputRef.current));
+    }
+    setOpen(true);
+  };
+
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "ArrowDown") {
       if (matches.length === 0) return;
       e.preventDefault();
       if (!open) {
-        setOpen(true);
+        openWithCoords();
         setActiveIndex(0);
       } else {
         setActiveIndex((prev) => (prev + 1) % matches.length);
@@ -232,14 +242,15 @@ export function AdminSearchAutocomplete({
         disabled={disabled}
         value={value}
         placeholder={placeholder}
-        onFocus={() => setOpen(true)}
+        onFocus={openWithCoords}
         onBlur={() => {
           setOpen(false);
+          setCoords(null);
           setActiveIndex(-1);
         }}
         onChange={(e) => {
           onChange(e.target.value);
-          setOpen(true);
+          openWithCoords();
           setActiveIndex(-1);
         }}
         onKeyDown={handleKeyDown}
@@ -266,6 +277,7 @@ export function AdminSearchAutocomplete({
       )}
 
       {showList &&
+        coords &&
         createPortal(
           <ul
             ref={listRef}
@@ -275,14 +287,13 @@ export function AdminSearchAutocomplete({
             data-portal-popover-ignore="true"
             data-autocomplete-listbox="true"
             data-testid={testId ? `${testId}-listbox` : undefined}
-            className="fixed z-[85] overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] py-1 text-[12.5px] text-[var(--text-primary)]"
+            className="fixed z-[85] overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] py-1 text-[12.5px] text-[var(--text-primary)] transition-none"
             style={{
-              left: coords?.left ?? VIEWPORT_MARGIN,
-              width: coords?.width ?? 260,
-              top: coords?.top,
-              bottom: coords?.bottom,
-              maxHeight: coords?.maxHeight ?? MAX_LIST_HEIGHT,
-              visibility: coords ? "visible" : "hidden",
+              left: coords.left,
+              width: coords.width,
+              top: coords.top,
+              bottom: coords.bottom,
+              maxHeight: coords.maxHeight,
               boxShadow: "var(--shadow-float)",
             }}
           >

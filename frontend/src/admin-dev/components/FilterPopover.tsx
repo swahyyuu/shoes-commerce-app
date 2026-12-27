@@ -35,6 +35,37 @@ const TRIGGER_GAP = 6;
 const MAX_POPOVER_WIDTH = 320;
 const MAX_POPOVER_HEIGHT = 460;
 
+function computePopoverCoords(trigger: HTMLButtonElement, naturalHeight = 340): PopoverCoords {
+  const rect = trigger.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const width = Math.min(MAX_POPOVER_WIDTH, Math.max(200, vw - VIEWPORT_MARGIN * 2));
+  const left = Math.max(
+    VIEWPORT_MARGIN,
+    Math.min(rect.right - width, vw - width - VIEWPORT_MARGIN)
+  );
+
+  const spaceBelow = Math.max(120, vh - rect.bottom - TRIGGER_GAP - VIEWPORT_MARGIN);
+  const spaceAbove = Math.max(120, rect.top - TRIGGER_GAP - VIEWPORT_MARGIN);
+  const desiredHeight = Math.min(MAX_POPOVER_HEIGHT, naturalHeight);
+  const openUp = spaceBelow < desiredHeight && spaceAbove > spaceBelow;
+
+  if (openUp) {
+    const maxHeight = Math.min(MAX_POPOVER_HEIGHT, spaceAbove);
+    const bottom = Math.max(
+      VIEWPORT_MARGIN,
+      Math.min(vh - rect.top + TRIGGER_GAP, vh - maxHeight - VIEWPORT_MARGIN)
+    );
+    return { width, left, bottom, maxHeight };
+  }
+  const maxHeight = Math.min(MAX_POPOVER_HEIGHT, spaceBelow);
+  const top = Math.max(
+    VIEWPORT_MARGIN,
+    Math.min(rect.bottom + TRIGGER_GAP, vh - maxHeight - VIEWPORT_MARGIN)
+  );
+  return { width, left, top, maxHeight };
+}
+
 /**
  * Single simplified Filter button (or vertical three-dots kebab button) + viewport-portaled popover.
  * Draft changes commit ONLY when "Apply" is clicked; Escape/outside click discards unapplied edits.
@@ -61,36 +92,7 @@ export function FilterPopover({
   const updatePosition = useCallback(() => {
     const trigger = triggerRef.current;
     if (!trigger) return;
-    const rect = trigger.getBoundingClientRect();
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const width = Math.min(MAX_POPOVER_WIDTH, Math.max(200, vw - VIEWPORT_MARGIN * 2));
-    const left = Math.max(
-      VIEWPORT_MARGIN,
-      Math.min(rect.right - width, vw - width - VIEWPORT_MARGIN)
-    );
-
-    const spaceBelow = Math.max(120, vh - rect.bottom - TRIGGER_GAP - VIEWPORT_MARGIN);
-    const spaceAbove = Math.max(120, rect.top - TRIGGER_GAP - VIEWPORT_MARGIN);
-    const naturalHeight = panelRef.current?.scrollHeight || 340;
-    const desiredHeight = Math.min(MAX_POPOVER_HEIGHT, naturalHeight);
-    const openUp = spaceBelow < desiredHeight && spaceAbove > spaceBelow;
-
-    if (openUp) {
-      const maxHeight = Math.min(MAX_POPOVER_HEIGHT, spaceAbove);
-      const bottom = Math.max(
-        VIEWPORT_MARGIN,
-        Math.min(vh - rect.top + TRIGGER_GAP, vh - maxHeight - VIEWPORT_MARGIN)
-      );
-      setCoords({ width, left, bottom, maxHeight });
-    } else {
-      const maxHeight = Math.min(MAX_POPOVER_HEIGHT, spaceBelow);
-      const top = Math.max(
-        VIEWPORT_MARGIN,
-        Math.min(rect.bottom + TRIGGER_GAP, vh - maxHeight - VIEWPORT_MARGIN)
-      );
-      setCoords({ width, left, top, maxHeight });
-    }
+    setCoords(computePopoverCoords(trigger, panelRef.current?.scrollHeight || 340));
   }, []);
 
   useLayoutEffect(() => {
@@ -147,9 +149,13 @@ export function FilterPopover({
   const toggleOpen = () => {
     if (!open) {
       onOpen?.();
+      if (triggerRef.current) {
+        setCoords(computePopoverCoords(triggerRef.current));
+      }
       setOpen(true);
     } else {
       setOpen(false);
+      setCoords(null);
     }
   };
 
@@ -203,20 +209,20 @@ export function FilterPopover({
       )}
 
       {open &&
+        coords &&
         createPortal(
           <div
             ref={panelRef}
             role="dialog"
             data-testid="filter-popover-portal"
             aria-label={dialogTitle}
-            className="fixed z-[75] flex flex-col rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3.5 text-[var(--text-primary)]"
+            className="fixed z-[75] flex flex-col rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3.5 text-[var(--text-primary)] transition-none"
             style={{
-              width: coords?.width ?? Math.min(MAX_POPOVER_WIDTH, window.innerWidth - VIEWPORT_MARGIN * 2),
-              left: coords?.left ?? VIEWPORT_MARGIN,
-              top: coords?.top,
-              bottom: coords?.bottom,
-              maxHeight: coords?.maxHeight ?? Math.min(MAX_POPOVER_HEIGHT, window.innerHeight - VIEWPORT_MARGIN * 2),
-              visibility: coords ? "visible" : "hidden",
+              width: coords.width,
+              left: coords.left,
+              top: coords.top,
+              bottom: coords.bottom,
+              maxHeight: coords.maxHeight,
               boxShadow: "var(--shadow-modal)",
             }}
           >
