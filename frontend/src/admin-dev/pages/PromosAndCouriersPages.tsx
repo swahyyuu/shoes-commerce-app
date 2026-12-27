@@ -32,6 +32,10 @@ import {
 import { opsLiveApi } from "../services/liveClient";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 import { FilterPopover } from "../components/FilterPopover";
+import {
+  FilterChecklistGroup,
+  serializeMultiParam,
+} from "../components/FilterChecklistGroup";
 import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 import { ExportFormatMenu, type ExportFormat } from "../components/ExportFormatMenu";
 import { buildCsv, downloadCsvFile } from "../utils/csv";
@@ -166,14 +170,16 @@ export function AdminCouponsPage() {
   const canWrite = role === "admin_manager" || role === "developer";
   const [activeTab, setActiveTab] = useState<CouponTab>("all");
   const [search, setSearch] = useState("");
-  const [typeFilter, setTypeFilter] = useState<"all" | "percentage" | "fixed_idr">("all");
-  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "scheduled" | "expired" | "draft">("all");
+  const [typeFilters, setTypeFilters] = useState<string[]>([]);
+  const [statusFilters, setStatusFilters] = useState<string[]>([]);
+  const [conditionFilters, setConditionFilters] = useState<string[]>([]);
   const [sortBy, setSortBy] = useState<"newest" | "expiring" | "most_used">("newest");
   const [draftCouponFilters, setDraftCouponFilters] = useState<{
-    type: "all" | "percentage" | "fixed_idr";
-    status: "all" | "active" | "scheduled" | "expired" | "draft";
+    types: string[];
+    statuses: string[];
+    conditions: string[];
     sort: "newest" | "expiring" | "most_used";
-  }>({ type: "all", status: "all", sort: "newest" });
+  }>({ types: [], statuses: [], conditions: [], sort: "newest" });
   const [page, setPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(10);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
@@ -210,7 +216,7 @@ export function AdminCouponsPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [activeTab, search, typeFilter, statusFilter, sortBy, rowsPerPage]);
+  }, [activeTab, search, typeFilters, statusFilters, conditionFilters, sortBy, rowsPerPage]);
 
   useEffect(() => {
     if (!openMenuId) return;
@@ -276,8 +282,19 @@ export function AdminCouponsPage() {
       if (activeTab === "scheduled" && c.derivedStatus !== "scheduled") return false;
       if (activeTab === "expired" && c.derivedStatus !== "expired") return false;
       if (activeTab === "drafts" && c.derivedStatus !== "draft") return false;
-      if (typeFilter !== "all" && c.discountType !== typeFilter) return false;
-      if (statusFilter !== "all" && c.derivedStatus !== statusFilter) return false;
+      if (typeFilters.length > 0 && !typeFilters.includes(c.discountType)) return false;
+      if (statusFilters.length > 0 && !statusFilters.includes(c.derivedStatus)) return false;
+      if (conditionFilters.length > 0) {
+        const matchesCond = conditionFilters.some((cond) => {
+          if (cond === "min_buy") return Math.max(Number(c.minBuyIdr ?? 0), Number(c.minOrderIdr ?? 0)) > 0;
+          if (cond === "min_qty") return Number(c.minQty ?? 0) > 0;
+          if (cond === "specific_product") return (c.applicableProductIds?.length ?? 0) > 0;
+          if (cond === "specific_category") return (c.applicableCategories?.length ?? 0) > 0;
+          if (cond === "first_order") return Boolean(c.firstOrderOnly ?? c.termsJson?.firstOrderOnly);
+          return false;
+        });
+        if (!matchesCond) return false;
+      }
       if (
         q &&
         !c.code.toLowerCase().includes(q) &&
@@ -294,7 +311,7 @@ export function AdminCouponsPage() {
       return [...list].sort((a, b) => b.globalUsedCount - a.globalUsedCount);
     }
     return list;
-  }, [enriched, activeTab, typeFilter, statusFilter, search, sortBy]);
+  }, [enriched, activeTab, typeFilters, statusFilters, conditionFilters, search, sortBy]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / rowsPerPage));
   const safePage = Math.min(page, totalPages);
@@ -686,57 +703,77 @@ export function AdminCouponsPage() {
           <FilterPopover
             label="Filters"
             testId="coupons-filter-btn"
-            activeCount={(typeFilter !== "all" ? 1 : 0) + (statusFilter !== "all" ? 1 : 0) + (sortBy !== "newest" ? 1 : 0)}
+            activeCount={
+              typeFilters.length +
+              statusFilters.length +
+              conditionFilters.length +
+              (sortBy !== "newest" ? 1 : 0)
+            }
             hasDraftChanges={
-              draftCouponFilters.type !== typeFilter ||
-              draftCouponFilters.status !== statusFilter ||
+              serializeMultiParam(draftCouponFilters.types) !== serializeMultiParam(typeFilters) ||
+              serializeMultiParam(draftCouponFilters.statuses) !== serializeMultiParam(statusFilters) ||
+              serializeMultiParam(draftCouponFilters.conditions) !== serializeMultiParam(conditionFilters) ||
               draftCouponFilters.sort !== sortBy
             }
             onOpen={() =>
-              setDraftCouponFilters({ type: typeFilter, status: statusFilter, sort: sortBy })
+              setDraftCouponFilters({
+                types: typeFilters,
+                statuses: statusFilters,
+                conditions: conditionFilters,
+                sort: sortBy,
+              })
             }
             onApply={() => {
-              setTypeFilter(draftCouponFilters.type);
-              setStatusFilter(draftCouponFilters.status);
+              setTypeFilters(draftCouponFilters.types);
+              setStatusFilters(draftCouponFilters.statuses);
+              setConditionFilters(draftCouponFilters.conditions);
               setSortBy(draftCouponFilters.sort);
               setPage(1);
             }}
             onReset={() => {
-              setDraftCouponFilters({ type: "all", status: "all", sort: "newest" });
-              setTypeFilter("all");
-              setStatusFilter("all");
+              setDraftCouponFilters({ types: [], statuses: [], conditions: [], sort: "newest" });
+              setTypeFilters([]);
+              setStatusFilters([]);
+              setConditionFilters([]);
               setSortBy("newest");
               setPage(1);
             }}
           >
-            <label className="block">
-              <span className="font-medium block mb-1">Discount Type</span>
-              <select
-                aria-label="Filter by discount type"
-                value={draftCouponFilters.type}
-                onChange={(e) => setDraftCouponFilters((d) => ({ ...d, type: e.target.value as typeof typeFilter }))}
-                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              >
-                <option value="all">All Types</option>
-                <option value="percentage">Percentage (%)</option>
-                <option value="fixed_idr">Fixed IDR</option>
-              </select>
-            </label>
-            <label className="block">
-              <span className="font-medium block mb-1">Status</span>
-              <select
-                aria-label="Filter by coupon status"
-                value={draftCouponFilters.status}
-                onChange={(e) => setDraftCouponFilters((d) => ({ ...d, status: e.target.value as typeof statusFilter }))}
-                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              >
-                <option value="all">All Statuses</option>
-                <option value="active">Active</option>
-                <option value="scheduled">Scheduled</option>
-                <option value="expired">Expired</option>
-                <option value="draft">Draft</option>
-              </select>
-            </label>
+            <FilterChecklistGroup
+              label="Discount Type"
+              testIdPrefix="coupons-filter-type"
+              selected={draftCouponFilters.types}
+              onChange={(types) => setDraftCouponFilters((d) => ({ ...d, types }))}
+              options={[
+                { value: "percentage", label: "Percentage (%)" },
+                { value: "fixed_idr", label: "Fixed IDR" },
+              ]}
+            />
+            <FilterChecklistGroup
+              label="Status"
+              testIdPrefix="coupons-filter-status"
+              selected={draftCouponFilters.statuses}
+              onChange={(statuses) => setDraftCouponFilters((d) => ({ ...d, statuses }))}
+              options={[
+                { value: "active", label: "Active" },
+                { value: "scheduled", label: "Scheduled" },
+                { value: "expired", label: "Expired" },
+                { value: "draft", label: "Draft" },
+              ]}
+            />
+            <FilterChecklistGroup
+              label="Condition Flags"
+              testIdPrefix="coupons-filter-condition"
+              selected={draftCouponFilters.conditions}
+              onChange={(conditions) => setDraftCouponFilters((d) => ({ ...d, conditions }))}
+              options={[
+                { value: "min_buy", label: "Min. Purchase Amount" },
+                { value: "min_qty", label: "Min. Quantity" },
+                { value: "specific_product", label: "Specific Product(s)" },
+                { value: "specific_category", label: "Specific Category" },
+                { value: "first_order", label: "First-Order Only" },
+              ]}
+            />
             <label className="block">
               <span className="font-medium block mb-1">Sort By</span>
               <select
@@ -1616,14 +1653,16 @@ export function AdminCouriersPage() {
 
   const [activeTab, setActiveTab] = useState<CourierTab>("all");
   const [search, setSearch] = useState("");
-  const [regionFilter, setRegionFilter] = useState("all");
-  const [trackingFilter, setTrackingFilter] = useState("all");
+  const [regionFilters, setRegionFilters] = useState<string[]>([]);
+  const [trackingFilters, setTrackingFilters] = useState<string[]>([]);
+  const [courierStatusFilters, setCourierStatusFilters] = useState<string[]>([]);
   const [sortBy, setSortBy] = useState<"priority" | "name" | "cheapest">("priority");
   const [draftCourierFilters, setDraftCourierFilters] = useState<{
-    region: string;
-    tracking: string;
+    regions: string[];
+    trackings: string[];
+    statuses: string[];
     sort: "priority" | "name" | "cheapest";
-  }>({ region: "all", tracking: "all", sort: "priority" });
+  }>({ regions: [], trackings: [], statuses: [], sort: "priority" });
 
   const counts = useMemo(
     () => ({
@@ -1660,10 +1699,20 @@ export function AdminCouriersPage() {
     const list = couriers.filter((c) => {
       if (activeTab === "active" && !c.isActive) return false;
       if (activeTab === "inactive" && c.isActive) return false;
-      if (regionFilter !== "all" && (c.coverageRegion ?? "nationwide") !== regionFilter) {
+      if (courierStatusFilters.length > 0) {
+        const st = c.isActive ? "active" : "inactive";
+        if (!courierStatusFilters.includes(st)) return false;
+      }
+      if (
+        regionFilters.length > 0 &&
+        !regionFilters.includes(c.coverageRegion ?? "nationwide")
+      ) {
         return false;
       }
-      if (trackingFilter !== "all" && (c.trackingMode ?? "auto_awb") !== trackingFilter) {
+      if (
+        trackingFilters.length > 0 &&
+        !trackingFilters.includes(c.trackingMode ?? "auto_awb")
+      ) {
         return false;
       }
       if (
@@ -1685,7 +1734,7 @@ export function AdminCouriersPage() {
       return [...list].sort((a, b) => minRate(a) - minRate(b));
     }
     return [...list].sort((a, b) => (a.priority ?? 10) - (b.priority ?? 10));
-  }, [couriers, activeTab, regionFilter, trackingFilter, search, sortBy]);
+  }, [couriers, activeTab, regionFilters, trackingFilters, courierStatusFilters, search, sortBy]);
 
   return (
     <div className="space-y-5" data-testid="ops-couriers-overview">
@@ -1827,54 +1876,71 @@ export function AdminCouriersPage() {
           <FilterPopover
             label="Filters"
             testId="couriers-filter-btn"
-            activeCount={(regionFilter !== "all" ? 1 : 0) + (trackingFilter !== "all" ? 1 : 0) + (sortBy !== "priority" ? 1 : 0)}
+            activeCount={
+              regionFilters.length +
+              trackingFilters.length +
+              courierStatusFilters.length +
+              (sortBy !== "priority" ? 1 : 0)
+            }
             hasDraftChanges={
-              draftCourierFilters.region !== regionFilter ||
-              draftCourierFilters.tracking !== trackingFilter ||
+              serializeMultiParam(draftCourierFilters.regions) !== serializeMultiParam(regionFilters) ||
+              serializeMultiParam(draftCourierFilters.trackings) !== serializeMultiParam(trackingFilters) ||
+              serializeMultiParam(draftCourierFilters.statuses) !== serializeMultiParam(courierStatusFilters) ||
               draftCourierFilters.sort !== sortBy
             }
             onOpen={() =>
-              setDraftCourierFilters({ region: regionFilter, tracking: trackingFilter, sort: sortBy })
+              setDraftCourierFilters({
+                regions: regionFilters,
+                trackings: trackingFilters,
+                statuses: courierStatusFilters,
+                sort: sortBy,
+              })
             }
             onApply={() => {
-              setRegionFilter(draftCourierFilters.region);
-              setTrackingFilter(draftCourierFilters.tracking);
+              setRegionFilters(draftCourierFilters.regions);
+              setTrackingFilters(draftCourierFilters.trackings);
+              setCourierStatusFilters(draftCourierFilters.statuses);
               setSortBy(draftCourierFilters.sort);
             }}
             onReset={() => {
-              setDraftCourierFilters({ region: "all", tracking: "all", sort: "priority" });
-              setRegionFilter("all");
-              setTrackingFilter("all");
+              setDraftCourierFilters({ regions: [], trackings: [], statuses: [], sort: "priority" });
+              setRegionFilters([]);
+              setTrackingFilters([]);
+              setCourierStatusFilters([]);
               setSortBy("priority");
             }}
           >
-            <label className="block">
-              <span className="font-medium block mb-1">Coverage Region</span>
-              <select
-                aria-label="Filter by region"
-                value={draftCourierFilters.region}
-                onChange={(e) => setDraftCourierFilters((d) => ({ ...d, region: e.target.value }))}
-                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              >
-                <option value="all">All Regions</option>
-                <option value="nationwide">Nationwide</option>
-                <option value="java_bali">Java &amp; Bali</option>
-                <option value="jabodetabek">Jabodetabek</option>
-              </select>
-            </label>
-            <label className="block">
-              <span className="font-medium block mb-1">Tracking Mode</span>
-              <select
-                aria-label="Filter by tracking mode"
-                value={draftCourierFilters.tracking}
-                onChange={(e) => setDraftCourierFilters((d) => ({ ...d, tracking: e.target.value }))}
-                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              >
-                <option value="all">All Modes</option>
-                <option value="auto_awb">Auto-AWB</option>
-                <option value="manual_awb">Manual AWB</option>
-              </select>
-            </label>
+            <FilterChecklistGroup
+              label="Status"
+              testIdPrefix="couriers-filter-status"
+              selected={draftCourierFilters.statuses}
+              onChange={(statuses) => setDraftCourierFilters((d) => ({ ...d, statuses }))}
+              options={[
+                { value: "active", label: "Active" },
+                { value: "inactive", label: "Inactive" },
+              ]}
+            />
+            <FilterChecklistGroup
+              label="Coverage Region"
+              testIdPrefix="couriers-filter-region"
+              selected={draftCourierFilters.regions}
+              onChange={(regions) => setDraftCourierFilters((d) => ({ ...d, regions }))}
+              options={[
+                { value: "nationwide", label: "Nationwide" },
+                { value: "java_bali", label: "Java & Bali" },
+                { value: "jabodetabek", label: "Jabodetabek" },
+              ]}
+            />
+            <FilterChecklistGroup
+              label="Tracking Mode"
+              testIdPrefix="couriers-filter-tracking"
+              selected={draftCourierFilters.trackings}
+              onChange={(trackings) => setDraftCourierFilters((d) => ({ ...d, trackings }))}
+              options={[
+                { value: "auto_awb", label: "Auto-AWB" },
+                { value: "manual_awb", label: "Manual AWB" },
+              ]}
+            />
             <label className="block">
               <span className="font-medium block mb-1">Sort By</span>
               <select

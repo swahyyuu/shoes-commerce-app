@@ -800,6 +800,7 @@ export interface OpsChatThread {
   productPath?: string;
   focusStaffId?: string | null;
   focusStaffName?: string | null;
+  focusStaffRole?: string | null;
   orderLookupCode?: string;
   messages: OpsChatMessage[];
 }
@@ -865,6 +866,7 @@ export const INITIAL_OPS_CHAT_THREADS: OpsChatThread[] = [
     productPath: `/${SEED_PRODUCTS[1]!.brandOrigin}/${SEED_PRODUCTS[1]!.seoSlug}-${SEED_PRODUCTS[1]!.publicIds.idA}-${SEED_PRODUCTS[1]!.publicIds.idB}`,
     focusStaffId: "stf_adm_H7cV5jNsT2mL9qKp",
     focusStaffName: "Budi Santoso",
+    focusStaffRole: "ordinary_admin",
     orderLookupCode: "AUS-9L2M7Q",
     messages: [
       {

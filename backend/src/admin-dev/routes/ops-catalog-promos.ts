@@ -18,6 +18,7 @@ import { formatDateWib, formatIdr } from "@aus/shared/utils/format";
 import {
   AppError,
   generateNonSequentialId,
+  parseMultiQueryParam,
   parseOrThrow,
   readPrivateWebp,
   savePromoBannerWebp,
@@ -606,6 +607,10 @@ export async function registerOpsCatalogPromosRoutes(
   // =========================================================
   app.get("/api/ops/couriers", async (req, reply) => {
     await deps.realm.requireStaffSession(req, reply);
+    const rawQ = (req.query ?? {}) as { region?: unknown; tracking?: unknown; status?: unknown };
+    const regionFilter = parseMultiQueryParam(rawQ.region);
+    const trackingFilter = parseMultiQueryParam(rawQ.tracking);
+    const statusFilter = parseMultiQueryParam(rawQ.status);
     const [couriers, metaRes] = await Promise.all([
       deps.shippingAdapter.listCouriers({ activeOnly: false }),
       deps.pool.query<{
@@ -627,6 +632,18 @@ export async function registerOpsCatalogPromosRoutes(
           priority: meta?.priority ?? 10,
           notes: meta?.notes ?? null,
         };
+      })
+      .filter((c) => {
+        if (regionFilter && !regionFilter.includes(c.coverageRegion)) return false;
+        if (trackingFilter && !trackingFilter.includes(c.trackingMode)) return false;
+        if (statusFilter) {
+          const isActive = Boolean((c as { isActive?: boolean }).isActive ?? true);
+          const wantedActive = statusFilter.includes("active");
+          const wantedInactive = statusFilter.includes("inactive");
+          if (wantedActive && !wantedInactive && !isActive) return false;
+          if (wantedInactive && !wantedActive && isActive) return false;
+        }
+        return true;
       })
       .sort((a, b) => a.priority - b.priority || a.courierName.localeCompare(b.courierName));
     return { couriers: enriched };
@@ -1025,6 +1042,10 @@ export async function registerOpsCatalogPromosRoutes(
   // =========================================================
   app.get("/api/ops/coupons", async (req, reply) => {
     await deps.realm.requireStaffSession(req, reply);
+    const rawQ = (req.query ?? {}) as { type?: unknown; status?: unknown; condition?: unknown };
+    const typeFilter = parseMultiQueryParam(rawQ.type);
+    const statusFilter = parseMultiQueryParam(rawQ.status);
+    const conditionFilter = parseMultiQueryParam(rawQ.condition);
     const res = await deps.pool.query<CouponRow>(
       `SELECT c.*,
               COALESCE((
@@ -1035,7 +1056,36 @@ export async function registerOpsCatalogPromosRoutes(
        FROM commerce.coupons c
        ORDER BY c.created_at DESC`
     );
-    return { coupons: res.rows.map(formatCoupon) };
+    const formatted = res.rows.map(formatCoupon).filter((c) => {
+      if (typeFilter && !typeFilter.includes(String(c.discountType))) return false;
+      if (statusFilter) {
+        const st = c.isDraft
+          ? "draft"
+          : new Date(String(c.expiresAt)).getTime() < Date.now()
+            ? "expired"
+            : c.isActive
+              ? "active"
+              : "paused";
+        if (!statusFilter.includes(st)) return false;
+      }
+      if (conditionFilter) {
+        const matches = conditionFilter.some((cond) => {
+          if (cond === "min_buy") return Number(c.minBuyIdr ?? c.minOrderIdr ?? 0) > 0;
+          if (cond === "min_qty") return Number(c.minQty ?? 0) > 0;
+          if (cond === "specific_product") {
+            return Array.isArray(c.applicableProductIds) && c.applicableProductIds.length > 0;
+          }
+          if (cond === "specific_category") {
+            return Array.isArray(c.applicableCategories) && c.applicableCategories.length > 0;
+          }
+          if (cond === "first_order") return Boolean(c.firstOrderOnly);
+          return false;
+        });
+        if (!matches) return false;
+      }
+      return true;
+    });
+    return { coupons: formatted };
   });
 
   async function handleCouponReportExport(
@@ -1751,9 +1801,11 @@ export async function registerOpsCatalogPromosRoutes(
     };
 
     const needle = rawQ.q?.trim().toLowerCase() ?? "";
+    const statusFilters = parseMultiQueryParam(rawQ.status)?.map((s) => normalizeReturnStatus(s));
+    const typeFilters = parseMultiQueryParam(rawQ.type);
     const filtered = allMapped.filter((r) => {
-      if (rawQ.status && rawQ.status !== "all" && r.status !== normalizeReturnStatus(rawQ.status)) return false;
-      if (rawQ.type && rawQ.type !== "all" && r.requestType !== rawQ.type) return false;
+      if (statusFilters && statusFilters.length > 0 && !statusFilters.includes(r.status)) return false;
+      if (typeFilters && typeFilters.length > 0 && !typeFilters.includes(r.requestType)) return false;
       if (rawQ.dateFrom && !Number.isNaN(Date.parse(rawQ.dateFrom)) && Date.parse(r.createdAt) < Date.parse(rawQ.dateFrom)) return false;
       if (rawQ.dateTo && !Number.isNaN(Date.parse(rawQ.dateTo)) && Date.parse(r.createdAt) > Date.parse(rawQ.dateTo)) return false;
       if (
@@ -2416,6 +2468,10 @@ export async function registerOpsCatalogPromosRoutes(
     await deps.realm.requireStaffSession(req, reply, {
       allowedRoles: ["admin_manager", "developer"],
     });
+    const rawQ = (req.query ?? {}) as { status?: unknown; pricing?: unknown; homepage?: unknown };
+    const statusFilter = parseMultiQueryParam(rawQ.status);
+    const pricingFilter = parseMultiQueryParam(rawQ.pricing);
+    const homepageFilter = parseMultiQueryParam(rawQ.homepage);
     const [res, rules] = await Promise.all([
       deps.pool.query<FlashSaleRow>(
         `SELECT f.*,
@@ -2471,7 +2527,19 @@ export async function registerOpsCatalogPromosRoutes(
       promoOrders: formatted.reduce((s, f) => s + f.promoOrderCount, 0),
       promoRevenueIdr: formatted.reduce((s, f) => s + f.attributedRevenueIdr, 0),
     };
-    return { flashSales: formatted, kpis, promoRules: rules };
+    const filtered = formatted.filter((f) => {
+      if (statusFilter && !statusFilter.includes(String(f.effectiveStatus))) return false;
+      if (pricingFilter && !pricingFilter.includes(String(f.pricingMode))) return false;
+      if (homepageFilter) {
+        const shown = Boolean((f as { showOnHomepage?: boolean }).showOnHomepage);
+        const wantsShown = homepageFilter.includes("shown");
+        const wantsHidden = homepageFilter.includes("hidden");
+        if (wantsShown && !wantsHidden && !shown) return false;
+        if (wantsHidden && !wantsShown && shown) return false;
+      }
+      return true;
+    });
+    return { flashSales: filtered, kpis, promoRules: rules };
   });
 
   app.get("/api/ops/flash-sales/settings", async (req, reply) => {

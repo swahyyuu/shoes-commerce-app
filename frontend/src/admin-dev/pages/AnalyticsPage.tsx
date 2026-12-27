@@ -34,6 +34,11 @@ import {
   downloadBlobFile,
 } from "../utils/reportExport";
 import { FilterPopover } from "../components/FilterPopover";
+import {
+  FilterChecklistGroup,
+  parseMultiParam,
+  serializeMultiParam,
+} from "../components/FilterChecklistGroup";
 import { ExportFormatMenu, type ExportFormat } from "../components/ExportFormatMenu";
 import {
   OPS_CHART_AXIS_TICK_SM,
@@ -135,18 +140,29 @@ export function AnalyticsPage() {
 
   const startDate = searchParams.get("startDate") || "2026-11-21";
   const endDate = searchParams.get("endDate") || "2026-12-20";
-  const gender = searchParams.get("gender") || "";
-  const origin = searchParams.get("origin") || "";
-  const province = searchParams.get("province") || "";
-  const paymentChannel = searchParams.get("paymentChannel") || "";
+  const genderParam = searchParams.get("gender") || "";
+  const originParam = searchParams.get("origin") || "";
+  const provinceParam = searchParams.get("province") || "";
+  const paymentChannelParam = searchParams.get("paymentChannel") || "";
+  const genderFilters = parseMultiParam(genderParam);
+  const originFilters = parseMultiParam(originParam);
+  const provinceFilters = parseMultiParam(provinceParam);
+  const paymentFilters = parseMultiParam(paymentChannelParam);
 
-  const [draftFilters, setDraftFilters] = useState({
+  const [draftFilters, setDraftFilters] = useState<{
+    startDate: string;
+    endDate: string;
+    genders: string[];
+    origins: string[];
+    provinces: string[];
+    paymentChannels: string[];
+  }>({
     startDate,
     endDate,
-    gender,
-    origin,
-    province,
-    paymentChannel,
+    genders: genderFilters,
+    origins: originFilters,
+    provinces: provinceFilters,
+    paymentChannels: paymentFilters,
   });
 
   const retryLiveLoad = useCallback(() => {
@@ -161,10 +177,10 @@ export function AnalyticsPage() {
     setLiveError(null);
     opsLiveApi
       .getAnalyticsOverview(startDate, endDate, {
-        gender: gender || undefined,
-        origin: origin || undefined,
-        province: province || undefined,
-        paymentChannel: paymentChannel || undefined,
+        gender: genderParam || undefined,
+        origin: originParam || undefined,
+        province: provinceParam || undefined,
+        paymentChannel: paymentChannelParam || undefined,
       })
       .then((res) => {
         if (!active) return;
@@ -183,14 +199,14 @@ export function AnalyticsPage() {
     return () => {
       active = false;
     };
-  }, [liveMode, startDate, endDate, gender, origin, province, paymentChannel, reloadKey]);
+  }, [liveMode, startDate, endDate, genderParam, originParam, provinceParam, paymentChannelParam, reloadKey]);
 
   // Deterministic scale factor when filters narrow the preview dataset
   const scale =
-    (gender ? 0.55 : 1) *
-    (origin ? 0.58 : 1) *
-    (province ? 0.42 : 1) *
-    (paymentChannel ? 0.45 : 1);
+    (genderFilters.length > 0 ? Math.min(1, 0.35 + genderFilters.length * 0.2) : 1) *
+    (originFilters.length > 0 ? Math.min(1, 0.4 + originFilters.length * 0.2) : 1) *
+    (provinceFilters.length > 0 ? Math.min(1, 0.25 + provinceFilters.length * 0.15) : 1) *
+    (paymentFilters.length > 0 ? Math.min(1, 0.3 + paymentFilters.length * 0.15) : 1);
 
   const legendFormatter = (value: string) => (
     <span style={{ color: "var(--text-secondary)" }}>{value}</span>
@@ -233,8 +249,8 @@ export function AnalyticsPage() {
         province: p.province,
         ordersCount: p.orderCount,
       }))
-    : province
-      ? SEED_PROVINCIAL_SALES.filter((p) => p.province === province)
+    : provinceFilters.length > 0
+      ? SEED_PROVINCIAL_SALES.filter((p) => provinceFilters.includes(p.province))
       : SEED_PROVINCIAL_SALES.slice(0, 7);
 
   const topProductsData = liveMode
@@ -248,15 +264,15 @@ export function AnalyticsPage() {
 
   const genderFunnelData = liveMode
     ? (liveData?.genderFunnel ?? [])
-        .filter((g) => !gender || g.gender === gender)
+        .filter((g) => genderFilters.length === 0 || genderFilters.includes(g.gender))
         .map((g) => ({
           gender: GENDER_LABELS[g.gender] ?? g.gender,
           views: g.views,
           cart: g.addToCart,
           paid: g.paidOrders,
         }))
-    : gender
-      ? ANALYTICS_GENDER_FUNNEL.filter((g) => g.gender.toLowerCase() === gender)
+    : genderFilters.length > 0
+      ? ANALYTICS_GENDER_FUNNEL.filter((g) => genderFilters.includes(g.gender.toLowerCase()))
       : ANALYTICS_GENDER_FUNNEL;
 
   const genderShareData = liveMode
@@ -324,10 +340,10 @@ export function AnalyticsPage() {
   const ttLabelStyle = OPS_CHART_TOOLTIP_LABEL_STYLE;
 
   const activeFilterCount =
-    (gender ? 1 : 0) +
-    (origin ? 1 : 0) +
-    (province ? 1 : 0) +
-    (paymentChannel ? 1 : 0) +
+    genderFilters.length +
+    originFilters.length +
+    provinceFilters.length +
+    paymentFilters.length +
     (startDate !== "2026-11-21" || endDate !== "2026-12-20" ? 1 : 0);
 
   const handleGenerateExport = async (format: ExportFormat) => {
@@ -339,10 +355,10 @@ export function AnalyticsPage() {
           {
             startDate,
             endDate,
-            gender: gender || undefined,
-            origin: origin || undefined,
-            province: province || undefined,
-            paymentChannel: paymentChannel || undefined,
+            gender: genderParam || undefined,
+            origin: originParam || undefined,
+            province: provinceParam || undefined,
+            paymentChannel: paymentChannelParam || undefined,
           },
           format
         );
@@ -425,19 +441,19 @@ export function AnalyticsPage() {
             hasDraftChanges={
               draftFilters.startDate !== startDate ||
               draftFilters.endDate !== endDate ||
-              draftFilters.gender !== gender ||
-              draftFilters.origin !== origin ||
-              draftFilters.province !== province ||
-              draftFilters.paymentChannel !== paymentChannel
+              serializeMultiParam(draftFilters.genders) !== genderParam ||
+              serializeMultiParam(draftFilters.origins) !== originParam ||
+              serializeMultiParam(draftFilters.provinces) !== provinceParam ||
+              serializeMultiParam(draftFilters.paymentChannels) !== paymentChannelParam
             }
             onOpen={() =>
               setDraftFilters({
                 startDate,
                 endDate,
-                gender,
-                origin,
-                province,
-                paymentChannel,
+                genders: genderFilters,
+                origins: originFilters,
+                provinces: provinceFilters,
+                paymentChannels: paymentFilters,
               })
             }
             onApply={() => {
@@ -445,10 +461,10 @@ export function AnalyticsPage() {
               const entries: Array<[string, string]> = [
                 ["startDate", draftFilters.startDate],
                 ["endDate", draftFilters.endDate],
-                ["gender", draftFilters.gender],
-                ["origin", draftFilters.origin],
-                ["province", draftFilters.province],
-                ["paymentChannel", draftFilters.paymentChannel],
+                ["gender", serializeMultiParam(draftFilters.genders)],
+                ["origin", serializeMultiParam(draftFilters.origins)],
+                ["province", serializeMultiParam(draftFilters.provinces)],
+                ["paymentChannel", serializeMultiParam(draftFilters.paymentChannels)],
               ];
               for (const [k, v] of entries) {
                 if (v) next.set(k, v);
@@ -460,10 +476,10 @@ export function AnalyticsPage() {
               setDraftFilters({
                 startDate: "2026-11-21",
                 endDate: "2026-12-20",
-                gender: "",
-                origin: "",
-                province: "",
-                paymentChannel: "",
+                genders: [],
+                origins: [],
+                provinces: [],
+                paymentChannels: [],
               });
               setSearchParams({}, { replace: true });
             }}
@@ -490,66 +506,51 @@ export function AnalyticsPage() {
                 />
               </label>
             </div>
-            <label className="block">
-              <span className="font-medium block mb-1">Gender</span>
-              <select
-                aria-label="Filter gender"
-                value={draftFilters.gender}
-                onChange={(e) => setDraftFilters((d) => ({ ...d, gender: e.target.value }))}
-                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              >
-                <option value="">All Genders</option>
-                <option value="men">Men</option>
-                <option value="women">Women</option>
-                <option value="unisex">Unisex</option>
-                <option value="kids">Kids</option>
-              </select>
-            </label>
-            <label className="block">
-              <span className="font-medium block mb-1">Origin</span>
-              <select
-                aria-label="Filter origin"
-                value={draftFilters.origin}
-                onChange={(e) => setDraftFilters((d) => ({ ...d, origin: e.target.value }))}
-                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              >
-                <option value="">All Origins</option>
-                <option value="local">Local Indonesian</option>
-                <option value="imported">Imported Global</option>
-              </select>
-            </label>
-            <label className="block">
-              <span className="font-medium block mb-1">Region (Province)</span>
-              <select
-                aria-label="Filter province"
-                value={draftFilters.province}
-                onChange={(e) => setDraftFilters((d) => ({ ...d, province: e.target.value }))}
-                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              >
-                <option value="">All Provinces</option>
-                {ANALYTICS_PROV_ORIGINS.map((p) => (
-                  <option key={p} value={p}>{p}</option>
-                ))}
-              </select>
-            </label>
-            <label className="block">
-              <span className="font-medium block mb-1">Payment Channel</span>
-              <select
-                aria-label="Filter payment channel"
-                value={draftFilters.paymentChannel}
-                onChange={(e) => setDraftFilters((d) => ({ ...d, paymentChannel: e.target.value }))}
-                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              >
-                <option value="">All Payments</option>
-                {liveMode
-                  ? Object.entries(PAYMENT_CHANNEL_LABELS).map(([code, label]) => (
-                      <option key={code} value={code}>{label}</option>
-                    ))
-                  : ANALYTICS_PAYMENT_METHODS.map((p) => (
-                      <option key={p.name} value={p.name}>{p.name}</option>
-                    ))}
-              </select>
-            </label>
+            <FilterChecklistGroup
+              label="Gender / Fit"
+              testIdPrefix="analytics-filter-gender"
+              selected={draftFilters.genders}
+              onChange={(genders) => setDraftFilters((d) => ({ ...d, genders }))}
+              options={[
+                { value: "men", label: "Men" },
+                { value: "women", label: "Women" },
+                { value: "unisex", label: "Unisex" },
+                { value: "kids", label: "Kids" },
+              ]}
+            />
+            <FilterChecklistGroup
+              label="Origin"
+              testIdPrefix="analytics-filter-origin"
+              selected={draftFilters.origins}
+              onChange={(origins) => setDraftFilters((d) => ({ ...d, origins }))}
+              options={[
+                { value: "local", label: "Local Indonesian" },
+                { value: "imported", label: "Imported Global" },
+              ]}
+            />
+            <FilterChecklistGroup
+              label="Region (Province)"
+              testIdPrefix="analytics-filter-province"
+              selected={draftFilters.provinces}
+              onChange={(provinces) => setDraftFilters((d) => ({ ...d, provinces }))}
+              options={ANALYTICS_PROV_ORIGINS.map((p) => ({ value: p, label: p }))}
+            />
+            <FilterChecklistGroup
+              label="Payment Channel"
+              testIdPrefix="analytics-filter-payment"
+              selected={draftFilters.paymentChannels}
+              onChange={(paymentChannels) =>
+                setDraftFilters((d) => ({ ...d, paymentChannels }))
+              }
+              options={
+                liveMode
+                  ? Object.entries(PAYMENT_CHANNEL_LABELS).map(([code, label]) => ({
+                      value: code,
+                      label,
+                    }))
+                  : ANALYTICS_PAYMENT_METHODS.map((p) => ({ value: p.name, label: p.name }))
+              }
+            />
           </FilterPopover>
           <ExportFormatMenu
             label="Generate Report Analytics"

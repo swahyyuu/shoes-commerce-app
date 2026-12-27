@@ -14,11 +14,11 @@ import { formatDateWib, formatIdr } from "@common/format";
 import { useOps } from "../context/OpsContext";
 import { createAuditEntry } from "../services/opsApi";
 import { opsLiveApi, type LiveOpsChatMessage, type LiveOpsChatThreadSummary } from "../services/liveClient";
-import { getStaffInitials, getStorefrontOrigin } from "../utils/opsHelpers";
+import { formatStaffRoleLabel, getStaffInitials, getStorefrontOrigin } from "../utils/opsHelpers";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 
-type ChatFilterTab = "all" | "open" | "unanswered" | "focus" | "resolved";
+type ChatFilterTab = "all" | "open" | "unanswered" | "assigned_focus" | "my_focus" | "resolved";
 
 interface DisplayThread {
   id: string;
@@ -32,6 +32,7 @@ interface DisplayThread {
   orderLookupCode?: string | null;
   focusStaffId?: string | null;
   focusStaffName?: string | null;
+  focusStaffRole?: string | null;
   isUnanswered: boolean;
   status: string;
   unreadCount: number;
@@ -88,12 +89,15 @@ export function AdminChatsPage() {
   const [filterTab, setFilterTab] = useState<ChatFilterTab>("all");
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState(liveMode ? "" : (chatThreads[0]?.id ?? ""));
-  const [mockFocusMap, setMockFocusMap] = useState<Record<string, { id: string; name: string } | null>>({});
+  const [mockFocusMap, setMockFocusMap] = useState<
+    Record<string, { id: string; name: string; role: string } | null>
+  >({});
   const [mockRepliedIds, setMockRepliedIds] = useState<Record<string, boolean>>({});
   const [staffOptions, setStaffOptions] = useState<Array<{ id: string; fullName: string; role: string }>>([]);
   const [reassignOpen, setReassignOpen] = useState(false);
   const [reassignTargetId, setReassignTargetId] = useState<string>("");
   const [reassignConfirmOpen, setReassignConfirmOpen] = useState(false);
+  const [focusConfirmOpen, setFocusConfirmOpen] = useState(false);
 
   // Live state
   const [liveThreads, setLiveThreads] = useState<LiveOpsChatThreadSummary[]>([]);
@@ -190,6 +194,7 @@ export function AdminChatsPage() {
           orderLookupCode: t.orderLookupCode,
           focusStaffId: meta.focusStaffId ?? t.focusStaffId ?? null,
           focusStaffName: meta.focusStaffName ?? t.focusStaffName ?? null,
+          focusStaffRole: meta.focusStaffRole ?? t.focusStaffRole ?? null,
           isUnanswered: Boolean(t.isUnanswered ?? (t.unreadCount ?? 0) > 0),
           status: t.status,
           unreadCount: t.unreadCount ?? 0,
@@ -222,6 +227,13 @@ export function AdminChatsPage() {
         overrideFocus !== undefined
           ? (overrideFocus?.name ?? null)
           : (t.focusStaffName ?? null);
+      const focusStaffRole =
+        overrideFocus !== undefined
+          ? (overrideFocus?.role ?? null)
+          : (t.focusStaffRole ??
+            (focusStaffId
+              ? (staffList.find((s) => s.id === focusStaffId)?.role ?? "ordinary_admin")
+              : null));
       const isUnanswered = !mockRepliedIds[t.id] && (last ? last.senderRole === "customer" : t.unreadCount > 0);
       return {
         id: t.id,
@@ -235,6 +247,7 @@ export function AdminChatsPage() {
         orderLookupCode: t.orderLookupCode,
         focusStaffId,
         focusStaffName,
+        focusStaffRole,
         isUnanswered,
         status: t.status,
         unreadCount: isUnanswered ? 1 : 0,
@@ -257,7 +270,8 @@ export function AdminChatsPage() {
       all: allThreads.length,
       open: allThreads.filter((t) => t.status === "open").length,
       unanswered: allThreads.filter((t) => t.isUnanswered).length,
-      focus: allThreads.filter((t) => t.focusStaffId && t.focusStaffId === staffUser?.id).length,
+      assigned_focus: allThreads.filter((t) => Boolean(t.focusStaffId)).length,
+      my_focus: allThreads.filter((t) => Boolean(t.focusStaffId && t.focusStaffId === staffUser?.id)).length,
       resolved: allThreads.filter((t) => t.status === "resolved" || t.status === "closed").length,
     }),
     [allThreads, staffUser?.id]
@@ -268,7 +282,8 @@ export function AdminChatsPage() {
     return allThreads.filter((t) => {
       if (filterTab === "open" && t.status !== "open") return false;
       if (filterTab === "unanswered" && !t.isUnanswered) return false;
-      if (filterTab === "focus" && (!t.focusStaffId || t.focusStaffId !== staffUser?.id)) return false;
+      if (filterTab === "assigned_focus" && !t.focusStaffId) return false;
+      if (filterTab === "my_focus" && (!t.focusStaffId || t.focusStaffId !== staffUser?.id)) return false;
       if (filterTab === "resolved" && t.status !== "resolved" && t.status !== "closed") return false;
       if (
         q &&
@@ -291,9 +306,8 @@ export function AdminChatsPage() {
       activeThread.focusStaffId !== staffUser.id
   );
 
-  const handleToggleFocus = async () => {
+  const executeToggleFocus = async (nextFocus: boolean) => {
     if (!activeThread || !canMutate || isActiveFocusedByOther || busy) return;
-    const nextFocus = !isActiveFocusedByMe;
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -306,6 +320,7 @@ export function AdminChatsPage() {
                   ...t,
                   focusStaffId: nextFocus ? (staffUser?.id ?? null) : null,
                   focusStaffName: nextFocus ? (staffUser?.fullName ?? null) : null,
+                  focusStaffRole: nextFocus ? (role ?? null) : null,
                 }
               : t
           )
@@ -316,6 +331,7 @@ export function AdminChatsPage() {
                 ...prev,
                 focusStaffId: nextFocus ? (staffUser?.id ?? null) : null,
                 focusStaffName: nextFocus ? (staffUser?.fullName ?? null) : null,
+                focusStaffRole: nextFocus ? (role ?? null) : null,
               }
             : prev
         );
@@ -323,7 +339,7 @@ export function AdminChatsPage() {
         setMockFocusMap((prev) => ({
           ...prev,
           [activeThread.id]: nextFocus && staffUser
-            ? { id: staffUser.id, name: staffUser.fullName }
+            ? { id: staffUser.id, name: staffUser.fullName, role }
             : null,
         }));
         if (staffUser) {
@@ -347,12 +363,23 @@ export function AdminChatsPage() {
     }
   };
 
+  const handleFocusButtonClick = () => {
+    if (!activeThread || !canMutate || isActiveFocusedByOther || busy) return;
+    if (isActiveFocusedByMe) {
+      void executeToggleFocus(false);
+    } else {
+      setFocusConfirmOpen(true);
+    }
+  };
+
   const handleReassignFocusConfirm = async (token: string) => {
     if (!activeThread || !isManager) return;
     const targetId = reassignTargetId || null;
-    const targetName = targetId
-      ? (staffOptions.find((s) => s.id === targetId)?.fullName ?? "Staff")
-      : null;
+    const targetStaff = targetId
+      ? staffOptions.find((s) => s.id === targetId)
+      : undefined;
+    const targetName = targetStaff?.fullName ?? (targetId ? "Staff" : null);
+    const targetRole = targetStaff?.role ?? null;
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -361,17 +388,20 @@ export function AdminChatsPage() {
         setLiveThreads((prev) =>
           prev.map((t) =>
             t.id === activeThread.id
-              ? { ...t, focusStaffId: targetId, focusStaffName: targetName }
+              ? { ...t, focusStaffId: targetId, focusStaffName: targetName, focusStaffRole: targetRole }
               : t
           )
         );
         setLiveActiveMeta((prev) =>
-          prev ? { ...prev, focusStaffId: targetId, focusStaffName: targetName } : prev
+          prev ? { ...prev, focusStaffId: targetId, focusStaffName: targetName, focusStaffRole: targetRole } : prev
         );
       } else {
         setMockFocusMap((prev) => ({
           ...prev,
-          [activeThread.id]: targetId && targetName ? { id: targetId, name: targetName } : null,
+          [activeThread.id]:
+            targetId && targetName
+              ? { id: targetId, name: targetName, role: targetRole ?? "ordinary_admin" }
+              : null,
         }));
         if (staffUser) {
           appendAudit(
@@ -506,7 +536,8 @@ export function AdminChatsPage() {
                   { id: "all", label: "All", count: counts.all },
                   { id: "open", label: "Open", count: counts.open },
                   { id: "unanswered", label: "Unanswered", count: counts.unanswered },
-                  { id: "focus", label: "Focus Mode", count: counts.focus },
+                  { id: "assigned_focus", label: "Assigned Focus", count: counts.assigned_focus },
+                  { id: "my_focus", label: "My Focus", count: counts.my_focus },
                   { id: "resolved", label: "Resolved", count: counts.resolved },
                 ] as const
               ).map((t) => {
@@ -516,7 +547,7 @@ export function AdminChatsPage() {
                     key={t.id}
                     type="button"
                     aria-pressed={active}
-                    data-testid={`chats-filter-${t.id}`}
+                    data-testid={`chats-filter-${t.id.replaceAll("_", "-")}`}
                     onClick={() => setFilterTab(t.id)}
                     className={`h-7 px-2.5 rounded-full text-[11px] font-semibold cursor-pointer transition-colors ${
                       active
@@ -536,9 +567,11 @@ export function AdminChatsPage() {
               <p className="p-6 text-center text-[13px] text-[var(--text-muted)]">Loading conversations...</p>
             ) : filteredThreads.length === 0 ? (
               <p className="p-6 text-center text-[13px] text-[var(--text-muted)]">
-                {filterTab === "focus"
-                  ? "No chats claimed in Focus Mode yet."
-                  : "No conversations match filters."}
+                {filterTab === "my_focus"
+                  ? "You have not focused any chats yet."
+                  : filterTab === "assigned_focus"
+                    ? "No chats are currently assigned to Focus Mode."
+                    : "No conversations match filters."}
               </p>
             ) : (
               filteredThreads.map((th) => {
@@ -581,7 +614,15 @@ export function AdminChatsPage() {
                           </StatusBadge>
                         )}
                         {th.focusStaffId && (
-                          <StatusBadge tone="info">Focus</StatusBadge>
+                          <StatusBadge tone="info">
+                            Focused by {th.focusStaffName ?? "Admin"} ·{" "}
+                            {formatStaffRoleLabel(
+                              (th.focusStaffRole ?? "ordinary_admin") as
+                                | "ordinary_admin"
+                                | "admin_manager"
+                                | "developer"
+                            )}
+                          </StatusBadge>
                         )}
                       </div>
                       <p className="text-[11.5px] text-[var(--text-muted)] truncate">{th.lastMessage}</p>
@@ -636,7 +677,7 @@ export function AdminChatsPage() {
                       type="button"
                       disabled={busy}
                       data-testid="chats-focus-toggle-btn"
-                      onClick={() => void handleToggleFocus()}
+                      onClick={handleFocusButtonClick}
                       className={`h-8 px-3 rounded-[var(--radius-md)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer border ${
                         isActiveFocusedByMe
                           ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)] text-[var(--brand-link-aa)]"
@@ -743,7 +784,10 @@ export function AdminChatsPage() {
                     >
                       <Info className="w-4 h-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
                       <span>
-                        Developer Audit Mode: Read-only view of customer chat threads. Replies require Basic Admin or Admin Manager role.
+                        Developer Audit Mode: Read-only view of customer chat threads
+                        {activeThread.focusStaffId
+                          ? ` — currently focused by ${activeThread.focusStaffName ?? "Staff"} (${formatStaffRoleLabel((activeThread.focusStaffRole ?? "ordinary_admin") as "ordinary_admin" | "admin_manager" | "developer")}).`
+                          : ". Replies require Basic Admin or Admin Manager role."}
                       </span>
                     </div>
                     <div className="flex gap-2">
@@ -771,9 +815,13 @@ export function AdminChatsPage() {
                       data-testid="chats-focus-lock-banner"
                       className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--status-warning-ink)]/40 bg-[var(--status-warning-bg)] px-3 py-2 text-[12px] font-medium text-[var(--status-warning-ink)]"
                     >
-                      <span className="inline-flex items-center gap-1.5">
-                        <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        Focused by <strong>{activeThread.focusStaffName ?? "another admin"}</strong> — read-only until released
+                      <span className="flex items-start gap-1.5 min-w-0">
+                        <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>
+                          Read-only — currently focused by{" "}
+                          <strong>{activeThread.focusStaffName ?? "another admin"}</strong>{" "}
+                          ({formatStaffRoleLabel((activeThread.focusStaffRole ?? "ordinary_admin") as "ordinary_admin" | "admin_manager" | "developer")})
+                        </span>
                       </span>
                       {isManager && (
                         <button
@@ -899,6 +947,31 @@ export function AdminChatsPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {focusConfirmOpen && activeThread && (
+        <TypedConfirmCrudModal
+          open
+          onClose={() => setFocusConfirmOpen(false)}
+          title="Confirm Focus Chat"
+          description="Type FOCUS CHAT (auto-UPPERCASE) to claim exclusive ownership of this conversation. Other admins will see it in read-only mode until you release it."
+          expectedToken="FOCUS CHAT"
+          diffs={[
+            {
+              field: "Customer",
+              before: activeThread.customerName,
+              after: activeThread.customerName,
+            },
+            {
+              field: "Focus Owner",
+              before: activeThread.focusStaffName ?? "Unfocused",
+              after: `${staffUser?.fullName ?? "You"} · ${formatStaffRoleLabel(role)}`,
+            },
+          ]}
+          onConfirm={() => {
+            void executeToggleFocus(true);
+          }}
+        />
       )}
 
       {reassignConfirmOpen && activeThread && (

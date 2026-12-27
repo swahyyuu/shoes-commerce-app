@@ -17,6 +17,7 @@ import {
   decryptPii,
   escapeLike,
   generateNonSequentialId,
+  multiQueryEnumSchema,
   parseOrThrow,
   summarizeIp,
   type AppEnv,
@@ -134,13 +135,13 @@ interface OpsOrderItemRow {
 }
 
 const OrdersListQuerySchema = z.object({
-  status: OrderStatusSchema.optional(),
+  status: multiQueryEnumSchema(OrderStatusSchema),
   tab: z.enum(["all", "storefront", "ticket_review"]).default("all"),
-  ticketFlag: z
-    .enum(["all", "storefront_only", "ticket_return", "ticket_size_exchange"])
-    .default("all"),
-  paymentChannel: PaymentChannelSchema.optional(),
-  courier: z.string().trim().max(60).optional(),
+  ticketFlag: multiQueryEnumSchema(
+    z.enum(["storefront_only", "ticket_return", "ticket_size_exchange"])
+  ),
+  paymentChannel: multiQueryEnumSchema(PaymentChannelSchema),
+  courier: multiQueryEnumSchema(z.string().trim().min(1).max(60)),
   dateFrom: z.string().optional(),
   dateTo: z.string().optional(),
   sort: z.enum(["newest", "oldest"]).default("newest"),
@@ -182,9 +183,9 @@ export async function registerOrdersRoutes(
     const params: unknown[] = [];
     const where: string[] = [];
 
-    if (query.status) {
+    if (query.status && query.status.length > 0) {
       params.push(query.status);
-      where.push(`o.status = $${params.length}`);
+      where.push(`o.status = ANY($${params.length}::text[])`);
     }
     if (query.tab === "ticket_review") {
       where.push(
@@ -203,40 +204,48 @@ export async function registerOrdersRoutes(
          )`
       );
     }
-    if (query.ticketFlag === "storefront_only") {
-      where.push(
-        `NOT EXISTS (
-           SELECT 1 FROM commerce.return_exchange_requests r_flag
-           WHERE r_flag.order_id = o.id
-             AND r_flag.source_ticket_id IS NOT NULL
-         )`
-      );
-    } else if (query.ticketFlag === "ticket_return") {
-      where.push(
-        `EXISTS (
-           SELECT 1 FROM commerce.return_exchange_requests r_flag
-           WHERE r_flag.order_id = o.id
-             AND r_flag.source_ticket_id IS NOT NULL
-             AND r_flag.request_type = 'refund'
-         )`
-      );
-    } else if (query.ticketFlag === "ticket_size_exchange") {
-      where.push(
-        `EXISTS (
-           SELECT 1 FROM commerce.return_exchange_requests r_flag
-           WHERE r_flag.order_id = o.id
-             AND r_flag.source_ticket_id IS NOT NULL
-             AND r_flag.request_type = 'size_exchange'
-         )`
-      );
+    if (query.ticketFlag && query.ticketFlag.length > 0) {
+      const flagConds: string[] = [];
+      if (query.ticketFlag.includes("storefront_only")) {
+        flagConds.push(
+          `NOT EXISTS (
+             SELECT 1 FROM commerce.return_exchange_requests r_flag
+             WHERE r_flag.order_id = o.id
+               AND r_flag.source_ticket_id IS NOT NULL
+           )`
+        );
+      }
+      if (query.ticketFlag.includes("ticket_return")) {
+        flagConds.push(
+          `EXISTS (
+             SELECT 1 FROM commerce.return_exchange_requests r_flag
+             WHERE r_flag.order_id = o.id
+               AND r_flag.source_ticket_id IS NOT NULL
+               AND r_flag.request_type = 'refund'
+           )`
+        );
+      }
+      if (query.ticketFlag.includes("ticket_size_exchange")) {
+        flagConds.push(
+          `EXISTS (
+             SELECT 1 FROM commerce.return_exchange_requests r_flag
+             WHERE r_flag.order_id = o.id
+               AND r_flag.source_ticket_id IS NOT NULL
+               AND r_flag.request_type = 'size_exchange'
+           )`
+        );
+      }
+      if (flagConds.length > 0) {
+        where.push(`(${flagConds.join(" OR ")})`);
+      }
     }
-    if (query.paymentChannel) {
+    if (query.paymentChannel && query.paymentChannel.length > 0) {
       params.push(query.paymentChannel);
-      where.push(`o.payment_channel = $${params.length}`);
+      where.push(`o.payment_channel = ANY($${params.length}::text[])`);
     }
-    if (query.courier) {
-      params.push(query.courier);
-      where.push(`LOWER(o.courier_name_snapshot) = LOWER($${params.length})`);
+    if (query.courier && query.courier.length > 0) {
+      params.push(query.courier.map((c) => c.toLowerCase()));
+      where.push(`LOWER(o.courier_name_snapshot) = ANY($${params.length}::text[])`);
     }
     if (query.dateFrom && !Number.isNaN(Date.parse(query.dateFrom))) {
       params.push(new Date(query.dateFrom).toISOString());

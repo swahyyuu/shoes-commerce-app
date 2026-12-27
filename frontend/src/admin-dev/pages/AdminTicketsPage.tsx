@@ -32,6 +32,10 @@ import { useOps } from "../context/OpsContext";
 import { opsLiveApi, type LiveTicketStatusHistoryItem } from "../services/liveClient";
 import { getStaffInitials } from "../utils/opsHelpers";
 import { FilterPopover } from "../components/FilterPopover";
+import {
+  FilterChecklistGroup,
+  serializeMultiParam,
+} from "../components/FilterChecklistGroup";
 import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 
@@ -461,19 +465,22 @@ export function AdminTicketsPage() {
   const canMutate = role !== "developer";
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [categoryFilter, setCategoryFilter] = useState("all");
-  const [priorityFilter, setPriorityFilter] = useState("all");
-  const [assigneeFilter, setAssigneeFilter] = useState("all");
+  const [statusChecklist, setStatusChecklist] = useState<string[]>([]);
+  const [categoryFilters, setCategoryFilters] = useState<string[]>([]);
+  const [priorityFilters, setPriorityFilters] = useState<string[]>([]);
+  const [assigneeFilters, setAssigneeFilters] = useState<string[]>([]);
   const [sortOrder, setSortOrder] = useState<TicketSort>("newest");
   const [draftFilters, setDraftFilters] = useState<{
-    category: string;
-    priority: string;
-    assignee: string;
+    statuses: string[];
+    categories: string[];
+    priorities: string[];
+    assignees: string[];
     sort: TicketSort;
   }>({
-    category: "all",
-    priority: "all",
-    assignee: "all",
+    statuses: [],
+    categories: [],
+    priorities: [],
+    assignees: [],
     sort: "newest",
   });
   const [search, setSearch] = useState("");
@@ -521,10 +528,13 @@ export function AdminTicketsPage() {
     let active = true;
     opsLiveApi
       .listTickets({
-        status: statusFilter,
-        priority: priorityFilter,
-        category: categoryFilter,
-        assigneeStaffId: assigneeFilter,
+        status:
+          statusChecklist.length > 0
+            ? serializeMultiParam(statusChecklist)
+            : statusFilter,
+        priority: priorityFilters.length > 0 ? serializeMultiParam(priorityFilters) : "all",
+        category: categoryFilters.length > 0 ? serializeMultiParam(categoryFilters) : "all",
+        assigneeStaffId: assigneeFilters.length > 0 ? serializeMultiParam(assigneeFilters) : "all",
         sort: sortOrder,
         q: debouncedSearch || undefined,
       })
@@ -550,7 +560,7 @@ export function AdminTicketsPage() {
     return () => {
       active = false;
     };
-  }, [liveMode, statusFilter, priorityFilter, categoryFilter, assigneeFilter, sortOrder, debouncedSearch]);
+  }, [liveMode, statusFilter, statusChecklist, priorityFilters, categoryFilters, assigneeFilters, sortOrder, debouncedSearch]);
 
   const allTickets = useMemo(
     () => (liveMode ? liveTickets : Object.values(mockDetails).map(toSummary)),
@@ -584,11 +594,20 @@ export function AdminTicketsPage() {
   const tickets = useMemo(() => {
     if (liveMode) return liveTickets;
     const filtered = allTickets.filter((t) => {
-      if (statusFilter !== "all" && t.status !== statusFilter) return false;
-      if (categoryFilter !== "all" && t.category !== categoryFilter) return false;
-      if (priorityFilter !== "all" && t.priority !== priorityFilter) return false;
-      if (assigneeFilter === "unassigned" && t.assigneeStaffId) return false;
-      if (assigneeFilter !== "all" && assigneeFilter !== "unassigned" && t.assigneeStaffId !== assigneeFilter) return false;
+      if (statusChecklist.length > 0) {
+        if (!statusChecklist.includes(t.status)) return false;
+      } else if (statusFilter !== "all" && t.status !== statusFilter) {
+        return false;
+      }
+      if (categoryFilters.length > 0 && !categoryFilters.includes(t.category)) return false;
+      if (priorityFilters.length > 0 && !priorityFilters.includes(t.priority)) return false;
+      if (assigneeFilters.length > 0) {
+        const wantsUnassigned = assigneeFilters.includes("unassigned");
+        const matchesAssignee =
+          (wantsUnassigned && !t.assigneeStaffId) ||
+          (Boolean(t.assigneeStaffId) && assigneeFilters.includes(t.assigneeStaffId!));
+        if (!matchesAssignee) return false;
+      }
       const needle = debouncedSearch.toLowerCase();
       if (
         needle &&
@@ -606,7 +625,7 @@ export function AdminTicketsPage() {
         ? Date.parse(a.createdAt) - Date.parse(b.createdAt)
         : Date.parse(b.createdAt) - Date.parse(a.createdAt)
     );
-  }, [liveMode, liveTickets, allTickets, statusFilter, categoryFilter, priorityFilter, assigneeFilter, debouncedSearch, sortOrder]);
+  }, [liveMode, liveTickets, allTickets, statusFilter, statusChecklist, categoryFilters, priorityFilters, assigneeFilters, debouncedSearch, sortOrder]);
 
   const autocompleteTickets = useMemo(
     () => (liveMode ? (knownLiveTickets.length > 0 ? knownLiveTickets : liveTickets) : allTickets),
@@ -614,9 +633,10 @@ export function AdminTicketsPage() {
   );
 
   const activeFilterCount =
-    (categoryFilter !== "all" ? 1 : 0) +
-    (priorityFilter !== "all" ? 1 : 0) +
-    (assigneeFilter !== "all" ? 1 : 0) +
+    statusChecklist.length +
+    categoryFilters.length +
+    priorityFilters.length +
+    assigneeFilters.length +
     (sortOrder !== "newest" ? 1 : 0);
 
   const handleConfirmTake = async (token: string) => {
@@ -787,35 +807,40 @@ export function AdminTicketsPage() {
             testId="tickets-filter-kebab"
             activeCount={activeFilterCount}
             hasDraftChanges={
-              draftFilters.category !== categoryFilter ||
-              draftFilters.priority !== priorityFilter ||
-              draftFilters.assignee !== assigneeFilter ||
+              serializeMultiParam(draftFilters.statuses) !== serializeMultiParam(statusChecklist) ||
+              serializeMultiParam(draftFilters.categories) !== serializeMultiParam(categoryFilters) ||
+              serializeMultiParam(draftFilters.priorities) !== serializeMultiParam(priorityFilters) ||
+              serializeMultiParam(draftFilters.assignees) !== serializeMultiParam(assigneeFilters) ||
               draftFilters.sort !== sortOrder
             }
             onOpen={() =>
               setDraftFilters({
-                category: categoryFilter,
-                priority: priorityFilter,
-                assignee: assigneeFilter,
+                statuses: statusChecklist,
+                categories: categoryFilters,
+                priorities: priorityFilters,
+                assignees: assigneeFilters,
                 sort: sortOrder,
               })
             }
             onApply={() => {
-              setCategoryFilter(draftFilters.category);
-              setPriorityFilter(draftFilters.priority);
-              setAssigneeFilter(draftFilters.assignee);
+              setStatusChecklist(draftFilters.statuses);
+              setCategoryFilters(draftFilters.categories);
+              setPriorityFilters(draftFilters.priorities);
+              setAssigneeFilters(draftFilters.assignees);
               setSortOrder(draftFilters.sort);
             }}
             onReset={() => {
               setDraftFilters({
-                category: "all",
-                priority: "all",
-                assignee: "all",
+                statuses: [],
+                categories: [],
+                priorities: [],
+                assignees: [],
                 sort: "newest",
               });
-              setCategoryFilter("all");
-              setPriorityFilter("all");
-              setAssigneeFilter("all");
+              setStatusChecklist([]);
+              setCategoryFilters([]);
+              setPriorityFilters([]);
+              setAssigneeFilters([]);
               setSortOrder("newest");
             }}
           >
@@ -834,58 +859,54 @@ export function AdminTicketsPage() {
                 <option value="oldest">Oldest First</option>
               </select>
             </label>
-            <label className="block">
-              <span className="font-medium block mb-1">Category</span>
-              <select
-                aria-label="Filter by category"
-                data-testid="tickets-filter-category"
-                value={draftFilters.category}
-                onChange={(e) => setDraftFilters((d) => ({ ...d, category: e.target.value }))}
-                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              >
-                <option value="all">All Categories</option>
-                <option value="product_defect">Product Defect</option>
-                <option value="product_problem">Product Problem</option>
-                <option value="size_exchange">Size Exchange</option>
-                <option value="order_problem">Order Problem</option>
-                <option value="shipping_delivery">Shipping &amp; Delivery</option>
-                <option value="account">Account</option>
-              </select>
-            </label>
-            <label className="block">
-              <span className="font-medium block mb-1">Priority Level</span>
-              <select
-                aria-label="Filter by priority level"
-                data-testid="tickets-filter-priority"
-                value={draftFilters.priority}
-                onChange={(e) => setDraftFilters((d) => ({ ...d, priority: e.target.value }))}
-                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              >
-                <option value="all">All Priorities</option>
-                <option value="urgent">Urgent</option>
-                <option value="high">High</option>
-                <option value="normal">Normal</option>
-                <option value="low">Low</option>
-              </select>
-            </label>
-            <label className="block">
-              <span className="font-medium block mb-1">Assignee</span>
-              <select
-                aria-label="Filter by assignee"
-                data-testid="tickets-filter-assignee"
-                value={draftFilters.assignee}
-                onChange={(e) => setDraftFilters((d) => ({ ...d, assignee: e.target.value }))}
-                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              >
-                <option value="all">All Assignees</option>
-                <option value="unassigned">Unassigned</option>
-                {staffOptions.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.fullName}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <FilterChecklistGroup
+              label="Status"
+              testIdPrefix="tickets-filter-status"
+              selected={draftFilters.statuses}
+              onChange={(statuses) => setDraftFilters((d) => ({ ...d, statuses }))}
+              options={[
+                { value: "open", label: "Open" },
+                { value: "in_progress", label: "In Progress" },
+                { value: "resolved", label: "Resolved" },
+                { value: "closed", label: "Closed" },
+              ]}
+            />
+            <FilterChecklistGroup
+              label="Category"
+              testIdPrefix="tickets-filter-category"
+              selected={draftFilters.categories}
+              onChange={(categories) => setDraftFilters((d) => ({ ...d, categories }))}
+              options={[
+                { value: "product_defect", label: "Product Defect" },
+                { value: "product_problem", label: "Product Problem" },
+                { value: "size_exchange", label: "Size Exchange" },
+                { value: "order_problem", label: "Order Problem" },
+                { value: "shipping_delivery", label: "Shipping & Delivery" },
+                { value: "account", label: "Account" },
+              ]}
+            />
+            <FilterChecklistGroup
+              label="Priority Level"
+              testIdPrefix="tickets-filter-priority"
+              selected={draftFilters.priorities}
+              onChange={(priorities) => setDraftFilters((d) => ({ ...d, priorities }))}
+              options={[
+                { value: "urgent", label: "Urgent" },
+                { value: "high", label: "High" },
+                { value: "normal", label: "Normal" },
+                { value: "low", label: "Low" },
+              ]}
+            />
+            <FilterChecklistGroup
+              label="Assignee"
+              testIdPrefix="tickets-filter-assignee"
+              selected={draftFilters.assignees}
+              onChange={(assignees) => setDraftFilters((d) => ({ ...d, assignees }))}
+              options={[
+                { value: "unassigned", label: "Unassigned" },
+                ...staffOptions.map((s) => ({ value: s.id, label: s.fullName })),
+              ]}
+            />
           </FilterPopover>
         </div>
       </div>

@@ -3,6 +3,7 @@ export * from "./logger.js";
 export * from "./crypto.js";
 export * from "./pii.js";
 export * from "./errors.js";
+export * from "./query.js";
 export * from "./redis.js";
 export * from "./db/pools.js";
 export * from "./db/migrate.js";

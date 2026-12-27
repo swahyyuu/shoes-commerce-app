@@ -30,7 +30,9 @@ export interface OpsChatRoutesDeps {
 
 const ChatListQuerySchema = z.object({
   status: z.enum(["open", "waiting_customer", "resolved", "closed"]).optional(),
-  tab: z.enum(["all", "open", "unanswered", "focus", "unassigned", "resolved"]).optional(),
+  tab: z
+    .enum(["all", "open", "unanswered", "focus", "assigned_focus", "my_focus", "unassigned", "resolved"])
+    .optional(),
   topic: z.enum(["product_inquiry", "order_support", "general_help"]).optional(),
   q: z.string().trim().max(80).optional(),
 });
@@ -91,7 +93,9 @@ export async function registerOpsChatRoutes(
       where.push(
         "(ct.unanswered_since IS NOT NULL OR (lm.sender_type = 'customer' AND ct.status IN ('open', 'waiting_customer')))"
       );
-    } else if (query.tab === "focus") {
+    } else if (query.tab === "assigned_focus") {
+      where.push("ct.focus_staff_id IS NOT NULL");
+    } else if (query.tab === "focus" || query.tab === "my_focus") {
       params.push(staff.id);
       where.push(`ct.focus_staff_id = $${params.length}`);
     } else if (query.tab === "unassigned") {
@@ -129,6 +133,7 @@ export async function registerOpsChatRoutes(
       assigned_staff_name: string | null;
       focus_staff_id: string | null;
       focus_staff_name: string | null;
+      focus_staff_role: string | null;
       unanswered_since: Date | null;
       status: string;
       last_message_at: Date;
@@ -146,7 +151,7 @@ export async function registerOpsChatRoutes(
          (SELECT MIN(COALESCE(pv.sale_price_idr, pv.price_idr)) FROM commerce.product_variants pv WHERE pv.product_id = p.id)::text AS product_price_idr,
          ct.order_lookup_code,
          ct.assigned_staff_id, sa.full_name AS assigned_staff_name,
-         ct.focus_staff_id, fa.full_name AS focus_staff_name,
+         ct.focus_staff_id, fa.full_name AS focus_staff_name, fa.role AS focus_staff_role,
          ct.unanswered_since, ct.status,
          ct.last_message_at, ct.created_at,
          lm.body AS last_body,
@@ -191,6 +196,7 @@ export async function registerOpsChatRoutes(
         assignedStaffName: r.assigned_staff_name,
         focusStaffId: r.focus_staff_id,
         focusStaffName: r.focus_staff_name,
+        focusStaffRole: r.focus_staff_role,
         isUnanswered: r.unread_count > 0,
         unansweredSince: r.unanswered_since ? new Date(r.unanswered_since).toISOString() : null,
         status: r.status,
@@ -448,6 +454,7 @@ export async function registerOpsChatRoutes(
       assigned_staff_id: string | null;
       focus_staff_id: string | null;
       focus_staff_name: string | null;
+      focus_staff_role: string | null;
       unanswered_since: Date | null;
       status: string;
       last_message_at: Date;
@@ -458,7 +465,7 @@ export async function registerOpsChatRoutes(
               p.seo_slug AS product_slug, p.public_id_a AS product_pub_a, p.public_id_b AS product_pub_b,
               (SELECT MIN(COALESCE(pv.sale_price_idr, pv.price_idr)) FROM commerce.product_variants pv WHERE pv.product_id = p.id)::text AS product_price_idr,
               ct.order_lookup_code, ct.assigned_staff_id,
-              ct.focus_staff_id, fa.full_name AS focus_staff_name,
+              ct.focus_staff_id, fa.full_name AS focus_staff_name, fa.role AS focus_staff_role,
               ct.unanswered_since, ct.status, ct.last_message_at
        FROM commerce.chat_threads ct
        JOIN auth_customer.users u ON u.id = ct.user_id
@@ -513,6 +520,7 @@ export async function registerOpsChatRoutes(
         assignedStaffId: thread.assigned_staff_id,
         focusStaffId: thread.focus_staff_id,
         focusStaffName: thread.focus_staff_name,
+        focusStaffRole: thread.focus_staff_role,
         isUnanswered,
         unansweredSince: thread.unanswered_since ? new Date(thread.unanswered_since).toISOString() : null,
         status: thread.status,
@@ -789,43 +797,86 @@ export async function registerOpsChatRoutes(
       };
     }
 
-    // Exclusive Focus Chat lock (2B): non-owners cannot steal or release focus directly
-    if (hasFocusMode && before.focus_staff_id && before.focus_staff_id !== staff.id) {
-      throw new AppError(
-        409,
-        "CHAT_FOCUSED_BY_OTHER_ADMIN",
-        `This chat is focused by ${before.focus_staff_name ?? "another admin"} — read-only until released.`
+    // Atomic exclusive Focus Chat lock (2B / FR-1100-15): non-owners cannot mutate status, assignee, or focus
+    const client = await deps.pool.connect();
+    let updated: {
+      id: string;
+      status: string;
+      assigned_staff_id: string | null;
+      focus_staff_id: string | null;
+    };
+    try {
+      await client.query("BEGIN");
+      const lockRes = await client.query<{
+        id: string;
+        status: string;
+        assigned_staff_id: string | null;
+        focus_staff_id: string | null;
+        focus_staff_name: string | null;
+      }>(
+        `SELECT ct.id, ct.status, ct.assigned_staff_id, ct.focus_staff_id, fa.full_name AS focus_staff_name
+         FROM commerce.chat_threads ct
+         LEFT JOIN auth_staff.staff_accounts fa ON fa.id = ct.focus_staff_id
+         WHERE ct.id = $1
+         FOR UPDATE OF ct`,
+        [req.params.threadId]
       );
-    }
+      const locked = lockRes.rows[0];
+      if (!locked) {
+        await client.query("ROLLBACK");
+        throw new AppError(404, "CHAT_THREAD_NOT_FOUND", "Chat thread not found");
+      }
+      if (locked.focus_staff_id && locked.focus_staff_id !== staff.id) {
+        await client.query("ROLLBACK");
+        throw new AppError(
+          409,
+          "CHAT_FOCUSED_BY_OTHER_ADMIN",
+          `This chat is focused by ${locked.focus_staff_name ?? "another admin"} — read-only until released.`
+        );
+      }
 
-    const res = await deps.pool.query(
-      `UPDATE commerce.chat_threads
-       SET status = COALESCE($2, status),
-           assigned_staff_id = CASE
-             WHEN $3::boolean THEN $4
-             WHEN $5::boolean AND $6::boolean THEN $4
-             WHEN $7::boolean THEN $8
-             ELSE assigned_staff_id
-           END,
-           focus_staff_id = CASE
-             WHEN $5::boolean AND $6::boolean THEN $4
-             WHEN $5::boolean AND NOT $6::boolean THEN NULL
-             ELSE focus_staff_id
-           END
-       WHERE id = $1
-       RETURNING id, status, assigned_staff_id, focus_staff_id`,
-      [
-        req.params.threadId,
-        body.status ?? null,
-        Boolean(body.assignToSelf),
-        staff.id,
-        hasFocusMode,
-        Boolean(body.focusMode),
-        hasExplicitAssignee,
-        body.assignedStaffId ?? null,
-      ]
-    );
-    const updated = res.rows[0]!;
+      const res = await client.query<{
+        id: string;
+        status: string;
+        assigned_staff_id: string | null;
+        focus_staff_id: string | null;
+      }>(
+        `UPDATE commerce.chat_threads
+         SET status = COALESCE($2, status),
+             assigned_staff_id = CASE
+               WHEN $3::boolean THEN $4
+               WHEN $5::boolean AND $6::boolean THEN $4
+               WHEN $7::boolean THEN $8
+               ELSE assigned_staff_id
+             END,
+             focus_staff_id = CASE
+               WHEN $5::boolean AND $6::boolean THEN $4
+               WHEN $5::boolean AND NOT $6::boolean THEN NULL
+               ELSE focus_staff_id
+             END
+         WHERE id = $1
+         RETURNING id, status, assigned_staff_id, focus_staff_id`,
+        [
+          req.params.threadId,
+          body.status ?? null,
+          Boolean(body.assignToSelf),
+          staff.id,
+          hasFocusMode,
+          Boolean(body.focusMode),
+          hasExplicitAssignee,
+          body.assignedStaffId ?? null,
+        ]
+      );
+      updated = res.rows[0]!;
+      await client.query("COMMIT");
+    } catch (err) {
+      if (!(err instanceof AppError)) {
+        await client.query("ROLLBACK").catch(() => undefined);
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
 
     if (hasFocusMode) {
       await appendAuditLog(deps.pool, {

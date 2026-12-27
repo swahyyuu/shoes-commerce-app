@@ -13,6 +13,7 @@ import {
   escapeLike,
   generateNonSequentialId,
   generatePublicProductIdPair,
+  multiQueryEnumSchema,
   parseOrThrow,
   readPrivateWebp,
   saveProductImageWebp,
@@ -76,11 +77,11 @@ interface VariantRow {
 
 const ProductsListQuerySchema = z.object({
   q: z.string().trim().max(80).optional(),
-  origin: BrandOriginSchema.optional(),
-  gender: GenderSchema.optional(),
-  activityCategory: ActivityCategorySchema.optional(),
-  brand: z.string().trim().max(60).optional(),
-  stockStatus: z.enum(["all", "low", "out", "drafts"]).default("all"),
+  origin: multiQueryEnumSchema(BrandOriginSchema),
+  gender: multiQueryEnumSchema(GenderSchema),
+  activityCategory: multiQueryEnumSchema(ActivityCategorySchema),
+  brand: multiQueryEnumSchema(z.string().trim().min(1).max(60)),
+  stockStatus: multiQueryEnumSchema(z.enum(["in_stock", "low", "out", "drafts", "archived"])),
   includeArchived: z.coerce.boolean().default(false),
   includeDeleted: z.coerce.boolean().default(false),
 });
@@ -492,24 +493,24 @@ export async function registerProductsRoutes(
     if (!query.includeDeleted) {
       where.push("p.deleted_at IS NULL");
     }
-    if (!query.includeArchived) {
+    if (!query.includeArchived && !query.stockStatus?.includes("archived")) {
       where.push("p.archived_at IS NULL");
     }
-    if (query.origin) {
+    if (query.origin && query.origin.length > 0) {
       params.push(query.origin);
-      where.push(`p.brand_origin = $${params.length}`);
+      where.push(`p.brand_origin = ANY($${params.length}::text[])`);
     }
-    if (query.gender) {
+    if (query.gender && query.gender.length > 0) {
       params.push(query.gender);
-      where.push(`p.gender = $${params.length}`);
+      where.push(`p.gender = ANY($${params.length}::text[])`);
     }
-    if (query.activityCategory) {
+    if (query.activityCategory && query.activityCategory.length > 0) {
       params.push(query.activityCategory);
-      where.push(`p.activity_category = $${params.length}`);
+      where.push(`p.activity_category = ANY($${params.length}::text[])`);
     }
-    if (query.brand) {
-      params.push(query.brand);
-      where.push(`LOWER(p.brand) = LOWER($${params.length})`);
+    if (query.brand && query.brand.length > 0) {
+      params.push(query.brand.map((b) => b.toLowerCase()));
+      where.push(`LOWER(p.brand) = ANY($${params.length}::text[])`);
     }
     if (query.q) {
       params.push(`%${escapeLike(query.q)}%`);
@@ -581,18 +582,21 @@ export async function registerProductsRoutes(
       formatProductWithVariants(p, varsByProd.get(p.id) ?? [])
     );
 
-    if (query.stockStatus === "low") {
-      formatted = formatted.filter(
-        (p) =>
-          !p.isDraft &&
-          p.variants.some((v) => v.stockAvailable > 0 && v.stockAvailable <= v.lowStockThreshold)
-      );
-    } else if (query.stockStatus === "out") {
-      formatted = formatted.filter(
-        (p) => !p.isDraft && p.variants.reduce((sum, v) => sum + v.stockAvailable, 0) === 0
-      );
-    } else if (query.stockStatus === "drafts") {
-      formatted = formatted.filter((p) => p.isDraft);
+    if (query.stockStatus && query.stockStatus.length > 0) {
+      const wanted = new Set(query.stockStatus);
+      formatted = formatted.filter((p) => {
+        if (wanted.has("archived") && p.archivedAt) return true;
+        if (wanted.has("drafts") && p.isDraft) return true;
+        if (p.isDraft || p.archivedAt) return false;
+        const totalStock = p.variants.reduce((sum, v) => sum + v.stockAvailable, 0);
+        const hasLow = p.variants.some(
+          (v) => v.stockAvailable > 0 && v.stockAvailable <= v.lowStockThreshold
+        );
+        if (wanted.has("out") && totalStock === 0) return true;
+        if (wanted.has("low") && hasLow) return true;
+        if (wanted.has("in_stock") && totalStock > 0 && !hasLow) return true;
+        return false;
+      });
     }
 
     return { products: formatted, kpis };

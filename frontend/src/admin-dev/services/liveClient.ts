@@ -132,6 +132,7 @@ export interface LiveOpsChatThreadSummary {
   assignedStaffName?: string | null;
   focusStaffId?: string | null;
   focusStaffName?: string | null;
+  focusStaffRole?: string | null;
   isUnanswered?: boolean;
   unansweredSince?: string | null;
   status: string;

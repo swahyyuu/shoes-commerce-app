@@ -74,12 +74,11 @@ export function DashboardPage() {
   const bucket = searchParams.get("bucket") || "active_all";
   const [trackerPage, setTrackerPage] = useState(1);
 
-  // Net Revenue chart Apply-gated date range (preset OR custom dateFrom/dateTo)
+  // Net Revenue chart Apply-gated custom date range (defaults to last 14 days when empty)
   const [revenueFilter, setRevenueFilter] = useState<{
-    range: "7d" | "14d" | "30d";
     dateFrom: string;
     dateTo: string;
-  }>({ range: "14d", dateFrom: "", dateTo: "" });
+  }>({ dateFrom: "", dateTo: "" });
   const [draftRevenueFilter, setDraftRevenueFilter] = useState(revenueFilter);
 
   // Recent Incoming Orders Apply-gated filter
@@ -171,7 +170,6 @@ export function DashboardPage() {
     opsLiveApi
       .getDashboard({
         bucket,
-        range: revenueFilter.range,
         dateFrom: revenueFilter.dateFrom || undefined,
         dateTo: revenueFilter.dateTo || undefined,
         status: orderFilter.status || undefined,
@@ -244,7 +242,7 @@ export function DashboardPage() {
     };
   }, [liveMode, isManagerOrDev]);
 
-  const rangeDays = revenueFilter.range === "7d" ? 7 : revenueFilter.range === "30d" ? 30 : 14;
+  const defaultRevenueDays = 14;
 
   const revenueData = useMemo(() => {
     if (liveMode && liveOverview && liveOverview.revenueSeries.length > 0) {
@@ -260,12 +258,12 @@ export function DashboardPage() {
               d.dateIso.slice(0, 10) >= revenueFilter.dateFrom &&
               d.dateIso.slice(0, 10) <= revenueFilter.dateTo
           )
-        : SEED_ANALYTICS_30_DAYS.slice(-rangeDays);
+        : SEED_ANALYTICS_30_DAYS.slice(-defaultRevenueDays);
     return base.map((d) => ({
       label: formatDateWib(d.dateIso).slice(0, 6),
       netM: Number((d.netRevenueIdr / 1_000_000).toFixed(2)),
     }));
-  }, [liveMode, liveOverview, revenueFilter, rangeDays]);
+  }, [liveMode, liveOverview, revenueFilter]);
 
   const totalRangeM = useMemo(
     () => revenueData.reduce((sum, d) => sum + d.netM, 0),
@@ -378,12 +376,7 @@ export function DashboardPage() {
     setSearchParams(next, { replace: true });
   };
 
-  const revenueActiveCount =
-    revenueFilter.dateFrom || revenueFilter.dateTo
-      ? 1
-      : revenueFilter.range !== "14d"
-        ? 1
-        : 0;
+  const revenueActiveCount = revenueFilter.dateFrom || revenueFilter.dateTo ? 1 : 0;
   const orderFilterActiveCount =
     (orderFilter.status ? 1 : 0) +
     (orderFilter.q ? 1 : 0) +
@@ -553,7 +546,7 @@ export function DashboardPage() {
                 <p className="text-[11.5px] text-[var(--text-muted)]">
                   {revenueFilter.dateFrom && revenueFilter.dateTo
                     ? `${revenueFilter.dateFrom} to ${revenueFilter.dateTo}`
-                    : `Last ${rangeDays} days`}
+                    : `Last ${defaultRevenueDays} days`}
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -567,41 +560,17 @@ export function DashboardPage() {
                   testId="dashboard-revenue-kebab-btn"
                   activeCount={revenueActiveCount}
                   hasDraftChanges={
-                    draftRevenueFilter.range !== revenueFilter.range ||
                     draftRevenueFilter.dateFrom !== revenueFilter.dateFrom ||
                     draftRevenueFilter.dateTo !== revenueFilter.dateTo
                   }
                   onOpen={() => setDraftRevenueFilter(revenueFilter)}
                   onApply={() => setRevenueFilter(draftRevenueFilter)}
                   onReset={() => {
-                    const resetVal = { range: "14d" as const, dateFrom: "", dateTo: "" };
+                    const resetVal = { dateFrom: "", dateTo: "" };
                     setDraftRevenueFilter(resetVal);
                     setRevenueFilter(resetVal);
                   }}
                 >
-                  <div className="space-y-2">
-                    <span className="font-medium block">Quick Range</span>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {(["7d", "14d", "30d"] as const).map((preset) => (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() =>
-                            setDraftRevenueFilter({ range: preset, dateFrom: "", dateTo: "" })
-                          }
-                          className={`h-8 rounded-[var(--radius-sm)] border text-[12px] font-semibold cursor-pointer ${
-                            !draftRevenueFilter.dateFrom &&
-                            !draftRevenueFilter.dateTo &&
-                            draftRevenueFilter.range === preset
-                              ? "border-[var(--brand-primary-aa)] bg-[var(--bg-peach-soft)] text-[var(--brand-link-aa)]"
-                              : "border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
-                          }`}
-                        >
-                          {preset.toUpperCase()}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
                   <div className="grid grid-cols-2 gap-2">
                     <label className="block">
                       <span className="font-medium block mb-1">From Date</span>

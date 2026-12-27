@@ -33,6 +33,10 @@ import {
   downloadBlobFile,
 } from "../utils/reportExport";
 import { FilterPopover } from "../components/FilterPopover";
+import {
+  FilterChecklistGroup,
+  serializeMultiParam,
+} from "../components/FilterChecklistGroup";
 import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 import { ExportFormatMenu, type ExportFormat } from "../components/ExportFormatMenu";
 import {
@@ -106,24 +110,37 @@ export function AdminReportsPage() {
   const endDate = searchParams.get("endDate") || "2026-12-20";
 
   const [search, setSearch] = useState("");
-  const [paymentFilter, setPaymentFilter] = useState("");
-  const [courierFilter, setCourierFilter] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
-  const [draftFilters, setDraftFilters] = useState({
+  const [paymentFilters, setPaymentFilters] = useState<string[]>([]);
+  const [courierFilters, setCourierFilters] = useState<string[]>([]);
+  const [statusFilters, setStatusFilters] = useState<string[]>([]);
+  const [draftFilters, setDraftFilters] = useState<{
+    startDate: string;
+    endDate: string;
+    payments: string[];
+    couriers: string[];
+    statuses: string[];
+  }>({
     startDate,
     endDate,
-    payment: "",
-    courier: "",
-    status: "",
+    payments: [],
+    couriers: [],
+    statuses: [],
   });
   // Independent Apply-gated filters for Reconciled Transactions table
-  const [txFilters, setTxFilters] = useState({
+  const [txFilters, setTxFilters] = useState<{
+    dateFrom: string;
+    dateTo: string;
+    statuses: string[];
+    payments: string[];
+    promos: string[];
+    sort: "newest" | "oldest";
+  }>({
     dateFrom: "",
     dateTo: "",
-    status: "",
-    payment: "",
-    promo: "all" as "all" | "coupon" | "flash_sale" | "standard",
-    sort: "newest" as "newest" | "oldest",
+    statuses: [],
+    payments: [],
+    promos: [],
+    sort: "newest",
   });
   const [draftTxFilters, setDraftTxFilters] = useState(txFilters);
   const [rowsPerPage, setRowsPerPage] = useState(5);
@@ -235,18 +252,37 @@ export function AdminReportsPage() {
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
     const out = allOrders.filter((o) => {
-      if (paymentFilter && o.paymentChannel.toLowerCase() !== paymentFilter.toLowerCase()) return false;
-      if (courierFilter && !o.courierName.toLowerCase().includes(courierFilter.toLowerCase())) return false;
-      if (statusFilter && o.status !== statusFilter) return false;
+      if (
+        paymentFilters.length > 0 &&
+        !paymentFilters.some((p) => o.paymentChannel.toLowerCase() === p.toLowerCase())
+      ) {
+        return false;
+      }
+      if (
+        courierFilters.length > 0 &&
+        !courierFilters.some((c) => o.courierName.toLowerCase().includes(c.toLowerCase()))
+      ) {
+        return false;
+      }
+      if (statusFilters.length > 0 && !statusFilters.includes(o.status)) return false;
       // Table-scoped Apply-gated Reconciled Transactions filters
-      if (txFilters.payment && o.paymentChannel.toLowerCase() !== txFilters.payment.toLowerCase()) return false;
-      if (txFilters.status && o.status !== txFilters.status) return false;
+      if (
+        txFilters.payments.length > 0 &&
+        !txFilters.payments.some((p) => o.paymentChannel.toLowerCase() === p.toLowerCase())
+      ) {
+        return false;
+      }
+      if (txFilters.statuses.length > 0 && !txFilters.statuses.includes(o.status)) return false;
       if (txFilters.dateFrom && o.createdAt.slice(0, 10) < txFilters.dateFrom) return false;
       if (txFilters.dateTo && o.createdAt.slice(0, 10) > txFilters.dateTo) return false;
       const hasCoupon = Boolean((o.couponCode && o.couponCode.trim() !== "") || o.discountIdr > 0);
-      if (txFilters.promo === "coupon" && !hasCoupon) return false;
-      if (txFilters.promo === "flash_sale" && (hasCoupon || !o.isFlashSale)) return false;
-      if (txFilters.promo === "standard" && (hasCoupon || o.isFlashSale)) return false;
+      if (txFilters.promos.length > 0) {
+        const matchesPromo =
+          (txFilters.promos.includes("coupon") && hasCoupon) ||
+          (txFilters.promos.includes("flash_sale") && !hasCoupon && o.isFlashSale) ||
+          (txFilters.promos.includes("standard") && !hasCoupon && !o.isFlashSale);
+        if (!matchesPromo) return false;
+      }
       if (
         q &&
         !o.lookupCode.toLowerCase().includes(q) &&
@@ -262,11 +298,11 @@ export function AdminReportsPage() {
       const diff = Date.parse(a.createdAt) - Date.parse(b.createdAt);
       return txFilters.sort === "oldest" ? diff : -diff;
     });
-  }, [allOrders, search, paymentFilter, courierFilter, statusFilter, txFilters]);
+  }, [allOrders, search, paymentFilters, courierFilters, statusFilters, txFilters]);
 
   useEffect(() => {
     setPage(1);
-  }, [search, paymentFilter, courierFilter, statusFilter, txFilters, rowsPerPage, startDate, endDate]);
+  }, [search, paymentFilters, courierFilters, statusFilters, txFilters, rowsPerPage, startDate, endDate]);
 
   if (role === "ordinary_admin") {
     return (
@@ -353,9 +389,9 @@ export function AdminReportsPage() {
 
   const txFilterActiveCount =
     (txFilters.dateFrom || txFilters.dateTo ? 1 : 0) +
-    (txFilters.status ? 1 : 0) +
-    (txFilters.payment ? 1 : 0) +
-    (txFilters.promo !== "all" ? 1 : 0) +
+    txFilters.statuses.length +
+    txFilters.payments.length +
+    txFilters.promos.length +
     (txFilters.sort !== "newest" ? 1 : 0);
 
   const txSuggestions: AutocompleteSuggestion[] = allOrders.map((o) => ({
@@ -367,9 +403,9 @@ export function AdminReportsPage() {
   }));
 
   const activeFilterCount =
-    (paymentFilter ? 1 : 0) +
-    (courierFilter ? 1 : 0) +
-    (statusFilter ? 1 : 0) +
+    paymentFilters.length +
+    courierFilters.length +
+    statusFilters.length +
     (startDate !== "2026-12-01" || endDate !== "2026-12-20" ? 1 : 0);
 
   const handleExport = async (format: ExportFormat) => {
@@ -378,9 +414,9 @@ export function AdminReportsPage() {
     if (liveMode) {
       try {
         const { blob, filename } = await opsLiveApi.exportReportBinary(startDate, endDate, format, {
-          paymentChannel: paymentFilter || undefined,
-          courier: courierFilter || undefined,
-          orderStatus: statusFilter || undefined,
+          paymentChannel: paymentFilters.length > 0 ? serializeMultiParam(paymentFilters) : undefined,
+          courier: courierFilters.length > 0 ? serializeMultiParam(courierFilters) : undefined,
+          orderStatus: statusFilters.length > 0 ? serializeMultiParam(statusFilters) : undefined,
           q: search.trim() || undefined,
         });
         downloadBlobFile(filename, blob);
@@ -493,17 +529,17 @@ export function AdminReportsPage() {
             hasDraftChanges={
               draftFilters.startDate !== startDate ||
               draftFilters.endDate !== endDate ||
-              draftFilters.payment !== paymentFilter ||
-              draftFilters.courier !== courierFilter ||
-              draftFilters.status !== statusFilter
+              serializeMultiParam(draftFilters.payments) !== serializeMultiParam(paymentFilters) ||
+              serializeMultiParam(draftFilters.couriers) !== serializeMultiParam(courierFilters) ||
+              serializeMultiParam(draftFilters.statuses) !== serializeMultiParam(statusFilters)
             }
             onOpen={() =>
               setDraftFilters({
                 startDate,
                 endDate,
-                payment: paymentFilter,
-                courier: courierFilter,
-                status: statusFilter,
+                payments: paymentFilters,
+                couriers: courierFilters,
+                statuses: statusFilters,
               })
             }
             onApply={() => {
@@ -513,22 +549,22 @@ export function AdminReportsPage() {
               if (draftFilters.endDate) next.set("endDate", draftFilters.endDate);
               else next.delete("endDate");
               setSearchParams(next, { replace: true });
-              setPaymentFilter(draftFilters.payment);
-              setCourierFilter(draftFilters.courier);
-              setStatusFilter(draftFilters.status);
+              setPaymentFilters(draftFilters.payments);
+              setCourierFilters(draftFilters.couriers);
+              setStatusFilters(draftFilters.statuses);
               setPage(1);
             }}
             onReset={() => {
               setDraftFilters({
                 startDate: "2026-12-01",
                 endDate: "2026-12-20",
-                payment: "",
-                courier: "",
-                status: "",
+                payments: [],
+                couriers: [],
+                statuses: [],
               });
-              setPaymentFilter("");
-              setCourierFilter("");
-              setStatusFilter("");
+              setPaymentFilters([]);
+              setCourierFilters([]);
+              setStatusFilters([]);
               setSearchParams({}, { replace: true });
               setPage(1);
             }}
@@ -555,50 +591,36 @@ export function AdminReportsPage() {
                 />
               </label>
             </div>
-            <label className="block">
-              <span className="font-medium block mb-1">Payment</span>
-              <select
-                aria-label="Filter payment method"
-                value={draftFilters.payment}
-                onChange={(e) => setDraftFilters((d) => ({ ...d, payment: e.target.value }))}
-                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              >
-                <option value="">All Payments</option>
-                {paymentOptions.map((p) => (
-                  <option key={p} value={p}>{p}</option>
-                ))}
-              </select>
-            </label>
-            <label className="block">
-              <span className="font-medium block mb-1">Courier</span>
-              <select
-                aria-label="Filter courier"
-                value={draftFilters.courier}
-                onChange={(e) => setDraftFilters((d) => ({ ...d, courier: e.target.value }))}
-                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              >
-                <option value="">All Couriers</option>
-                {courierOptions.map((c) => (
-                  <option key={c} value={c}>{c}</option>
-                ))}
-              </select>
-            </label>
-            <label className="block">
-              <span className="font-medium block mb-1">Status</span>
-              <select
-                aria-label="Filter status"
-                value={draftFilters.status}
-                onChange={(e) => setDraftFilters((d) => ({ ...d, status: e.target.value }))}
-                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              >
-                <option value="">All Statuses</option>
-                <option value="paid">Paid</option>
-                <option value="packing">Packing</option>
-                <option value="shipped">Shipping</option>
-                <option value="delivered">Delivered</option>
-                <option value="pending_payment">Pending Payment</option>
-              </select>
-            </label>
+            <FilterChecklistGroup
+              label="Payment"
+              testIdPrefix="reports-filter-payment"
+              selected={draftFilters.payments}
+              onChange={(payments) => setDraftFilters((d) => ({ ...d, payments }))}
+              options={paymentOptions.map((p) => ({
+                value: p,
+                label: SUPPORTED_PAYMENT_CHANNEL_LABELS[p] ?? p,
+              }))}
+            />
+            <FilterChecklistGroup
+              label="Courier"
+              testIdPrefix="reports-filter-courier"
+              selected={draftFilters.couriers}
+              onChange={(couriers) => setDraftFilters((d) => ({ ...d, couriers }))}
+              options={courierOptions.map((c) => ({ value: c, label: c }))}
+            />
+            <FilterChecklistGroup
+              label="Status"
+              testIdPrefix="reports-filter-status"
+              selected={draftFilters.statuses}
+              onChange={(statuses) => setDraftFilters((d) => ({ ...d, statuses }))}
+              options={[
+                { value: "paid", label: "Paid" },
+                { value: "packing", label: "Packing" },
+                { value: "shipped", label: "Shipping" },
+                { value: "delivered", label: "Delivered" },
+                { value: "pending_payment", label: "Pending Payment" },
+              ]}
+            />
           </FilterPopover>
           <ExportFormatMenu
             label="Generate Report"
@@ -762,9 +784,9 @@ export function AdminReportsPage() {
               hasDraftChanges={
                 draftTxFilters.dateFrom !== txFilters.dateFrom ||
                 draftTxFilters.dateTo !== txFilters.dateTo ||
-                draftTxFilters.status !== txFilters.status ||
-                draftTxFilters.payment !== txFilters.payment ||
-                draftTxFilters.promo !== txFilters.promo ||
+                serializeMultiParam(draftTxFilters.statuses) !== serializeMultiParam(txFilters.statuses) ||
+                serializeMultiParam(draftTxFilters.payments) !== serializeMultiParam(txFilters.payments) ||
+                serializeMultiParam(draftTxFilters.promos) !== serializeMultiParam(txFilters.promos) ||
                 draftTxFilters.sort !== txFilters.sort
               }
               onOpen={() => setDraftTxFilters(txFilters)}
@@ -776,9 +798,9 @@ export function AdminReportsPage() {
                 const empty = {
                   dateFrom: "",
                   dateTo: "",
-                  status: "",
-                  payment: "",
-                  promo: "all" as const,
+                  statuses: [] as string[],
+                  payments: [] as string[],
+                  promos: [] as string[],
                   sort: "newest" as const,
                 };
                 setDraftTxFilters(empty);
@@ -812,66 +834,42 @@ export function AdminReportsPage() {
                   />
                 </label>
               </div>
-              <label className="block">
-                <span className="font-medium block mb-1">Order / Payment Status</span>
-                <select
-                  aria-label="Filter reconciled transactions by status"
-                  data-testid="reports-reconciled-status-select"
-                  value={draftTxFilters.status}
-                  onChange={(e) =>
-                    setDraftTxFilters((d) => ({ ...d, status: e.target.value }))
-                  }
-                  className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-                >
-                  <option value="">All Statuses</option>
-                  <option value="paid">Paid</option>
-                  <option value="packing">Packing</option>
-                  <option value="shipped">Shipping</option>
-                  <option value="delivered">Delivered</option>
-                  <option value="refunded">Refunded</option>
-                  <option value="cancelled">Cancelled</option>
-                  <option value="pending_payment">Pending Payment</option>
-                </select>
-              </label>
-              <label className="block">
-                <span className="font-medium block mb-1">Payment Method</span>
-                <select
-                  aria-label="Filter reconciled transactions by payment method"
-                  data-testid="reports-reconciled-payment-select"
-                  value={draftTxFilters.payment}
-                  onChange={(e) =>
-                    setDraftTxFilters((d) => ({ ...d, payment: e.target.value }))
-                  }
-                  className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-                >
-                  <option value="">All Payment Methods</option>
-                  {txPaymentOptions.map((ch) => (
-                    <option key={ch} value={ch}>
-                      {SUPPORTED_PAYMENT_CHANNEL_LABELS[ch] ?? ch}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="block">
-                <span className="font-medium block mb-1">Promo / Coupon Applied</span>
-                <select
-                  aria-label="Filter reconciled transactions by promo"
-                  data-testid="reports-reconciled-promo-select"
-                  value={draftTxFilters.promo}
-                  onChange={(e) =>
-                    setDraftTxFilters((d) => ({
-                      ...d,
-                      promo: e.target.value as "all" | "coupon" | "flash_sale" | "standard",
-                    }))
-                  }
-                  className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-                >
-                  <option value="all">All</option>
-                  <option value="coupon">With Coupon</option>
-                  <option value="flash_sale">Flash Sale</option>
-                  <option value="standard">Standard / No Promo</option>
-                </select>
-              </label>
+              <FilterChecklistGroup
+                label="Order / Payment Status"
+                testIdPrefix="reports-reconciled-status"
+                selected={draftTxFilters.statuses}
+                onChange={(statuses) => setDraftTxFilters((d) => ({ ...d, statuses }))}
+                options={[
+                  { value: "paid", label: "Paid" },
+                  { value: "packing", label: "Packing" },
+                  { value: "shipped", label: "Shipping" },
+                  { value: "delivered", label: "Delivered" },
+                  { value: "refunded", label: "Refunded" },
+                  { value: "cancelled", label: "Cancelled" },
+                  { value: "pending_payment", label: "Pending Payment" },
+                ]}
+              />
+              <FilterChecklistGroup
+                label="Payment Method"
+                testIdPrefix="reports-reconciled-payment"
+                selected={draftTxFilters.payments}
+                onChange={(payments) => setDraftTxFilters((d) => ({ ...d, payments }))}
+                options={txPaymentOptions.map((ch) => ({
+                  value: ch,
+                  label: SUPPORTED_PAYMENT_CHANNEL_LABELS[ch] ?? ch,
+                }))}
+              />
+              <FilterChecklistGroup
+                label="Promo / Coupon Applied"
+                testIdPrefix="reports-reconciled-promo"
+                selected={draftTxFilters.promos}
+                onChange={(promos) => setDraftTxFilters((d) => ({ ...d, promos }))}
+                options={[
+                  { value: "coupon", label: "With Coupon" },
+                  { value: "flash_sale", label: "Flash Sale" },
+                  { value: "standard", label: "Standard / No Promo" },
+                ]}
+              />
               <label className="block">
                 <span className="font-medium block mb-1">Sort Order</span>
                 <select

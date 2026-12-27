@@ -29,6 +29,10 @@ import type { OpsFlashSale, OpsFlashSaleItem, OpsProduct } from "../data/mockDat
 import { createAuditEntry, saveFlashSaleMock } from "../services/opsApi";
 import { opsLiveApi } from "../services/liveClient";
 import { FilterPopover } from "../components/FilterPopover";
+import {
+  FilterChecklistGroup,
+  serializeMultiParam,
+} from "../components/FilterChecklistGroup";
 import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 import { getFlashSaleProgressPercent } from "../utils/opsHelpers";
@@ -165,12 +169,14 @@ export function AdminFlashSalesOverviewPage() {
   const canWrite = role === "admin_manager" || role === "developer";
   const [activeTab, setActiveTab] = useState<"all" | "live" | "scheduled" | "paused" | "ended">("all");
   const [search, setSearch] = useState("");
-  const [pricingFilter, setPricingFilter] = useState<"all" | "uniform_percent" | "per_shoe_price">("all");
-  const [homepageFilter, setHomepageFilter] = useState<"all" | "shown" | "hidden">("all");
+  const [statusFilters, setStatusFilters] = useState<string[]>([]);
+  const [pricingFilters, setPricingFilters] = useState<string[]>([]);
+  const [homepageFilters, setHomepageFilters] = useState<string[]>([]);
   const [draftFilters, setDraftFilters] = useState<{
-    pricing: "all" | "uniform_percent" | "per_shoe_price";
-    homepage: "all" | "shown" | "hidden";
-  }>({ pricing: "all", homepage: "all" });
+    statuses: string[];
+    pricings: string[];
+    homepages: string[];
+  }>({ statuses: [], pricings: [], homepages: [] });
 
   const [confirmTarget, setConfirmTarget] = useState<{
     action: "pause" | "resume" | "end_early" | "cancel";
@@ -233,10 +239,24 @@ export function AdminFlashSalesOverviewPage() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return enriched.filter((f) => {
-      if (activeTab !== "all" && f.derived !== activeTab) return false;
-      if (pricingFilter !== "all" && (f.pricingMode ?? "uniform_percent") !== pricingFilter) return false;
-      if (homepageFilter === "shown" && f.showOnHomepage === false) return false;
-      if (homepageFilter === "hidden" && f.showOnHomepage !== false) return false;
+      if (statusFilters.length > 0) {
+        if (!statusFilters.includes(f.derived)) return false;
+      } else if (activeTab !== "all" && f.derived !== activeTab) {
+        return false;
+      }
+      if (
+        pricingFilters.length > 0 &&
+        !pricingFilters.includes(f.pricingMode ?? "uniform_percent")
+      ) {
+        return false;
+      }
+      if (homepageFilters.length > 0) {
+        const isShown = f.showOnHomepage !== false;
+        const matchesHomepage =
+          (homepageFilters.includes("shown") && isShown) ||
+          (homepageFilters.includes("hidden") && !isShown);
+        if (!matchesHomepage) return false;
+      }
       if (
         q &&
         !f.title.toLowerCase().includes(q) &&
@@ -247,7 +267,7 @@ export function AdminFlashSalesOverviewPage() {
       }
       return true;
     });
-  }, [enriched, activeTab, pricingFilter, homepageFilter, search]);
+  }, [enriched, activeTab, statusFilters, pricingFilters, homepageFilters, search]);
 
   if (!canWrite) {
     return (
@@ -539,47 +559,64 @@ export function AdminFlashSalesOverviewPage() {
           <FilterPopover
             label="Filters"
             testId="flash-filter-btn"
-            activeCount={(pricingFilter !== "all" ? 1 : 0) + (homepageFilter !== "all" ? 1 : 0)}
+            activeCount={statusFilters.length + pricingFilters.length + homepageFilters.length}
             hasDraftChanges={
-              draftFilters.pricing !== pricingFilter || draftFilters.homepage !== homepageFilter
+              serializeMultiParam(draftFilters.statuses) !== serializeMultiParam(statusFilters) ||
+              serializeMultiParam(draftFilters.pricings) !== serializeMultiParam(pricingFilters) ||
+              serializeMultiParam(draftFilters.homepages) !== serializeMultiParam(homepageFilters)
             }
-            onOpen={() => setDraftFilters({ pricing: pricingFilter, homepage: homepageFilter })}
+            onOpen={() =>
+              setDraftFilters({
+                statuses: statusFilters,
+                pricings: pricingFilters,
+                homepages: homepageFilters,
+              })
+            }
             onApply={() => {
-              setPricingFilter(draftFilters.pricing);
-              setHomepageFilter(draftFilters.homepage);
+              setStatusFilters(draftFilters.statuses);
+              setPricingFilters(draftFilters.pricings);
+              setHomepageFilters(draftFilters.homepages);
             }}
             onReset={() => {
-              setDraftFilters({ pricing: "all", homepage: "all" });
-              setPricingFilter("all");
-              setHomepageFilter("all");
+              setDraftFilters({ statuses: [], pricings: [], homepages: [] });
+              setStatusFilters([]);
+              setPricingFilters([]);
+              setHomepageFilters([]);
             }}
           >
-            <label className="block">
-              <span className="font-medium block mb-1">Pricing Mode</span>
-              <select
-                aria-label="Filter by pricing mode"
-                value={draftFilters.pricing}
-                onChange={(e) => setDraftFilters((d) => ({ ...d, pricing: e.target.value as typeof pricingFilter }))}
-                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              >
-                <option value="all">All Modes</option>
-                <option value="uniform_percent">Uniform %</option>
-                <option value="per_shoe_price">Per-Shoe Price</option>
-              </select>
-            </label>
-            <label className="block">
-              <span className="font-medium block mb-1">Homepage Strip</span>
-              <select
-                aria-label="Filter by homepage visibility"
-                value={draftFilters.homepage}
-                onChange={(e) => setDraftFilters((d) => ({ ...d, homepage: e.target.value as typeof homepageFilter }))}
-                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              >
-                <option value="all">All Campaigns</option>
-                <option value="shown">Shown on Homepage</option>
-                <option value="hidden">Landing Page Only</option>
-              </select>
-            </label>
+            <FilterChecklistGroup
+              label="Campaign Status"
+              testIdPrefix="flash-filter-status"
+              selected={draftFilters.statuses}
+              onChange={(statuses) => setDraftFilters((d) => ({ ...d, statuses }))}
+              options={[
+                { value: "live", label: "Live Now" },
+                { value: "scheduled", label: "Scheduled" },
+                { value: "paused", label: "Paused" },
+                { value: "ended", label: "Ended" },
+                { value: "draft", label: "Draft" },
+              ]}
+            />
+            <FilterChecklistGroup
+              label="Pricing Mode"
+              testIdPrefix="flash-filter-pricing"
+              selected={draftFilters.pricings}
+              onChange={(pricings) => setDraftFilters((d) => ({ ...d, pricings }))}
+              options={[
+                { value: "uniform_percent", label: "Uniform %" },
+                { value: "per_shoe_price", label: "Per-Shoe Price" },
+              ]}
+            />
+            <FilterChecklistGroup
+              label="Homepage Strip"
+              testIdPrefix="flash-filter-homepage"
+              selected={draftFilters.homepages}
+              onChange={(homepages) => setDraftFilters((d) => ({ ...d, homepages }))}
+              options={[
+                { value: "shown", label: "Shown on Homepage" },
+                { value: "hidden", label: "Landing Page Only" },
+              ]}
+            />
           </FilterPopover>
         </div>
 

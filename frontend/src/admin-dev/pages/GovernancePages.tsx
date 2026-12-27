@@ -44,6 +44,11 @@ import {
 import { opsLiveApi, type LiveAuditEntry } from "../services/liveClient";
 import { ExportFormatMenu, type ExportFormat } from "../components/ExportFormatMenu";
 import { FilterPopover } from "../components/FilterPopover";
+import {
+  FilterChecklistGroup,
+  parseMultiParam,
+  serializeMultiParam,
+} from "../components/FilterChecklistGroup";
 import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 import { PiiBreakGlassModal } from "../components/PiiBreakGlassModal";
@@ -427,9 +432,14 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
   } = useOps();
   const [searchParams, setSearchParams] = useSearchParams();
   const q = searchParams.get("q") || "";
-  const [roleFilter, setRoleFilter] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
-  const [draftStaffFilters, setDraftStaffFilters] = useState({ role: "", status: "" });
+  const [roleFilters, setRoleFilters] = useState<string[]>([]);
+  const [statusFilters, setStatusFilters] = useState<string[]>([]);
+  const [totpFilters, setTotpFilters] = useState<string[]>([]);
+  const [draftStaffFilters, setDraftStaffFilters] = useState<{
+    roles: string[];
+    statuses: string[];
+    totps: string[];
+  }>({ roles: [], statuses: [], totps: [] });
   const [openMenu, setOpenMenu] = useState<{ staff: OpsStaffMember; anchorRect: DOMRect } | null>(null);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -504,13 +514,18 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
   const [rulesConfirmOpen, setRulesConfirmOpen] = useState(false);
 
   const [histQuery, setHistQuery] = useState("");
-  const [histCategory, setHistCategory] = useState("all");
-  const [histRole, setHistRole] = useState("");
+  const [histCategories, setHistCategories] = useState<string[]>([]);
+  const [histRoles, setHistRoles] = useState<string[]>([]);
   const [histStartDate, setHistStartDate] = useState("");
   const [histEndDate, setHistEndDate] = useState("");
-  const [draftHistFilters, setDraftHistFilters] = useState({
-    category: "all",
-    role: "",
+  const [draftHistFilters, setDraftHistFilters] = useState<{
+    categories: string[];
+    roles: string[];
+    startDate: string;
+    endDate: string;
+  }>({
+    categories: [],
+    roles: [],
     startDate: "",
     endDate: "",
   });
@@ -550,8 +565,18 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
       })
       .catch(() => undefined);
     const req = devMode
-      ? opsLiveApi.getAdminAudit({ category: histCategory, q: histQuery, page: histPage, limit: 50 })
-      : opsLiveApi.getStaffAudit({ category: histCategory, q: histQuery, page: histPage, limit: 50 });
+      ? opsLiveApi.getAdminAudit({
+          category: histCategories.length === 1 ? histCategories[0] : "all",
+          q: histQuery,
+          page: histPage,
+          limit: 50,
+        })
+      : opsLiveApi.getStaffAudit({
+          category: histCategories.length === 1 ? histCategories[0] : "all",
+          q: histQuery,
+          page: histPage,
+          limit: 50,
+        });
     req
       .then((res) => {
         if (active) setLiveAudit(res.entries);
@@ -565,14 +590,22 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
     return () => {
       active = false;
     };
-  }, [liveMode, allowed, devMode, histCategory, histQuery, histPage]);
+  }, [liveMode, allowed, devMode, histCategories, histQuery, histPage]);
 
   const scopedAll = devMode ? staffList : staffList.filter((s) => s.role === "ordinary_admin");
   const rows = scopedAll.filter((s) => {
-    if (roleFilter && s.role !== roleFilter) return false;
-    if (statusFilter === "active" && (s.suspended || !s.totpEnabled)) return false;
-    if (statusFilter === "pending" && (s.suspended || s.totpEnabled)) return false;
-    if (statusFilter === "suspended" && !s.suspended) return false;
+    if (roleFilters.length > 0 && !roleFilters.includes(s.role)) return false;
+    if (statusFilters.length > 0) {
+      const derivedSt = s.suspended ? "suspended" : s.totpEnabled ? "active" : "pending";
+      if (!statusFilters.includes(derivedSt)) return false;
+    }
+    if (totpFilters.length > 0) {
+      const matchesTotp =
+        (totpFilters.includes("enabled") && s.totpEnabled) ||
+        (totpFilters.includes("pending") && !s.totpEnabled) ||
+        (totpFilters.includes("locked") && Boolean(s.suspended));
+      if (!matchesTotp) return false;
+    }
     if (
       q.trim() &&
       !s.fullName.toLowerCase().includes(q.toLowerCase()) &&
@@ -620,8 +653,13 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
             at: a.at,
           }));
     return base.filter((e) => {
-      if (!matchesAccountCategory(e, histCategory)) return false;
-      if (histRole && e.actorRole !== histRole) return false;
+      if (
+        histCategories.length > 0 &&
+        !histCategories.some((cat) => matchesAccountCategory(e, cat))
+      ) {
+        return false;
+      }
+      if (histRoles.length > 0 && !histRoles.includes(e.actorRole)) return false;
       if (histStartDate && Date.parse(e.at) < Date.parse(histStartDate)) return false;
       if (histEndDate && Date.parse(e.at) > Date.parse(`${histEndDate}T23:59:59+07:00`)) return false;
       if (!histQuery.trim()) return true;
@@ -633,7 +671,7 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
         e.details.toLowerCase().includes(needle)
       );
     });
-  }, [liveMode, liveAudit, auditLogs, histCategory, histRole, histStartDate, histEndDate, histQuery]);
+  }, [liveMode, liveAudit, auditLogs, histCategories, histRoles, histStartDate, histEndDate, histQuery]);
 
   if (!allowed) {
     return (
@@ -650,8 +688,8 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
   const pagedHistory = accountHistory.slice((histPage - 1) * pageSize, histPage * pageSize);
   const totpRate = totalCount > 0 ? Math.round((totpEnabledCount / totalCount) * 100) : 0;
   const histFilterCount =
-    (histCategory !== "all" ? 1 : 0) +
-    (histRole ? 1 : 0) +
+    histCategories.length +
+    histRoles.length +
     (histStartDate ? 1 : 0) +
     (histEndDate ? 1 : 0);
 
@@ -822,49 +860,66 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
               <FilterPopover
                 label="Filters"
                 testId="staff-table-filter-btn"
-                activeCount={(roleFilter ? 1 : 0) + (statusFilter ? 1 : 0)}
+                activeCount={roleFilters.length + statusFilters.length + totpFilters.length}
                 hasDraftChanges={
-                  draftStaffFilters.role !== roleFilter || draftStaffFilters.status !== statusFilter
+                  serializeMultiParam(draftStaffFilters.roles) !== serializeMultiParam(roleFilters) ||
+                  serializeMultiParam(draftStaffFilters.statuses) !== serializeMultiParam(statusFilters) ||
+                  serializeMultiParam(draftStaffFilters.totps) !== serializeMultiParam(totpFilters)
                 }
-                onOpen={() => setDraftStaffFilters({ role: roleFilter, status: statusFilter })}
+                onOpen={() =>
+                  setDraftStaffFilters({
+                    roles: roleFilters,
+                    statuses: statusFilters,
+                    totps: totpFilters,
+                  })
+                }
                 onApply={() => {
-                  setRoleFilter(draftStaffFilters.role);
-                  setStatusFilter(draftStaffFilters.status);
+                  setRoleFilters(draftStaffFilters.roles);
+                  setStatusFilters(draftStaffFilters.statuses);
+                  setTotpFilters(draftStaffFilters.totps);
                 }}
                 onReset={() => {
-                  setDraftStaffFilters({ role: "", status: "" });
-                  setRoleFilter("");
-                  setStatusFilter("");
+                  setDraftStaffFilters({ roles: [], statuses: [], totps: [] });
+                  setRoleFilters([]);
+                  setStatusFilters([]);
+                  setTotpFilters([]);
                 }}
               >
                 {devMode && (
-                  <label className="block space-y-1">
-                    <span className="font-medium text-[var(--text-secondary)]">Role Tier</span>
-                    <select
-                      value={draftStaffFilters.role}
-                      onChange={(e) => setDraftStaffFilters((d) => ({ ...d, role: e.target.value }))}
-                      className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-                    >
-                      <option value="">All Tiers</option>
-                      <option value="ordinary_admin">Basic Admin</option>
-                      <option value="admin_manager">Admin Manager</option>
-                      <option value="developer">Developer</option>
-                    </select>
-                  </label>
+                  <FilterChecklistGroup
+                    label="Role Tier"
+                    testIdPrefix="staff-filter-role"
+                    selected={draftStaffFilters.roles}
+                    onChange={(roles) => setDraftStaffFilters((d) => ({ ...d, roles }))}
+                    options={[
+                      { value: "ordinary_admin", label: "Basic Admin" },
+                      { value: "admin_manager", label: "Admin Manager" },
+                      { value: "developer", label: "Developer" },
+                    ]}
+                  />
                 )}
-                <label className="block space-y-1">
-                  <span className="font-medium text-[var(--text-secondary)]">Account Status</span>
-                  <select
-                    value={draftStaffFilters.status}
-                    onChange={(e) => setDraftStaffFilters((d) => ({ ...d, status: e.target.value }))}
-                    className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-                  >
-                    <option value="">All Statuses</option>
-                    <option value="active">Active (TOTP Enabled)</option>
-                    <option value="pending">Pending Onboarding</option>
-                    <option value="suspended">Suspended</option>
-                  </select>
-                </label>
+                <FilterChecklistGroup
+                  label="Account Status"
+                  testIdPrefix="staff-filter-status"
+                  selected={draftStaffFilters.statuses}
+                  onChange={(statuses) => setDraftStaffFilters((d) => ({ ...d, statuses }))}
+                  options={[
+                    { value: "active", label: "Active (TOTP Enabled)" },
+                    { value: "pending", label: "Pending Onboarding" },
+                    { value: "suspended", label: "Suspended" },
+                  ]}
+                />
+                <FilterChecklistGroup
+                  label="2FA / Lock State"
+                  testIdPrefix="staff-filter-totp"
+                  selected={draftStaffFilters.totps}
+                  onChange={(totps) => setDraftStaffFilters((d) => ({ ...d, totps }))}
+                  options={[
+                    { value: "enabled", label: "2FA Enabled" },
+                    { value: "pending", label: "2FA Pending" },
+                    { value: "locked", label: "Locked / Suspended" },
+                  ]}
+                />
               </FilterPopover>
             </div>
           </div>
@@ -1038,62 +1093,58 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
               testId="staff-history-filter-btn"
               activeCount={histFilterCount}
               hasDraftChanges={
-                draftHistFilters.category !== histCategory ||
-                draftHistFilters.role !== histRole ||
+                serializeMultiParam(draftHistFilters.categories) !== serializeMultiParam(histCategories) ||
+                serializeMultiParam(draftHistFilters.roles) !== serializeMultiParam(histRoles) ||
                 draftHistFilters.startDate !== histStartDate ||
                 draftHistFilters.endDate !== histEndDate
               }
               onOpen={() =>
                 setDraftHistFilters({
-                  category: histCategory,
-                  role: histRole,
+                  categories: histCategories,
+                  roles: histRoles,
                   startDate: histStartDate,
                   endDate: histEndDate,
                 })
               }
               onApply={() => {
-                setHistCategory(draftHistFilters.category);
-                setHistRole(draftHistFilters.role);
+                setHistCategories(draftHistFilters.categories);
+                setHistRoles(draftHistFilters.roles);
                 setHistStartDate(draftHistFilters.startDate);
                 setHistEndDate(draftHistFilters.endDate);
                 setHistPage(1);
               }}
               onReset={() => {
-                setDraftHistFilters({ category: "all", role: "", startDate: "", endDate: "" });
-                setHistCategory("all");
-                setHistRole("");
+                setDraftHistFilters({ categories: [], roles: [], startDate: "", endDate: "" });
+                setHistCategories([]);
+                setHistRoles([]);
                 setHistStartDate("");
                 setHistEndDate("");
                 setHistPage(1);
               }}
             >
-              <label className="block space-y-1">
-                <span className="font-medium text-[var(--text-secondary)]">Action Type</span>
-                <select
-                  value={draftHistFilters.category}
-                  onChange={(e) => setDraftHistFilters((d) => ({ ...d, category: e.target.value }))}
-                  className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-                >
-                  <option value="all">All Actions</option>
-                  <option value="created">Account Created</option>
-                  <option value="role_updates">Role Updates</option>
-                  <option value="totp_resets">TOTP Resets</option>
-                  <option value="suspensions">Suspensions &amp; Guard Blocks</option>
-                </select>
-              </label>
-              <label className="block space-y-1">
-                <span className="font-medium text-[var(--text-secondary)]">Actor Role Level</span>
-                <select
-                  value={draftHistFilters.role}
-                  onChange={(e) => setDraftHistFilters((d) => ({ ...d, role: e.target.value }))}
-                  className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-                >
-                  <option value="">All Roles</option>
-                  <option value="ordinary_admin">Basic Admin</option>
-                  <option value="admin_manager">Admin Manager</option>
-                  <option value="developer">Developer</option>
-                </select>
-              </label>
+              <FilterChecklistGroup
+                label="Action Type"
+                testIdPrefix="staff-history-action"
+                selected={draftHistFilters.categories}
+                onChange={(categories) => setDraftHistFilters((d) => ({ ...d, categories }))}
+                options={[
+                  { value: "created", label: "Account Created" },
+                  { value: "role_updates", label: "Role Updates" },
+                  { value: "totp_resets", label: "TOTP Resets" },
+                  { value: "suspensions", label: "Suspensions & Guard Blocks" },
+                ]}
+              />
+              <FilterChecklistGroup
+                label="Actor Role Level"
+                testIdPrefix="staff-history-role"
+                selected={draftHistFilters.roles}
+                onChange={(roles) => setDraftHistFilters((d) => ({ ...d, roles }))}
+                options={[
+                  { value: "ordinary_admin", label: "Basic Admin" },
+                  { value: "admin_manager", label: "Admin Manager" },
+                  { value: "developer", label: "Developer" },
+                ]}
+              />
               <div className="grid grid-cols-2 gap-2">
                 <label className="block space-y-1">
                   <span className="font-medium text-[var(--text-secondary)]">From</span>
@@ -3000,15 +3051,24 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
   const [exportToast, setExportToast] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const q = searchParams.get("q") || "";
-  const scopeFilter = searchParams.get("scope") || "";
-  const roleFilter = searchParams.get("role") || "";
-  const eventType = searchParams.get("eventType") || "";
+  const scopeParam = searchParams.get("scope") || "";
+  const roleParam = searchParams.get("role") || "";
+  const eventTypeParam = searchParams.get("eventType") || "";
+  const scopeFilters = parseMultiParam(scopeParam);
+  const roleFilters = parseMultiParam(roleParam);
+  const eventTypeFilters = parseMultiParam(eventTypeParam);
   const startDate = searchParams.get("startDate") || "";
   const endDate = searchParams.get("endDate") || "";
-  const [draftAuditFilters, setDraftAuditFilters] = useState({
-    role: roleFilter,
-    eventType,
-    scope: scopeFilter,
+  const [draftAuditFilters, setDraftAuditFilters] = useState<{
+    roles: string[];
+    eventTypes: string[];
+    scopes: string[];
+    startDate: string;
+    endDate: string;
+  }>({
+    roles: roleFilters,
+    eventTypes: eventTypeFilters,
+    scopes: scopeFilters,
     startDate,
     endDate,
   });
@@ -3025,8 +3085,8 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
     opsLiveApi
       .getAuditLogs(scope, {
         q: q || undefined,
-        eventType: eventType || undefined,
-        actorRole: roleFilter || undefined,
+        eventType: eventTypeParam || undefined,
+        actorRole: roleParam || undefined,
         startDate: startDate || undefined,
         endDate: endDate || undefined,
         page,
@@ -3043,7 +3103,7 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
     return () => {
       active = false;
     };
-  }, [liveMode, role, scope, q, eventType, roleFilter, startDate, endDate, page]);
+  }, [liveMode, role, scope, q, eventTypeParam, roleParam, startDate, endDate, page]);
 
   if (scope === "all" ? role !== "developer" : role === "ordinary_admin") {
     return (
@@ -3069,11 +3129,23 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
     : auditLogs
         .filter((a) => {
           if (scope !== "all" && a.scope !== scope) return false;
-          if (scope === "all" && scopeFilter && a.scope !== scopeFilter) return false;
-          if (roleFilter && !a.actor.toLowerCase().includes(formatRoleLabel(roleFilter).toLowerCase()) && !a.actor.toLowerCase().includes(roleFilter.toLowerCase())) {
+          if (scope === "all" && scopeFilters.length > 0 && !scopeFilters.includes(a.scope)) return false;
+          if (
+            roleFilters.length > 0 &&
+            !roleFilters.some(
+              (rf) =>
+                a.actor.toLowerCase().includes(formatRoleLabel(rf).toLowerCase()) ||
+                a.actor.toLowerCase().includes(rf.toLowerCase())
+            )
+          ) {
             return false;
           }
-          if (eventType && !a.action.toLowerCase().includes(eventType.toLowerCase())) return false;
+          if (
+            eventTypeFilters.length > 0 &&
+            !eventTypeFilters.some((ev) => a.action.toLowerCase().includes(ev.toLowerCase()))
+          ) {
+            return false;
+          }
           if (startDate && Date.parse(a.at) < Date.parse(startDate)) return false;
           if (endDate && Date.parse(a.at) > Date.parse(`${endDate}T23:59:59+07:00`)) return false;
           if (
@@ -3109,11 +3181,11 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
   };
 
   const activeFilterCount =
-    (roleFilter ? 1 : 0) +
-    (eventType ? 1 : 0) +
+    roleFilters.length +
+    eventTypeFilters.length +
     (startDate ? 1 : 0) +
     (endDate ? 1 : 0) +
-    (scope === "all" && scopeFilter ? 1 : 0);
+    (scope === "all" ? scopeFilters.length : 0);
 
   const canExportScoped =
     scope !== "all" && (role === "admin_manager" || role === "developer");
@@ -3130,8 +3202,8 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
           format,
           {
             q: q || undefined,
-            eventType: eventType || undefined,
-            actorRole: roleFilter || undefined,
+            eventType: eventTypeParam || undefined,
+            actorRole: roleParam || undefined,
             startDate: startDate || undefined,
             endDate: endDate || undefined,
           }
@@ -3245,17 +3317,17 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
             testId={`audit-filter-btn-${scope}`}
             activeCount={activeFilterCount}
             hasDraftChanges={
-              draftAuditFilters.role !== roleFilter ||
-              draftAuditFilters.eventType !== eventType ||
-              draftAuditFilters.scope !== scopeFilter ||
+              serializeMultiParam(draftAuditFilters.roles) !== roleParam ||
+              serializeMultiParam(draftAuditFilters.eventTypes) !== eventTypeParam ||
+              serializeMultiParam(draftAuditFilters.scopes) !== scopeParam ||
               draftAuditFilters.startDate !== startDate ||
               draftAuditFilters.endDate !== endDate
             }
             onOpen={() =>
               setDraftAuditFilters({
-                role: roleFilter,
-                eventType,
-                scope: scopeFilter,
+                roles: roleFilters,
+                eventTypes: eventTypeFilters,
+                scopes: scopeFilters,
                 startDate,
                 endDate,
               })
@@ -3263,9 +3335,9 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
             onApply={() => {
               const next = new URLSearchParams(searchParams);
               const entries: Array<[string, string]> = [
-                ["role", draftAuditFilters.role],
-                ["eventType", draftAuditFilters.eventType.trim()],
-                ["scope", draftAuditFilters.scope],
+                ["role", serializeMultiParam(draftAuditFilters.roles)],
+                ["eventType", serializeMultiParam(draftAuditFilters.eventTypes)],
+                ["scope", serializeMultiParam(draftAuditFilters.scopes)],
                 ["startDate", draftAuditFilters.startDate],
                 ["endDate", draftAuditFilters.endDate],
               ];
@@ -3277,58 +3349,42 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
               setPage(1);
             }}
             onReset={() => {
-              setDraftAuditFilters({ role: "", eventType: "", scope: "", startDate: "", endDate: "" });
+              setDraftAuditFilters({ roles: [], eventTypes: [], scopes: [], startDate: "", endDate: "" });
               resetFilters();
             }}
           >
-            <label className="block space-y-1">
-              <span className="font-medium text-[var(--text-secondary)]">Account Role Level</span>
-              <select
-                value={draftAuditFilters.role}
-                aria-label="Filter actor role"
-                onChange={(e) => setDraftAuditFilters((d) => ({ ...d, role: e.target.value }))}
-                className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              >
-                <option value="">All Roles</option>
-                <option value="ordinary_admin">Basic Admin</option>
-                <option value="admin_manager">Admin Manager</option>
-                <option value="developer">Developer</option>
-              </select>
-            </label>
-            <label className="block space-y-1">
-              <span className="font-medium text-[var(--text-secondary)]">Action / Status Change</span>
-              <select
-                data-testid={`audit-event-select-${scope}`}
-                aria-label="Filter action or status change"
-                value={draftAuditFilters.eventType}
-                onChange={(e) => setDraftAuditFilters((d) => ({ ...d, eventType: e.target.value }))}
-                className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px]"
-              >
-                <option value="">All Actions</option>
-                {STATIC_AUDIT_EVENT_OPTIONS[scope].map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <FilterChecklistGroup
+              label="Account Role Level"
+              testIdPrefix={`audit-filter-role-${scope}`}
+              selected={draftAuditFilters.roles}
+              onChange={(roles) => setDraftAuditFilters((d) => ({ ...d, roles }))}
+              options={[
+                { value: "ordinary_admin", label: "Basic Admin" },
+                { value: "admin_manager", label: "Admin Manager" },
+                { value: "developer", label: "Developer" },
+              ]}
+            />
+            <FilterChecklistGroup
+              label="Action / Status Change"
+              testIdPrefix={`audit-event-select-${scope}`}
+              selected={draftAuditFilters.eventTypes}
+              onChange={(eventTypes) => setDraftAuditFilters((d) => ({ ...d, eventTypes }))}
+              options={STATIC_AUDIT_EVENT_OPTIONS[scope]}
+            />
             {scope === "all" && (
-              <label className="block space-y-1">
-                <span className="font-medium text-[var(--text-secondary)]">Audit Scope</span>
-                <select
-                  value={draftAuditFilters.scope}
-                  aria-label="Filter audit scope"
-                  onChange={(e) => setDraftAuditFilters((d) => ({ ...d, scope: e.target.value }))}
-                  className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-                >
-                  <option value="">All Scopes</option>
-                  <option value="orders">Orders</option>
-                  <option value="products">Products</option>
-                  <option value="chats">Chats</option>
-                  <option value="accounts">Account History</option>
-                  <option value="governance">Governance &amp; PII</option>
-                </select>
-              </label>
+              <FilterChecklistGroup
+                label="Audit Scope"
+                testIdPrefix="audit-filter-scope"
+                selected={draftAuditFilters.scopes}
+                onChange={(scopes) => setDraftAuditFilters((d) => ({ ...d, scopes }))}
+                options={[
+                  { value: "orders", label: "Orders" },
+                  { value: "products", label: "Products" },
+                  { value: "chats", label: "Chats" },
+                  { value: "accounts", label: "Account History" },
+                  { value: "governance", label: "Governance & PII" },
+                ]}
+              />
             )}
             <div className="grid grid-cols-2 gap-2">
               <label className="block space-y-1">
@@ -3834,6 +3890,14 @@ export function PiiRequestsPage() {
   >([]);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [liveRequests, setLiveRequests] = useState<BreakGlassRequestItem[]>([]);
+  const [reqStatusFilters, setReqStatusFilters] = useState<string[]>([]);
+  const [reqScopeFilters, setReqScopeFilters] = useState<string[]>([]);
+  const [reqCustomerFilters, setReqCustomerFilters] = useState<string[]>([]);
+  const [draftReqFilters, setDraftReqFilters] = useState<{
+    statuses: string[];
+    scopes: string[];
+    customers: string[];
+  }>({ statuses: [], scopes: [], customers: [] });
   const [toast, setToast] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -3909,7 +3973,7 @@ export function PiiRequestsPage() {
     );
   }
 
-  const displayedRequests: BreakGlassRequestItem[] = liveMode
+  const allRequests: BreakGlassRequestItem[] = liveMode
     ? liveRequests
     : piiRequests.map((r) => ({
         id: r.id,
@@ -3925,6 +3989,20 @@ export function PiiRequestsPage() {
         scope: r.scope,
         targetCustomerId: r.targetCustomerId ?? null,
       }));
+
+  const displayedRequests = allRequests.filter((r) => {
+    if (reqStatusFilters.length > 0 && !reqStatusFilters.includes(r.status)) return false;
+    if (reqScopeFilters.length > 0 && !reqScopeFilters.includes(r.scope ?? "single_customer")) {
+      return false;
+    }
+    if (
+      reqCustomerFilters.length > 0 &&
+      (!r.targetCustomerId || !reqCustomerFilters.includes(r.targetCustomerId))
+    ) {
+      return false;
+    }
+    return true;
+  });
 
   const selectedCustomer = directoryCustomers.find((c) => c.id === targetCustomerId) ?? null;
 
@@ -4234,8 +4312,73 @@ export function PiiRequestsPage() {
           )}
 
           <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
-            <div className="px-4 py-3 border-b border-[var(--border-subtle)]">
+            <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-[14.5px] font-bold">Your Request History ({displayedRequests.length})</h2>
+              <FilterPopover
+                label="Filters"
+                title="Filter PII Requests"
+                testId="pii-requests-filter-btn"
+                activeCount={
+                  reqStatusFilters.length + reqScopeFilters.length + reqCustomerFilters.length
+                }
+                hasDraftChanges={
+                  serializeMultiParam(draftReqFilters.statuses) !== serializeMultiParam(reqStatusFilters) ||
+                  serializeMultiParam(draftReqFilters.scopes) !== serializeMultiParam(reqScopeFilters) ||
+                  serializeMultiParam(draftReqFilters.customers) !== serializeMultiParam(reqCustomerFilters)
+                }
+                onOpen={() =>
+                  setDraftReqFilters({
+                    statuses: reqStatusFilters,
+                    scopes: reqScopeFilters,
+                    customers: reqCustomerFilters,
+                  })
+                }
+                onApply={() => {
+                  setReqStatusFilters(draftReqFilters.statuses);
+                  setReqScopeFilters(draftReqFilters.scopes);
+                  setReqCustomerFilters(draftReqFilters.customers);
+                }}
+                onReset={() => {
+                  setDraftReqFilters({ statuses: [], scopes: [], customers: [] });
+                  setReqStatusFilters([]);
+                  setReqScopeFilters([]);
+                  setReqCustomerFilters([]);
+                }}
+              >
+                <FilterChecklistGroup
+                  label="Request Status"
+                  testIdPrefix="pii-requests-filter-status"
+                  selected={draftReqFilters.statuses}
+                  onChange={(statuses) => setDraftReqFilters((d) => ({ ...d, statuses }))}
+                  options={[
+                    { value: "pending", label: "Pending" },
+                    { value: "approved", label: "Approved" },
+                    { value: "rejected", label: "Rejected" },
+                    { value: "expired", label: "Expired" },
+                    { value: "revoked", label: "Revoked" },
+                  ]}
+                />
+                <FilterChecklistGroup
+                  label="Scope"
+                  testIdPrefix="pii-requests-filter-scope"
+                  selected={draftReqFilters.scopes}
+                  onChange={(scopes) => setDraftReqFilters((d) => ({ ...d, scopes }))}
+                  options={[
+                    { value: "single_customer", label: "Single Customer" },
+                    { value: "all_customers", label: "All Customers" },
+                  ]}
+                />
+                <FilterChecklistGroup
+                  label="Target Customer (Masked)"
+                  testIdPrefix="pii-requests-filter-customer"
+                  selected={draftReqFilters.customers}
+                  onChange={(customers) => setDraftReqFilters((d) => ({ ...d, customers }))}
+                  options={directoryCustomers.map((c) => ({
+                    value: c.id,
+                    label: `${c.fullName} (${c.emailMasked})`,
+                  }))}
+                />
+              </FilterPopover>
             </div>
             <div className="divide-y divide-[var(--border-subtle)] text-[13px]">
               {displayedRequests.length === 0 ? (

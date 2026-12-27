@@ -7,6 +7,7 @@ import {
   escapeLike,
   generateLookupCode,
   generateNonSequentialId,
+  multiQueryEnumSchema,
   parseOrThrow,
   readPrivateWebp,
   summarizeIp,
@@ -15,11 +16,29 @@ import {
 } from "../../common/index.js";
 import {
   isTicketCategoryEscalatable,
-  OpsTicketListQuerySchema,
   TicketPrioritySchema,
+  TicketSortSchema,
   TicketStatusSchema,
   type TicketStatus,
 } from "@aus/shared/contracts/common";
+
+const TicketCategoryFilterSchema = z.enum([
+  "product_defect",
+  "product_problem",
+  "size_exchange",
+  "order_problem",
+  "shipping_delivery",
+  "account",
+]);
+
+const OpsTicketMultiQuerySchema = z.object({
+  status: multiQueryEnumSchema(TicketStatusSchema),
+  priority: multiQueryEnumSchema(TicketPrioritySchema),
+  category: multiQueryEnumSchema(TicketCategoryFilterSchema),
+  assigneeStaffId: multiQueryEnumSchema(z.string().trim().min(1).max(64)),
+  sort: TicketSortSchema.default("newest"),
+  q: z.string().trim().max(80).optional(),
+});
 import { formatDateWib } from "@aus/shared/utils/format";
 import { appendAuditLog } from "../audit.js";
 import { emitOpsNotification } from "../notifications.js";
@@ -192,27 +211,34 @@ export async function registerOpsTicketRoutes(
   // List/filter all customer tickets (ordinary_admin, admin_manager, developer read-only audit)
   app.get("/api/ops/tickets", async (req, reply) => {
     await deps.realm.requireStaffSession(req, reply);
-    const query = parseOrThrow(OpsTicketListQuerySchema, req.query ?? {});
+    const query = parseOrThrow(OpsTicketMultiQuerySchema, req.query ?? {});
     const params: unknown[] = [];
     const where: string[] = [];
 
-    if (query.status !== "all") {
+    if (query.status && query.status.length > 0) {
       params.push(query.status);
-      where.push(`st.status = $${params.length}`);
+      where.push(`st.status = ANY($${params.length}::text[])`);
     }
-    if (query.priority !== "all") {
+    if (query.priority && query.priority.length > 0) {
       params.push(query.priority);
-      where.push(`st.priority = $${params.length}`);
+      where.push(`st.priority = ANY($${params.length}::text[])`);
     }
-    if (query.category && query.category !== "all") {
+    if (query.category && query.category.length > 0) {
       params.push(query.category);
-      where.push(`st.category = $${params.length}`);
+      where.push(`st.category = ANY($${params.length}::text[])`);
     }
-    if (query.assigneeStaffId === "unassigned") {
-      where.push("st.assignee_staff_id IS NULL");
-    } else if (query.assigneeStaffId && query.assigneeStaffId !== "all") {
-      params.push(query.assigneeStaffId);
-      where.push(`st.assignee_staff_id = $${params.length}`);
+    if (query.assigneeStaffId && query.assigneeStaffId.length > 0) {
+      const wantsUnassigned = query.assigneeStaffId.includes("unassigned");
+      const staffIds = query.assigneeStaffId.filter((id) => id !== "unassigned");
+      const assigneeConds: string[] = [];
+      if (wantsUnassigned) assigneeConds.push("st.assignee_staff_id IS NULL");
+      if (staffIds.length > 0) {
+        params.push(staffIds);
+        assigneeConds.push(`st.assignee_staff_id = ANY($${params.length}::text[])`);
+      }
+      if (assigneeConds.length > 0) {
+        where.push(`(${assigneeConds.join(" OR ")})`);
+      }
     }
     if (query.q) {
       params.push(`%${escapeLike(query.q)}%`);

@@ -21,6 +21,11 @@ import { formatDateWib, formatIdr } from "@common/format";
 import { useOps } from "../context/OpsContext";
 import { opsLiveApi } from "../services/liveClient";
 import { FilterPopover } from "../components/FilterPopover";
+import {
+  FilterChecklistGroup,
+  parseMultiParam,
+  serializeMultiParam,
+} from "../components/FilterChecklistGroup";
 import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 
@@ -116,15 +121,28 @@ export function AdminReturnsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const q = searchParams.get("q") || "";
-  const rawStatusParam = searchParams.get("status") || "all";
+  const statusFilters = useMemo(
+    () =>
+      parseMultiParam(searchParams.get("status")).map((s) =>
+        normalizeReturnStatus(s)
+      ),
+    [searchParams]
+  );
   const statusFilter: ReturnTab =
-    rawStatusParam === "all" ? "all" : normalizeReturnStatus(rawStatusParam);
-  const typeFilter = searchParams.get("type") || "all";
+    statusFilters.length === 1 ? (statusFilters[0] as ReturnTab) : "all";
+  const typeFilters = useMemo(
+    () => parseMultiParam(searchParams.get("type")),
+    [searchParams]
+  );
   const sortOrder = (searchParams.get("sort") === "oldest" ? "oldest" : "newest") as "newest" | "oldest";
 
-  const [draftFilters, setDraftFilters] = useState({
-    status: statusFilter,
-    type: typeFilter,
+  const [draftFilters, setDraftFilters] = useState<{
+    statuses: string[];
+    types: string[];
+    sort: "newest" | "oldest";
+  }>({
+    statuses: statusFilters,
+    types: typeFilters,
     sort: sortOrder,
   });
 
@@ -157,8 +175,8 @@ export function AdminReturnsPage() {
     let active = true;
     opsLiveApi
       .listReturns({
-        status: statusFilter,
-        type: typeFilter,
+        status: statusFilters.length > 0 ? serializeMultiParam(statusFilters) : "all",
+        type: typeFilters.length > 0 ? serializeMultiParam(typeFilters) : "all",
         q: q || undefined,
         sort: sortOrder,
         page,
@@ -193,7 +211,7 @@ export function AdminReturnsPage() {
     return () => {
       active = false;
     };
-  }, [liveMode, statusFilter, typeFilter, q, sortOrder, page, pageSize]);
+  }, [liveMode, statusFilters, typeFilters, q, sortOrder, page, pageSize]);
 
   const mockNormalized: DisplayReturn[] = useMemo(
     () =>
@@ -233,8 +251,8 @@ export function AdminReturnsPage() {
     const needle = q.trim().toLowerCase();
     return mockNormalized
       .filter((r) => {
-        if (statusFilter !== "all" && r.status !== statusFilter) return false;
-        if (typeFilter !== "all" && r.type !== typeFilter) return false;
+        if (statusFilters.length > 0 && !statusFilters.includes(r.status)) return false;
+        if (typeFilters.length > 0 && !typeFilters.includes(r.type)) return false;
         if (
           needle &&
           !r.code.toLowerCase().includes(needle) &&
@@ -251,7 +269,7 @@ export function AdminReturnsPage() {
           ? Date.parse(a.createdAt) - Date.parse(b.createdAt)
           : Date.parse(b.createdAt) - Date.parse(a.createdAt)
       );
-  }, [liveMode, liveRows, mockNormalized, statusFilter, typeFilter, q, sortOrder]);
+  }, [liveMode, liveRows, mockNormalized, statusFilters, typeFilters, q, sortOrder]);
 
   const totalPages = Math.max(1, Math.ceil(displayRows.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -272,8 +290,8 @@ export function AdminReturnsPage() {
   ];
 
   const activeFilterCount =
-    (statusFilter !== "all" ? 1 : 0) +
-    (typeFilter !== "all" ? 1 : 0) +
+    statusFilters.length +
+    typeFilters.length +
     (sortOrder === "oldest" ? 1 : 0);
 
   return (
@@ -381,22 +399,24 @@ export function AdminReturnsPage() {
           testId="returns-filter-btn"
           activeCount={activeFilterCount}
           hasDraftChanges={
-            draftFilters.status !== statusFilter ||
-            draftFilters.type !== typeFilter ||
+            serializeMultiParam(draftFilters.statuses) !== serializeMultiParam(statusFilters) ||
+            serializeMultiParam(draftFilters.types) !== serializeMultiParam(typeFilters) ||
             draftFilters.sort !== sortOrder
           }
           onOpen={() =>
             setDraftFilters({
-              status: statusFilter,
-              type: typeFilter,
+              statuses: statusFilters,
+              types: typeFilters,
               sort: sortOrder,
             })
           }
           onApply={() => {
             const next = new URLSearchParams(searchParams);
-            if (draftFilters.status !== "all") next.set("status", draftFilters.status);
+            const st = serializeMultiParam(draftFilters.statuses);
+            const ty = serializeMultiParam(draftFilters.types);
+            if (st) next.set("status", st);
             else next.delete("status");
-            if (draftFilters.type !== "all") next.set("type", draftFilters.type);
+            if (ty) next.set("type", ty);
             else next.delete("type");
             if (draftFilters.sort === "oldest") next.set("sort", "oldest");
             else next.delete("sort");
@@ -404,47 +424,39 @@ export function AdminReturnsPage() {
             setPage(1);
           }}
           onReset={() => {
-            setDraftFilters({ status: "all", type: "all", sort: "newest" });
+            setDraftFilters({ statuses: [], types: [], sort: "newest" });
             const next = new URLSearchParams();
             if (q) next.set("q", q);
             setSearchParams(next, { replace: true });
             setPage(1);
           }}
         >
-          <label className="block">
-            <span className="font-medium block mb-1">Status</span>
-            <select
-              aria-label="Filter return status"
-              value={draftFilters.status}
-              onChange={(e) =>
-                setDraftFilters((d) => ({ ...d, status: e.target.value as ReturnTab }))
-              }
-              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            >
-              <option value="all">All Statuses</option>
-              <option value="pending_review">Pending Review</option>
-              <option value="reviewing">Reviewing</option>
-              <option value="done_review">Done Review</option>
-              <option value="packing">Packing</option>
-              <option value="shipping">Shipping</option>
-              <option value="refunded">Refunded</option>
-              <option value="delivered">Delivered</option>
-              <option value="rejected">Rejected</option>
-            </select>
-          </label>
-          <label className="block">
-            <span className="font-medium block mb-1">Category / Type</span>
-            <select
-              aria-label="Filter return type"
-              value={draftFilters.type}
-              onChange={(e) => setDraftFilters((d) => ({ ...d, type: e.target.value }))}
-              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            >
-              <option value="all">All Categories</option>
-              <option value="refund">Return (Refund)</option>
-              <option value="size_exchange">Size Exchange</option>
-            </select>
-          </label>
+          <FilterChecklistGroup
+            label="Status"
+            testIdPrefix="returns-filter-status"
+            selected={draftFilters.statuses}
+            onChange={(statuses) => setDraftFilters((d) => ({ ...d, statuses }))}
+            options={[
+              { value: "pending_review", label: "Pending Review" },
+              { value: "reviewing", label: "Reviewing" },
+              { value: "done_review", label: "Done Review" },
+              { value: "packing", label: "Packing" },
+              { value: "shipping", label: "Shipping" },
+              { value: "refunded", label: "Refunded" },
+              { value: "delivered", label: "Delivered" },
+              { value: "rejected", label: "Rejected" },
+            ]}
+          />
+          <FilterChecklistGroup
+            label="Category / Type"
+            testIdPrefix="returns-filter-type"
+            selected={draftFilters.types}
+            onChange={(types) => setDraftFilters((d) => ({ ...d, types }))}
+            options={[
+              { value: "refund", label: "Return (Refund)" },
+              { value: "size_exchange", label: "Size Exchange" },
+            ]}
+          />
           <label className="block">
             <span className="font-medium block mb-1">Sort Order</span>
             <select

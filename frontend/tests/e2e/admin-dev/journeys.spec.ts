@@ -300,9 +300,9 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await page.getByTestId("tickets-filter-kebab").click();
     const filterDialog = page.getByRole("dialog", { name: "Filter Tickets" });
     await expect(filterDialog).toBeVisible();
-    await expect(filterDialog.getByLabel("Filter by category")).toBeVisible();
-    await expect(filterDialog.getByLabel("Filter by priority level")).toBeVisible();
-    await expect(filterDialog.getByLabel("Filter by assignee")).toBeVisible();
+    await expect(filterDialog.getByTestId("tickets-filter-category-group")).toBeVisible();
+    await expect(filterDialog.getByTestId("tickets-filter-priority-group")).toBeVisible();
+    await expect(filterDialog.getByTestId("tickets-filter-assignee-group")).toBeVisible();
     await filterDialog.getByRole("button", { name: "Apply" }).click();
 
     // Filter by resolved -> shows TKT-4M9K2P only
@@ -532,7 +532,8 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByTestId("chats-settings-btn")).toHaveCount(0);
     await expect(page.getByTestId("chats-new-btn")).toHaveCount(0);
     await expect(page.getByTestId("chats-filter-unanswered")).toBeVisible();
-    await expect(page.getByTestId("chats-filter-focus")).toBeVisible();
+    await expect(page.getByTestId("chats-filter-assigned-focus")).toBeVisible();
+    await expect(page.getByTestId("chats-filter-my-focus")).toBeVisible();
     await expect(page.getByTestId("chats-developer-readonly-notice")).toBeVisible();
     await expect(page.locator("body")).not.toContainText("Replying as");
 
@@ -823,16 +824,21 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     const prodHref = await prodCard.getAttribute("href");
     expect(prodHref).toMatch(/\/(local|imported)\/[a-z0-9-]+-\d{18,20}-\d{18,20}$/);
 
-    // Thread 2 is focused by Budi Santoso -> Manager sees lock banner + Reassign Focus button
+    // Thread 2 is focused by Budi Santoso -> Manager sees read-only lock banner + Reassign Focus button
     await page.getByTestId("chat-thread-cht_2_M4qL9vCxR2kP7wTz").click();
-    await expect(page.getByTestId("chats-focus-lock-banner")).toContainText("Focused by Budi Santoso");
+    await expect(page.getByTestId("chats-focus-lock-banner")).toContainText("Budi Santoso");
     await expect(page.getByTestId("chats-reassign-focus-btn")).toBeVisible();
     await expect(page.getByTestId("chats-reply-input")).toBeDisabled();
 
-    // Thread 1 is unfocused -> Manager can take Focus Chat
+    // Thread 1 is unfocused -> Manager enables Focus Chat via auto-CAPSLOCK typed double-confirm
     await page.getByTestId("chat-thread-cht_1_K8mP2xLqR7vN4wTz").click();
     await page.getByTestId("chats-focus-toggle-btn").click();
-    await page.getByTestId("chats-filter-focus").click();
+    const focusConfirmInput = page.getByTestId("typed-confirm-input");
+    await expect(focusConfirmInput).toBeVisible();
+    await focusConfirmInput.fill("focus chat");
+    await expect(focusConfirmInput).toHaveValue("FOCUS CHAT");
+    await page.getByTestId("typed-confirm-submit").click();
+    await page.getByTestId("chats-filter-my-focus").click();
     await expect(page.getByTestId("chats-focus-toggle-btn")).toContainText("Release Focus");
 
     // 4. Chat Audit History with filters & pagination (SPA nav keeps mock audit log populated)
@@ -1038,11 +1044,11 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     expect(tipText).not.toMatch(/COUNT\(|SUM\(|GROUP BY|WHERE |AVG\(|ORDER BY|LIMIT /i);
     await page.keyboard.press("Escape");
 
-    // 3. Apply-gated FilterPopover on Products
+    // 3. Apply-gated checklist FilterPopover on Products
     await page.goto(`${ADMIN_BASE_URL}/admin/products`);
     const urlBefore = page.url();
     await page.getByTestId("products-filter-btn").click();
-    await page.getByLabel("Filter product origin").selectOption("local");
+    await page.getByTestId("products-filter-origin-local").check();
     // Must NOT mutate URL before Apply
     expect(page.url()).toBe(urlBefore);
     // Escape discards draft without applying
@@ -1050,8 +1056,8 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     expect(page.url()).toBe(urlBefore);
     // Re-open, select, and click Apply -> commits URL
     await page.getByTestId("products-filter-btn").click();
-    await expect(page.getByLabel("Filter product origin")).toHaveValue("");
-    await page.getByLabel("Filter product origin").selectOption("local");
+    await expect(page.getByTestId("products-filter-origin-local")).not.toBeChecked();
+    await page.getByTestId("products-filter-origin-local").check();
     await page.getByRole("button", { name: "Apply", exact: true }).click();
     await expect(page).toHaveURL(/origin=local/);
     // Reset clears and closes popover
@@ -1078,10 +1084,10 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       await page.screenshot({ path: "../tmp/v180-w1/analytics-dark-mobile.png", fullPage: true });
     }
 
-    // Apply-gated FilterPopover on Analytics
+    // Apply-gated checklist FilterPopover on Analytics
     const analyticsUrlBefore = page.url();
     await page.getByTestId("analytics-filter-btn").click();
-    await page.getByLabel("Filter gender").selectOption("women");
+    await page.getByTestId("analytics-filter-gender-women").check();
     expect(page.url()).toBe(analyticsUrlBefore);
     await page.getByRole("button", { name: "Apply", exact: true }).click();
     await expect(page).toHaveURL(/gender=women/);
@@ -1113,12 +1119,16 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByText("Order Status Quick-Tracker")).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Product Orders" })).toHaveCount(0);
 
-    // Kebab Apply-gated Net Revenue date range
+    // Kebab Apply-gated Net Revenue date range (v1.10.0 W5: Quick Range removed, custom From/To kept)
     await page.getByTestId("dashboard-revenue-kebab-btn").click();
-    await page.getByRole("button", { name: "7D", exact: true }).click();
+    const revPortal = page.getByTestId("filter-popover-portal");
+    await expect(revPortal.getByText("Quick Range")).toHaveCount(0);
+    await expect(revPortal.getByRole("button", { name: "7D", exact: true })).toHaveCount(0);
+    await revPortal.getByLabel("Net revenue from date").fill("2026-12-10");
+    await revPortal.getByLabel("Net revenue to date").fill("2026-12-16");
     await expect(page.getByTestId("dashboard-net-revenue-chart")).toContainText("Last 14 days");
-    await page.getByRole("button", { name: "Apply", exact: true }).click();
-    await expect(page.getByTestId("dashboard-net-revenue-chart")).toContainText("Last 7 days");
+    await revPortal.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(page.getByTestId("dashboard-net-revenue-chart")).toContainText("2026-12-10 to 2026-12-16");
 
     // Kebab Apply-gated Recent Incoming Orders filter + clickable Order Details
     await page.getByTestId("recent-orders-kebab-btn").click();
@@ -1168,7 +1178,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
 
     await page.getByTestId("orders-tab-storefront").click();
     await page.getByTestId("orders-more-filters-btn").click();
-    await page.getByTestId("orders-ticket-flag-select").selectOption("ticket_size_exchange");
+    await page.getByTestId("orders-filter-ticket-flag-ticket_size_exchange").check();
     // Must not apply before clicking Apply
     await expect(page).not.toHaveURL(/ticketFlag=ticket_size_exchange/);
     if (isDesktop) {
@@ -1386,7 +1396,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     ] as const) {
       await navigateViaSidebar(page, label);
       await page.getByTestId(`audit-filter-btn-${scope}`).click();
-      await expect(page.getByTestId(`audit-event-select-${scope}`)).toBeVisible();
+      await expect(page.getByTestId(`audit-event-select-${scope}-group`)).toBeVisible();
       if (isDesktop && scope === "orders") {
         await page.screenshot({ path: "../tmp/v180-w5/ops-audit-static-filters.png", fullPage: true });
       }
@@ -1650,10 +1660,10 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     const ordersPortal = page.getByTestId("filter-popover-portal");
     await assertPortalInViewport(ordersPortal);
     await expect(ordersPortal.getByText("Column View")).toBeVisible();
-    await expect(ordersPortal.getByLabel("Filter order status")).toBeVisible();
+    await expect(ordersPortal.getByTestId("orders-filter-status-group")).toBeVisible();
     await expect(ordersPortal.getByLabel("Filter orders from date")).toBeVisible();
     await expect(ordersPortal.getByLabel("Sort incoming orders")).toBeVisible();
-    await expect(ordersPortal.getByTestId("orders-ticket-flag-select")).toBeVisible();
+    await expect(ordersPortal.getByTestId("orders-filter-ticket-flag-group")).toBeVisible();
     await page.keyboard.press("Escape");
 
     // 5. FR-1100-01: Reports Reconciled Transactions full Apply-gated Filters + autocomplete (#11, #13)
@@ -1666,12 +1676,12 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     const txPortal = page.getByTestId("filter-popover-portal");
     await assertPortalInViewport(txPortal);
     await expect(txPortal.getByLabel("Reconciled transactions from date")).toBeVisible();
-    await expect(txPortal.getByTestId("reports-reconciled-status-select")).toBeVisible();
-    await expect(txPortal.getByTestId("reports-reconciled-payment-select")).toBeVisible();
-    await expect(txPortal.getByTestId("reports-reconciled-promo-select")).toBeVisible();
+    await expect(txPortal.getByTestId("reports-reconciled-status-group")).toBeVisible();
+    await expect(txPortal.getByTestId("reports-reconciled-payment-group")).toBeVisible();
+    await expect(txPortal.getByTestId("reports-reconciled-promo-group")).toBeVisible();
     await expect(txPortal.getByTestId("reports-reconciled-sort-select")).toBeVisible();
     // Draft-until-Apply check
-    await txPortal.getByTestId("reports-reconciled-promo-select").selectOption("coupon");
+    await txPortal.getByTestId("reports-reconciled-promo-coupon").check();
     await expect(txHeading).toHaveText(beforeHeading ?? "");
     if (isDesktop) {
       await page.screenshot({
@@ -1790,7 +1800,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     const filterPortal = page.getByTestId("filter-popover-portal");
     await expect(filterPortal).toBeVisible();
     await expect(filterPortal.getByTestId("tickets-filter-sort")).toBeVisible();
-    await expect(filterPortal.getByTestId("tickets-filter-priority").locator('option[value="low"]')).toHaveCount(1);
+    await expect(filterPortal.getByTestId("tickets-filter-priority-low")).toBeVisible();
     await filterPortal.getByTestId("tickets-filter-sort").selectOption("oldest");
     await expect(rows.first()).toHaveAttribute("data-testid", "ticket-row-TKT-7P2M9K");
     await filterPortal.getByRole("button", { name: "Apply", exact: true }).click();
@@ -1798,7 +1808,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
 
     // Filter by Low priority via Apply-gated kebab popover
     await page.getByTestId("tickets-filter-kebab").click();
-    await page.getByTestId("filter-popover-portal").getByTestId("tickets-filter-priority").selectOption("low");
+    await page.getByTestId("filter-popover-portal").getByTestId("tickets-filter-priority-low").check();
     await page.getByTestId("filter-popover-portal").getByRole("button", { name: "Apply", exact: true }).click();
     await expect(rows).toHaveCount(1);
     await expect(page.getByTestId("ticket-row-TKT-2L8N5Q")).toBeVisible();
@@ -2379,6 +2389,185 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
           )
           .join(" | ")
     );
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow, `${testInfo.project.name} horizontal overflow`).toBeLessThanOrEqual(0);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("J-28 @mock v1.10.0 Wave 5: Dashboard Quick Range removal, 14-page multi-select checklist filters & Chats Focus tabs + auto-CAPSLOCK confirm", async ({
+    page,
+  }, testInfo) => {
+    const isDesktop = (page.viewportSize()?.width ?? 1440) >= 1024;
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await page.evaluate((t) => {
+        window.localStorage.setItem("aus-theme", t);
+        document.documentElement.setAttribute("data-theme", t);
+        document.documentElement.style.colorScheme = t;
+      }, theme);
+      await page.waitForTimeout(80);
+      const res = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze();
+      const serious = res.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(
+        serious,
+        `${label} [${theme}] axe-core: ${serious.map((v) => `${v.id}(${v.impact})`).join(", ")}`
+      ).toEqual([]);
+    };
+
+    const spaGo = async (route: string) => {
+      await page.evaluate((to) => {
+        window.history.pushState({}, "", to);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, route);
+      await page.waitForTimeout(150);
+    };
+
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    // 1. Dashboard Net Revenue filter popover has ZERO Quick Range heading/presets
+    await page.getByTestId("dashboard-revenue-kebab-btn").click();
+    const revPortal = page.getByTestId("filter-popover-portal");
+    await expect(revPortal).toBeVisible();
+    await expect(revPortal.getByText(/Quick Range/i)).toHaveCount(0);
+    await expect(revPortal.getByRole("button", { name: /^(7D|14D|30D)$/i })).toHaveCount(0);
+    await expect(revPortal.getByLabel("Net revenue from date")).toBeVisible();
+    await expect(revPortal.getByLabel("Net revenue to date")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w5/ops-dashboard-net-revenue-no-quickrange.png",
+        fullPage: false,
+      });
+    }
+    await page.keyboard.press("Escape");
+
+    // 2. Verify ALL 14 Admin pages expose multi-select checkboxes inside portaled Filters popover
+    const fourteenPages: Array<{ route: string; filterBtn: string; label: string }> = [
+      { route: "/admin/orders", filterBtn: "orders-more-filters-btn", label: "Orders" },
+      { route: "/admin/returns", filterBtn: "returns-filter-btn", label: "Returns" },
+      { route: "/admin/couriers", filterBtn: "couriers-filter-btn", label: "Couriers" },
+      { route: "/admin/tickets", filterBtn: "tickets-filter-kebab", label: "Support Tickets" },
+      { route: "/admin/flash-sales", filterBtn: "flash-filter-btn", label: "Flash Sales" },
+      { route: "/admin/products", filterBtn: "products-filter-btn", label: "Products" },
+      { route: "/admin/coupons", filterBtn: "coupons-filter-btn", label: "Coupons" },
+      { route: "/admin/analytics", filterBtn: "analytics-filter-btn", label: "Analytics" },
+      { route: "/admin/reports", filterBtn: "reports-reconciled-filter-btn", label: "Reports" },
+      { route: "/admin/staff", filterBtn: "staff-table-filter-btn", label: "Staff" },
+      { route: "/admin/audit/orders", filterBtn: "audit-filter-btn-orders", label: "Order Audit" },
+      { route: "/admin/audit/products", filterBtn: "audit-filter-btn-products", label: "Product Audit" },
+      { route: "/admin/audit/chats", filterBtn: "audit-filter-btn-chats", label: "Chat Audit" },
+      { route: "/admin/pii-requests", filterBtn: "pii-requests-filter-btn", label: "PII Requests" },
+    ];
+
+    for (const p of fourteenPages) {
+      await spaGo(p.route);
+      const btn = page.getByTestId(p.filterBtn);
+      await btn.scrollIntoViewIfNeeded();
+      await btn.click();
+      const portal = page.getByTestId("filter-popover-portal");
+      await expect(portal, `${p.label} filter portal visible`).toBeVisible();
+      const tp = await portal.evaluate((el) => getComputedStyle(el).transitionProperty);
+      expect(tp, `${p.label} transitionProperty`).toBe("none");
+      const checkboxCount = await portal.locator('input[type="checkbox"]').count();
+      expect(checkboxCount, `${p.label} should expose >=2 checkboxes`).toBeGreaterThanOrEqual(2);
+
+      if (isDesktop && p.route === "/admin/orders") {
+        // Multi-select draft-until-Apply check on Orders
+        await portal.getByTestId("orders-filter-status-paid").check();
+        await portal.getByTestId("orders-filter-status-shipped").check();
+        await expect(page).not.toHaveURL(/status=paid/);
+        await page.screenshot({
+          path: "../tmp/v1100-w5/ops-orders-checklist-filters.png",
+          fullPage: false,
+        });
+        await portal.getByRole("button", { name: "Apply", exact: true }).click();
+        await expect(page).toHaveURL(/status=paid%2Cshipped|status=paid,shipped/);
+        await btn.click();
+        await page.getByTestId("filter-popover-portal").getByRole("button", { name: "Reset", exact: true }).click();
+        continue;
+      }
+
+      if (isDesktop && p.route === "/admin/audit/orders") {
+        await page.screenshot({
+          path: "../tmp/v1100-w5/ops-audit-checklist-filters.png",
+          fullPage: false,
+        });
+      }
+
+      await page.keyboard.press("Escape");
+    }
+
+    // 3. Chats Assigned Focus (read-only non-owner) + My Focus + Auto-CAPSLOCK typed confirm
+    await spaGo("/admin/chats");
+    await page.getByTestId("chats-filter-assigned-focus").click();
+    await expect(page.getByTestId("chats-focus-lock-banner")).toContainText("Budi Santoso");
+    await expect(page.getByTestId("chats-focus-lock-banner")).toContainText(/Read-only/i);
+    await expect(page.getByTestId("chats-reply-input")).toBeDisabled();
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w5/ops-chats-assigned-focus-readonly.png",
+        fullPage: false,
+      });
+    } else {
+      await page.screenshot({
+        path: "../tmp/v1100-w5/ops-w5-mobile.png",
+        fullPage: true,
+      });
+    }
+    await assertCleanAxe("admin:/admin/chats:assigned-focus", "light");
+    await assertCleanAxe("admin:/admin/chats:assigned-focus", "dark");
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+
+    // Empty My Focus initially for manager
+    await page.getByTestId("chats-filter-my-focus").click();
+    await expect(page.getByText(/You have not focused any chats yet/i)).toBeVisible();
+
+    // Switch back to All -> click unfocused thread -> Focus Chat -> auto-CAPSLOCK double confirm
+    await page.getByTestId("chats-filter-all").click();
+    await page.getByTestId("chat-thread-cht_1_K8mP2xLqR7vN4wTz").click();
+    await page.getByTestId("chats-focus-toggle-btn").click();
+    const confirmInput = page.getByTestId("typed-confirm-input");
+    const submitBtn = page.getByTestId("typed-confirm-submit");
+    await expect(confirmInput).toBeVisible();
+    await expect(submitBtn).toBeDisabled();
+    await confirmInput.fill("focus chat");
+    await expect(confirmInput).toHaveValue("FOCUS CHAT");
+    await expect(submitBtn).toBeEnabled();
+    if (isDesktop) {
+      await page.waitForTimeout(220);
+      await page.screenshot({
+        path: "../tmp/v1100-w5/ops-chats-focus-capslock-modal.png",
+        fullPage: false,
+      });
+    }
+    await submitBtn.click();
+
+    // Now appears in My Focus with Release Focus control
+    await page.getByTestId("chats-filter-my-focus").click();
+    await expect(page.getByTestId("chat-thread-cht_1_K8mP2xLqR7vN4wTz")).toBeVisible();
+    await expect(page.getByTestId("chats-focus-toggle-btn")).toContainText("Release Focus");
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w5/ops-chats-my-focus.png",
+        fullPage: false,
+      });
+    }
 
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth

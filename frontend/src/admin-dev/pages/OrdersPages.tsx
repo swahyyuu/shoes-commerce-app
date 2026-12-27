@@ -26,6 +26,11 @@ import { useOps } from "../context/OpsContext";
 import { transitionOrderStatusMock } from "../services/opsApi";
 import { opsLiveApi } from "../services/liveClient";
 import { FilterPopover } from "../components/FilterPopover";
+import {
+  FilterChecklistGroup,
+  parseMultiParam,
+  serializeMultiParam,
+} from "../components/FilterChecklistGroup";
 import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 
@@ -50,7 +55,6 @@ const FORWARD_STEPS: Array<{ key: OrderStatus; label: string }> = [
 ];
 
 type OrdersTab = "storefront" | "ticket_review";
-type TicketFlag = "all" | "storefront_only" | "ticket_return" | "ticket_size_exchange";
 
 function TicketSourceBadge({
   linkedReturnType,
@@ -183,8 +187,11 @@ export function AdminOrdersPage() {
   const tab: OrdersTab =
     searchParams.get("tab") === "ticket_review" ? "ticket_review" : "storefront";
   const q = searchParams.get("q") || "";
-  const statusFilter = searchParams.get("status") || "";
-  const ticketFlag = (searchParams.get("ticketFlag") || "all") as TicketFlag;
+  const statusFilters = useMemo(() => parseMultiParam(searchParams.get("status")), [searchParams]);
+  const ticketFlagFilters = useMemo(
+    () => parseMultiParam(searchParams.get("ticketFlag")),
+    [searchParams]
+  );
   const dateFrom = searchParams.get("dateFrom") || "";
   const dateTo = searchParams.get("dateTo") || "";
   const sortOrder = (searchParams.get("sort") === "oldest" ? "oldest" : "newest") as
@@ -199,12 +206,19 @@ export function AdminOrdersPage() {
   });
 
   // Draft state for Apply-gated "Filters" popover
-  const [draftFilters, setDraftFilters] = useState({
-    status: statusFilter,
+  const [draftFilters, setDraftFilters] = useState<{
+    statuses: string[];
+    dateFrom: string;
+    dateTo: string;
+    sort: "newest" | "oldest";
+    ticketFlags: string[];
+    cols: typeof visibleCols;
+  }>({
+    statuses: statusFilters,
     dateFrom,
     dateTo,
     sort: sortOrder,
-    ticketFlag,
+    ticketFlags: ticketFlagFilters,
     cols: visibleCols,
   });
 
@@ -234,7 +248,7 @@ export function AdminOrdersPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [tab, q, statusFilter, ticketFlag, dateFrom, dateTo, sortOrder]);
+  }, [tab, q, statusFilters, ticketFlagFilters, dateFrom, dateTo, sortOrder]);
 
   useEffect(() => {
     if (drawerOrder) {
@@ -271,11 +285,11 @@ export function AdminOrdersPage() {
     const resetCols = { payment: false, courier: false, notes: false };
     setVisibleCols(resetCols);
     setDraftFilters({
-      status: "",
+      statuses: [],
       dateFrom: "",
       dateTo: "",
       sort: "newest",
-      ticketFlag: "all",
+      ticketFlags: [],
       cols: resetCols,
     });
   };
@@ -330,11 +344,14 @@ export function AdminOrdersPage() {
     const list = orders.filter((o) => {
       if (tab === "ticket_review" && !o.hasActiveTicketReview) return false;
       if (tab === "storefront" && o.hasActiveTicketReview) return false;
-      if (statusFilter && o.status !== statusFilter) return false;
-      if (ticketFlag === "storefront_only" && o.linkedReturnType) return false;
-      if (ticketFlag === "ticket_return" && o.linkedReturnType !== "return") return false;
-      if (ticketFlag === "ticket_size_exchange" && o.linkedReturnType !== "size_exchange") {
-        return false;
+      if (statusFilters.length > 0 && !statusFilters.includes(o.status)) return false;
+      if (ticketFlagFilters.length > 0) {
+        const matchesFlag =
+          (ticketFlagFilters.includes("storefront_only") && !o.linkedReturnType) ||
+          (ticketFlagFilters.includes("ticket_return") && o.linkedReturnType === "return") ||
+          (ticketFlagFilters.includes("ticket_size_exchange") &&
+            o.linkedReturnType === "size_exchange");
+        if (!matchesFlag) return false;
       }
       if (dateFrom && o.createdAt.slice(0, 10) < dateFrom) return false;
       if (dateTo && o.createdAt.slice(0, 10) > dateTo) return false;
@@ -357,7 +374,7 @@ export function AdminOrdersPage() {
       const diff = Date.parse(a.createdAt) - Date.parse(b.createdAt);
       return sortOrder === "oldest" ? diff : -diff;
     });
-  }, [orders, tab, q, statusFilter, ticketFlag, dateFrom, dateTo, sortOrder]);
+  }, [orders, tab, q, statusFilters, ticketFlagFilters, dateFrom, dateTo, sortOrder]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / ORDERS_PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -367,18 +384,18 @@ export function AdminOrdersPage() {
   );
 
   const activeMoreFilterCount =
-    (statusFilter ? 1 : 0) +
+    statusFilters.length +
+    ticketFlagFilters.length +
     (dateFrom || dateTo ? 1 : 0) +
     (sortOrder === "oldest" ? 1 : 0) +
-    (ticketFlag !== "all" ? 1 : 0) +
     (visibleCols.payment || visibleCols.courier || visibleCols.notes ? 1 : 0);
 
   const hasDraftChanges =
-    draftFilters.status !== statusFilter ||
+    serializeMultiParam(draftFilters.statuses) !== serializeMultiParam(statusFilters) ||
     draftFilters.dateFrom !== dateFrom ||
     draftFilters.dateTo !== dateTo ||
     draftFilters.sort !== sortOrder ||
-    draftFilters.ticketFlag !== ticketFlag ||
+    serializeMultiParam(draftFilters.ticketFlags) !== serializeMultiParam(ticketFlagFilters) ||
     draftFilters.cols.payment !== visibleCols.payment ||
     draftFilters.cols.courier !== visibleCols.courier ||
     draftFilters.cols.notes !== visibleCols.notes;
@@ -510,22 +527,22 @@ export function AdminOrdersPage() {
           hasDraftChanges={hasDraftChanges}
           onOpen={() =>
             setDraftFilters({
-              status: statusFilter,
+              statuses: statusFilters,
               dateFrom,
               dateTo,
               sort: sortOrder,
-              ticketFlag,
+              ticketFlags: ticketFlagFilters,
               cols: visibleCols,
             })
           }
           onApply={() => {
             const next = new URLSearchParams(searchParams);
             const entries: Array<[string, string]> = [
-              ["status", draftFilters.status],
+              ["status", serializeMultiParam(draftFilters.statuses)],
               ["dateFrom", draftFilters.dateFrom],
               ["dateTo", draftFilters.dateTo],
               ["sort", draftFilters.sort === "oldest" ? "oldest" : ""],
-              ["ticketFlag", draftFilters.ticketFlag === "all" ? "" : draftFilters.ticketFlag],
+              ["ticketFlag", serializeMultiParam(draftFilters.ticketFlags)],
             ];
             for (const [k, v] of entries) {
               if (v) next.set(k, v);
@@ -564,26 +581,21 @@ export function AdminOrdersPage() {
             </div>
           </fieldset>
 
-          <label className="block">
-            <span className="font-medium block mb-1">Order Status</span>
-            <select
-              value={draftFilters.status}
-              onChange={(e) =>
-                setDraftFilters((d) => ({ ...d, status: e.target.value }))
-              }
-              aria-label="Filter order status"
-              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            >
-              <option value="">All Statuses</option>
-              <option value="pending_payment">Pending Payment</option>
-              <option value="paid">Awaiting Packing</option>
-              <option value="packing">Packing</option>
-              <option value="shipped">Shipping</option>
-              <option value="delivered">Delivered</option>
-              <option value="cancelled">Cancelled</option>
-              <option value="refunded">Refunded</option>
-            </select>
-          </label>
+          <FilterChecklistGroup
+            label="Order Status"
+            testIdPrefix="orders-filter-status"
+            selected={draftFilters.statuses}
+            onChange={(statuses) => setDraftFilters((d) => ({ ...d, statuses }))}
+            options={[
+              { value: "pending_payment", label: "Pending Payment" },
+              { value: "paid", label: "Awaiting Packing" },
+              { value: "packing", label: "Packing" },
+              { value: "shipped", label: "Shipping" },
+              { value: "delivered", label: "Delivered" },
+              { value: "cancelled", label: "Cancelled" },
+              { value: "refunded", label: "Refunded" },
+            ]}
+          />
 
           <div className="grid grid-cols-2 gap-2">
             <label className="block">
@@ -631,26 +643,17 @@ export function AdminOrdersPage() {
             </select>
           </label>
 
-          <label className="block">
-            <span className="font-medium block mb-1">Order Source / Ticket Flag</span>
-            <select
-              value={draftFilters.ticketFlag}
-              onChange={(e) =>
-                setDraftFilters((d) => ({
-                  ...d,
-                  ticketFlag: e.target.value as TicketFlag,
-                }))
-              }
-              aria-label="Filter order source ticket flag"
-              data-testid="orders-ticket-flag-select"
-              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            >
-              <option value="all">All Sources</option>
-              <option value="storefront_only">Standard Storefront</option>
-              <option value="ticket_return">Via Support Ticket (Return)</option>
-              <option value="ticket_size_exchange">Via Support Ticket (Size Exchange)</option>
-            </select>
-          </label>
+          <FilterChecklistGroup
+            label="Order Source / Ticket Flag"
+            testIdPrefix="orders-filter-ticket-flag"
+            selected={draftFilters.ticketFlags}
+            onChange={(ticketFlags) => setDraftFilters((d) => ({ ...d, ticketFlags }))}
+            options={[
+              { value: "storefront_only", label: "Standard Storefront" },
+              { value: "ticket_return", label: "Via Support Ticket (Return)" },
+              { value: "ticket_size_exchange", label: "Via Support Ticket (Size Exchange)" },
+            ]}
+          />
         </FilterPopover>
       </div>
 

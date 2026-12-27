@@ -17,6 +17,7 @@ import {
   escapeLike,
   generateNonSequentialId,
   hashSecret,
+  multiQueryEnumSchema,
   parseOrThrow,
   sha256Hex,
   summarizeIp,
@@ -217,9 +218,10 @@ export interface GovernancePiiDeps {
 }
 
 const StaffListQuerySchema = z.object({
-  role: StaffRoleSchema.optional(),
-  status: z.enum(["pending_verification", "active", "suspended"]).optional(),
-  presenceStatus: z.enum(["online", "idle", "offline"]).optional(),
+  role: multiQueryEnumSchema(StaffRoleSchema),
+  status: multiQueryEnumSchema(z.enum(["pending_verification", "active", "suspended"])),
+  presenceStatus: multiQueryEnumSchema(z.enum(["online", "idle", "offline"])),
+  totpEnabled: multiQueryEnumSchema(z.enum(["enabled", "pending"])),
   q: z.string().trim().max(80).optional(),
 });
 
@@ -269,10 +271,12 @@ const UpdateStaffSchema = z
   );
 
 const AuditListQuerySchema = z.object({
-  eventType: z.string().trim().max(80).optional(),
-  targetType: z.string().trim().max(80).optional(),
+  eventType: multiQueryEnumSchema(z.string().trim().min(1).max(80)),
+  targetType: multiQueryEnumSchema(z.string().trim().min(1).max(80)),
   actorId: z.string().trim().max(64).optional(),
-  actorRole: z.enum(["ordinary_admin", "admin_manager", "developer", "system"]).optional(),
+  actorRole: multiQueryEnumSchema(
+    z.enum(["ordinary_admin", "admin_manager", "developer", "system"])
+  ),
   category: z.enum(["all", "admin_accounts"]).default("all"),
   q: z.string().trim().max(80).optional(),
   startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -467,17 +471,23 @@ export async function registerGovernanceAndPiiRoutes(
     const params: unknown[] = [];
     const where: string[] = [];
 
-    if (query.role) {
+    if (query.role && query.role.length > 0) {
       params.push(query.role);
-      where.push(`role = $${params.length}`);
+      where.push(`role = ANY($${params.length}::text[])`);
     }
-    if (query.status) {
+    if (query.status && query.status.length > 0) {
       params.push(query.status);
-      where.push(`status = $${params.length}`);
+      where.push(`status = ANY($${params.length}::text[])`);
     }
-    if (query.presenceStatus) {
+    if (query.presenceStatus && query.presenceStatus.length > 0) {
       params.push(query.presenceStatus);
-      where.push(`presence_status = $${params.length}`);
+      where.push(`presence_status = ANY($${params.length}::text[])`);
+    }
+    if (query.totpEnabled && query.totpEnabled.length > 0) {
+      const wantsEnabled = query.totpEnabled.includes("enabled");
+      const wantsPending = query.totpEnabled.includes("pending");
+      if (wantsEnabled && !wantsPending) where.push("totp_enabled = TRUE");
+      else if (wantsPending && !wantsEnabled) where.push("totp_enabled = FALSE");
     }
     if (query.q && query.q.length > 0) {
       params.push(`%${escapeLike(query.q)}%`);
@@ -1145,21 +1155,21 @@ export async function registerGovernanceAndPiiRoutes(
     const params: unknown[] = [];
     const conditions: string[] = [baseCondition];
 
-    if (query.eventType) {
+    if (query.eventType && query.eventType.length > 0) {
       params.push(query.eventType);
-      conditions.push(`a.event_type = $${params.length}`);
+      conditions.push(`a.event_type = ANY($${params.length}::text[])`);
     }
-    if (query.targetType) {
+    if (query.targetType && query.targetType.length > 0) {
       params.push(query.targetType);
-      conditions.push(`a.target_type = $${params.length}`);
+      conditions.push(`a.target_type = ANY($${params.length}::text[])`);
     }
     if (query.actorId) {
       params.push(query.actorId);
       conditions.push(`a.actor_id = $${params.length}`);
     }
-    if (query.actorRole) {
+    if (query.actorRole && query.actorRole.length > 0) {
       params.push(query.actorRole);
-      conditions.push(`a.actor_role = $${params.length}`);
+      conditions.push(`a.actor_role = ANY($${params.length}::text[])`);
     }
     if (query.category === "admin_accounts") {
       conditions.push("a.target_type = 'staff_account'");
@@ -2483,9 +2493,31 @@ export async function registerGovernanceAndPiiRoutes(
 
   app.get("/api/ops/pii/requests", async (req, reply) => {
     const { staff } = await requireManagerOrDev(req, reply);
+    const reqQuerySchema = z.object({
+      status: multiQueryEnumSchema(z.enum(["pending", "approved", "rejected", "expired", "revoked"])),
+      scope: multiQueryEnumSchema(z.enum(["single_customer", "all_customers"])),
+      targetCustomerId: multiQueryEnumSchema(z.string().trim().min(1).max(64)),
+    });
+    const query = parseOrThrow(reqQuerySchema, req.query ?? {});
     const params: unknown[] = [];
-    const whereSql = staff.role === "developer" ? "" : "WHERE r.requester_staff_id = $1";
-    if (staff.role !== "developer") params.push(staff.id);
+    const conditions: string[] = [];
+    if (staff.role !== "developer") {
+      params.push(staff.id);
+      conditions.push(`r.requester_staff_id = $${params.length}`);
+    }
+    if (query.status && query.status.length > 0) {
+      params.push(query.status);
+      conditions.push(`r.status = ANY($${params.length}::text[])`);
+    }
+    if (query.scope && query.scope.length > 0) {
+      params.push(query.scope);
+      conditions.push(`r.scope = ANY($${params.length}::text[])`);
+    }
+    if (query.targetCustomerId && query.targetCustomerId.length > 0) {
+      params.push(query.targetCustomerId);
+      conditions.push(`r.target_customer_id = ANY($${params.length}::text[])`);
+    }
+    const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
     const res = await deps.pool.query<PiiAccessRequestRow>(
       `SELECT r.*, req_s.full_name AS requester_name, req_s.email AS requester_email,
               rev_s.full_name AS reviewer_name,

@@ -9,7 +9,13 @@ import {
   PaymentChannelSchema,
 } from "@aus/shared/contracts/common";
 import { formatDateWib, formatIdr } from "@aus/shared/utils/format";
-import { AppError, generateNonSequentialId, parseOrThrow, summarizeIp } from "../../common/index.js";
+import {
+  AppError,
+  generateNonSequentialId,
+  multiQueryEnumSchema,
+  parseOrThrow,
+  summarizeIp,
+} from "../../common/index.js";
 import { appendAuditLog } from "../audit.js";
 import { emitOpsNotification } from "../notifications.js";
 import { buildCsv, sanitizeCsvCell as csvCell } from "../csv.js";
@@ -35,13 +41,13 @@ const AnalyticsFilterSchema = z.object({
   endDate: z.string().regex(DATE_YMD_REGEX).optional(),
   dateFrom: z.string().regex(DATE_YMD_REGEX).optional(),
   dateTo: z.string().regex(DATE_YMD_REGEX).optional(),
-  gender: GenderSchema.optional(),
-  origin: BrandOriginSchema.optional(),
-  brand: z.string().trim().max(60).optional(),
-  province: z.string().trim().max(80).optional(),
-  region: z.string().trim().max(80).optional(),
-  paymentChannel: PaymentChannelSchema.optional(),
-  payment: PaymentChannelSchema.optional(),
+  gender: multiQueryEnumSchema(GenderSchema),
+  origin: multiQueryEnumSchema(BrandOriginSchema),
+  brand: multiQueryEnumSchema(z.string().trim().min(1).max(60)),
+  province: multiQueryEnumSchema(z.string().trim().min(1).max(80)),
+  region: multiQueryEnumSchema(z.string().trim().min(1).max(80)),
+  paymentChannel: multiQueryEnumSchema(PaymentChannelSchema),
+  payment: multiQueryEnumSchema(PaymentChannelSchema),
 });
 
 const ReportPreviewQuerySchema = z.object({
@@ -49,15 +55,15 @@ const ReportPreviewQuerySchema = z.object({
   endDate: z.string().regex(DATE_YMD_REGEX).optional(),
   dateFrom: z.string().regex(DATE_YMD_REGEX).optional(),
   dateTo: z.string().regex(DATE_YMD_REGEX).optional(),
-  gender: GenderSchema.optional(),
-  origin: BrandOriginSchema.optional(),
-  paymentChannel: PaymentChannelSchema.optional(),
-  payment: PaymentChannelSchema.optional(),
-  courier: z.string().trim().max(60).optional(),
-  orderStatus: OrderStatusSchema.optional(),
-  status: OrderStatusSchema.optional(),
-  province: z.string().trim().max(80).optional(),
-  promoType: z.enum(["all", "coupon", "flash_sale", "standard"]).optional(),
+  gender: multiQueryEnumSchema(GenderSchema),
+  origin: multiQueryEnumSchema(BrandOriginSchema),
+  paymentChannel: multiQueryEnumSchema(PaymentChannelSchema),
+  payment: multiQueryEnumSchema(PaymentChannelSchema),
+  courier: multiQueryEnumSchema(z.string().trim().min(1).max(60)),
+  orderStatus: multiQueryEnumSchema(OrderStatusSchema),
+  status: multiQueryEnumSchema(OrderStatusSchema),
+  province: multiQueryEnumSchema(z.string().trim().min(1).max(80)),
+  promoType: multiQueryEnumSchema(z.enum(["coupon", "flash_sale", "standard"])),
   sort: z.enum(["newest", "oldest"]).optional(),
   q: z.string().trim().max(80).optional(),
 });
@@ -180,12 +186,12 @@ function resolveDateRange(rawStart?: string, rawEnd?: string): ParsedDateRange {
 function buildOrderWhere(
   range: ParsedDateRange,
   filters: {
-    gender?: string;
-    origin?: string;
-    brand?: string;
-    province?: string;
-    paymentChannel?: string;
-    orderStatus?: string;
+    gender?: string[];
+    origin?: string[];
+    brand?: string[];
+    province?: string[];
+    paymentChannel?: string[];
+    orderStatus?: string[];
   },
   alias = "o"
 ): { clause: string; params: unknown[] } {
@@ -195,31 +201,31 @@ function buildOrderWhere(
     `${alias}.created_at <= $2::timestamptz`,
   ];
 
-  if (filters.province) {
+  if (filters.province && filters.province.length > 0) {
     params.push(filters.province);
-    conditions.push(`${alias}.shipping_province = $${params.length}`);
+    conditions.push(`${alias}.shipping_province = ANY($${params.length}::text[])`);
   }
-  if (filters.paymentChannel) {
+  if (filters.paymentChannel && filters.paymentChannel.length > 0) {
     params.push(filters.paymentChannel);
-    conditions.push(`${alias}.payment_channel = $${params.length}`);
+    conditions.push(`${alias}.payment_channel = ANY($${params.length}::text[])`);
   }
-  if (filters.orderStatus) {
+  if (filters.orderStatus && filters.orderStatus.length > 0) {
     params.push(filters.orderStatus);
-    conditions.push(`${alias}.status = $${params.length}`);
+    conditions.push(`${alias}.status = ANY($${params.length}::text[])`);
   }
 
   const itemConds: string[] = [];
-  if (filters.gender) {
+  if (filters.gender && filters.gender.length > 0) {
     params.push(filters.gender);
-    itemConds.push(`oi_f.gender_snapshot = $${params.length}`);
+    itemConds.push(`oi_f.gender_snapshot = ANY($${params.length}::text[])`);
   }
-  if (filters.origin) {
+  if (filters.origin && filters.origin.length > 0) {
     params.push(filters.origin);
-    itemConds.push(`oi_f.brand_origin_snapshot = $${params.length}`);
+    itemConds.push(`oi_f.brand_origin_snapshot = ANY($${params.length}::text[])`);
   }
-  if (filters.brand) {
-    params.push(filters.brand);
-    itemConds.push(`LOWER(oi_f.brand_snapshot) = LOWER($${params.length})`);
+  if (filters.brand && filters.brand.length > 0) {
+    params.push(filters.brand.map((b) => b.toLowerCase()));
+    itemConds.push(`LOWER(oi_f.brand_snapshot) = ANY($${params.length}::text[])`);
   }
   if (itemConds.length > 0) {
     conditions.push(
@@ -519,17 +525,17 @@ export async function registerAnalyticsAndReportRoutes(
   ) {
     const { clause, params } = buildOrderWhere(range, filters, "o");
     const itemFilters: string[] = [];
-    if (filters.gender) {
+    if (filters.gender && filters.gender.length > 0) {
       params.push(filters.gender);
-      itemFilters.push(`oi.gender_snapshot = $${params.length}`);
+      itemFilters.push(`oi.gender_snapshot = ANY($${params.length}::text[])`);
     }
-    if (filters.origin) {
+    if (filters.origin && filters.origin.length > 0) {
       params.push(filters.origin);
-      itemFilters.push(`oi.brand_origin_snapshot = $${params.length}`);
+      itemFilters.push(`oi.brand_origin_snapshot = ANY($${params.length}::text[])`);
     }
-    if (filters.brand) {
-      params.push(filters.brand);
-      itemFilters.push(`LOWER(oi.brand_snapshot) = LOWER($${params.length})`);
+    if (filters.brand && filters.brand.length > 0) {
+      params.push(filters.brand.map((b) => b.toLowerCase()));
+      itemFilters.push(`LOWER(oi.brand_snapshot) = ANY($${params.length}::text[])`);
     }
     const extraItemSql = itemFilters.length > 0 ? `AND ${itemFilters.join(" AND ")}` : "";
 
@@ -640,13 +646,13 @@ export async function registerAnalyticsAndReportRoutes(
       "pi.occurred_at >= $1::timestamptz",
       "pi.occurred_at <= $2::timestamptz",
     ];
-    if (filters.gender) {
+    if (filters.gender && filters.gender.length > 0) {
       impParams.push(filters.gender);
-      impConds.push(`pi.gender_category = $${impParams.length}`);
+      impConds.push(`pi.gender_category = ANY($${impParams.length}::text[])`);
     }
-    if (filters.origin) {
+    if (filters.origin && filters.origin.length > 0) {
       impParams.push(filters.origin);
-      impConds.push(`pi.brand_origin = $${impParams.length}`);
+      impConds.push(`pi.brand_origin = ANY($${impParams.length}::text[])`);
     }
     const impWhere = impConds.join(" AND ");
     const orderWhere = buildOrderWhere(range, filters, "o");
@@ -1015,17 +1021,24 @@ export async function registerAnalyticsAndReportRoutes(
     };
 
     const dailyMap = new Map<string, { date: string; labelWib: string; grossIdr: number; netIdr: number; orderCount: number }>();
-    const courierFilter = rawFilters.courier?.trim().toLowerCase() ?? "";
+    const courierFilters = (rawFilters.courier ?? []).map((c) => c.trim().toLowerCase()).filter(Boolean);
     const qFilter = rawFilters.q?.trim().toLowerCase() ?? "";
-    const promoFilter = rawFilters.promoType ?? "all";
+    const promoFilters = rawFilters.promoType ?? [];
 
     const orders = ordersRes.rows
       .filter((o) => {
         const hasCoupon = Boolean(o.coupon_code_snapshot && o.coupon_code_snapshot.trim() !== "");
-        if (promoFilter === "coupon" && !hasCoupon) return false;
-        if (promoFilter === "flash_sale" && (hasCoupon || !o.is_flash_sale)) return false;
-        if (promoFilter === "standard" && (hasCoupon || o.is_flash_sale)) return false;
-        if (courierFilter && !o.courier_name_snapshot.toLowerCase().includes(courierFilter)) {
+        if (promoFilters.length > 0) {
+          const matchesPromo =
+            (promoFilters.includes("coupon") && hasCoupon) ||
+            (promoFilters.includes("flash_sale") && !hasCoupon && o.is_flash_sale) ||
+            (promoFilters.includes("standard") && !hasCoupon && !o.is_flash_sale);
+          if (!matchesPromo) return false;
+        }
+        if (
+          courierFilters.length > 0 &&
+          !courierFilters.some((c) => o.courier_name_snapshot.toLowerCase().includes(c))
+        ) {
           return false;
         }
         if (

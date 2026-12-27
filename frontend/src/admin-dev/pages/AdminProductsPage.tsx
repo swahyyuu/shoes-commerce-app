@@ -20,6 +20,11 @@ import { archiveProductMock, createAuditEntry } from "../services/opsApi";
 import { opsLiveApi } from "../services/liveClient";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 import { FilterPopover } from "../components/FilterPopover";
+import {
+  FilterChecklistGroup,
+  parseMultiParam,
+  serializeMultiParam,
+} from "../components/FilterChecklistGroup";
 import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 import { getProductStockSummary } from "../utils/opsHelpers";
 
@@ -38,22 +43,31 @@ export function AdminProductsPage() {
   } = useOps();
   const [searchParams, setSearchParams] = useSearchParams();
   const q = searchParams.get("q") || "";
-  const origin = searchParams.get("origin") || "";
-  const genderFilter = searchParams.get("gender") || "";
-  const categoryFilter = searchParams.get("activityCategory") || "";
-  const stockStatus = searchParams.get("stockStatus") || "";
+  const originFilters = parseMultiParam(searchParams.get("origin"));
+  const genderFilters = parseMultiParam(searchParams.get("gender"));
+  const brandFilters = parseMultiParam(searchParams.get("brand"));
+  const categoryFilters = parseMultiParam(searchParams.get("activityCategory"));
+  const stockFilters = parseMultiParam(searchParams.get("stockStatus"));
 
   const activeTab: ProductTab =
-    stockStatus === "low" || stockStatus === "out" || stockStatus === "drafts"
-      ? stockStatus
+    stockFilters.length === 1 &&
+    (stockFilters[0] === "low" || stockFilters[0] === "out" || stockFilters[0] === "drafts")
+      ? (stockFilters[0] as ProductTab)
       : "all";
 
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
-  const [draftFilters, setDraftFilters] = useState({
-    origin,
-    gender: genderFilter,
-    activityCategory: categoryFilter,
-    stockStatus,
+  const [draftFilters, setDraftFilters] = useState<{
+    origins: string[];
+    genders: string[];
+    brands: string[];
+    activityCategories: string[];
+    stockStatuses: string[];
+  }>({
+    origins: originFilters,
+    genders: genderFilters,
+    brands: brandFilters,
+    activityCategories: categoryFilters,
+    stockStatuses: stockFilters,
   });
   const [page, setPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(10);
@@ -61,9 +75,15 @@ export function AdminProductsPage() {
   const [toast, setToast] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const originKey = serializeMultiParam(originFilters);
+  const genderKey = serializeMultiParam(genderFilters);
+  const brandKey = serializeMultiParam(brandFilters);
+  const categoryKey = serializeMultiParam(categoryFilters);
+  const stockKey = serializeMultiParam(stockFilters);
+
   useEffect(() => {
     setPage(1);
-  }, [q, origin, genderFilter, categoryFilter, stockStatus, rowsPerPage]);
+  }, [q, originKey, genderKey, brandKey, categoryKey, stockKey, rowsPerPage]);
 
   useEffect(() => {
     if (!openMenuId) return;
@@ -94,15 +114,23 @@ export function AdminProductsPage() {
     drafts: visibleProducts.filter((p) => Boolean(p.isDraft)).length,
   };
 
+  const brandOptions = Array.from(new Set(visibleProducts.map((p) => p.brand))).sort();
+
   const filtered = visibleProducts.filter((p) => {
-    if (origin && p.brandOrigin !== origin) return false;
-    if (genderFilter && p.gender !== genderFilter) return false;
-    if (categoryFilter && p.activityCategory !== categoryFilter) return false;
+    if (originFilters.length > 0 && !originFilters.includes(p.brandOrigin)) return false;
+    if (genderFilters.length > 0 && !genderFilters.includes(p.gender)) return false;
+    if (brandFilters.length > 0 && !brandFilters.includes(p.brand)) return false;
+    if (categoryFilters.length > 0 && !categoryFilters.includes(p.activityCategory)) return false;
     const stockSum = getProductStockSummary(p.variants);
-    if (stockStatus === "low" && (p.isDraft || stockSum.status !== "low")) return false;
-    if (stockStatus === "out" && (p.isDraft || stockSum.status !== "out")) return false;
-    if (stockStatus === "drafts" && !p.isDraft) return false;
-    if (stockStatus === "archived" && !p.archivedAt) return false;
+    if (stockFilters.length > 0) {
+      const matchesStock =
+        (stockFilters.includes("in_stock") && !p.isDraft && !p.archivedAt && stockSum.status === "healthy") ||
+        (stockFilters.includes("low") && !p.isDraft && stockSum.status === "low") ||
+        (stockFilters.includes("out") && !p.isDraft && stockSum.status === "out") ||
+        (stockFilters.includes("drafts") && Boolean(p.isDraft)) ||
+        (stockFilters.includes("archived") && Boolean(p.archivedAt));
+      if (!matchesStock) return false;
+    }
     if (
       q.trim() &&
       !p.name.toLowerCase().includes(q.toLowerCase()) &&
@@ -121,10 +149,11 @@ export function AdminProductsPage() {
 
   const canWrite = role === "admin_manager" || role === "developer";
   const activeFilterCount =
-    (origin ? 1 : 0) +
-    (genderFilter ? 1 : 0) +
-    (categoryFilter ? 1 : 0) +
-    (stockStatus ? 1 : 0);
+    originFilters.length +
+    genderFilters.length +
+    brandFilters.length +
+    categoryFilters.length +
+    stockFilters.length;
 
   const handleToggleDraft = async (p: OpsProduct) => {
     setOpenMenuId(null);
@@ -270,95 +299,98 @@ export function AdminProductsPage() {
           testId="products-filter-btn"
           activeCount={activeFilterCount}
           hasDraftChanges={
-            draftFilters.origin !== origin ||
-            draftFilters.gender !== genderFilter ||
-            draftFilters.activityCategory !== categoryFilter ||
-            draftFilters.stockStatus !== stockStatus
+            serializeMultiParam(draftFilters.origins) !== originKey ||
+            serializeMultiParam(draftFilters.genders) !== genderKey ||
+            serializeMultiParam(draftFilters.brands) !== brandKey ||
+            serializeMultiParam(draftFilters.activityCategories) !== categoryKey ||
+            serializeMultiParam(draftFilters.stockStatuses) !== stockKey
           }
           onOpen={() =>
             setDraftFilters({
-              origin,
-              gender: genderFilter,
-              activityCategory: categoryFilter,
-              stockStatus,
+              origins: originFilters,
+              genders: genderFilters,
+              brands: brandFilters,
+              activityCategories: categoryFilters,
+              stockStatuses: stockFilters,
             })
           }
           onApply={() => {
             const next = new URLSearchParams(searchParams);
-            if (draftFilters.origin) next.set("origin", draftFilters.origin);
-            else next.delete("origin");
-            if (draftFilters.gender) next.set("gender", draftFilters.gender);
-            else next.delete("gender");
-            if (draftFilters.activityCategory) next.set("activityCategory", draftFilters.activityCategory);
-            else next.delete("activityCategory");
-            if (draftFilters.stockStatus) next.set("stockStatus", draftFilters.stockStatus);
-            else next.delete("stockStatus");
+            const entries: Array<[string, string]> = [
+              ["origin", serializeMultiParam(draftFilters.origins)],
+              ["gender", serializeMultiParam(draftFilters.genders)],
+              ["brand", serializeMultiParam(draftFilters.brands)],
+              ["activityCategory", serializeMultiParam(draftFilters.activityCategories)],
+              ["stockStatus", serializeMultiParam(draftFilters.stockStatuses)],
+            ];
+            for (const [k, v] of entries) {
+              if (v) next.set(k, v);
+              else next.delete(k);
+            }
             setSearchParams(next, { replace: true });
           }}
           onReset={() => {
-            setDraftFilters({ origin: "", gender: "", activityCategory: "", stockStatus: "" });
+            setDraftFilters({
+              origins: [],
+              genders: [],
+              brands: [],
+              activityCategories: [],
+              stockStatuses: [],
+            });
             setSearchParams({}, { replace: true });
           }}
         >
-          <label className="block">
-            <span className="font-medium block mb-1">Origin</span>
-            <select
-              aria-label="Filter product origin"
-              value={draftFilters.origin}
-              onChange={(e) => setDraftFilters((d) => ({ ...d, origin: e.target.value }))}
-              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            >
-              <option value="">All Origins</option>
-              <option value="local">Local Indonesian</option>
-              <option value="imported">Imported Global</option>
-            </select>
-          </label>
-          <label className="block">
-            <span className="font-medium block mb-1">Fit</span>
-            <select
-              aria-label="Filter product gender"
-              value={draftFilters.gender}
-              onChange={(e) => setDraftFilters((d) => ({ ...d, gender: e.target.value }))}
-              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            >
-              <option value="">All Fits</option>
-              <option value="men">Men</option>
-              <option value="women">Women</option>
-              <option value="unisex">Unisex</option>
-              <option value="kids">Kids</option>
-            </select>
-          </label>
-          <label className="block">
-            <span className="font-medium block mb-1">Category</span>
-            <select
-              aria-label="Filter product category"
-              value={draftFilters.activityCategory}
-              onChange={(e) => setDraftFilters((d) => ({ ...d, activityCategory: e.target.value }))}
-              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            >
-              <option value="">All Categories</option>
-              {ACTIVITY_CATEGORIES.map((c) => (
-                <option key={c.value} value={c.value}>
-                  {c.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block">
-            <span className="font-medium block mb-1">Stock Level / Status</span>
-            <select
-              aria-label="Filter stock alert"
-              value={draftFilters.stockStatus}
-              onChange={(e) => setDraftFilters((d) => ({ ...d, stockStatus: e.target.value }))}
-              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            >
-              <option value="">All Stock</option>
-              <option value="low">Low Stock (≤ 5)</option>
-              <option value="out">Out of Stock</option>
-              <option value="drafts">Drafts</option>
-              <option value="archived">Archived</option>
-            </select>
-          </label>
+          <FilterChecklistGroup
+            label="Origin"
+            testIdPrefix="products-filter-origin"
+            selected={draftFilters.origins}
+            onChange={(origins) => setDraftFilters((d) => ({ ...d, origins }))}
+            options={[
+              { value: "local", label: "Local Indonesian" },
+              { value: "imported", label: "Imported Global" },
+            ]}
+          />
+          <FilterChecklistGroup
+            label="Fit"
+            testIdPrefix="products-filter-gender"
+            selected={draftFilters.genders}
+            onChange={(genders) => setDraftFilters((d) => ({ ...d, genders }))}
+            options={[
+              { value: "men", label: "Men" },
+              { value: "women", label: "Women" },
+              { value: "unisex", label: "Unisex" },
+              { value: "kids", label: "Kids" },
+            ]}
+          />
+          <FilterChecklistGroup
+            label="Brand"
+            testIdPrefix="products-filter-brand"
+            selected={draftFilters.brands}
+            onChange={(brands) => setDraftFilters((d) => ({ ...d, brands }))}
+            options={brandOptions.map((b) => ({ value: b, label: b }))}
+          />
+          <FilterChecklistGroup
+            label="Category"
+            testIdPrefix="products-filter-category"
+            selected={draftFilters.activityCategories}
+            onChange={(activityCategories) =>
+              setDraftFilters((d) => ({ ...d, activityCategories }))
+            }
+            options={ACTIVITY_CATEGORIES.map((c) => ({ value: c.value, label: c.label }))}
+          />
+          <FilterChecklistGroup
+            label="Stock Level / Status"
+            testIdPrefix="products-filter-stock"
+            selected={draftFilters.stockStatuses}
+            onChange={(stockStatuses) => setDraftFilters((d) => ({ ...d, stockStatuses }))}
+            options={[
+              { value: "in_stock", label: "In Stock" },
+              { value: "low", label: "Low Stock (≤ 5)" },
+              { value: "out", label: "Out of Stock" },
+              { value: "drafts", label: "Drafts" },
+              { value: "archived", label: "Archived" },
+            ]}
+          />
         </FilterPopover>
       </div>
 
