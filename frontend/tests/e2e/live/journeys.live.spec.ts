@@ -359,6 +359,23 @@ test.describe("Live Full-Stack E2E (@live — Real Postgres, Redis, Mailpit & Ca
     // Manager remains blocked (403) without active grant
     expect((await browserFetch(mgrPage, `${OPS_URL}/api/ops/dev/customers`)).status).toBe(403);
 
+    // BUG-190-01 regression: cold-loaded dashboard must NOT trigger a boot refetch / SSE reconnect storm
+    const stormCounts = new Map<string, number>();
+    const stormHandler = (req: import("@playwright/test").Request) => {
+      const u = new URL(req.url());
+      if (u.pathname.startsWith("/api/ops/")) {
+        stormCounts.set(u.pathname, (stormCounts.get(u.pathname) ?? 0) + 1);
+      }
+    };
+    devPage.on("request", stormHandler);
+    await devPage.goto(`${OPS_URL}/admin/dashboard`);
+    await expect(devPage.getByRole("heading", { name: /Operations Overview/i })).toBeVisible();
+    await devPage.waitForTimeout(3_000);
+    devPage.off("request", stormHandler);
+    expect(stormCounts.get("/api/ops/dev/admins") ?? 0).toBeLessThanOrEqual(2);
+    expect(stormCounts.get("/api/ops/orders") ?? 0).toBeLessThanOrEqual(2);
+    expect(stormCounts.get("/api/ops/events/stream") ?? 0).toBeLessThanOrEqual(2);
+
     await devCtx.close();
     await mgrCtx.close();
   });

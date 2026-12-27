@@ -1408,4 +1408,127 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     );
     expect(overflow).toBeLessThanOrEqual(0);
   });
+
+  test("J-23 @mock v1.9.0 Wave 3 BUG-190-01 cold-load/rapid route stability & BUG-190-02 Staff More Actions viewport portal", async ({
+    page,
+  }) => {
+    const vp = page.viewportSize() ?? { width: 1440, height: 900 };
+    const isDesktop = vp.width >= 1024;
+    const shell = new StaffAuthAndShellPage(page);
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await shell.gotoLogin();
+    await shell.loginAs("dev@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    // BUG-190-01: Cold-load navigation across key admin routes resolves cleanly with zero stuck spinners
+    const coldRoutes: Array<{ path: string; heading: RegExp }> = [
+      { path: "/admin/dashboard", heading: /Operations Overview/i },
+      { path: "/admin/orders", heading: /Orders/i },
+      { path: "/admin/tickets", heading: /Support Tickets/i },
+      { path: "/admin/flash-sales", heading: /Flash Sales/i },
+      { path: "/admin/staff", heading: /Admin Staff Management/i },
+    ];
+    for (const route of coldRoutes) {
+      await page.goto(`${ADMIN_BASE_URL}${route.path}`);
+      await expect(page.getByRole("heading", { level: 1 })).toContainText(route.heading, {
+        timeout: 10_000,
+      });
+      await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
+      if (isDesktop && route.path === "/admin/dashboard") {
+        await page.screenshot({
+          path: "../tmp/v190-w3/ops-dashboard-cold-load.png",
+          fullPage: true,
+        });
+      }
+    }
+
+    // Rapid client-side route switching stays responsive with zero console/page errors
+    for (const label of ["Orders", "Support Tickets", "Flash Sales", "Dashboard", "Staff"]) {
+      await navigateViaSidebar(page, label);
+      await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10_000 });
+      await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
+    }
+
+    // BUG-190-02: Staff More Actions (⋮) renders via portal inside document.body with zero clipping or horizontal scroll
+    for (const target of [
+      { path: "/admin/staff", expectSelfGuard: false, expectChangeRole: false },
+      { path: "/dev/admins", expectSelfGuard: true, expectChangeRole: true },
+    ]) {
+      await page.goto(`${ADMIN_BASE_URL}${target.path}`);
+      await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+      if (target.expectSelfGuard) {
+        await expect(page.locator('[data-testid^="self-action-guard-"]')).toHaveCount(1);
+        await expect(page.locator('[data-testid^="self-action-guard-"]').first()).toHaveText("—");
+      }
+
+      const tableWrapper = page.getByRole("region", { name: "Staff accounts table" });
+      const trigger = tableWrapper.locator('[data-testid^="staff-action-menu-"]').last();
+      await trigger.scrollIntoViewIfNeeded();
+      const rowName = (
+        await trigger.locator("xpath=ancestor::tr").locator("td").first().locator("span.font-semibold").textContent()
+      )?.trim();
+      expect(rowName).toBeTruthy();
+      await expect(trigger).toHaveAttribute("aria-label", `More actions for ${rowName}`);
+
+      await trigger.click();
+      const menu = page.getByTestId("staff-action-portal-menu");
+      await expect(menu).toBeVisible();
+
+      const isDirectBodyChild = await menu.evaluate(
+        (el) => el.parentElement === document.body
+      );
+      expect(isDirectBodyChild).toBe(true);
+
+      const menuBox = await menu.boundingBox();
+      expect(menuBox).not.toBeNull();
+      expect(menuBox!.width).toBeLessThanOrEqual(240);
+      expect(menuBox!.x).toBeGreaterThanOrEqual(0);
+      expect(menuBox!.y).toBeGreaterThanOrEqual(0);
+      expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(vp.width);
+      expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(vp.height);
+
+      const items = menu.getByRole("menuitem");
+      await expect(items).toHaveCount(target.expectChangeRole ? 4 : 3);
+      for (let i = 0; i < (await items.count()); i++) {
+        const box = await items.nth(i).boundingBox();
+        expect(box).not.toBeNull();
+        expect(box!.x).toBeGreaterThanOrEqual(0);
+        expect(box!.x + box!.width).toBeLessThanOrEqual(vp.width);
+      }
+
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      );
+      expect(overflow).toBeLessThanOrEqual(0);
+
+      if (target.path === "/admin/staff") {
+        await page.screenshot({
+          path: isDesktop
+            ? "../tmp/v190-w3/ops-staff-more-actions-open.png"
+            : "../tmp/v190-w3/ops-w3-mobile.png",
+          fullPage: false,
+        });
+      }
+
+      // Closes on Escape and restores focus to trigger
+      await page.keyboard.press("Escape");
+      await expect(menu).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+
+      // Closes on outside click
+      await trigger.click();
+      await expect(menu).toBeVisible();
+      await page.getByRole("heading", { level: 1 }).click();
+      await expect(menu).toHaveCount(0);
+    }
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

@@ -26,31 +26,46 @@ export class OpsApiError extends Error {
 
 async function opsJson<T>(
   path: string,
-  init?: RequestInit & { typedConfirmationToken?: string }
+  init?: RequestInit & { typedConfirmationToken?: string; timeoutMs?: number }
 ): Promise<T> {
-  const { typedConfirmationToken, ...rest } = init ?? {};
+  const { typedConfirmationToken, timeoutMs = 20_000, signal: externalSignal, ...rest } = init ?? {};
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort(externalSignal?.reason);
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort(externalSignal.reason);
+    else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   const headers: Record<string, string> = {
     ...(rest.body ? { "Content-Type": "application/json" } : {}),
     ...(typedConfirmationToken ? { "x-typed-confirmation-token": typedConfirmationToken } : {}),
     ...((rest.headers as Record<string, string> | undefined) ?? {}),
   };
-  const res = await fetch(`${getOpsApiBase()}${path}`, {
-    ...rest,
-    credentials: "include",
-    headers,
-  });
-  if (!res.ok) {
-    const errBody = (await res.json().catch(() => null)) as {
-      message?: string;
-      error?: string;
-    } | null;
-    throw new OpsApiError(
-      errBody?.message ?? `Request failed (${res.status})`,
-      res.status,
-      errBody?.error
-    );
+  try {
+    const res = await fetch(`${getOpsApiBase()}${path}`, {
+      ...rest,
+      signal: controller.signal,
+      credentials: "include",
+      headers,
+    });
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => null)) as {
+        message?: string;
+        error?: string;
+      } | null;
+      throw new OpsApiError(
+        errBody?.message ?? `Request failed (${res.status})`,
+        res.status,
+        errBody?.error
+      );
+    }
+    return (await res.json()) as T;
+  } finally {
+    window.clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
   }
-  return (await res.json()) as T;
 }
 
 export interface LiveStaffProfile {
@@ -277,7 +292,8 @@ export interface LiveAnalyticsOverview {
 
 export const opsLiveApi = {
   // Auth & Onboarding (FR-05 + v1.3.0 optional Step 2 TOTP)
-  getMe: () => opsJson<{ sessionId: string; staff: LiveStaffProfile }>("/auth/me"),
+  getMe: (signal?: AbortSignal) =>
+    opsJson<{ sessionId: string; staff: LiveStaffProfile }>("/auth/me", { signal }),
   login: (email: string, password: string, code: string) =>
     opsJson<{ sessionId: string; expiresAt: string; staff: LiveStaffProfile }>("/auth/login", {
       method: "POST",

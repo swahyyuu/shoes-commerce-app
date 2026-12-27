@@ -340,6 +340,9 @@ export function OpsProvider({ children }: { children: ReactNode }) {
         : null,
     [staffList, staffUserId]
   );
+  // Key effects and callbacks on stable primitives so staffList refreshes never trigger re-fetch/SSE storms.
+  const staffId = staffUser?.id ?? null;
+  const staffRole = staffUser?.role ?? null;
 
   const authStatus: StaffAuthStatus = !liveAuthResolved
     ? "checking"
@@ -611,8 +614,8 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   );
 
   const refreshPiiGrants = useCallback(async () => {
-    if (!liveMode || !staffUser || staffUser.role === "ordinary_admin") return;
-    const res = await opsLiveApi.listPiiGrants(staffUser.role === "developer");
+    if (!liveMode || !staffId || !staffRole || staffRole === "ordinary_admin") return;
+    const res = await opsLiveApi.listPiiGrants(staffRole === "developer");
     setPiiRequests(res.grants.map(mapLiveGrantToRequest));
     const active = res.grants.find(
       (g) => g.status === "active" && g.expiresAt && Date.parse(g.expiresAt) > Date.now()
@@ -630,20 +633,21 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     } else {
       setPiiGrant(null);
     }
-  }, [liveMode, staffUser]);
+  }, [liveMode, staffId, staffRole]);
 
   const refreshFeeConfig = useCallback(async () => {
-    if (!liveMode || !staffUser || staffUser.role !== "developer") return;
+    if (!liveMode || !staffId || staffRole !== "developer") return;
     const res = await opsLiveApi.getFeeConfig();
     setFeeConfig(res.feeConfig);
-  }, [liveMode, staffUser]);
+  }, [liveMode, staffId, staffRole]);
 
   // Live mode: hydrate staff session from HttpOnly SameSite=Strict aus_staff cookie
   useEffect(() => {
     if (!liveMode) return;
     let active = true;
+    const controller = new AbortController();
     opsLiveApi
-      .getMe()
+      .getMe(controller.signal)
       .then(({ staff }) => {
         if (!active) return;
         hydrateLiveStaff(staff);
@@ -657,48 +661,17 @@ export function OpsProvider({ children }: { children: ReactNode }) {
       });
     return () => {
       active = false;
+      controller.abort();
     };
   }, [liveMode, hydrateLiveStaff]);
 
-  // Live mode: hydrate role-scoped operational data (zero spurious 403s for ordinary_admin!)
+  // Live mode: coordinated boot hydration (capped concurrency to avoid HTTP/1.1 6-socket starvation) + deferred SSE + 60s heartbeat
   useEffect(() => {
-    if (!liveMode || !staffUser) return;
-    void refreshOrders().catch(() => undefined);
-    void refreshProducts().catch(() => undefined);
-    void refreshCatalogAttributes().catch(() => undefined);
-    void refreshReturns().catch(() => undefined);
-    void refreshCoupons().catch(() => undefined);
-    void refreshCouriers().catch(() => undefined);
-    if (staffUser.role === "admin_manager" || staffUser.role === "developer") {
-      void refreshFlashSales().catch(() => undefined);
-      void refreshStaffList(staffUser.role === "developer").catch(() => undefined);
-      void refreshPiiGrants().catch(() => undefined);
-    }
-    if (staffUser.role === "developer") {
-      void refreshFeeConfig().catch(() => undefined);
-    }
-  }, [
-    liveMode,
-    staffUser?.id,
-    staffUser?.role,
-    refreshOrders,
-    refreshProducts,
-    refreshCatalogAttributes,
-    refreshReturns,
-    refreshCoupons,
-    refreshCouriers,
-    refreshFlashSales,
-    refreshStaffList,
-    refreshPiiGrants,
-    refreshFeeConfig,
-  ]);
-
-  // Live mode: 60s online-presence heartbeat + notifications/chats SSE stream
-  useEffect(() => {
-    if (!liveMode || !staffUser) return;
+    if (!liveMode || !staffId || !staffRole) return;
     let cancelled = false;
+    let closeStream: (() => void) | null = null;
 
-    const refreshNotifications = () => {
+    const refreshNotifications = () =>
       opsLiveApi
         .getNotifications()
         .then((res) => {
@@ -706,7 +679,7 @@ export function OpsProvider({ children }: { children: ReactNode }) {
           setNotifications(
             res.notifications.map((n) => ({
               id: n.id,
-              audience: [staffUser.role],
+              audience: [staffRole],
               category: n.category ?? "orders",
               title: n.title,
               body: n.body,
@@ -717,9 +690,8 @@ export function OpsProvider({ children }: { children: ReactNode }) {
           );
         })
         .catch(() => undefined);
-    };
 
-    const refreshChats = () => {
+    const refreshChats = () =>
       opsLiveApi
         .listChats()
         .then((res) => {
@@ -761,26 +733,64 @@ export function OpsProvider({ children }: { children: ReactNode }) {
           );
         })
         .catch(() => undefined);
+
+    const runBoot = async () => {
+      const batches: Array<Array<() => Promise<unknown>>> = [
+        [() => opsLiveApi.heartbeat("online"), refreshNotifications, refreshChats],
+        [refreshOrders, refreshProducts, refreshCatalogAttributes],
+        [refreshReturns, refreshCoupons, refreshCouriers],
+      ];
+      if (staffRole === "admin_manager" || staffRole === "developer") {
+        batches.push([
+          refreshFlashSales,
+          () => refreshStaffList(staffRole === "developer"),
+          refreshPiiGrants,
+        ]);
+      }
+      if (staffRole === "developer") {
+        batches.push([refreshFeeConfig]);
+      }
+
+      for (const batch of batches) {
+        if (cancelled) return;
+        await Promise.allSettled(batch.map((fn) => fn()));
+      }
+      if (cancelled) return;
+      closeStream = openOpsEventStream({
+        onNotification: () => {
+          void refreshNotifications();
+        },
+        onChatMessage: () => {
+          void refreshChats();
+        },
+      });
     };
 
-    refreshNotifications();
-    refreshChats();
-    void opsLiveApi.heartbeat("online").catch(() => undefined);
+    void runBoot();
     const hb = window.setInterval(() => {
       void opsLiveApi.heartbeat("online").catch(() => undefined);
     }, 60_000);
 
-    const closeStream = openOpsEventStream({
-      onNotification: () => refreshNotifications(),
-      onChatMessage: () => refreshChats(),
-    });
-
     return () => {
       cancelled = true;
       window.clearInterval(hb);
-      closeStream();
+      closeStream?.();
     };
-  }, [liveMode, staffUser]);
+  }, [
+    liveMode,
+    staffId,
+    staffRole,
+    refreshOrders,
+    refreshProducts,
+    refreshCatalogAttributes,
+    refreshReturns,
+    refreshCoupons,
+    refreshCouriers,
+    refreshFlashSales,
+    refreshStaffList,
+    refreshPiiGrants,
+    refreshFeeConfig,
+  ]);
 
   const signOut = useCallback(
     (reason: "manual" | "idle_timeout" = "manual") => {
@@ -825,7 +835,7 @@ export function OpsProvider({ children }: { children: ReactNode }) {
 
   // Idle warning countdown ticks once open; auto-logs out at 00:00
   useEffect(() => {
-    if (!idleWarningOpen || !staffUser) return;
+    if (!idleWarningOpen || !staffId) return;
     const id = window.setInterval(() => {
       setIdleSecondsLeft((prev) => {
         if (prev <= 1) {
@@ -836,24 +846,24 @@ export function OpsProvider({ children }: { children: ReactNode }) {
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [idleWarningOpen, staffUser]);
+  }, [idleWarningOpen, staffId]);
 
   useEffect(() => {
-    if (idleWarningOpen && idleSecondsLeft === 0 && staffUser) {
+    if (idleWarningOpen && idleSecondsLeft === 0 && staffId) {
       signOut("idle_timeout");
     }
-  }, [idleWarningOpen, idleSecondsLeft, staffUser, signOut]);
+  }, [idleWarningOpen, idleSecondsLeft, staffId, signOut]);
 
   // Real inactivity timer scaled by role (30m Basic Admin / 30m Manager / 15m Developer)
   useEffect(() => {
-    if (!staffUser || idleWarningOpen) return;
+    if (!staffId || idleWarningOpen) return;
     const warnMs = idleCfg.warningAtMinutes * 60 * 1000;
     let timer = window.setTimeout(() => {
       setIdleSecondsLeft(120);
       setIdleWarningOpen(true);
       setStaffList((prev) =>
         prev.map((s) =>
-          s.id === staffUser.id ? { ...s, presenceStatus: "idle" } : s
+          s.id === staffId ? { ...s, presenceStatus: "idle" } : s
         )
       );
     }, warnMs);
@@ -872,7 +882,7 @@ export function OpsProvider({ children }: { children: ReactNode }) {
       window.clearTimeout(timer);
       events.forEach((evt) => window.removeEventListener(evt, resetTimer));
     };
-  }, [staffUser, idleWarningOpen, idleCfg.warningAtMinutes]);
+  }, [staffId, idleWarningOpen, idleCfg.warningAtMinutes]);
 
   const triggerIdleWarningNow = useCallback(() => {
     if (!staffUser) return;

@@ -12,7 +12,8 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import type { PiiAccessScope, StaffRole } from "@aus/shared/contracts/common";
 import {
@@ -429,8 +430,75 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
   const [roleFilter, setRoleFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [draftStaffFilters, setDraftStaffFilters] = useState({ role: "", status: "" });
-  const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+  const [openMenu, setOpenMenu] = useState<{ staff: OpsStaffMember; anchorRect: DOMRect } | null>(null);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const triggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [roleUpdateTarget, setRoleUpdateTarget] = useState<{ staff: OpsStaffMember; nextRole: StaffRole } | null>(null);
+
+  useLayoutEffect(() => {
+    if (!openMenu) {
+      setMenuPos(null);
+      return;
+    }
+    const menuEl = menuRef.current;
+    const menuW = menuEl?.offsetWidth || 204;
+    const menuH = menuEl?.offsetHeight || (devMode ? 172 : 132);
+    const pad = 8;
+    const gap = 6;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const { anchorRect } = openMenu;
+
+    const left = Math.max(
+      pad,
+      Math.min(anchorRect.right - menuW, vw - menuW - pad)
+    );
+    const spaceBelow = vh - anchorRect.bottom - pad;
+    const openUpward = spaceBelow < menuH + gap && anchorRect.top > menuH + gap + pad;
+    const top = openUpward
+      ? Math.max(pad, anchorRect.top - menuH - gap)
+      : Math.max(pad, Math.min(anchorRect.bottom + gap, vh - menuH - pad));
+    setMenuPos({ top, left });
+  }, [openMenu, devMode]);
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const activeStaffId = openMenu.staff.id;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setOpenMenu(null);
+        triggerRefs.current[activeStaffId]?.focus();
+      }
+    };
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        menuRef.current?.contains(target) ||
+        triggerRefs.current[activeStaffId]?.contains(target)
+      ) {
+        return;
+      }
+      setOpenMenu(null);
+    };
+    const onScroll = (e: Event) => {
+      if (menuRef.current?.contains(e.target as Node)) return;
+      setOpenMenu(null);
+    };
+    const onResize = () => setOpenMenu(null);
+
+    window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [openMenu]);
 
   const [rulesOpen, setRulesOpen] = useState(false);
   const [staffRules, setStaffRules] = useState(DEFAULT_STAFF_RULES);
@@ -845,7 +913,7 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
                         <td className="px-4 font-mono text-[12px] text-[var(--text-muted)] whitespace-nowrap">
                           {formatDateWib(s.lastSeenAt, true)}
                         </td>
-                        <td className="px-4 text-right whitespace-nowrap relative">
+                        <td className="px-4 text-right whitespace-nowrap">
                           {isSelf ? (
                             <span
                               data-testid={`self-action-guard-${s.id}`}
@@ -855,93 +923,26 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
                               —
                             </span>
                           ) : canAct ? (
-                            <div className="inline-block text-left">
-                              <button
-                                type="button"
-                                data-testid={`staff-action-menu-${s.id}`}
-                                aria-label={`More actions for ${s.email}`}
-                                title="More Actions"
-                                aria-expanded={menuOpenId === s.id}
-                                aria-haspopup="menu"
-                                onClick={() => setMenuOpenId((prev) => (prev === s.id ? null : s.id))}
-                                className="w-8 h-8 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] inline-flex items-center justify-center cursor-pointer"
-                              >
-                                <MoreVertical className="w-4 h-4" aria-hidden="true" />
-                              </button>
-                              {menuOpenId === s.id && (
-                                <div
-                                  role="menu"
-                                  className="absolute right-4 top-12 z-30 w-48 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 text-left space-y-0.5"
-                                  style={{ boxShadow: "var(--shadow-float)" }}
-                                >
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      setMenuOpenId(null);
-                                      setConfirmTarget({
-                                        action: s.suspended ? "reactivate" : "suspend",
-                                        staffId: s.id,
-                                        targetEmail: s.email,
-                                        targetRole: s.role,
-                                      });
-                                    }}
-                                    className="w-full text-left px-2.5 py-1.5 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold text-[var(--status-danger-ink)] cursor-pointer"
-                                  >
-                                    {s.suspended ? "Reactivate Account" : "Suspend Account"}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      setMenuOpenId(null);
-                                      setConfirmTarget({
-                                        action: "reset_totp",
-                                        staffId: s.id,
-                                        targetEmail: s.email,
-                                        targetRole: s.role,
-                                      });
-                                    }}
-                                    className="w-full text-left px-2.5 py-1.5 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] text-[12px] font-medium cursor-pointer"
-                                  >
-                                    Reset TOTP
-                                  </button>
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      setMenuOpenId(null);
-                                      setConfirmTarget({
-                                        action: "resend_invite",
-                                        staffId: s.id,
-                                        targetEmail: s.email,
-                                        targetRole: s.role,
-                                      });
-                                    }}
-                                    className="w-full text-left px-2.5 py-1.5 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] text-[12px] font-medium cursor-pointer"
-                                  >
-                                    Resend Invite
-                                  </button>
-                                  {devMode && (
-                                    <button
-                                      type="button"
-                                      role="menuitem"
-                                      onClick={() => {
-                                        setMenuOpenId(null);
-                                        setRoleUpdateTarget({
-                                          staff: s,
-                                          nextRole:
-                                            s.role === "ordinary_admin" ? "admin_manager" : "ordinary_admin",
-                                        });
-                                      }}
-                                      className="w-full text-left px-2.5 py-1.5 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] text-[12px] font-medium cursor-pointer"
-                                    >
-                                      Change Role Tier
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                            </div>
+                            <button
+                              ref={(el) => {
+                                triggerRefs.current[s.id] = el;
+                              }}
+                              type="button"
+                              data-testid={`staff-action-menu-${s.id}`}
+                              aria-label={`More actions for ${s.fullName}`}
+                              title="More Actions"
+                              aria-expanded={openMenu?.staff.id === s.id}
+                              aria-haspopup="menu"
+                              onClick={(e) => {
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                setOpenMenu((prev) =>
+                                  prev?.staff.id === s.id ? null : { staff: s, anchorRect: rect }
+                                );
+                              }}
+                              className="w-8 h-8 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] inline-flex items-center justify-center cursor-pointer"
+                            >
+                              <MoreVertical className="w-4 h-4" aria-hidden="true" />
+                            </button>
                           ) : (
                             <span className="text-[var(--text-muted)] font-mono px-2">—</span>
                           )}
@@ -1140,6 +1141,94 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
           onPage={setHistPage}
         />
       </section>
+
+      {openMenu &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            data-testid="staff-action-portal-menu"
+            aria-label={`Actions for ${openMenu.staff.fullName}`}
+            className="fixed z-[70] w-[204px] max-w-[calc(100vw-16px)] rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 text-left space-y-0.5"
+            style={{
+              top: menuPos?.top ?? Math.max(8, openMenu.anchorRect.bottom + 6),
+              left: menuPos?.left ?? Math.max(8, openMenu.anchorRect.right - 204),
+              visibility: menuPos ? "visible" : "hidden",
+              boxShadow: "var(--shadow-float)",
+            }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = openMenu.staff;
+                setOpenMenu(null);
+                setConfirmTarget({
+                  action: target.suspended ? "reactivate" : "suspend",
+                  staffId: target.id,
+                  targetEmail: target.email,
+                  targetRole: target.role,
+                });
+              }}
+              className="w-full text-left px-3 py-2 rounded-[var(--radius-sm)] hover:bg-[var(--status-danger-bg)] text-[12.5px] font-semibold text-[var(--status-danger-ink)] cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+            >
+              {openMenu.staff.suspended ? "Reactivate Account" : "Suspend Account"}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = openMenu.staff;
+                setOpenMenu(null);
+                setConfirmTarget({
+                  action: "reset_totp",
+                  staffId: target.id,
+                  targetEmail: target.email,
+                  targetRole: target.role,
+                });
+              }}
+              className="w-full text-left px-3 py-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+            >
+              Reset TOTP
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = openMenu.staff;
+                setOpenMenu(null);
+                setConfirmTarget({
+                  action: "resend_invite",
+                  staffId: target.id,
+                  targetEmail: target.email,
+                  targetRole: target.role,
+                });
+              }}
+              className="w-full text-left px-3 py-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+            >
+              Resend Invite
+            </button>
+            {devMode && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = openMenu.staff;
+                  setOpenMenu(null);
+                  setRoleUpdateTarget({
+                    staff: target,
+                    nextRole:
+                      target.role === "ordinary_admin" ? "admin_manager" : "ordinary_admin",
+                  });
+                }}
+                className="w-full text-left px-3 py-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+              >
+                Change Role Tier
+              </button>
+            )}
+          </div>,
+          document.body
+        )}
 
       {/* Access Rules / Policies Modal */}
       <ModalShell
