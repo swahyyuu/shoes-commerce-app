@@ -86,10 +86,11 @@ export class CheckoutAndOrdersPage {
   }
 
   async selectOrderTab(
-    tab: "all" | "On-Going" | "succeed" | "cancelled"
+    tab: "all" | "On-Going" | "Awaiting Payment" | "Completed" | "succeed" | "cancelled"
   ): Promise<void> {
+    const label = tab === "succeed" ? "Completed" : tab;
     await this.page
-      .getByRole("button", { name: new RegExp(`^${tab}$`, "i") })
+      .getByRole("button", { name: new RegExp(`^${label}(\\s*\\(\\d+\\))?$`, "i") })
       .click();
   }
 

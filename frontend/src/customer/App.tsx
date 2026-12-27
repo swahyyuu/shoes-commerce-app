@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { CustomerShell } from "./components/CustomerShell";
 import { RequireCustomerAuth } from "./components/RequireCustomerAuth";
 import {
@@ -95,15 +95,6 @@ function pickSkeletonVariant(pathname: string): StorefrontSkeletonVariant {
   }
   if (pathname.startsWith("/catalog") || pathname.startsWith("/search")) return "catalog";
   return "pdp";
-}
-
-function AccountOrderCodeRedirect() {
-  const { orderCode = "" } = useParams<{ orderCode: string }>();
-  const { orders } = useCustomer();
-  const matched = orders.find(
-    (o) => o.lookupCode.toUpperCase() === orderCode.trim().toUpperCase()
-  );
-  return <Navigate to={matched ? `/orders/${matched.orderToken}` : "/orders"} replace />;
 }
 
 function CustomerRoutes() {
@@ -266,10 +257,18 @@ function CustomerRoutes() {
             }
           />
           <Route
+            path="/account/orders"
+            element={
+              <RequireCustomerAuth>
+                <OrdersPage />
+              </RequireCustomerAuth>
+            }
+          />
+          <Route
             path="/account/orders/:orderCode"
             element={
               <RequireCustomerAuth>
-                <AccountOrderCodeRedirect />
+                <OrderDetailPage />
               </RequireCustomerAuth>
             }
           />

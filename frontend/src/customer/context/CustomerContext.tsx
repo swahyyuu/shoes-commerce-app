@@ -191,7 +191,12 @@ function mapLiveOrderSummary(o: LiveOrderSummary): CustomerOrder {
     orderToken: o.orderToken,
     lookupCode: o.lookupCode,
     status: o.status,
-    bucket: o.bucket,
+    bucket:
+      o.bucket === "completed" || o.bucket === "succeed"
+        ? "succeed"
+        : o.bucket === "cancelled"
+          ? "cancelled"
+          : "ongoing",
     createdAt: o.createdAt,
     deliveredAt: o.deliveredAt ?? undefined,
     courierName: o.courierName,

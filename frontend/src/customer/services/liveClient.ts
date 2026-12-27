@@ -247,25 +247,55 @@ export interface LivePricingBreakdown {
   totalPaymentIdr: number;
 }
 
+export interface LiveOrderTabCounts {
+  all: number;
+  ongoing: number;
+  awaiting_payment: number;
+  completed: number;
+  cancelled: number;
+}
+
+export interface LiveOrderStepTimestamps {
+  pending_payment: string | null;
+  awaiting_packing: string | null;
+  packing: string | null;
+  shipping: string | null;
+  delivered: string | null;
+  cancelled: string | null;
+  refunded: string | null;
+}
+
 export interface LiveOrderSummary {
   orderId: string;
   orderToken: string;
   lookupCode: string;
+  orderCode?: string;
   status: OrderStatus;
+  statusLabel?: string;
   paymentStatus: "unpaid" | "paid" | "expired" | "refunded";
   paymentMethod?: PaymentMethod | null;
   paymentChannel: PaymentChannel;
-  bucket: "ongoing" | "succeed" | "cancelled";
+  paymentLabel?: string;
+  bucket: "awaiting_payment" | "ongoing" | "completed" | "succeed" | "cancelled";
   courierName: string;
   courierTier: string;
   awbTrackingNumber: string | null;
+  awbCode?: string | null;
+  estDeliveryLabel?: string | null;
   paymentExpiresAt?: string;
+  cancelAllowed?: boolean;
+  cancelReasonDisabled?: string | null;
   customerNotes?: string | null;
   orderNotes?: string | null;
   cancelReason?: string | null;
   restoredToCartAt?: string | null;
   totalPaymentIdr: number;
+  totalIdr?: number;
   itemCount: number;
+  secondaryItemThumb?: string | null;
+  latestTrackingEvent?: { title: string; detail: string; at: string } | null;
+  reviewedProductIds?: string[];
+  stepTimestamps?: LiveOrderStepTimestamps;
   items: Array<{
     id: string;
     productId: string;
@@ -279,11 +309,15 @@ export interface LiveOrderSummary {
     quantity: number;
     itemNote: string;
     image?: string | null;
+    productPath?: string | null;
   }>;
-  timeline?: Array<{ label: string; detail: string; at: string; done: boolean }>;
+  timeline?: Array<{ label: string; title?: string; detail: string; at: string; done: boolean }>;
   paidAt?: string | null;
   deliveredAt: string | null;
+  cancelledAt?: string | null;
+  refundedAt?: string | null;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface LiveOrdersPagination {
@@ -309,31 +343,39 @@ export interface LiveOrderDetail {
   orderId: string;
   orderToken: string;
   lookupCode: string;
+  orderCode?: string;
   status: OrderStatus;
+  statusLabel?: string;
   paymentStatus: "unpaid" | "paid" | "expired" | "refunded";
   paymentMethod?: PaymentMethod | null;
   paymentChannel: PaymentChannel;
+  paymentLabel?: string;
   paymentReferenceCode: string;
   paymentExpiresAt: string;
-  bucket: "ongoing" | "succeed" | "cancelled";
+  cancelAllowed?: boolean;
+  cancelReasonDisabled?: string | null;
+  bucket: "awaiting_payment" | "ongoing" | "completed" | "succeed" | "cancelled";
   pricing: LivePricingBreakdown & { couponCode: string | null };
   courier: {
     name: string;
     tier: string;
     awbTrackingNumber: string | null;
+    awbCode?: string | null;
     trackingUrlTemplate: string | null;
+    trackingUrl?: string | null;
+    estArrival?: string | null;
   };
   shippingProvince: string;
   shippingCoordinates: { lat: number; lng: number } | null;
   shippingAddress: {
-    label?: string;
-    name?: string;
-    phone?: string;
-    address?: string;
-    district?: string;
-    city?: string;
-    province?: string;
-    postalCode?: string;
+    label?: string | null;
+    name?: string | null;
+    phone?: string | null;
+    address?: string | null;
+    district?: string | null;
+    city?: string | null;
+    province?: string | null;
+    postalCode?: string | null;
   } | null;
   customerNotes?: string | null;
   orderNotes?: string | null;
@@ -354,6 +396,8 @@ export interface LiveOrderDetail {
     quantity: number;
     itemNote: string;
     image?: string | null;
+    slug?: string | null;
+    productPath?: string | null;
   }>;
   returns: Array<{
     id: string;
@@ -368,10 +412,15 @@ export interface LiveOrderDetail {
     replacementAwb: string | null;
     createdAt: string;
   }>;
-  timeline: Array<{ label: string; detail: string; at: string; done: boolean }>;
+  reviewedProductIds?: string[];
+  stepTimestamps?: LiveOrderStepTimestamps;
+  timeline: Array<{ label: string; title?: string; detail: string; at: string; done: boolean }>;
   paidAt: string | null;
   deliveredAt: string | null;
+  cancelledAt?: string | null;
+  refundedAt?: string | null;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface LiveAddress {
@@ -806,16 +855,42 @@ export const customerLiveApi = {
   listOrders: (params?: {
     tab?: string;
     paymentChannel?: string;
+    paymentMethod?: string;
+    dateRange?: "all" | "30d" | "6m" | "1y";
     q?: string;
     page?: number;
     pageSize?: number;
   }) =>
-    apiJson<{ orders: LiveOrderSummary[]; pagination?: LiveOrdersPagination }>(
-      `/orders${toQueryString(params ?? {})}`
-    ),
-  getOrderDetail: (orderToken: string) =>
-    apiJson<LiveOrderDetail>(`/orders/${encodeURIComponent(orderToken)}`),
-  cancelOrder: (orderToken: string, reason?: string) =>
+    apiJson<{
+      orders: LiveOrderSummary[];
+      total?: number;
+      page?: number;
+      pageSize?: number;
+      totalPages?: number;
+      tabCounts?: LiveOrderTabCounts;
+      pagination?: LiveOrdersPagination;
+    }>(`/orders${toQueryString(params ?? {})}`),
+  getOrderDetail: (orderRef: string) =>
+    apiJson<LiveOrderDetail>(`/orders/${encodeURIComponent(orderRef)}`),
+  downloadOrderInvoice: async (orderRef: string): Promise<void> => {
+    const res = await fetch(
+      `${getCustomerApiBase()}/orders/${encodeURIComponent(orderRef)}/invoice`,
+      { credentials: "include" }
+    );
+    if (!res.ok) {
+      throw new CustomerApiError(`Invoice download failed (${res.status})`, res.status);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `AUS-Invoice-${orderRef.replace(/[^A-Za-z0-9-]/g, "")}.html`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+  cancelOrder: (orderRef: string, reason?: string) =>
     apiJson<{
       orderId: string;
       orderToken: string;
@@ -823,7 +898,7 @@ export const customerLiveApi = {
       status: OrderStatus;
       cancelledAt?: string;
     }>(
-      `/orders/${encodeURIComponent(orderToken)}/cancel`,
+      `/orders/${encodeURIComponent(orderRef)}/cancel`,
       { method: "POST", body: JSON.stringify({ reason }) }
     ),
   createReview: (input: {

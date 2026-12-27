@@ -38,6 +38,8 @@ test.describe("Security Guards, RBAC, Storage & Bundle Isolation (US-011)", () =
       "/checkout/confirmation/ord_tkn_guardcheck1234",
       "/orders",
       "/orders/ord_tkn_guardcheck1234/confirmation",
+      "/account/orders",
+      "/account/orders/AUS-8K4P2M",
       "/settings/profile",
       "/chat",
       "/wishlist",

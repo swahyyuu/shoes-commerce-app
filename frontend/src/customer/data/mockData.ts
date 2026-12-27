@@ -257,6 +257,7 @@ export interface CustomerOrder {
   bucket: "ongoing" | "succeed" | "cancelled";
   createdAt: string;
   deliveredAt?: string;
+  paymentExpiresAt?: string;
   courierName: string;
   courierTier: string;
   awb: string | null;
@@ -273,6 +274,15 @@ export interface CustomerOrder {
   orderNotes?: string | null;
   restoredToCartAt?: string | null;
   shippingCoordinates?: { lat: number; lng: number };
+  shippingAddress?: {
+    name?: string | null;
+    phone?: string | null;
+    address?: string | null;
+    district?: string | null;
+    city?: string | null;
+    province?: string | null;
+    postalCode?: string | null;
+  } | null;
   items: CustomerOrderItem[];
   timeline: Array<{
     label: string;
@@ -293,7 +303,7 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
     courierTier: "REG",
     awb: "JNE0084927164ID",
     paymentChannel: "gopay",
-    paymentLabel: "GoPay •••• 4821",
+    paymentLabel: "GoPay",
     subtotalIdr: 394000,
     discountIdr: 50000,
     shippingFeeIdr: 15000,
@@ -301,6 +311,14 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
     taxIdr: 37840,
     totalIdr: 399340,
     couponCode: "LOCAL50K",
+    shippingAddress: {
+      name: "Budi Hartono",
+      phone: "+62 812-3456-4821",
+      address: "Jl. Senopati No. 48, Kebayoran Baru",
+      city: "Jakarta Selatan",
+      province: "DKI Jakarta",
+      postalCode: "12190",
+    },
     items: [
       {
         productId: "prd_vns_OskBkWh5M9q3XnR6",
@@ -315,10 +333,9 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
     ],
     timeline: [
       { label: "Order Placed", detail: "30-minute stock hold confirmed", at: "2026-12-18T03:15:00.000Z", done: true },
-      { label: "Payment Confirmed", detail: "GoPay payment verified", at: "2026-12-18T03:18:00.000Z", done: true },
-      { label: "Packing", detail: "Double-boxed at Jakarta hub", at: "2026-12-18T07:42:00.000Z", done: true },
-      { label: "Shipped", detail: "Handed to JNE REG · AWB JNE0084927164ID", at: "2026-12-19T02:10:00.000Z", done: true },
-      { label: "Delivered", detail: "Estimated arrival 21 Dec 2026", at: "2026-12-21T09:00:00.000Z", done: false },
+      { label: "Payment Completed", detail: "GoPay payment verified", at: "2026-12-18T03:18:00.000Z", done: true },
+      { label: "Order Packed", detail: "Double-boxed at Jakarta hub", at: "2026-12-18T07:42:00.000Z", done: true },
+      { label: "In Transit · Shipping", detail: "Departed Jakarta Selatan Hub · JNE REG (AWB JNE0084927164ID)", at: "2026-12-19T02:10:00.000Z", done: true },
     ],
   },
   {
@@ -340,6 +357,14 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
     taxIdr: 153890,
     totalIdr: 1583390,
     couponCode: "ALPHA10",
+    shippingAddress: {
+      name: "Budi Hartono",
+      phone: "+62 812-3456-4821",
+      address: "Jl. Senopati No. 48, Kebayoran Baru",
+      city: "Jakarta Selatan",
+      province: "DKI Jakarta",
+      postalCode: "12190",
+    },
     items: [
       {
         productId: "prd_nke_Af1LwWh7K3m9PqR2",
@@ -354,8 +379,9 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
     ],
     timeline: [
       { label: "Order Placed", detail: "Stock reserved", at: "2026-12-12T06:20:00.000Z", done: true },
-      { label: "Payment Confirmed", detail: "QRIS paid", at: "2026-12-12T06:23:00.000Z", done: true },
-      { label: "Shipped", detail: "SiCepat BEST · AWB SCP9910283746", at: "2026-12-13T04:00:00.000Z", done: true },
+      { label: "Payment Completed", detail: "QRIS verified", at: "2026-12-12T06:23:00.000Z", done: true },
+      { label: "Order Packed", detail: "Packed at Alpha Universal Warehouse", at: "2026-12-12T10:10:00.000Z", done: true },
+      { label: "In Transit · Shipping", detail: "SiCepat BEST · AWB SCP9910283746", at: "2026-12-13T04:00:00.000Z", done: true },
       { label: "Delivered", detail: "Received by Budi Hartono", at: "2026-12-16T08:45:00.000Z", done: true },
     ],
   },
@@ -364,7 +390,8 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
     lookupCode: "AUS-7N2Q8X",
     status: "pending_payment",
     bucket: "ongoing",
-    createdAt: "2026-12-20T12:40:00.000Z",
+    createdAt: "2026-12-27T11:20:00.000Z",
+    paymentExpiresAt: new Date(Date.now() + 26 * 60_000).toISOString(),
     courierName: "AnterAja",
     courierTier: "Regular",
     awb: null,
@@ -377,6 +404,14 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
     taxIdr: 31790,
     totalIdr: 336290,
     couponCode: null,
+    shippingAddress: {
+      name: "Budi Hartono",
+      phone: "+62 812-3456-4821",
+      address: "Jl. Senopati No. 48, Kebayoran Baru",
+      city: "Jakarta Selatan",
+      province: "DKI Jakarta",
+      postalCode: "12190",
+    },
     items: [
       {
         productId: "prd_cnv_ChkHiBk8T2k5LqV7",
@@ -391,8 +426,7 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
       },
     ],
     timeline: [
-      { label: "Order Placed", detail: "Awaiting BCA VA payment (30m hold)", at: "2026-12-20T12:40:00.000Z", done: true },
-      { label: "Payment Pending", detail: "Expires in 29:54", at: "2026-12-20T13:10:00.000Z", done: false },
+      { label: "Order Created", detail: "Order created, awaiting BCA Virtual Account payment.", at: "2026-12-27T11:20:00.000Z", done: true },
     ],
   },
   {
@@ -413,6 +447,14 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
     taxIdr: 36190,
     totalIdr: 383690,
     couponCode: null,
+    shippingAddress: {
+      name: "Budi Hartono",
+      phone: "+62 812-3456-4821",
+      address: "Jl. Ir. H. Juanda No. 112, Coblong",
+      city: "Bandung",
+      province: "Jawa Barat",
+      postalCode: "40132",
+    },
     items: [
       {
         productId: "prd_rbk_ClbC85Ch4M7v2YqR",
@@ -426,8 +468,8 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
       },
     ],
     timeline: [
-      { label: "Order Placed", detail: "30-minute stock hold started", at: "2026-12-09T09:10:00.000Z", done: true },
-      { label: "Cancelled", detail: "Auto-expired after 30 minutes unpaid; stock restored", at: "2026-12-09T09:40:00.000Z", done: true },
+      { label: "Order Created", detail: "30-minute stock hold started", at: "2026-12-09T09:10:00.000Z", done: true },
+      { label: "Cancelled", detail: "Auto-expired after 30 minutes unpaid; stock released", at: "2026-12-09T09:40:00.000Z", done: true },
     ],
   },
   {
@@ -442,13 +484,21 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
     awb: "JNE0084112299ID",
     paymentChannel: "va_bni",
     paymentLabel: "BNI Virtual Account",
-    subtotalIdr: 1299000,
+    subtotalIdr: 2598000,
     discountIdr: 0,
     shippingFeeIdr: 24000,
     serviceChargeIdr: 2500,
-    taxIdr: 142890,
-    totalIdr: 1468390,
+    taxIdr: 285780,
+    totalIdr: 2910280,
     couponCode: null,
+    shippingAddress: {
+      name: "Budi Hartono",
+      phone: "+62 812-3456-4821",
+      address: "Jl. Senopati No. 48, Kebayoran Baru",
+      city: "Jakarta Selatan",
+      province: "DKI Jakarta",
+      postalCode: "12190",
+    },
     items: [
       {
         productId: SEED_PRODUCTS[2]!.id,
@@ -461,11 +511,23 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
         unitPriceIdr: 1299000,
         image: SEED_PRODUCTS[2]!.images[0] ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
       },
+      {
+        productId: SEED_PRODUCTS[3]!.id,
+        variantId: SEED_PRODUCTS[3]!.variants[0]?.id,
+        name: SEED_PRODUCTS[3]!.name,
+        brand: SEED_PRODUCTS[3]!.brand,
+        colorway: SEED_PRODUCTS[3]!.variants[0]?.colorway ?? "Core",
+        sizeEu: SEED_PRODUCTS[3]!.variants[0]?.sizeEu ?? 42,
+        qty: 1,
+        unitPriceIdr: 1299000,
+        image: SEED_PRODUCTS[3]!.images[0] ?? "/shoes-catalog/vans-old-skool/01-hero.webp",
+      },
     ],
     timeline: [
-      { label: "Order Placed", detail: "Order confirmed", at: "2026-12-04T04:10:00.000Z", done: true },
-      { label: "Payment Confirmed", detail: "BNI VA verified", at: "2026-12-04T04:15:00.000Z", done: true },
-      { label: "Shipped", detail: "JNE YES · AWB JNE0084112299ID", at: "2026-12-05T02:00:00.000Z", done: true },
+      { label: "Order Created", detail: "Order confirmed", at: "2026-12-04T04:10:00.000Z", done: true },
+      { label: "Payment Completed", detail: "BNI VA verified", at: "2026-12-04T04:15:00.000Z", done: true },
+      { label: "Order Packed", detail: "Double-boxed at Alpha Warehouse", at: "2026-12-04T09:00:00.000Z", done: true },
+      { label: "In Transit · Shipping", detail: "JNE YES · AWB JNE0084112299ID", at: "2026-12-05T02:00:00.000Z", done: true },
       { label: "Delivered", detail: "Received at front desk", at: "2026-12-07T08:00:00.000Z", done: true },
     ],
   },
@@ -502,7 +564,7 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
       },
     ],
     timeline: [
-      { label: "Order Placed", detail: "Order confirmed", at: "2026-11-28T07:30:00.000Z", done: true },
+      { label: "Order Created", detail: "Order confirmed", at: "2026-11-28T07:30:00.000Z", done: true },
       { label: "Delivered", detail: "Delivered via SiCepat REG", at: "2026-12-01T10:15:00.000Z", done: true },
     ],
   },
@@ -539,8 +601,53 @@ export const CUSTOMER_ORDERS: CustomerOrder[] = [
       },
     ],
     timeline: [
-      { label: "Order Placed", detail: "Order confirmed", at: "2026-11-20T05:00:00.000Z", done: true },
+      { label: "Order Created", detail: "Order confirmed", at: "2026-11-20T05:00:00.000Z", done: true },
       { label: "Delivered", detail: "Delivered via J&T Express", at: "2026-11-23T09:40:00.000Z", done: true },
+    ],
+  },
+  {
+    orderToken: "ord_tkn_M4kT9vLpR2xQ7wNs", // gitleaks:allow
+    lookupCode: "AUS-6F2R8Y",
+    status: "refunded",
+    bucket: "cancelled",
+    createdAt: "2026-05-10T03:00:00.000Z",
+    courierName: "SiCepat",
+    courierTier: "REG",
+    awb: "SCP8811223344",
+    paymentChannel: "va_mandiri",
+    paymentLabel: "Mandiri Virtual Account",
+    subtotalIdr: 1299000,
+    discountIdr: 0,
+    shippingFeeIdr: 14000,
+    serviceChargeIdr: 2500,
+    taxIdr: 142890,
+    totalIdr: 1458390,
+    couponCode: null,
+    shippingAddress: {
+      name: "Budi Hartono",
+      phone: "+62 812-3456-4821",
+      address: "Jl. Senopati No. 48, Kebayoran Baru",
+      city: "Jakarta Selatan",
+      province: "DKI Jakarta",
+      postalCode: "12190",
+    },
+    items: [
+      {
+        productId: SEED_PRODUCTS[1]!.id,
+        variantId: SEED_PRODUCTS[1]!.variants[0]?.id,
+        name: SEED_PRODUCTS[1]!.name,
+        brand: SEED_PRODUCTS[1]!.brand,
+        colorway: SEED_PRODUCTS[1]!.variants[0]?.colorway ?? "Core",
+        sizeEu: SEED_PRODUCTS[1]!.variants[0]?.sizeEu ?? 42,
+        qty: 1,
+        unitPriceIdr: 1299000,
+        image: SEED_PRODUCTS[1]!.images[0] ?? "/shoes-catalog/adidas-superstar/01-hero.webp",
+      },
+    ],
+    timeline: [
+      { label: "Order Created", detail: "Order created, awaiting payment.", at: "2026-05-10T03:00:00.000Z", done: true },
+      { label: "Cancelled", detail: "Order cancelled following approved return request.", at: "2026-05-13T06:20:00.000Z", done: true },
+      { label: "Refunded", detail: "Full refund issued to Mandiri Virtual Account.", at: "2026-05-14T09:15:00.000Z", done: true },
     ],
   },
 ];

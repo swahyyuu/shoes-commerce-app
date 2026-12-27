@@ -1,7 +1,16 @@
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { z } from "zod";
-import { NonSequentialIdSchema, PaymentChannelSchema } from "@aus/shared/contracts/common";
+import {
+  NonSequentialIdSchema,
+  PaymentChannelSchema,
+  PaymentMethodSchema,
+  derivePaymentMethodFromChannel,
+  type PaymentChannel,
+} from "@aus/shared/contracts/common";
+import { formatDateWib, formatIdr } from "@aus/shared/utils/format";
+import { buildProductPath } from "@aus/shared/utils/ids";
+import { buildPrintableHtmlReport } from "@aus/shared/utils/reportHtml";
 import {
   AppError,
   decryptPii,
@@ -26,8 +35,12 @@ const ProofPhotoSchema = z.object({
 });
 
 const OrdersQuerySchema = z.object({
-  tab: z.enum(["all", "ongoing", "succeed", "cancelled"]).default("all"),
+  tab: z
+    .enum(["all", "ongoing", "awaiting_payment", "succeed", "completed", "cancelled"])
+    .default("all"),
   paymentChannel: PaymentChannelSchema.optional(),
+  paymentMethod: PaymentMethodSchema.optional(),
+  dateRange: z.enum(["all", "30d", "6m", "1y"]).default("all"),
   q: z.string().trim().max(80).optional(),
   dateFrom: z.string().optional(),
   dateTo: z.string().optional(),
@@ -126,6 +139,25 @@ interface OrderItemRow {
   item_note: string;
   first_image?: string | null;
   compare_at_price_idr?: number | null;
+  seo_slug?: string | null;
+  public_id_a?: string | null;
+  public_id_b?: string | null;
+}
+
+interface OrderNotifRow {
+  event_type: string;
+  title: string;
+  body: string;
+  link_path: string | null;
+  created_at: Date;
+}
+
+interface CourierMetaRow {
+  courier_name: string;
+  tier_name: string;
+  tracking_url_template: string | null;
+  eta_min_days: number;
+  eta_max_days: number;
 }
 
 interface ReturnRow {
@@ -144,14 +176,264 @@ interface ReturnRow {
   updated_at: Date;
 }
 
+const PAYMENT_CHANNEL_LABELS: Record<string, string> = {
+  gopay: "GoPay",
+  ovo: "OVO",
+  dana: "DANA",
+  qris: "QRIS",
+  va_bca: "BCA Virtual Account",
+  va_bni: "BNI Virtual Account",
+  va_bri: "BRI Virtual Account",
+  va_mandiri: "Mandiri Virtual Account",
+  va_permata: "Permata Virtual Account",
+  alfamart: "Alfamart",
+  indomaret: "Indomaret",
+  card: "Credit / Debit Card",
+};
+
+function formatPaymentLabel(channel: string): string {
+  return PAYMENT_CHANNEL_LABELS[channel] ?? channel.toUpperCase().replace(/_/g, " ");
+}
+
 function orderBucket(
   status: OrderRow["status"],
   _hasActiveReturn: boolean
-): "ongoing" | "succeed" | "cancelled" {
+): "awaiting_payment" | "ongoing" | "completed" | "cancelled" {
   if (status === "cancelled" || status === "refunded") return "cancelled";
-  // v1.4.0 W1 (#4): delivered orders are NEVER included under "ongoing"
-  if (status === "delivered") return "succeed";
+  if (status === "pending_payment") return "awaiting_payment";
+  if (status === "delivered") return "completed";
   return "ongoing";
+}
+
+function formatCustomerOrderStatusLabel(status: OrderRow["status"]): string {
+  switch (status) {
+    case "pending_payment":
+      return "Pending Payment";
+    case "paid":
+      return "Awaiting Packing";
+    case "packing":
+      return "Packing";
+    case "shipped":
+      return "In Transit · Shipping";
+    case "delivered":
+      return "Delivered";
+    case "cancelled":
+      return "Cancelled";
+    case "refunded":
+      return "Refunded";
+  }
+}
+
+function computeCancelWindow(order: Pick<OrderRow, "status" | "payment_status" | "payment_expires_at">): {
+  cancelAllowed: boolean;
+  cancelReasonDisabled: string | null;
+} {
+  if (order.status === "pending_payment" && order.payment_status === "unpaid") {
+    if (!order.payment_expires_at || order.payment_expires_at.getTime() > Date.now()) {
+      return { cancelAllowed: true, cancelReasonDisabled: null };
+    }
+    return {
+      cancelAllowed: false,
+      cancelReasonDisabled:
+        "The payment window for this order has expired and it can no longer be cancelled manually.",
+    };
+  }
+  if (order.status === "paid" || order.status === "packing") {
+    return {
+      cancelAllowed: false,
+      cancelReasonDisabled:
+        "Can't cancel order: payment is complete and your order is being prepared. Submit a support ticket if you need help.",
+    };
+  }
+  if (order.status === "shipped") {
+    return {
+      cancelAllowed: false,
+      cancelReasonDisabled:
+        "Can't cancel order: payment is complete and your order is in transit. For size exchange or return, submit a ticket after delivery.",
+    };
+  }
+  if (order.status === "delivered") {
+    return {
+      cancelAllowed: false,
+      cancelReasonDisabled:
+        "This order has been delivered. For size exchange or return within 7 days, submit a support ticket.",
+    };
+  }
+  return {
+    cancelAllowed: false,
+    cancelReasonDisabled: "This order is already closed.",
+  };
+}
+
+function buildSafeTrackingUrl(template: string | null, awb: string | null): string | null {
+  if (!awb || !awb.trim() || !template || !template.startsWith("https://")) return null;
+  if (!template.includes("{awb}")) return null;
+  return template.replace("{awb}", encodeURIComponent(awb.trim()));
+}
+
+const ETA_DAY_FMT = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Jakarta",
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+});
+
+function formatEtaRange(
+  order: Pick<OrderRow, "status" | "paid_at" | "created_at">,
+  meta: CourierMetaRow | undefined
+): string | null {
+  if (order.status === "cancelled" || order.status === "refunded" || order.status === "delivered") {
+    return null;
+  }
+  const minDays = meta?.eta_min_days ?? 2;
+  const maxDays = meta?.eta_max_days ?? 4;
+  const anchorMs = (order.paid_at ?? order.created_at).getTime();
+  const minParts = ETA_DAY_FMT.formatToParts(new Date(anchorMs + minDays * 86_400_000));
+  const maxParts = ETA_DAY_FMT.formatToParts(new Date(anchorMs + maxDays * 86_400_000));
+  const part = (list: Intl.DateTimeFormatPart[], t: string) => list.find((p) => p.type === t)?.value ?? "";
+  const d1 = part(minParts, "day");
+  const m1 = part(minParts, "month");
+  const y1 = part(minParts, "year");
+  const d2 = part(maxParts, "day");
+  const m2 = part(maxParts, "month");
+  const y2 = part(maxParts, "year");
+  if (d1 === d2 && m1 === m2 && y1 === y2) return `${d1} ${m1} ${y1}`;
+  if (m1 === m2 && y1 === y2) return `${d1} – ${d2} ${m2} ${y2}`;
+  return `${d1} ${m1} – ${d2} ${m2} ${y2}`;
+}
+
+function buildProductPathSafe(item: OrderItemRow): string | null {
+  if (!item.seo_slug || !item.public_id_a || !item.public_id_b) return null;
+  const origin = item.brand_origin_snapshot === "imported" ? "imported" : "local";
+  return buildProductPath(origin, item.seo_slug, item.public_id_a, item.public_id_b);
+}
+
+function channelsForPaymentMethod(method: string): PaymentChannel[] {
+  return PaymentChannelSchema.options.filter((ch) => derivePaymentMethodFromChannel(ch) === method);
+}
+
+function sanitizeCustomerCopy(raw: string): string {
+  return raw.replace(/\bshipped via\b/gi, "In transit via").replace(/\bshipped\b/gi, "in transit");
+}
+
+function buildTimelineAndSteps(order: OrderRow, notifRows: OrderNotifRow[]) {
+  const stepTimestamps: {
+    pending_payment: string | null;
+    awaiting_packing: string | null;
+    packing: string | null;
+    shipping: string | null;
+    delivered: string | null;
+    cancelled: string | null;
+    refunded: string | null;
+  } = {
+    pending_payment: order.created_at.toISOString(),
+    awaiting_packing: order.paid_at ? order.paid_at.toISOString() : null,
+    packing: null,
+    shipping: null,
+    delivered: order.delivered_at ? order.delivered_at.toISOString() : null,
+    cancelled: null,
+    refunded: null,
+  };
+
+  for (const n of notifRows) {
+    const tLower = n.title.toLowerCase();
+    const iso = n.created_at.toISOString();
+    if (n.event_type === "ORDER_STATUS_UPDATED" && tLower.includes("is now paid") && !stepTimestamps.awaiting_packing) {
+      stepTimestamps.awaiting_packing = iso;
+    } else if (n.event_type === "ORDER_STATUS_UPDATED" && tLower.includes("is now packing") && !stepTimestamps.packing) {
+      stepTimestamps.packing = iso;
+    } else if ((n.event_type === "ORDER_SHIPPED" || tLower.includes("is now shipped")) && !stepTimestamps.shipping) {
+      stepTimestamps.shipping = iso;
+    } else if (n.event_type === "ORDER_DELIVERED" && !stepTimestamps.delivered) {
+      stepTimestamps.delivered = iso;
+    } else if (n.event_type === "ORDER_CANCELLED" && !stepTimestamps.cancelled) {
+      stepTimestamps.cancelled = iso;
+    } else if (n.event_type === "ORDER_STATUS_UPDATED" && tLower.includes("is now refunded") && !stepTimestamps.refunded) {
+      stepTimestamps.refunded = iso;
+    }
+  }
+
+  if (!stepTimestamps.packing && (order.status === "packing" || order.status === "shipped" || order.status === "delivered")) {
+    stepTimestamps.packing = order.updated_at.toISOString();
+  }
+  if (!stepTimestamps.shipping && (order.status === "shipped" || order.status === "delivered")) {
+    stepTimestamps.shipping = order.updated_at.toISOString();
+  }
+  if (!stepTimestamps.cancelled && order.status === "cancelled") {
+    stepTimestamps.cancelled = order.updated_at.toISOString();
+  }
+  if (!stepTimestamps.refunded && order.status === "refunded") {
+    stepTimestamps.refunded = order.updated_at.toISOString();
+  }
+
+  const events: Array<{ label: string; title: string; detail: string; at: string; done: boolean }> = [
+    {
+      label: "Order Created",
+      title: "Order Created",
+      detail: `Order ${order.lookup_code} created, awaiting payment.`,
+      at: order.created_at.toISOString(),
+      done: true,
+    },
+  ];
+  if (stepTimestamps.awaiting_packing) {
+    events.push({
+      label: "Payment Completed",
+      title: "Payment Completed",
+      detail: `Payment verified via ${formatPaymentLabel(order.payment_channel)} (${formatIdr(Number(order.total_payment_idr))}).`,
+      at: stepTimestamps.awaiting_packing,
+      done: true,
+    });
+  }
+  if (stepTimestamps.packing && ["packing", "shipped", "delivered"].includes(order.status)) {
+    events.push({
+      label: "Order Packed",
+      title: "Order Packed",
+      detail: `Package packed and prepared for ${order.courier_name_snapshot} ${order.courier_tier_snapshot} pickup.`,
+      at: stepTimestamps.packing,
+      done: true,
+    });
+  }
+  if (stepTimestamps.shipping && ["shipped", "delivered"].includes(order.status)) {
+    events.push({
+      label: "In Transit · Shipping",
+      title: "In Transit · Shipping",
+      detail: order.awb_tracking_number
+        ? `Handed over to ${order.courier_name_snapshot} ${order.courier_tier_snapshot} (AWB: ${order.awb_tracking_number}).`
+        : `Dispatched via ${order.courier_name_snapshot} ${order.courier_tier_snapshot}.`,
+      at: stepTimestamps.shipping,
+      done: true,
+    });
+  }
+  if (stepTimestamps.delivered && order.status === "delivered") {
+    events.push({
+      label: "Delivered",
+      title: "Delivered",
+      detail: "Package delivered — 7-day return & verified review unlocked.",
+      at: stepTimestamps.delivered,
+      done: true,
+    });
+  }
+  if (stepTimestamps.cancelled && (order.status === "cancelled" || (order.status === "refunded" && stepTimestamps.cancelled !== stepTimestamps.refunded))) {
+    events.push({
+      label: "Cancelled",
+      title: "Cancelled",
+      detail: sanitizeCustomerCopy(order.cancel_reason ?? "Order cancelled."),
+      at: stepTimestamps.cancelled,
+      done: true,
+    });
+  }
+  if (stepTimestamps.refunded && order.status === "refunded") {
+    events.push({
+      label: "Refunded",
+      title: "Refunded",
+      detail: sanitizeCustomerCopy(order.cancel_reason ?? "Refund completed for this order."),
+      at: stepTimestamps.refunded,
+      done: true,
+    });
+  }
+
+  events.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  return { events, stepTimestamps };
 }
 
 function decryptShippingSnapshot(enc: string, keyHex: string) {
@@ -175,60 +457,6 @@ function decryptShippingSnapshot(enc: string, keyHex: string) {
   } catch {
     return { shippingCoordinates: null, shippingAddress: null };
   }
-}
-
-function buildTimeline(order: OrderRow) {
-  const events: Array<{ label: string; detail: string; at: string; done: boolean }> = [
-    {
-      label: "Pending Payment",
-      detail: `Order ${order.lookup_code} created`,
-      at: order.created_at.toISOString(),
-      done: true,
-    },
-  ];
-  if (order.paid_at) {
-    events.push({
-      label: "Awaiting Packing",
-      detail: `Payment confirmed via ${order.payment_channel.toUpperCase()}`,
-      at: order.paid_at.toISOString(),
-      done: true,
-    });
-  }
-  if (order.status === "packing" || order.status === "shipped" || order.status === "delivered") {
-    events.push({
-      label: "Packing",
-      detail: `Preparing shipment with ${order.courier_name_snapshot} ${order.courier_tier_snapshot}`,
-      at: order.updated_at.toISOString(),
-      done: true,
-    });
-  }
-  if (order.status === "shipped" || order.status === "delivered") {
-    events.push({
-      label: "Shipping",
-      detail: order.awb_tracking_number
-        ? `${order.courier_name_snapshot} AWB ${order.awb_tracking_number}`
-        : `Dispatched via ${order.courier_name_snapshot}`,
-      at: order.updated_at.toISOString(),
-      done: true,
-    });
-  }
-  if (order.status === "delivered" && order.delivered_at) {
-    events.push({
-      label: "Delivered",
-      detail: "Package delivered — 7-day return & verified review unlocked",
-      at: order.delivered_at.toISOString(),
-      done: true,
-    });
-  }
-  if (order.status === "cancelled" || order.status === "refunded") {
-    events.push({
-      label: order.status === "refunded" ? "Refunded" : "Cancelled",
-      detail: order.cancel_reason ?? "Order closed",
-      at: order.updated_at.toISOString(),
-      done: true,
-    });
-  }
-  return events;
 }
 
 function decodeBase64Strict(raw: string): Buffer {
@@ -291,6 +519,12 @@ export async function registerOrdersReviewsReturnsRoutes(
     if (q.paymentChannel) {
       params.push(q.paymentChannel);
       conds.push(`o.payment_channel = $${params.length}`);
+    } else if (q.paymentMethod) {
+      const channels = channelsForPaymentMethod(q.paymentMethod);
+      if (channels.length > 0) {
+        params.push(channels);
+        conds.push(`o.payment_channel = ANY($${params.length}::text[])`);
+      }
     }
     if (q.q && q.q.length > 0) {
       params.push(escapeLike(q.q));
@@ -300,17 +534,23 @@ export async function registerOrdersReviewsReturnsRoutes(
           OR EXISTS (
             SELECT 1 FROM commerce.order_items oi_q
             WHERE oi_q.order_id = o.id
-              AND oi_q.product_name_snapshot ILIKE '%' || $${idx} || '%' ESCAPE '\\'
+              AND (oi_q.product_name_snapshot ILIKE '%' || $${idx} || '%' ESCAPE '\\'
+                OR oi_q.brand_snapshot ILIKE '%' || $${idx} || '%' ESCAPE '\\')
           ))`
       );
     }
+    if (q.dateRange !== "all") {
+      const days = q.dateRange === "30d" ? 30 : q.dateRange === "6m" ? 183 : 365;
+      params.push(new Date(Date.now() - days * 86_400_000).toISOString());
+      conds.push(`o.created_at >= $${params.length}::timestamptz`);
+    }
     if (q.dateFrom && !Number.isNaN(Date.parse(q.dateFrom))) {
       params.push(new Date(q.dateFrom).toISOString());
-      conds.push(`o.created_at >= $${params.length}`);
+      conds.push(`o.created_at >= $${params.length}::timestamptz`);
     }
     if (q.dateTo && !Number.isNaN(Date.parse(q.dateTo))) {
       params.push(new Date(q.dateTo).toISOString());
-      conds.push(`o.created_at <= $${params.length}`);
+      conds.push(`o.created_at <= $${params.length}::timestamptz`);
     }
 
     const ordersRes = await deps.pool.query<OrderRow>(
@@ -321,22 +561,46 @@ export async function registerOrdersReviewsReturnsRoutes(
     );
 
     const orderIds = ordersRes.rows.map((o) => o.id);
+    const linkPaths = ordersRes.rows.map((o) => `/orders/${o.order_token}`);
     const activeReturnOrderIds = new Set<string>();
     const itemsByOrder = new Map<string, OrderItemRow[]>();
+    const notifsByPath = new Map<string, OrderNotifRow[]>();
+    const reviewsByOrder = new Map<string, string[]>();
+    const courierMetaMap = new Map<string, CourierMetaRow>();
 
     if (orderIds.length > 0) {
-      const [retRes, itemsRes] = await Promise.all([
+      const [retRes, itemsRes, notifRes, revRes, courierRes] = await Promise.all([
         deps.pool.query<{ order_id: string; status: string }>(
           "SELECT order_id, status FROM commerce.return_exchange_requests WHERE order_id = ANY($1::text[])",
           [orderIds]
         ),
         deps.pool.query<OrderItemRow>(
-          `SELECT oi.*, p.images_json->>0 AS first_image, p.compare_at_price_idr
+          `SELECT oi.*, p.images_json->>0 AS first_image, p.compare_at_price_idr,
+                  p.seo_slug, p.public_id_a, p.public_id_b
            FROM commerce.order_items oi
            LEFT JOIN commerce.products p ON p.id = oi.product_id
            WHERE oi.order_id = ANY($1::text[])
            ORDER BY oi.id ASC`,
           [orderIds]
+        ),
+        deps.pool.query<OrderNotifRow>(
+          `SELECT event_type, title, body, link_path, created_at
+           FROM commerce.notifications
+           WHERE recipient_type = 'customer'
+             AND recipient_id = $1
+             AND link_path = ANY($2::text[])
+             AND event_type IN ('ORDER_SHIPPED','ORDER_DELIVERED','ORDER_CANCELLED','ORDER_STATUS_UPDATED')
+           ORDER BY created_at DESC`,
+          [user.id, linkPaths]
+        ),
+        deps.pool.query<{ order_id: string; product_id: string }>(
+          "SELECT order_id, product_id FROM commerce.reviews WHERE user_id = $1 AND order_id = ANY($2::text[])",
+          [user.id, orderIds]
+        ),
+        deps.pool.query<CourierMetaRow>(
+          `SELECT c.courier_name, t.tier_name, c.tracking_url_template, t.eta_min_days, t.eta_max_days
+           FROM commerce.courier_service_tiers t
+           JOIN commerce.couriers c ON c.id = t.courier_id`
         ),
       ]);
       for (const r of retRes.rows) {
@@ -347,54 +611,119 @@ export async function registerOrdersReviewsReturnsRoutes(
         list.push(item);
         itemsByOrder.set(item.order_id, list);
       }
+      for (const n of notifRes.rows) {
+        if (!n.link_path) continue;
+        const list = notifsByPath.get(n.link_path) ?? [];
+        list.push(n);
+        notifsByPath.set(n.link_path, list);
+      }
+      for (const rv of revRes.rows) {
+        const list = reviewsByOrder.get(rv.order_id) ?? [];
+        list.push(rv.product_id);
+        reviewsByOrder.set(rv.order_id, list);
+      }
+      for (const cm of courierRes.rows) {
+        courierMetaMap.set(`${cm.courier_name.toLowerCase()}::${cm.tier_name.toLowerCase()}`, cm);
+      }
     }
 
-    const filtered = ordersRes.rows
-      .map((o) => {
-        const bucket = orderBucket(o.status, activeReturnOrderIds.has(o.id));
-        return {
-          orderId: o.id,
-          orderToken: o.order_token,
-          lookupCode: o.lookup_code,
-          status: o.status,
-          paymentStatus: o.payment_status,
-          paymentMethod: o.payment_method ?? null,
-          paymentChannel: o.payment_channel,
-          bucket,
-          courierName: o.courier_name_snapshot,
-          courierTier: o.courier_tier_snapshot,
-          awbTrackingNumber: o.awb_tracking_number,
-          paymentExpiresAt: o.payment_expires_at.toISOString(),
-          customerNotes: o.customer_notes ?? o.order_notes ?? null,
-          orderNotes: o.order_notes ?? null,
-          cancelReason: o.cancel_reason ?? null,
-          restoredToCartAt: o.restored_to_cart_at ? o.restored_to_cart_at.toISOString() : null,
-          totalPaymentIdr: Number(o.total_payment_idr),
-          itemCount: (itemsByOrder.get(o.id) ?? []).reduce((s, i) => s + i.quantity, 0),
-          items: (itemsByOrder.get(o.id) ?? []).map((i) => ({
-            id: i.id,
-            productId: i.product_id,
-            variantId: i.variant_id,
-            productName: i.product_name_snapshot,
-            brand: i.brand_snapshot,
-            colorway: i.colorway_snapshot,
-            sizeEu: Number(i.size_eu_snapshot),
-            unitPriceIdr: Number(i.unit_price_idr),
-            compareAtPriceIdr:
-              i.compare_at_price_idr !== null && i.compare_at_price_idr !== undefined
-                ? Number(i.compare_at_price_idr)
-                : null,
-            quantity: i.quantity,
-            itemNote: i.item_note,
-            image: i.first_image ?? null,
-          })),
-          timeline: buildTimeline(o),
-          paidAt: o.paid_at ? o.paid_at.toISOString() : null,
-          deliveredAt: o.delivered_at ? o.delivered_at.toISOString() : null,
-          createdAt: o.created_at.toISOString(),
-        };
-      })
-      .filter((o) => q.tab === "all" || o.bucket === q.tab);
+    const mappedAll = ordersRes.rows.map((o) => {
+      const bucket = orderBucket(o.status, activeReturnOrderIds.has(o.id));
+      const orderItems = itemsByOrder.get(o.id) ?? [];
+      const notifRows = notifsByPath.get(`/orders/${o.order_token}`) ?? [];
+      const { events, stepTimestamps } = buildTimelineAndSteps(o, notifRows);
+      const cancelWin = computeCancelWindow(o);
+      const meta = courierMetaMap.get(
+        `${o.courier_name_snapshot.toLowerCase()}::${o.courier_tier_snapshot.toLowerCase()}`
+      );
+      const latestEv = events[0] ?? null;
+      const primaryRow = orderItems[0] ?? null;
+      const secondaryRow = orderItems[1] ?? null;
+      const itemCount = orderItems.reduce((s, i) => s + i.quantity, 0);
+
+      return {
+        orderId: o.id,
+        orderToken: o.order_token,
+        lookupCode: o.lookup_code,
+        orderCode: o.lookup_code,
+        status: o.status,
+        statusLabel: formatCustomerOrderStatusLabel(o.status),
+        paymentStatus: o.payment_status,
+        paymentMethod: o.payment_method ?? derivePaymentMethodFromChannel(o.payment_channel as PaymentChannel) ?? null,
+        paymentChannel: o.payment_channel,
+        paymentLabel: formatPaymentLabel(o.payment_channel),
+        bucket,
+        courierName: o.courier_name_snapshot,
+        courierTier: o.courier_tier_snapshot,
+        awbTrackingNumber: o.awb_tracking_number,
+        awbCode: o.awb_tracking_number,
+        estDeliveryLabel: formatEtaRange(o, meta),
+        paymentExpiresAt: o.payment_expires_at.toISOString(),
+        cancelAllowed: cancelWin.cancelAllowed,
+        cancelReasonDisabled: cancelWin.cancelReasonDisabled,
+        customerNotes: o.customer_notes ?? o.order_notes ?? null,
+        orderNotes: o.order_notes ?? null,
+        cancelReason: o.cancel_reason ?? null,
+        restoredToCartAt: o.restored_to_cart_at ? o.restored_to_cart_at.toISOString() : null,
+        totalPaymentIdr: Number(o.total_payment_idr),
+        totalIdr: Number(o.total_payment_idr),
+        itemCount,
+        secondaryItemThumb: secondaryRow?.first_image ?? null,
+        primaryItem: primaryRow
+          ? {
+              productId: primaryRow.product_id,
+              title: primaryRow.product_name_snapshot,
+              brand: primaryRow.brand_snapshot,
+              image: primaryRow.first_image ?? null,
+              sizeEu: Number(primaryRow.size_eu_snapshot),
+              qty: primaryRow.quantity,
+              slug: primaryRow.seo_slug ?? null,
+              productPath: buildProductPathSafe(primaryRow),
+            }
+          : null,
+        items: orderItems.map((i) => ({
+          id: i.id,
+          productId: i.product_id,
+          variantId: i.variant_id,
+          productName: i.product_name_snapshot,
+          brand: i.brand_snapshot,
+          colorway: i.colorway_snapshot,
+          sizeEu: Number(i.size_eu_snapshot),
+          unitPriceIdr: Number(i.unit_price_idr),
+          compareAtPriceIdr:
+            i.compare_at_price_idr !== null && i.compare_at_price_idr !== undefined
+              ? Number(i.compare_at_price_idr)
+              : null,
+          quantity: i.quantity,
+          itemNote: i.item_note,
+          image: i.first_image ?? null,
+          productPath: buildProductPathSafe(i),
+        })),
+        latestTrackingEvent: latestEv
+          ? { title: latestEv.title, detail: latestEv.detail, at: latestEv.at }
+          : null,
+        reviewedProductIds: reviewsByOrder.get(o.id) ?? [],
+        stepTimestamps,
+        timeline: events,
+        paidAt: o.paid_at ? o.paid_at.toISOString() : null,
+        deliveredAt: o.delivered_at ? o.delivered_at.toISOString() : null,
+        cancelledAt: stepTimestamps.cancelled,
+        refundedAt: stepTimestamps.refunded,
+        createdAt: o.created_at.toISOString(),
+        updatedAt: o.updated_at.toISOString(),
+      };
+    });
+
+    const tabCounts = {
+      all: mappedAll.length,
+      ongoing: mappedAll.filter((o) => o.bucket === "ongoing").length,
+      awaiting_payment: mappedAll.filter((o) => o.bucket === "awaiting_payment").length,
+      completed: mappedAll.filter((o) => o.bucket === "completed").length,
+      cancelled: mappedAll.filter((o) => o.bucket === "cancelled").length,
+    };
+
+    const normalizedTab = q.tab === "succeed" ? "completed" : q.tab;
+    const filtered = mappedAll.filter((o) => normalizedTab === "all" || o.bucket === normalizedTab);
 
     const total = filtered.length;
     const totalPages = Math.max(1, Math.ceil(total / q.pageSize));
@@ -404,6 +733,11 @@ export async function registerOrdersReviewsReturnsRoutes(
 
     return {
       orders: formatted,
+      total,
+      page: safePage,
+      pageSize: q.pageSize,
+      totalPages,
+      tabCounts,
       pagination: {
         page: safePage,
         pageSize: q.pageSize,
@@ -413,21 +747,25 @@ export async function registerOrdersReviewsReturnsRoutes(
     };
   });
 
-  // FR-10: Strict owner-only order detail / receipt / tracking (:orderToken Anti-IDOR)
+  // FR-10 + v1.9.0 W2: Strict owner-only order detail (:orderToken accepts orderToken or lookupCode)
   app.get<{ Params: { orderToken: string } }>("/api/store/orders/:orderToken", async (req) => {
     const { user } = await deps.realm.requireCustomerSession(req);
+    const orderRef = req.params.orderToken.trim();
     const res = await deps.pool.query<OrderRow>(
-      "SELECT * FROM commerce.orders WHERE order_token = $1 AND user_id = $2 LIMIT 1",
-      [req.params.orderToken, user.id]
+      `SELECT * FROM commerce.orders
+       WHERE (order_token = $1 OR UPPER(lookup_code) = UPPER($1)) AND user_id = $2
+       LIMIT 1`,
+      [orderRef, user.id]
     );
     const order = res.rows[0];
     if (!order) {
       throw new AppError(404, "ORDER_NOT_FOUND", "Order not found");
     }
 
-    const [itemsRes, returnsRes] = await Promise.all([
+    const [itemsRes, returnsRes, notifRes, revRes, courierRes] = await Promise.all([
       deps.pool.query<OrderItemRow>(
-        `SELECT oi.*, p.images_json->>0 AS first_image, p.compare_at_price_idr
+        `SELECT oi.*, p.images_json->>0 AS first_image, p.compare_at_price_idr,
+                p.seo_slug, p.public_id_a, p.public_id_b
          FROM commerce.order_items oi
          LEFT JOIN commerce.products p ON p.id = oi.product_id
          WHERE oi.order_id = $1
@@ -435,8 +773,34 @@ export async function registerOrdersReviewsReturnsRoutes(
         [order.id]
       ),
       deps.pool.query<ReturnRow>(
-        "SELECT * FROM commerce.return_exchange_requests WHERE order_id = $1 ORDER BY created_at DESC",
+        `SELECT id, request_code, order_id, order_item_id, request_type, requested_variant_id,
+                reason, proof_photos_json, status, customer_return_awb, replacement_awb, created_at, updated_at
+         FROM commerce.return_exchange_requests
+         WHERE order_id = $1
+         ORDER BY created_at DESC`,
         [order.id]
+      ),
+      deps.pool.query<OrderNotifRow>(
+        `SELECT event_type, title, body, link_path, created_at
+         FROM commerce.notifications
+         WHERE recipient_type = 'customer'
+           AND recipient_id = $1
+           AND link_path = $2
+           AND event_type IN ('ORDER_SHIPPED','ORDER_DELIVERED','ORDER_CANCELLED','ORDER_STATUS_UPDATED')
+         ORDER BY created_at DESC`,
+        [user.id, `/orders/${order.order_token}`]
+      ),
+      deps.pool.query<{ product_id: string }>(
+        "SELECT product_id FROM commerce.reviews WHERE user_id = $1 AND order_id = $2",
+        [user.id, order.id]
+      ),
+      deps.pool.query<CourierMetaRow>(
+        `SELECT c.courier_name, t.tier_name, c.tracking_url_template, t.eta_min_days, t.eta_max_days
+         FROM commerce.courier_service_tiers t
+         JOIN commerce.couriers c ON c.id = t.courier_id
+         WHERE LOWER(c.courier_name) = LOWER($1) AND LOWER(t.tier_name) = LOWER($2)
+         LIMIT 1`,
+        [order.courier_name_snapshot, order.courier_tier_snapshot]
       ),
     ]);
 
@@ -445,22 +809,34 @@ export async function registerOrdersReviewsReturnsRoutes(
       order.shipping_snapshot_enc,
       deps.env.PII_ENCRYPTION_KEY_HEX
     );
+    const courierMeta = courierRes.rows[0];
+    const trackingTemplate = order.tracking_url_template_snapshot ?? courierMeta?.tracking_url_template ?? null;
+    const { events, stepTimestamps } = buildTimelineAndSteps(order, notifRes.rows);
+    const cancelWin = computeCancelWindow(order);
+    const estArrival = formatEtaRange(order, courierMeta);
 
     return {
       orderId: order.id,
       orderToken: order.order_token,
       lookupCode: order.lookup_code,
+      orderCode: order.lookup_code,
       status: order.status,
+      statusLabel: formatCustomerOrderStatusLabel(order.status),
       paymentStatus: order.payment_status,
-      paymentMethod: order.payment_method ?? null,
+      paymentMethod: order.payment_method ?? derivePaymentMethodFromChannel(order.payment_channel as PaymentChannel) ?? null,
       paymentChannel: order.payment_channel,
+      paymentLabel: formatPaymentLabel(order.payment_channel),
       paymentReferenceCode: order.payment_reference_code,
       paymentExpiresAt: order.payment_expires_at.toISOString(),
+      cancelAllowed: cancelWin.cancelAllowed,
+      cancelReasonDisabled: cancelWin.cancelReasonDisabled,
       bucket: orderBucket(order.status, hasActiveReturn),
       pricing: {
         merchandiseSubtotalIdr: Number(order.merchandise_subtotal_idr),
+        subtotalIdr: Number(order.merchandise_subtotal_idr),
         couponCode: order.coupon_code_snapshot,
         discountAmountIdr: Number(order.discount_amount_idr),
+        couponDiscountIdr: Number(order.discount_amount_idr),
         netMerchandiseIdr: Number(order.net_merchandise_idr),
         shippingFeeIdr: Number(order.shipping_fee_idr),
         serviceChargeType: order.service_charge_type_snapshot,
@@ -470,12 +846,16 @@ export async function registerOrdersReviewsReturnsRoutes(
         taxRatePercent: Number(order.tax_rate_percent_snapshot),
         taxAmountIdr: Number(order.tax_amount_idr),
         totalPaymentIdr: Number(order.total_payment_idr),
+        totalPaidIdr: Number(order.total_payment_idr),
       },
       courier: {
         name: order.courier_name_snapshot,
         tier: order.courier_tier_snapshot,
         awbTrackingNumber: order.awb_tracking_number,
-        trackingUrlTemplate: order.tracking_url_template_snapshot,
+        awbCode: order.awb_tracking_number,
+        trackingUrlTemplate: trackingTemplate,
+        trackingUrl: buildSafeTrackingUrl(trackingTemplate, order.awb_tracking_number),
+        estArrival,
       },
       shippingProvince: order.shipping_province,
       shippingCoordinates,
@@ -498,6 +878,8 @@ export async function registerOrdersReviewsReturnsRoutes(
         quantity: i.quantity,
         itemNote: i.item_note,
         image: i.first_image ?? null,
+        slug: i.seo_slug ?? null,
+        productPath: buildProductPathSafe(i),
       })),
       returns: returnsRes.rows.map((r) => ({
         id: r.id,
@@ -512,12 +894,95 @@ export async function registerOrdersReviewsReturnsRoutes(
         replacementAwb: r.replacement_awb,
         createdAt: r.created_at.toISOString(),
       })),
-      timeline: buildTimeline(order),
+      reviewedProductIds: revRes.rows.map((rv) => rv.product_id),
+      stepTimestamps,
+      timeline: events,
       paidAt: order.paid_at ? order.paid_at.toISOString() : null,
       deliveredAt: order.delivered_at ? order.delivered_at.toISOString() : null,
+      cancelledAt: stepTimestamps.cancelled,
+      refundedAt: stepTimestamps.refunded,
       createdAt: order.created_at.toISOString(),
+      updatedAt: order.updated_at.toISOString(),
     };
   });
+
+  // v1.9.0 W2: Safe owner-only printable HTML invoice download (nosniff, attachment, zero PII leaks)
+  app.get<{ Params: { orderToken: string } }>(
+    "/api/store/orders/:orderToken/invoice",
+    async (req, reply) => {
+      const { user } = await deps.realm.requireCustomerSession(req);
+      const orderRef = req.params.orderToken.trim();
+      const res = await deps.pool.query<OrderRow>(
+        `SELECT * FROM commerce.orders
+         WHERE (order_token = $1 OR UPPER(lookup_code) = UPPER($1)) AND user_id = $2
+         LIMIT 1`,
+        [orderRef, user.id]
+      );
+      const order = res.rows[0];
+      if (!order) {
+        throw new AppError(404, "ORDER_NOT_FOUND", "Order not found");
+      }
+
+      const itemsRes = await deps.pool.query<OrderItemRow>(
+        "SELECT * FROM commerce.order_items WHERE order_id = $1 ORDER BY id ASC",
+        [order.id]
+      );
+      const { shippingAddress } = decryptShippingSnapshot(
+        order.shipping_snapshot_enc,
+        deps.env.PII_ENCRYPTION_KEY_HEX
+      );
+      const destinationSummary = [
+        shippingAddress?.name,
+        shippingAddress?.city,
+        order.shipping_province,
+        shippingAddress?.postalCode,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+
+      const html = buildPrintableHtmlReport({
+        title: `Alpha Universal Sneakers — Invoice ${order.lookup_code}`,
+        subtitle: `Customer Order Receipt · Status: ${formatCustomerOrderStatusLabel(order.status)}`,
+        generatedAtWib: formatDateWib(new Date(), true),
+        summaryPairs: [
+          { label: "Order Code", value: order.lookup_code },
+          { label: "Order Date (WIB)", value: formatDateWib(order.created_at, true) },
+          { label: "Payment Method", value: `${formatPaymentLabel(order.payment_channel)} (${order.payment_status.toUpperCase()})` },
+          { label: "Courier / AWB", value: `${order.courier_name_snapshot} ${order.courier_tier_snapshot} · ${order.awb_tracking_number ?? "Pending AWB"}` },
+          { label: "Destination", value: destinationSummary || order.shipping_province },
+          { label: "Subtotal", value: formatIdr(Number(order.merchandise_subtotal_idr)) },
+          { label: "Discount", value: Number(order.discount_amount_idr) > 0 ? `-${formatIdr(Number(order.discount_amount_idr))}${order.coupon_code_snapshot ? ` (${order.coupon_code_snapshot})` : ""}` : "Rp 0" },
+          { label: "Shipping Fee", value: formatIdr(Number(order.shipping_fee_idr)) },
+          { label: "Service Charge", value: formatIdr(Number(order.service_charge_amount_idr)) },
+          { label: `Tax (${Number(order.tax_rate_percent_snapshot)}%)`, value: formatIdr(Number(order.tax_amount_idr)) },
+          { label: "Total Paid", value: formatIdr(Number(order.total_payment_idr)) },
+        ],
+        headers: ["Product", "Brand", "EU Size", "Qty", "Unit Price", "Line Total"],
+        rows: itemsRes.rows.map((i) => [
+          i.product_name_snapshot,
+          i.brand_snapshot,
+          `EU ${Number(i.size_eu_snapshot)}`,
+          i.quantity,
+          formatIdr(Number(i.unit_price_idr)),
+          formatIdr(Number(i.unit_price_idr) * i.quantity),
+        ]),
+        footerNote:
+          "Alpha Universal Sneakers · Customer copy omits email, phone, and street address for your privacy.",
+      });
+
+      const safeFilenameCode = order.lookup_code.replace(/[^A-Z0-9-]/gi, "");
+      return reply
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Content-Disposition", `attachment; filename="AUS-Invoice-${safeFilenameCode}.html"`)
+        .header("Cache-Control", "private, no-store")
+        .header(
+          "Content-Security-Policy",
+          "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+        )
+        .send(html);
+    }
+  );
 
   // FR-10 / v1.4.0 W1 (#3): Manual cancel strictly while unpaid —
   // atomically cancels order and releases reserved stock/coupon WITHOUT restoring items into cart.
@@ -535,8 +1000,10 @@ export async function registerOrdersReviewsReturnsRoutes(
       try {
         await client.query("BEGIN");
         const ordRes = await client.query<OrderRow>(
-          "SELECT * FROM commerce.orders WHERE order_token = $1 AND user_id = $2 LIMIT 1 FOR UPDATE",
-          [req.params.orderToken, user.id]
+          `SELECT * FROM commerce.orders
+           WHERE (order_token = $1 OR UPPER(lookup_code) = UPPER($1)) AND user_id = $2
+           LIMIT 1 FOR UPDATE`,
+          [req.params.orderToken.trim(), user.id]
         );
         const order = ordRes.rows[0];
         if (!order) {

@@ -543,21 +543,22 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/`);
 
     await flow.gotoOrders();
-    await flow.selectOrderTab("On-Going");
+    await flow.selectOrderTab("Awaiting Payment");
     await expect(page.getByText("AUS-7N2Q8X")).toBeVisible();
     await flow.selectOrderTab("cancelled");
     await expect(page.getByText("AUS-5M1K9Z")).toBeVisible();
 
     // Cancel pending_payment order -> cancels WITHOUT restoring items to Cart (v1.4.0 W1 #3)
-    await flow.selectOrderTab("On-Going");
+    await flow.selectOrderTab("Awaiting Payment");
     await flow.openOrder("AUS-7N2Q8X");
     await flow.cancelPendingOrder();
+    await page.getByTestId("confirm-cancel-order-btn").click();
     await expect(page.getByText(/^cancelled$/i).first()).toBeVisible();
     await expect(page.getByTestId("order-cancelled-banner")).toBeVisible();
     await expect(page.getByTestId("order-cancelled-banner")).not.toContainText(/View Cart|returned to|restored/i);
 
     // Delivered order -> 5-star review & 7-day size exchange
-    await page.getByRole("link", { name: /Back to Orders/i }).click();
+    await page.getByRole("link", { name: /Back to Order History/i }).click();
     await flow.selectOrderTab("succeed");
     await flow.openOrder("AUS-3R9W5T");
     await flow.submitVerifiedReview(
@@ -781,17 +782,16 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await page.waitForFunction(() => window.scrollY === 0);
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
 
-    // 7. Order History opens collapsed (no progress stepper until expanded) (#2)
-    await page.goto(`${CUSTOMER_BASE_URL}/orders`);
+    // 7. Order History uses dedicated /account/orders/:orderCode route (no inline accordion) (#2 + v1.9.0 W2)
+    await page.goto(`${CUSTOMER_BASE_URL}/account/orders`);
     await expect(page.getByRole("region", { name: "Order tracking progress" })).toHaveCount(0);
-    const toggleBtn = page.getByTestId("order-toggle-AUS-8K4P2M");
-    await expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
-    await toggleBtn.click();
-    await expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
-    await expect(page.getByRole("region", { name: "Order tracking progress" })).toBeVisible();
+    await expect(page.getByTestId("track-order-btn-AUS-8K4P2M")).toHaveAttribute(
+      "href",
+      "/account/orders/AUS-8K4P2M"
+    );
 
     // 8. "On-Going" tab excludes "delivered" orders (#4)
-    await page.getByRole("button", { name: /^On-Going$/i }).click();
+    await page.getByTestId("order-tab-ongoing").click();
     await expect(page.getByTestId("order-card-AUS-3R9W5T")).toHaveCount(0);
     await expect(page.getByTestId("order-card-AUS-8K4P2M")).toBeVisible();
 
@@ -1392,8 +1392,9 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     expect(previewMetrics.borderTopWidth).toBe("0px");
     expect(previewMetrics.borderRadius).toBe("0px");
 
-    await page.getByTestId("order-toggle-AUS-8K4P2M").click();
-    const itemImg = page.locator('[data-testid="order-details-AUS-8K4P2M"] [data-testid="order-item-thumb"]').first();
+    await page.getByTestId("view-details-btn-AUS-8K4P2M").click();
+    await expect(page).toHaveURL(/\/account\/orders\/AUS-8K4P2M$/);
+    const itemImg = page.getByTestId("order-detail-item-thumb").first();
     await expect(itemImg).toBeVisible();
     const itemMetrics = await itemImg.evaluate((el) => {
       const rect = el.getBoundingClientRect();
@@ -1620,5 +1621,104 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       () => document.documentElement.scrollWidth - window.innerWidth
     );
     expect(overflow).toBeLessThanOrEqual(0);
+  });
+
+  test("J-20 @mock v1.9.0 Wave 2: Order History list (/account/orders) and dedicated tracking detail (/account/orders/:orderCode)", async ({
+    page,
+    context,
+  }) => {
+    const auth = new CustomerAuthPage(page);
+    await auth.loginAsBudi();
+
+    // 1. /account/orders list: counts, tabs, payment/date/search filters, collage, In Transit copy
+    await page.goto(`${CUSTOMER_BASE_URL}/account/orders`);
+    await expect(page.getByTestId("orders-history-page")).toBeVisible();
+    await expect(page.getByTestId("orders-total-count")).toHaveText("8 orders total");
+    await expect(page.getByTestId("order-tab-all")).toContainText("All (8)");
+    await expect(page.getByTestId("order-tab-ongoing")).toContainText("On-Going (1)");
+    await expect(page.getByTestId("order-tab-awaiting_payment")).toContainText("Awaiting Payment (1)");
+    await expect(page.getByTestId("order-tab-completed")).toContainText("Completed (4)");
+    await expect(page.getByTestId("order-tab-cancelled")).toContainText("Cancelled (2)");
+
+    await expect(page.getByTestId("order-card-AUS-8K4P2M")).toContainText("In Transit · Shipping");
+    await expect(page.locator("main")).not.toContainText(/\bShipped\b/i);
+    await expect(page.getByTestId("orders-pagination")).toContainText(
+      "Page 1 of 2 (Showing 1–4 of 8 orders)"
+    );
+
+    // Date range filter (Last 6 Months hides AUS-6F2R8Y, Last 30 Days hides AUS-4D8N1W)
+    await page.getByTestId("orders-date-filter").selectOption("6m");
+    await expect(page.getByTestId("orders-total-count")).toHaveText("7 orders total");
+    await page.getByTestId("orders-date-filter").selectOption("all");
+    await expect(page.getByTestId("orders-total-count")).toHaveText("8 orders total");
+
+    // Payment method filter
+    await page.getByTestId("orders-payment-filter").selectOption("bank_transfer");
+    await expect(page.getByTestId("order-tab-all")).toContainText("All (3)");
+    await page.getByTestId("orders-payment-filter").selectOption("");
+
+    // Multi-item 2-image collage on page 2 (AUS-2J6T4P)
+    await page.getByTestId("orders-pagination").getByRole("button", { name: "2", exact: true }).click();
+    await expect(page.getByTestId("order-card-AUS-2J6T4P").getByTestId("order-summary-collage")).toBeVisible();
+
+    // Brand search matches live
+    await page.getByTestId("orders-shoe-search").fill("Reebok");
+    await expect(page.getByTestId("order-card-AUS-5M1K9Z")).toBeVisible();
+    await page.getByTestId("orders-clear-search").click();
+
+    // Zero horizontal overflow on list page
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    ).toBeLessThanOrEqual(0);
+
+    // 2. /account/orders/:orderCode shipping detail (5-step progress, newest-first timeline, copy buttons, courier link, invoice, support pre-link)
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => undefined);
+    await page.getByTestId("track-order-btn-AUS-8K4P2M").click();
+    await expect(page).toHaveURL(/\/account\/orders\/AUS-8K4P2M$/);
+    await expect(page.getByTestId("order-detail-page")).toBeVisible();
+    await expect(page.getByTestId("order-progress-stepper")).toContainText("Shipping (In Transit)");
+    await expect(page.locator("main")).not.toContainText(/\bShipped\b/i);
+
+    const timelineItems = page.getByTestId("order-tracking-timeline").locator("li");
+    await expect(timelineItems).toHaveCount(4);
+    await expect(timelineItems.first()).toContainText("In Transit · Shipping");
+
+    await page.getByTestId("copy-order-code-btn").click();
+    await expect(page.getByTestId("copy-order-code-btn")).toContainText("Copied");
+    await page.getByTestId("copy-awb-btn").click();
+    await expect(page.getByTestId("copy-awb-btn")).toContainText("Copied");
+
+    const courierLink = page.getByTestId("track-courier-site-link");
+    await expect(courierLink).toHaveAttribute("target", "_blank");
+    await expect(courierLink).toHaveAttribute("rel", /noopener noreferrer/);
+    await expect(page.getByTestId("download-invoice-btn")).toBeEnabled();
+    await expect(page.getByTestId("cancel-disabled-note")).toContainText(/in transit/i);
+
+    // Support pre-link flows straight to /account/support/new?orderCode=AUS-8K4P2M
+    await expect(page.getByTestId("submit-order-ticket-btn")).toHaveAttribute(
+      "href",
+      "/account/support/new?orderCode=AUS-8K4P2M"
+    );
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    ).toBeLessThanOrEqual(0);
+
+    // 3. Refunded progression on /account/orders/AUS-6F2R8Y
+    await page.goto(`${CUSTOMER_BASE_URL}/account/orders/AUS-6F2R8Y`);
+    const refundedStepper = page.getByTestId("order-progress-stepper");
+    await expect(refundedStepper).toContainText("Pending Payment");
+    await expect(refundedStepper).toContainText("Cancelled");
+    await expect(refundedStepper).toContainText("Refunded");
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    ).toBeLessThanOrEqual(0);
+
+    // 4. Window-gated Pending Payment cancel with double confirmation
+    await page.goto(`${CUSTOMER_BASE_URL}/account/orders/AUS-7N2Q8X`);
+    await page.getByTestId("detail-cancel-order-btn").click();
+    await expect(page.getByTestId("cancel-order-confirm-dialog")).toBeVisible();
+    await page.getByTestId("confirm-cancel-order-btn").click();
+    await expect(page.getByTestId("order-cancelled-banner")).toBeVisible();
+    await expect(page.getByTestId("order-progress-stepper")).toContainText("Cancelled");
   });
 });
