@@ -1013,7 +1013,14 @@ export const opsLiveApi = {
   getReportPreview: (
     startDate: string,
     endDate: string,
-    filters?: { payment?: string; courier?: string; status?: string; q?: string }
+    filters?: {
+      payment?: string;
+      courier?: string;
+      status?: string;
+      promoType?: "all" | "coupon" | "flash_sale" | "standard";
+      sort?: "newest" | "oldest";
+      q?: string;
+    }
   ) =>
     opsJson<{
       dateRange: { startDate: string; endDate: string; startDateWib: string; endDateWib: string };
@@ -1059,6 +1066,8 @@ export const opsLiveApi = {
         paymentStatus: string;
         courierName: string;
         shippingProvince: string;
+        couponCode?: string | null;
+        isFlashSale?: boolean;
         merchandiseSubtotalIdr: number;
         discountAmountIdr: number;
         netMerchandiseIdr: number;
@@ -1073,7 +1082,14 @@ export const opsLiveApi = {
     startDate: string,
     endDate: string,
     format: "csv" | "pdf" | "html",
-    filters?: { paymentChannel?: string; courier?: string; orderStatus?: string; q?: string }
+    filters?: {
+      paymentChannel?: string;
+      courier?: string;
+      orderStatus?: string;
+      promoType?: "all" | "coupon" | "flash_sale" | "standard";
+      sort?: "newest" | "oldest";
+      q?: string;
+    }
   ) => {
     const res = await fetch(`${getOpsApiBase()}/reports/export`, {
       method: "POST",

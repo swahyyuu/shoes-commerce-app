@@ -6,7 +6,6 @@ import {
   Lock,
   MapPin,
   Printer,
-  Search,
   X,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
@@ -27,6 +26,7 @@ import { useOps } from "../context/OpsContext";
 import { transitionOrderStatusMock } from "../services/opsApi";
 import { opsLiveApi } from "../services/liveClient";
 import { FilterPopover } from "../components/FilterPopover";
+import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 
 const ORDER_TONE: Record<OrderStatus, "warning" | "success" | "info" | "danger"> = {
@@ -198,7 +198,7 @@ export function AdminOrdersPage() {
     notes: false,
   });
 
-  // Draft state for Apply-gated "More Filters" popover
+  // Draft state for Apply-gated "Filters" popover
   const [draftFilters, setDraftFilters] = useState({
     status: statusFilter,
     dateFrom,
@@ -475,26 +475,36 @@ export function AdminOrdersPage() {
         </button>
       </div>
 
-      {/* Search + Smooth Apply-Gated "More Filters" Popover */}
+      {/* Search + Smooth Apply-Gated "Filters" Popover */}
       <div className="flex flex-wrap items-center gap-2.5">
-        <div className="relative flex-1 min-w-[220px]">
-          <Search
-            className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            aria-label="Search product orders"
-            value={q}
-            onChange={(e) => setParam("q", e.target.value)}
-            placeholder="Search order code, sneaker, SKU, courier, AWB, or ticket code..."
-            className="w-full h-9 pl-9 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
-          />
-        </div>
+        <AdminSearchAutocomplete
+          ariaLabel="Search product orders"
+          value={q}
+          onChange={(next) => setParam("q", next)}
+          suggestions={orders.map(
+            (o): AutocompleteSuggestion => ({
+              id: `ord-${o.orderToken}`,
+              value: o.lookupCode,
+              label: o.lookupCode,
+              meta: `${o.productName} · ${o.skuBaseCode}${o.linkedTicketCode ? ` · ${o.linkedTicketCode}` : ""}`,
+              keywords: [
+                o.productName,
+                o.skuBaseCode,
+                o.courierName,
+                o.awb ?? "",
+                o.linkedTicketCode ?? "",
+                o.linkedReturnCode ?? "",
+              ],
+            })
+          )}
+          placeholder="Search order code, sneaker, SKU, courier, AWB, or ticket code..."
+          testId="orders-search-input"
+          className="relative flex-1 min-w-[220px]"
+        />
 
         <FilterPopover
-          label="More Filters"
-          title="More Filters"
+          label="Filters"
+          title="Filters"
           testId="orders-more-filters-btn"
           activeCount={activeMoreFilterCount}
           hasDraftChanges={hasDraftChanges}

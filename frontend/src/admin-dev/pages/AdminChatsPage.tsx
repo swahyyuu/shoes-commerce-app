@@ -4,7 +4,6 @@ import {
   Info,
   Lock,
   MessageSquare,
-  Search,
   Send,
   UserCheck,
   X,
@@ -17,6 +16,7 @@ import { createAuditEntry } from "../services/opsApi";
 import { opsLiveApi, type LiveOpsChatMessage, type LiveOpsChatThreadSummary } from "../services/liveClient";
 import { getStaffInitials, getStorefrontOrigin } from "../utils/opsHelpers";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
+import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 
 type ChatFilterTab = "all" | "open" | "unanswered" | "focus" | "resolved";
 
@@ -481,20 +481,24 @@ export function AdminChatsPage() {
           className="lg:col-span-5 xl:col-span-4 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex flex-col overflow-hidden"
         >
           <div className="p-3.5 border-b border-[var(--border-subtle)] space-y-3">
-            <div className="relative">
-              <Search
-                className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                aria-label="Search conversations or customers"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search customer, product, or order..."
-                className="w-full h-9 pl-9 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12.5px]"
-              />
-            </div>
+            <AdminSearchAutocomplete
+              ariaLabel="Search conversations or customers"
+              value={search}
+              onChange={setSearch}
+              suggestions={allThreads.map(
+                (t): AutocompleteSuggestion => ({
+                  id: `chat-${t.id}`,
+                  value: t.customerName,
+                  label: t.customerName,
+                  meta: [t.productContext, t.orderLookupCode, t.topic].filter(Boolean).join(" · "),
+                  keywords: [t.productContext ?? "", t.orderLookupCode ?? "", t.topic, t.productBrand ?? ""],
+                })
+              )}
+              placeholder="Search customer, product, or order..."
+              testId="chats-search-input"
+              className="relative w-full"
+              inputClassName="w-full h-9 pl-9 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+            />
 
             <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter conversations">
               {(

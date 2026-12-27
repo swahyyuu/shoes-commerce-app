@@ -3,7 +3,6 @@ import {
   ChevronRight,
   MoreHorizontal,
   Plus,
-  Search,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -21,6 +20,7 @@ import { archiveProductMock, createAuditEntry } from "../services/opsApi";
 import { opsLiveApi } from "../services/liveClient";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 import { FilterPopover } from "../components/FilterPopover";
+import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 import { getProductStockSummary } from "../utils/opsHelpers";
 
 type ProductTab = "all" | "low" | "out" | "drafts";
@@ -248,20 +248,23 @@ export function AdminProductsPage() {
 
       {/* Simplified Search + Single Filter Popover */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="relative flex-1 min-w-[200px] max-w-[380px]">
-          <Search
-            className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            aria-label="Search SKU or product name"
-            value={q}
-            onChange={(e) => setParam("q", e.target.value)}
-            placeholder="Search SKU, product name, or brand..."
-            className="w-full h-9 pl-9 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
-          />
-        </div>
+        <AdminSearchAutocomplete
+          ariaLabel="Search SKU or product name"
+          value={q}
+          onChange={(next) => setParam("q", next)}
+          suggestions={visibleProducts.map(
+            (p): AutocompleteSuggestion => ({
+              id: `prd-${p.id}`,
+              value: p.name,
+              label: p.name,
+              meta: `${p.skuBaseCode} · ${p.brand}`,
+              keywords: [p.skuBaseCode, p.brand, p.activityCategory],
+            })
+          )}
+          placeholder="Search SKU, product name, or brand..."
+          testId="products-search-input"
+          className="relative flex-1 min-w-[200px] max-w-[380px]"
+        />
         <FilterPopover
           label="Filters"
           testId="products-filter-btn"

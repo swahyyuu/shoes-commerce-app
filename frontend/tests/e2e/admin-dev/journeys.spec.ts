@@ -1531,4 +1531,207 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("J-24 @mock v1.10.0 Wave 1 portaled FilterPopover unclipped (#1, #2), Reports Reconciled filters (#11), Orders Filters rename (#12), universal AdminSearchAutocomplete (#13) & warm WIB Dashboard welcome (#15)", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const vp = page.viewportSize()!;
+    const isDesktop = vp.width >= 1024;
+    const assertPortalInViewport = async (portal: ReturnType<typeof page.getByTestId>) => {
+      await expect(portal).toBeVisible();
+      const directBody = await portal.evaluate((el) => el.parentElement === document.body);
+      expect(directBody).toBe(true);
+      const box = await portal.boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.x).toBeGreaterThanOrEqual(0);
+      expect(box!.y).toBeGreaterThanOrEqual(0);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(vp.width + 0.5);
+      expect(box!.y + box!.height).toBeLessThanOrEqual(vp.height + 0.5);
+      const applyBox = await portal.getByRole("button", { name: "Apply", exact: true }).boundingBox();
+      const resetBox = await portal.getByRole("button", { name: "Reset", exact: true }).boundingBox();
+      expect(applyBox).not.toBeNull();
+      expect(resetBox).not.toBeNull();
+      expect(applyBox!.y + applyBox!.height).toBeLessThanOrEqual(vp.height + 0.5);
+      expect(resetBox!.y + resetBox!.height).toBeLessThanOrEqual(vp.height + 0.5);
+    };
+
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("dev@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    // 1. Warm WIB welcome greeting + live date caption (#15)
+    await expect(page.getByTestId("dashboard-welcome-greeting")).toContainText(/Good (morning|afternoon|evening), /);
+    await expect(page.getByTestId("dashboard-live-date")).toContainText(/\d{1,2} [A-Z][a-z]+ \d{4}/);
+
+    // 2. BUG-1100-02: Dashboard Recent Incoming Orders portaled FilterPopover + nested autocomplete (#2, #13)
+    const dashKebab = page.getByTestId("recent-orders-kebab-btn");
+    await dashKebab.scrollIntoViewIfNeeded();
+    await dashKebab.click();
+    const dashPortal = page.getByTestId("filter-popover-portal");
+    await assertPortalInViewport(dashPortal);
+
+    const dashSearch = page.getByTestId("recent-orders-code-search");
+    await dashSearch.fill("AUS-9L");
+    const dashList = page.getByTestId("recent-orders-code-search-listbox");
+    await expect(dashList).toBeVisible();
+    await dashSearch.press("ArrowDown");
+    await dashSearch.press("Enter");
+    await expect(dashSearch).toHaveValue("AUS-9L2M7Q");
+    // Portaled autocomplete click/enter keeps outer FilterPopover open and draft-until-Apply
+    await expect(dashPortal).toBeVisible();
+    await expect(page.getByRole("region", { name: "Recent incoming orders table" })).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w1/ops-dashboard-welcome-and-filter.png",
+        fullPage: false,
+      });
+    } else {
+      await page.screenshot({
+        path: "../tmp/v1100-w1/ops-w1-mobile.png",
+        fullPage: false,
+      });
+    }
+    await dashPortal.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(page.getByTestId("recent-order-details-AUS-9L2M7Q")).toBeVisible();
+    const dashOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(dashOverflow).toBeLessThanOrEqual(0);
+
+    // 3. BUG-1100-01: Staff page FilterPopover unclipped on 1440x900 & 390x844 (#1)
+    await page.goto(`${ADMIN_BASE_URL}/admin/staff`);
+    const staffFilterBtn = page.getByTestId("staff-table-filter-btn");
+    await staffFilterBtn.click();
+    const staffPortal = page.getByTestId("filter-popover-portal");
+    await assertPortalInViewport(staffPortal);
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w1/ops-staff-filter-unclipped.png",
+        fullPage: false,
+      });
+    }
+    await page.keyboard.press("Escape");
+    await expect(staffPortal).toHaveCount(0);
+    await expect(staffFilterBtn).toBeFocused();
+
+    // 4. FR-1100-02: Orders "More Filters" -> "Filters" rename + all sub-options + autocomplete (#12, #13)
+    await page.goto(`${ADMIN_BASE_URL}/admin/orders`);
+    const ordersFilterBtn = page.getByTestId("orders-more-filters-btn");
+    await expect(ordersFilterBtn).toHaveText(/^Filters$/);
+    await expect(page.getByText("More Filters")).toHaveCount(0);
+    const ordersSearch = page.getByTestId("orders-search-input");
+    await ordersSearch.fill("AUS-");
+    const ordersList = page.getByTestId("orders-search-input-listbox");
+    await expect(ordersList).toBeVisible();
+    await ordersSearch.press("ArrowDown");
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w1/ops-orders-filters-autocomplete.png",
+        fullPage: false,
+      });
+    }
+    await ordersSearch.press("Escape");
+    await expect(ordersList).toHaveCount(0);
+    await ordersFilterBtn.click();
+    const ordersPortal = page.getByTestId("filter-popover-portal");
+    await assertPortalInViewport(ordersPortal);
+    await expect(ordersPortal.getByText("Column View")).toBeVisible();
+    await expect(ordersPortal.getByLabel("Filter order status")).toBeVisible();
+    await expect(ordersPortal.getByLabel("Filter orders from date")).toBeVisible();
+    await expect(ordersPortal.getByLabel("Sort incoming orders")).toBeVisible();
+    await expect(ordersPortal.getByTestId("orders-ticket-flag-select")).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // 5. FR-1100-01: Reports Reconciled Transactions full Apply-gated Filters + autocomplete (#11, #13)
+    await page.goto(`${ADMIN_BASE_URL}/admin/reports`);
+    const txHeading = page.getByRole("heading", { level: 2, name: /^Reconciled Transactions/i });
+    await txHeading.scrollIntoViewIfNeeded();
+    const beforeHeading = await txHeading.textContent();
+    const txFilterBtn = page.getByTestId("reports-reconciled-filter-btn");
+    await txFilterBtn.click();
+    const txPortal = page.getByTestId("filter-popover-portal");
+    await assertPortalInViewport(txPortal);
+    await expect(txPortal.getByLabel("Reconciled transactions from date")).toBeVisible();
+    await expect(txPortal.getByTestId("reports-reconciled-status-select")).toBeVisible();
+    await expect(txPortal.getByTestId("reports-reconciled-payment-select")).toBeVisible();
+    await expect(txPortal.getByTestId("reports-reconciled-promo-select")).toBeVisible();
+    await expect(txPortal.getByTestId("reports-reconciled-sort-select")).toBeVisible();
+    // Draft-until-Apply check
+    await txPortal.getByTestId("reports-reconciled-promo-select").selectOption("coupon");
+    await expect(txHeading).toHaveText(beforeHeading ?? "");
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w1/ops-reports-reconciled-filters.png",
+        fullPage: false,
+      });
+    }
+    await txPortal.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(txFilterBtn).toContainText("1");
+    await txFilterBtn.click();
+    await page.getByTestId("filter-popover-portal").getByRole("button", { name: "Reset", exact: true }).click();
+    await expect(txHeading).toHaveText(beforeHeading ?? "");
+
+    // 6. FR-1100-03: Universal AdminSearchAutocomplete across Support Tickets (TKT-), Products, Coupons, Couriers, Flash Sales, Returns, Chats, Audit & masked PII Vault
+    await page.goto(`${ADMIN_BASE_URL}/admin/tickets`);
+    const tktSearch = page.getByTestId("tickets-search-input");
+    await tktSearch.fill("TKT-");
+    const tktList = page.getByTestId("tickets-search-input-listbox");
+    await expect(tktList).toBeVisible();
+    await expect(tktList).toContainText("TKT-");
+    await tktSearch.press("ArrowDown");
+    await tktSearch.press("Enter");
+    await expect(tktSearch).toHaveValue(/^TKT-/);
+
+    for (const check of [
+      { path: "/admin/products", testId: "products-search-input" },
+      { path: "/admin/coupons", testId: "coupons-search-input" },
+      { path: "/admin/couriers", testId: "couriers-search-input" },
+      { path: "/admin/flash-sales", testId: "flash-sales-search-input" },
+      { path: "/admin/returns", testId: "returns-search-input" },
+      { path: "/admin/chats", testId: "chats-search-input" },
+      { path: "/dev/audit", testId: "audit-search-input-all" },
+    ]) {
+      await page.goto(`${ADMIN_BASE_URL}${check.path}`);
+      const input = page.getByTestId(check.testId);
+      await expect(input).toHaveAttribute("role", "combobox");
+      await input.click();
+      await expect(page.getByTestId(`${check.testId}-listbox`)).toBeVisible();
+      await input.press("Escape");
+    }
+
+    // Masked-only PII Vault autocomplete check (no unmasked @aus.local email when break-glass inactive)
+    await page.goto(`${ADMIN_BASE_URL}/dev/customers`);
+    const piiSearch = page.getByTestId("pii-directory-search-input");
+    await piiSearch.click();
+    const piiList = page.getByTestId("pii-directory-search-input-listbox");
+    await expect(piiList).toBeVisible();
+    const piiText = (await piiList.textContent()) ?? "";
+    expect(piiText).toContain("***");
+    expect(piiText).not.toMatch(/[a-z0-9]{2,}@aus\.local/i);
+
+    // Also verify masked-only PII Requests search autocomplete as Admin Manager
+    await shell.switchRole("admin_manager", "/admin/pii-requests");
+    const reqSearch = page.getByTestId("pii-customer-search-input");
+    await reqSearch.click();
+    const reqList = page.getByTestId("pii-customer-search-input-listbox");
+    await expect(reqList).toBeVisible();
+    const reqText = (await reqList.textContent()) ?? "";
+    expect(reqText).toContain("***");
+    expect(reqText).not.toMatch(/[a-z0-9]{2,}@aus\.local/i);
+
+    const finalOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(finalOverflow).toBeLessThanOrEqual(0);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

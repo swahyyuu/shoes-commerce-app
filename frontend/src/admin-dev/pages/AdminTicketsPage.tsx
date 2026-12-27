@@ -8,7 +8,6 @@ import {
   Package,
   Paperclip,
   RotateCcw,
-  Search,
   Send,
   Star,
   UserCheck,
@@ -24,6 +23,7 @@ import { useOps } from "../context/OpsContext";
 import { opsLiveApi } from "../services/liveClient";
 import { getStaffInitials } from "../utils/opsHelpers";
 import { FilterPopover } from "../components/FilterPopover";
+import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 
 type TicketStatus = "open" | "in_progress" | "resolved" | "closed";
@@ -557,17 +557,24 @@ export function AdminTicketsPage() {
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="relative min-w-[200px] flex-1 sm:flex-none">
-            <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
-            <input
-              type="search"
-              aria-label="Search tickets"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search tickets, orders, or customers..."
-              className="w-full h-8 pl-8 pr-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px]"
-            />
-          </div>
+          <AdminSearchAutocomplete
+            compact
+            ariaLabel="Search tickets"
+            value={search}
+            onChange={setSearch}
+            suggestions={allTickets.map(
+              (t): AutocompleteSuggestion => ({
+                id: `tkt-${t.id}`,
+                value: t.ticketCode,
+                label: t.ticketCode,
+                meta: `${t.subject}${t.orderLookupCode ? ` · ${t.orderLookupCode}` : ""} · ${t.customerName}`,
+                keywords: [t.subject, t.orderLookupCode ?? "", t.customerName, t.category],
+              })
+            )}
+            placeholder="Search tickets, orders, or customers..."
+            testId="tickets-search-input"
+            className="relative min-w-[200px] flex-1 sm:flex-none sm:w-[240px]"
+          />
           <select
             aria-label="Sort ticket queue"
             value={sortOrder}

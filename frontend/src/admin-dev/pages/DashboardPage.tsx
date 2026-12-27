@@ -22,6 +22,7 @@ import {
 import { useOps } from "../context/OpsContext";
 import { opsLiveApi } from "../services/liveClient";
 import { FilterPopover } from "../components/FilterPopover";
+import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 import {
   formatStaffRoleLabel,
   getStaffInitials,
@@ -63,6 +64,7 @@ export function DashboardPage() {
   const {
     liveMode,
     role,
+    staffUser,
     orders,
     products,
     chatThreads,
@@ -110,6 +112,54 @@ export function DashboardPage() {
     () => (liveMode && liveOverview?.asOfDateWib ? liveOverview.asOfDateWib : formatDateLongWib(new Date())),
     [liveMode, liveOverview?.asOfDateWib]
   );
+  const welcomeGreeting = useMemo(() => {
+    const hour = Number(
+      new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Jakarta",
+        hour: "2-digit",
+        hourCycle: "h23",
+      }).format(new Date())
+    );
+    const period =
+      hour >= 5 && hour < 12
+        ? "Good morning"
+        : hour >= 12 && hour < 18
+          ? "Good afternoon"
+          : "Good evening";
+    const name = staffUser?.fullName?.trim() || "Team Member";
+    return `${period}, ${name}`;
+  }, [staffUser?.fullName]);
+
+  const orderCodeSuggestions = useMemo<AutocompleteSuggestion[]>(() => {
+    const items: AutocompleteSuggestion[] = [];
+    if (liveMode && liveOverview?.orders) {
+      for (const row of liveOverview.orders) {
+        const code = String(row.lookupCode ?? "").trim();
+        if (!code) continue;
+        const firstItem = Array.isArray(row.items)
+          ? (row.items[0] as Record<string, unknown> | undefined)
+          : undefined;
+        const prodName = String(firstItem?.productName ?? firstItem?.name ?? "Order");
+        items.push({
+          id: `dash-live-${code}`,
+          value: code,
+          label: code,
+          meta: `${prodName} · ${formatOrderStatusLabel(String(row.status ?? ""))}`,
+          keywords: [prodName, String(row.courierName ?? "")],
+        });
+      }
+    }
+    for (const o of orders) {
+      items.push({
+        id: `dash-${o.orderToken}`,
+        value: o.lookupCode,
+        label: o.lookupCode,
+        meta: `${o.productName} · ${formatOrderStatusLabel(o.status)}`,
+        keywords: [o.productName, o.skuBaseCode, o.courierName],
+      });
+    }
+    return items;
+  }, [liveMode, liveOverview?.orders, orders]);
 
   useEffect(() => {
     setTrackerPage(1);
@@ -341,16 +391,32 @@ export function DashboardPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
-          Operations Overview
-        </h1>
-        <p
-          data-testid="dashboard-live-date"
-          className="mt-1 text-[13px] text-[var(--text-secondary)]"
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-[26px] sm:text-[30px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
+            Operations Overview
+          </h1>
+          <p
+            data-testid="dashboard-live-date"
+            className="mt-1 text-[13px] text-[var(--text-secondary)]"
+          >
+            {liveDateLabel}
+          </p>
+        </div>
+        <div
+          data-testid="dashboard-welcome-banner"
+          className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-peach-soft)] px-4 py-2.5 sm:text-right min-w-0 shrink-0"
         >
-          {liveDateLabel}
-        </p>
+          <p
+            data-testid="dashboard-welcome-greeting"
+            className="text-[14px] font-bold text-[var(--text-primary)] leading-snug truncate"
+          >
+            {welcomeGreeting}
+          </p>
+          <p className="text-[12px] text-[var(--text-secondary)] leading-snug">
+            Welcome back to Alpha Operations — here&apos;s your live store pulse.
+          </p>
+        </div>
       </div>
 
       {/* 4 KPI Cards */}
@@ -698,19 +764,21 @@ export function DashboardPage() {
                   setOrderFilter(empty);
                 }}
               >
-                <label className="block">
+                <div className="block">
                   <span className="font-medium block mb-1">Order Code</span>
-                  <input
-                    type="search"
-                    aria-label="Filter recent orders by code"
+                  <AdminSearchAutocomplete
+                    ariaLabel="Filter recent orders by code"
                     placeholder="e.g., AUS-9L2M7Q"
                     value={draftOrderFilter.q}
-                    onChange={(e) =>
-                      setDraftOrderFilter((d) => ({ ...d, q: e.target.value }))
+                    onChange={(next) =>
+                      setDraftOrderFilter((d) => ({ ...d, q: next }))
                     }
-                    className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[12px]"
+                    suggestions={orderCodeSuggestions}
+                    testId="recent-orders-code-search"
+                    className="relative w-full"
+                    inputClassName="w-full h-9 pl-9 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                   />
-                </label>
+                </div>
                 <label className="block">
                   <span className="font-medium block mb-1">Status</span>
                   <select

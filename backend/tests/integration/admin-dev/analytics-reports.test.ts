@@ -41,6 +41,7 @@ describe("admin-dev-api analytics (aus_analytics_ro_role) & reconciled CSV/PDF r
   const createdOrderIds: string[] = [];
   const createdImpressionIds: string[] = [];
   const createdCouponIds: string[] = [];
+  const createdFlashSaleIds: string[] = [];
 
   // Isolated future-free window in Jan 2025 so seeded 2026 orders cannot interfere with exact reconciliation.
   const WIB_START = "2025-01-10";
@@ -311,6 +312,14 @@ describe("admin-dev-api analytics (aus_analytics_ro_role) & reconciled CSV/PDF r
       if (createdCouponIds.length > 0) {
         await migrator.query("DELETE FROM commerce.coupons WHERE id = ANY($1::text[])", [
           createdCouponIds,
+        ]);
+      }
+      if (createdFlashSaleIds.length > 0) {
+        await migrator.query("DELETE FROM commerce.flash_sale_items WHERE flash_sale_id = ANY($1::text[])", [
+          createdFlashSaleIds,
+        ]);
+        await migrator.query("DELETE FROM commerce.flash_sales WHERE id = ANY($1::text[])", [
+          createdFlashSaleIds,
         ]);
       }
       await migrator.query("DELETE FROM auth_staff.staff_sessions");
@@ -602,5 +611,59 @@ describe("admin-dev-api analytics (aus_analytics_ro_role) & reconciled CSV/PDF r
       expect(row.actor_role).toBe("admin_manager");
       expect(row.after_json.totalPaymentIdr).toBe(expectedTotals.totalPaymentIdr);
     }
+  });
+
+  it("filters reconciled report transactions by promoType (coupon, flash_sale, standard) and sort direction (FR-1100-01)", async () => {
+    const p1 = SEED_PRODUCTS[1]!;
+    const fsId = `fs_rpt_${generateNonSequentialId(16)}`;
+    createdFlashSaleIds.push(fsId);
+    await migrator.query(
+      `INSERT INTO commerce.flash_sales (
+         id, promo_slug, title, banner_subtitle, discount_percent, target_product_ids_json,
+         starts_at, ends_at, status, campaign_type
+       ) VALUES ($1, $2, 'Jan 2025 Flash Test', 'Report promo filter test', 15, $3::jsonb, $4::timestamptz, $5::timestamptz, 'ended', 'flash_sale')`,
+      [
+        fsId,
+        `jan-2025-rpt-${fsId.slice(-6).toLowerCase()}`,
+        JSON.stringify([p1.id]),
+        "2025-01-10T16:59:00Z",
+        "2025-01-10T17:10:00Z",
+      ]
+    );
+    await migrator.query(
+      `INSERT INTO commerce.flash_sale_items (id, flash_sale_id, product_id, discount_percent)
+       VALUES ($1, $2, $3, 15)`,
+      [`fsi_rpt_${generateNonSequentialId(16)}`, fsId, p1.id]
+    );
+
+    const fetchPreview = async (qs: string) => {
+      const res = await ctx.app.inject({
+        method: "GET",
+        url: `/api/ops/reports/preview?startDate=${WIB_START}&endDate=${WIB_END}${qs}`,
+        headers: { cookie: managerCookie },
+      });
+      expect(res.statusCode).toBe(200);
+      return res.json() as {
+        orders: Array<{ id: string; createdAt: string; couponCode: string | null; isFlashSale: boolean }>;
+      };
+    };
+
+    const couponOnly = await fetchPreview("&promoType=coupon");
+    expect(couponOnly.orders.map((o) => o.id)).toEqual([wibOrderCouponId]);
+
+    const flashOnly = await fetchPreview("&promoType=flash_sale");
+    expect(flashOnly.orders.map((o) => o.id)).toEqual([wibOrderAfterUtc17Id]);
+    expect(flashOnly.orders[0]?.isFlashSale).toBe(true);
+
+    const standardOnly = await fetchPreview("&promoType=standard");
+    expect(standardOnly.orders.map((o) => o.id)).toEqual([wibOrderBeforeMidnightId]);
+
+    const newestFirst = await fetchPreview("&sort=newest");
+    const newestTimes = newestFirst.orders.map((o) => Date.parse(o.createdAt));
+    expect(newestTimes).toEqual([...newestTimes].sort((a, b) => b - a));
+
+    const oldestFirst = await fetchPreview("&sort=oldest");
+    const oldestTimes = oldestFirst.orders.map((o) => Date.parse(o.createdAt));
+    expect(oldestTimes).toEqual([...oldestTimes].sort((a, b) => a - b));
   });
 });

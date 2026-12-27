@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   EyeOff,
   Plus,
-  Search,
   Settings2,
   Trash2,
   Upload,
@@ -30,6 +29,7 @@ import type { OpsFlashSale, OpsFlashSaleItem, OpsProduct } from "../data/mockDat
 import { createAuditEntry, saveFlashSaleMock } from "../services/opsApi";
 import { opsLiveApi } from "../services/liveClient";
 import { FilterPopover } from "../components/FilterPopover";
+import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 import { getFlashSaleProgressPercent } from "../utils/opsHelpers";
 
@@ -518,20 +518,24 @@ export function AdminFlashSalesOverviewPage() {
         </div>
 
         <div className="p-4 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)]">
-          <div className="relative flex-1 min-w-[200px] max-w-[380px]">
-            <Search
-              className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              aria-label="Search flash sales"
-              placeholder="Search campaigns, slugs, or shoes..."
-              className="w-full h-9 pl-9 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
-            />
-          </div>
+          <AdminSearchAutocomplete
+            ariaLabel="Search flash sales"
+            value={search}
+            onChange={setSearch}
+            suggestions={enriched.map(
+              (f): AutocompleteSuggestion => ({
+                id: `fs-${f.id}`,
+                value: f.title,
+                label: f.title,
+                meta: `${f.promoSlug} · ${f.shoeCount} shoe(s)`,
+                keywords: [f.promoSlug, ...f.collage.map((c) => c.name)],
+              })
+            )}
+            placeholder="Search campaigns, slugs, or shoes..."
+            testId="flash-sales-search-input"
+            className="relative flex-1 min-w-[200px] max-w-[380px]"
+            inputClassName="w-full h-9 pl-9 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+          />
           <FilterPopover
             label="Filters"
             testId="flash-filter-btn"
@@ -1488,17 +1492,24 @@ function FlashSaleBuilderCore({
                 className="rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 space-y-2.5"
               >
                 <div className="flex items-center gap-2">
-                  <div className="relative flex-1">
-                    <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
-                    <input
-                      type="search"
-                      value={pickerSearch}
-                      onChange={(e) => setPickerSearch(e.target.value)}
-                      placeholder="Search real catalog shoes..."
-                      aria-label="Search catalog shoes to add"
-                      className="w-full h-8 pl-8 pr-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
-                    />
-                  </div>
+                  <AdminSearchAutocomplete
+                    compact
+                    ariaLabel="Search catalog shoes to add"
+                    value={pickerSearch}
+                    onChange={setPickerSearch}
+                    suggestions={products.map(
+                      (p): AutocompleteSuggestion => ({
+                        id: `fs-pick-${p.id}`,
+                        value: p.name,
+                        label: p.name,
+                        meta: `${p.brand} · ${p.skuBaseCode}`,
+                        keywords: [p.brand, p.skuBaseCode],
+                      })
+                    )}
+                    placeholder="Search real catalog shoes..."
+                    testId="flash-shoe-picker-search"
+                    className="relative flex-1"
+                  />
                   <button
                     type="button"
                     onClick={() => setPickerOpen(false)}

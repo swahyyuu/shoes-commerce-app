@@ -6,7 +6,6 @@ import {
   Lock,
   MoreVertical,
   Plus,
-  Search,
   Settings2,
   ShieldAlert,
   ShieldCheck,
@@ -45,6 +44,7 @@ import {
 import { opsLiveApi, type LiveAuditEntry } from "../services/liveClient";
 import { ExportFormatMenu, type ExportFormat } from "../components/ExportFormatMenu";
 import { FilterPopover } from "../components/FilterPopover";
+import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 import { PiiBreakGlassModal } from "../components/PiiBreakGlassModal";
 import { PasswordGuidanceInput, evaluateStaffPassword } from "../components/PasswordGuidanceInput";
@@ -797,22 +797,30 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <label className="relative">
-                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
-                <input
-                  type="search"
-                  aria-label="Search staff"
-                  value={q}
-                  onChange={(e) => {
-                    const next = new URLSearchParams(searchParams);
-                    if (e.target.value) next.set("q", e.target.value);
-                    else next.delete("q");
-                    setSearchParams(next, { replace: true });
-                  }}
-                  placeholder="Search name, email, or role..."
-                  className="h-8 pl-8 pr-3 w-[195px] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]"
-                />
-              </label>
+              <AdminSearchAutocomplete
+                compact
+                ariaLabel="Search staff"
+                value={q}
+                onChange={(nextVal) => {
+                  const next = new URLSearchParams(searchParams);
+                  if (nextVal) next.set("q", nextVal);
+                  else next.delete("q");
+                  setSearchParams(next, { replace: true });
+                }}
+                suggestions={scopedAll.map(
+                  (s): AutocompleteSuggestion => ({
+                    id: `stf-${s.id}`,
+                    value: s.fullName,
+                    label: s.fullName,
+                    meta: `@${s.username || s.email.split("@")[0]} · ${formatRoleLabel(s.role)}`,
+                    keywords: [s.email, s.username ?? "", formatRoleLabel(s.role)],
+                  })
+                )}
+                placeholder="Search name, email, or role..."
+                testId="staff-search-input"
+                className="relative w-[205px]"
+                inputClassName="w-full h-8 pl-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+              />
               <FilterPopover
                 label="Filters"
                 testId="staff-table-filter-btn"
@@ -1001,20 +1009,28 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <label className="relative">
-              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
-              <input
-                type="search"
-                aria-label="Search account history"
-                value={histQuery}
-                onChange={(e) => {
-                  setHistQuery(e.target.value);
-                  setHistPage(1);
-                }}
-                placeholder="Search actor or target..."
-                className="h-9 pl-8 pr-3 w-[195px] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]"
-              />
-            </label>
+            <AdminSearchAutocomplete
+              compact
+              ariaLabel="Search account history"
+              value={histQuery}
+              onChange={(nextVal) => {
+                setHistQuery(nextVal);
+                setHistPage(1);
+              }}
+              suggestions={accountHistory.map(
+                (e): AutocompleteSuggestion => ({
+                  id: `stf-hist-${e.id}`,
+                  value: e.target,
+                  label: e.eventType,
+                  meta: `${e.actor} · ${e.target}`,
+                  keywords: [e.actor, e.target, e.details],
+                })
+              )}
+              placeholder="Search actor or target..."
+              testId="staff-history-search-input"
+              className="relative w-[205px]"
+              inputClassName="w-full h-9 pl-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+            />
             <FilterPopover
               label="Filters"
               testId="staff-history-filter-btn"
@@ -3113,17 +3129,24 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <label className="relative">
-            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
-            <input
-              type="search"
-              aria-label="Search audit events"
-              value={q}
-              onChange={(e) => setParam("q", e.target.value)}
-              placeholder="Search action, actor, target..."
-              className="h-9 min-w-[220px] pl-8 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
-            />
-          </label>
+          <AdminSearchAutocomplete
+            ariaLabel="Search audit events"
+            value={q}
+            onChange={(nextVal) => setParam("q", nextVal)}
+            suggestions={allRows.map(
+              (a): AutocompleteSuggestion => ({
+                id: `aud-${a.id}`,
+                value: a.action,
+                label: a.action,
+                meta: `${a.actor} · ${a.target}`,
+                keywords: [a.actor, a.target],
+              })
+            )}
+            placeholder="Search action, actor, target..."
+            testId={`audit-search-input-${scope}`}
+            className="relative min-w-[220px]"
+            inputClassName="w-full h-9 pl-9 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+          />
           <FilterPopover
             label="Filters"
             testId={`audit-filter-btn-${scope}`}
@@ -3524,10 +3547,28 @@ export function DevFeesPage() {
             <p className="text-[12px] text-[var(--text-muted)]">Immutable audit log of all changes made to tax rates, modes, and service charge fees.</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <label className="relative">
-              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
-              <input type="search" aria-label="Search fee history" value={histQuery} onChange={(e) => { setHistQuery(e.target.value); setHistPage(1); }} placeholder="Search actor or reason..." className="h-8 pl-8 pr-3 w-[190px] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]" />
-            </label>
+            <AdminSearchAutocomplete
+              compact
+              ariaLabel="Search fee history"
+              value={histQuery}
+              onChange={(nextVal) => {
+                setHistQuery(nextVal);
+                setHistPage(1);
+              }}
+              suggestions={feeHistory.map(
+                (f): AutocompleteSuggestion => ({
+                  id: `fee-hist-${f.id}`,
+                  value: f.changedBy,
+                  label: f.settingChanged,
+                  meta: `${f.changedBy} · ${f.changeReason}`,
+                  keywords: [f.changedBy, f.changeReason, f.settingChanged],
+                })
+              )}
+              placeholder="Search actor or reason..."
+              testId="fee-history-search-input"
+              className="relative w-[205px]"
+              inputClassName="w-full h-8 pl-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+            />
             <FilterPopover
               label="Filters"
               activeCount={histCat !== "all" ? 1 : 0}
@@ -3998,14 +4039,23 @@ export function PiiRequestsPage() {
                     </FilterPopover>
                   </div>
                   <div className="flex gap-2">
-                    <input
-                      type="search"
-                      data-testid="pii-customer-search-input"
-                      aria-label="Search masked customers"
+                    <AdminSearchAutocomplete
+                      ariaLabel="Search masked customers"
+                      testId="pii-customer-search-input"
                       value={custSearchInput}
-                      onChange={(e) => setCustSearchInput(e.target.value)}
+                      onChange={setCustSearchInput}
+                      suggestions={directoryCustomers.map(
+                        (c): AutocompleteSuggestion => ({
+                          id: `pii-req-cust-${c.id}`,
+                          value: c.fullName,
+                          label: c.fullName,
+                          meta: `${c.id} · ${c.emailMasked} · ${c.phoneMasked || "—"}`,
+                          keywords: [c.id, c.emailMasked, c.phoneMasked || ""],
+                        })
+                      )}
                       placeholder="Search customer name, ID, or masked email/phone..."
-                      className="flex-1 min-w-0 h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px]"
+                      className="relative flex-1 min-w-0"
+                      inputClassName="w-full h-9 pl-9 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                     />
                     <button
                       type="button"
@@ -4691,17 +4741,35 @@ export function DevCustomersVaultPage() {
                     </p>
                   </div>
                     <div className="flex flex-wrap items-center gap-2">
-                    <label className="relative">
-                      <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
-                      <input
-                        type="search"
-                        aria-label="Search customer records"
-                        value={draftRecQuery}
-                        onChange={(e) => setDraftRecQuery(e.target.value)}
-                        placeholder="Search customer, email, or phone..."
-                        className="h-8 pl-8 pr-3 w-[210px] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]"
-                      />
-                    </label>
+                    <AdminSearchAutocomplete
+                      compact
+                      ariaLabel="Search customer records"
+                      value={draftRecQuery}
+                      onChange={setDraftRecQuery}
+                      suggestions={baseCustomers.map((c): AutocompleteSuggestion => {
+                        const safeEmail = isBreakGlassActive
+                          ? c.email
+                          : c.email.includes("*")
+                            ? c.email
+                            : maskEmailForVault(c.email);
+                        const safePhone = isBreakGlassActive
+                          ? c.phone
+                          : c.phone.includes("*")
+                            ? c.phone
+                            : maskPhoneForVault(c.phone);
+                        return {
+                          id: `pii-dir-${c.id}`,
+                          value: c.fullName,
+                          label: c.fullName,
+                          meta: `${c.id} · ${safeEmail} · ${safePhone || "—"}`,
+                          keywords: [c.id, safeEmail, safePhone],
+                        };
+                      })}
+                      placeholder="Search customer, email, or phone..."
+                      testId="pii-directory-search-input"
+                      className="relative w-[220px]"
+                      inputClassName="w-full h-8 pl-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                    />
                     <FilterPopover
                       label="Filters"
                       testId="pii-directory-filter-btn"
@@ -5002,20 +5070,28 @@ export function DevCustomersVaultPage() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <label className="relative">
-                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
-                <input
-                  type="search"
-                  aria-label="Search vault history"
-                  value={histQuery}
-                  onChange={(e) => {
-                    setHistQuery(e.target.value);
-                    setHistPage(1);
-                  }}
-                  placeholder="Search actor, target, or event..."
-                  className="h-9 pl-8 pr-3 w-[195px] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px]"
-                />
-              </label>
+              <AdminSearchAutocomplete
+                compact
+                ariaLabel="Search vault history"
+                value={histQuery}
+                onChange={(nextVal) => {
+                  setHistQuery(nextVal);
+                  setHistPage(1);
+                }}
+                suggestions={vaultAuditRows.map(
+                  (e): AutocompleteSuggestion => ({
+                    id: `pii-hist-${e.id}`,
+                    value: e.eventType,
+                    label: e.eventType,
+                    meta: `${e.actor} · ${e.target}`,
+                    keywords: [e.actor, e.target],
+                  })
+                )}
+                placeholder="Search actor, target, or event..."
+                testId="pii-history-search-input"
+                className="relative w-[205px]"
+                inputClassName="w-full h-9 pl-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+              />
               <FilterPopover
                 label="Filters"
                 testId="pii-history-filter-btn"

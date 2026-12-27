@@ -6,7 +6,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns3,
-  Search,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
@@ -22,6 +21,7 @@ import { formatDateWib, formatIdr } from "@common/format";
 import { useOps } from "../context/OpsContext";
 import { opsLiveApi } from "../services/liveClient";
 import { FilterPopover } from "../components/FilterPopover";
+import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 
 type ReturnTab =
@@ -357,20 +357,24 @@ export function AdminReturnsPage() {
 
       {/* Search + Compact Apply-Gated FilterPopover */}
       <div className="flex flex-wrap items-center gap-2.5">
-        <div className="relative flex-1 min-w-[200px]">
-          <Search
-            className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            aria-label="Search return code, order ID, or item"
-            value={q}
-            onChange={(e) => setParam("q", e.target.value)}
-            placeholder="Search by Return Code, Order ID, Ticket Code, or item..."
-            className="w-full h-9 pl-9 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
-          />
-        </div>
+        <AdminSearchAutocomplete
+          ariaLabel="Search return code, order ID, or item"
+          value={q}
+          onChange={(next) => setParam("q", next)}
+          suggestions={(liveMode ? liveRows : mockNormalized).map(
+            (r): AutocompleteSuggestion => ({
+              id: `ret-${r.id}`,
+              value: r.code,
+              label: r.code,
+              meta: `${r.orderCode}${r.sourceTicketCode ? ` · ${r.sourceTicketCode}` : ""} · ${r.item}`,
+              keywords: [r.orderCode, r.sourceTicketCode ?? "", r.item, r.province ?? ""],
+            })
+          )}
+          placeholder="Search by Return Code, Order ID, Ticket Code, or item..."
+          testId="returns-search-input"
+          className="relative flex-1 min-w-[200px]"
+          inputClassName="w-full h-9 pl-9 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+        />
         <FilterPopover
           label="Filters"
           title="Filter Returns"

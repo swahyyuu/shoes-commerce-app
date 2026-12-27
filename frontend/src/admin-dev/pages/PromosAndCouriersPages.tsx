@@ -5,7 +5,6 @@ import {
   Copy,
   MoreHorizontal,
   Plus,
-  Search,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -29,6 +28,7 @@ import {
 import { opsLiveApi } from "../services/liveClient";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 import { FilterPopover } from "../components/FilterPopover";
+import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 import { ExportFormatMenu, type ExportFormat } from "../components/ExportFormatMenu";
 import { buildCsv, downloadCsvFile } from "../utils/csv";
 import {
@@ -596,20 +596,24 @@ export function AdminCouponsPage() {
 
         {/* Search + Single Filter Popover */}
         <div className="p-4 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)]">
-          <div className="relative flex-1 min-w-[200px] max-w-[360px]">
-            <Search
-              className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              aria-label="Search coupons"
-              placeholder="Search code, campaign, or terms..."
-              className="w-full h-9 pl-9 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
-            />
-          </div>
+          <AdminSearchAutocomplete
+            ariaLabel="Search coupons"
+            value={search}
+            onChange={setSearch}
+            suggestions={enriched.map(
+              (c): AutocompleteSuggestion => ({
+                id: `cpn-${c.id}`,
+                value: c.code,
+                label: c.code,
+                meta: c.termsSummary,
+                keywords: [c.termsSummary, c.discountType],
+              })
+            )}
+            placeholder="Search code, campaign, or terms..."
+            testId="coupons-search-input"
+            className="relative flex-1 min-w-[200px] max-w-[360px]"
+            inputClassName="w-full h-9 pl-9 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+          />
           <FilterPopover
             label="Filters"
             testId="coupons-filter-btn"
@@ -1119,13 +1123,23 @@ export function AdminCouponsPage() {
                     </button>
                   )}
                 </div>
-                <input
-                  type="search"
-                  data-testid="coupon-product-search-input"
+                <AdminSearchAutocomplete
+                  ariaLabel="Search catalog shoes for coupon"
                   value={productSearch}
-                  onChange={(e) => setProductSearch(e.target.value)}
+                  onChange={setProductSearch}
+                  suggestions={products.map(
+                    (p): AutocompleteSuggestion => ({
+                      id: `cpn-pick-${p.id}`,
+                      value: p.name,
+                      label: p.name,
+                      meta: `${p.brand} · ${p.skuBaseCode}`,
+                      keywords: [p.brand, p.skuBaseCode],
+                    })
+                  )}
                   placeholder="Search catalog shoes by name, brand, or SKU..."
-                  className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px]"
+                  testId="coupon-product-search-input"
+                  className="relative w-full"
+                  inputClassName="w-full h-9 pl-9 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                 />
                 <div className="max-h-36 overflow-y-auto divide-y divide-[var(--border-subtle)] rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
                   {filteredPickerProducts.slice(0, 25).map((p) => {
@@ -1505,20 +1519,23 @@ export function AdminCouriersPage() {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="relative flex-1 min-w-[200px] max-w-[360px]">
-            <Search
-              className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              aria-label="Search couriers"
-              placeholder="Search courier name, code, or tier..."
-              className="w-full h-9 pl-9 pr-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px]"
-            />
-          </div>
+          <AdminSearchAutocomplete
+            ariaLabel="Search couriers"
+            value={search}
+            onChange={setSearch}
+            suggestions={couriers.map(
+              (c): AutocompleteSuggestion => ({
+                id: `cur-${c.id}`,
+                value: c.courierName,
+                label: c.courierName,
+                meta: `${c.courierCode} · ${c.serviceTiers.map((t) => t.tierName).join(", ")}`,
+                keywords: [c.courierCode, ...c.serviceTiers.map((t) => t.tierName)],
+              })
+            )}
+            placeholder="Search courier name, code, or tier..."
+            testId="couriers-search-input"
+            className="relative flex-1 min-w-[200px] max-w-[360px]"
+          />
           <FilterPopover
             label="Filters"
             testId="couriers-filter-btn"

@@ -57,6 +57,8 @@ const ReportPreviewQuerySchema = z.object({
   orderStatus: OrderStatusSchema.optional(),
   status: OrderStatusSchema.optional(),
   province: z.string().trim().max(80).optional(),
+  promoType: z.enum(["all", "coupon", "flash_sale", "standard"]).optional(),
+  sort: z.enum(["newest", "oldest"]).optional(),
   q: z.string().trim().max(80).optional(),
 });
 
@@ -921,6 +923,7 @@ export async function registerAnalyticsAndReportRoutes(
       orderStatus: rawFilters.orderStatus ?? rawFilters.status,
     };
     const { clause, params } = buildOrderWhere(range, filters, "o");
+    const sortDir = rawFilters.sort === "newest" ? "DESC" : "ASC";
     const [ordersRes, feeRes, categoryRes] = await Promise.all([
       deps.analyticsPool.query<{
         id: string;
@@ -932,6 +935,7 @@ export async function registerAnalyticsAndReportRoutes(
         courier_name_snapshot: string;
         shipping_province: string;
         coupon_code_snapshot: string | null;
+        is_flash_sale: boolean;
         merchandise_subtotal_idr: string;
         discount_amount_idr: string;
         net_merchandise_idr: string;
@@ -944,13 +948,22 @@ export async function registerAnalyticsAndReportRoutes(
         `SELECT
            o.id, o.order_token, o.lookup_code, o.status, o.payment_channel, o.payment_status,
            o.courier_name_snapshot, o.shipping_province, o.coupon_code_snapshot,
+           EXISTS (
+             SELECT 1
+             FROM commerce.order_items oi_fs
+             JOIN commerce.flash_sale_items fsi ON fsi.product_id = oi_fs.product_id
+             JOIN commerce.flash_sales fs ON fs.id = fsi.flash_sale_id
+             WHERE oi_fs.order_id = o.id
+               AND fs.starts_at <= o.created_at
+               AND fs.ends_at >= o.created_at
+           ) AS is_flash_sale,
            o.merchandise_subtotal_idr::text, o.discount_amount_idr::text,
            o.net_merchandise_idr::text, o.shipping_fee_idr::text,
            o.service_charge_amount_idr::text, o.tax_amount_idr::text,
            o.total_payment_idr::text, o.created_at
          FROM commerce.orders o
          WHERE ${clause}
-         ORDER BY o.created_at ASC
+         ORDER BY o.created_at ${sortDir}
          LIMIT 10000`,
         params
       ),
@@ -1004,9 +1017,14 @@ export async function registerAnalyticsAndReportRoutes(
     const dailyMap = new Map<string, { date: string; labelWib: string; grossIdr: number; netIdr: number; orderCount: number }>();
     const courierFilter = rawFilters.courier?.trim().toLowerCase() ?? "";
     const qFilter = rawFilters.q?.trim().toLowerCase() ?? "";
+    const promoFilter = rawFilters.promoType ?? "all";
 
     const orders = ordersRes.rows
       .filter((o) => {
+        const hasCoupon = Boolean(o.coupon_code_snapshot && o.coupon_code_snapshot.trim() !== "");
+        if (promoFilter === "coupon" && !hasCoupon) return false;
+        if (promoFilter === "flash_sale" && (hasCoupon || !o.is_flash_sale)) return false;
+        if (promoFilter === "standard" && (hasCoupon || o.is_flash_sale)) return false;
         if (courierFilter && !o.courier_name_snapshot.toLowerCase().includes(courierFilter)) {
           return false;
         }
@@ -1063,6 +1081,7 @@ export async function registerAnalyticsAndReportRoutes(
           courierName: o.courier_name_snapshot,
           shippingProvince: o.shipping_province,
           couponCode: o.coupon_code_snapshot,
+          isFlashSale: Boolean(o.is_flash_sale),
           merchandiseSubtotalIdr,
           discountAmountIdr,
           netMerchandiseIdr,
