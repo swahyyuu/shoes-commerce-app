@@ -299,7 +299,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(filterDialog).toBeVisible();
     await expect(filterDialog.getByTestId("tickets-filter-category-group")).toBeVisible();
     await expect(filterDialog.getByTestId("tickets-filter-priority-group")).toBeVisible();
-    await expect(filterDialog.getByTestId("tickets-filter-assignee-group")).toBeVisible();
+    await expect(filterDialog.getByTestId("tickets-filter-assignee-search")).toBeVisible();
     await filterDialog.getByRole("button", { name: "Apply" }).click();
 
     // Filter by resolved -> shows TKT-4M9K2P only
@@ -816,6 +816,13 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     const firstReviewLink = page.locator('[data-testid^="return-review-link-"]').first();
     await firstReviewLink.click();
     await expect(page.getByTestId("ops-return-detail-page")).toBeVisible();
+    // v1.10.0 Wave 9 (FR-1100-31): unlock Evidence Verification Checklist & notes via double-confirmed Start Review
+    await expect(page.getByTestId("return-review-notes")).toBeDisabled();
+    await page.getByTestId("return-start-review-btn").click();
+    const startModal = page.getByTestId("typed-confirm-modal");
+    await startModal.getByTestId("typed-confirm-input").fill("start review");
+    await startModal.getByTestId("typed-confirm-submit").click();
+    await expect(startModal).toBeHidden();
     await page.getByTestId("return-review-notes").fill("Box intact, tags verified.");
     await page.getByTestId("return-save-notes-btn").click();
 
@@ -3229,6 +3236,223 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       const before = await getCounts();
       for (let i = 0; i < 5; i++) {
         await page.getByTestId("audit-filter-btn-all").click();
+        await page.keyboard.press("Escape");
+      }
+      const after = await getCounts();
+      expect(after.nodes - before.nodes, "CDP DOM nodes delta").toBeLessThanOrEqual(0);
+      expect(after.listeners - before.listeners, "CDP event listeners delta").toBeLessThanOrEqual(0);
+      await cdp.detach();
+    }
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow, `${testInfo.project.name} horizontal overflow`).toBeLessThanOrEqual(0);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("J-32 @mock v1.10.0 Wave 9 — Ticket priority None & exclusive owner lock, Assignee autocomplete filter, Return double-confirmed evidence review & Option 3A Urgent re-open", async ({
+    page,
+  }, testInfo) => {
+    const isDesktop = testInfo.project.name.includes("desktop");
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    const spaGo = async (route: string) => {
+      await page.evaluate((path) => {
+        window.history.pushState({}, "", path);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, route);
+      await page.waitForTimeout(150);
+    };
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await page.evaluate(
+        (t) => document.documentElement.setAttribute("data-theme", t),
+        theme
+      );
+      await page.waitForTimeout(60);
+      const scan = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze();
+      const serious = scan.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(serious, `${label} (${theme}) axe violations`).toEqual([]);
+    };
+
+    // 1. Support Tickets: unassigned open ticket shows "None" priority & no priority radio until claimed
+    await spaGo("/admin/tickets");
+    await expect(page.getByTestId("ops-tickets-console")).toBeVisible();
+    await expect(page.getByTestId("ticket-row-TKT-7P2M9K")).toContainText("None");
+
+    // 2. Assignee AdminSearchAutocomplete inside Support Tickets Filters split modal (z-[85], d=0px, tp=none, no email leak)
+    await page.getByTestId("tickets-filter-kebab").click();
+    const filterDialog = page.getByRole("dialog", { name: "Support Tickets Filters" });
+    await expect(filterDialog).toBeVisible();
+
+    const assigneeInput = filterDialog.getByTestId("tickets-filter-assignee-search");
+    await assigneeInput.click();
+    const listbox = page.getByTestId("tickets-filter-assignee-search-listbox");
+    await expect(listbox).toBeVisible();
+
+    const listboxMetrics = await listbox.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { zIndex: Number(cs.zIndex || 0), tp: cs.transitionProperty };
+    });
+    expect(listboxMetrics.zIndex).toBeGreaterThanOrEqual(85);
+    expect(listboxMetrics.tp).toBe("none");
+
+    const listboxText = (await listbox.textContent()) ?? "";
+    expect(listboxText).not.toContain("@");
+    await assigneeInput.fill("Budi");
+    await expect(listbox).toContainText("Budi Santoso");
+    await expect(listbox).toContainText("Basic Admin");
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w9/ops-tickets-assignee-autocomplete-filter.png",
+        fullPage: false,
+      });
+    }
+    await listbox.getByRole("option").first().dispatchEvent("mousedown");
+    // Modal stays open until Apply is clicked
+    await expect(filterDialog).toBeVisible();
+    await expect(filterDialog.getByTestId("tickets-filter-assignee-chips")).toContainText("Budi Santoso");
+    await filterDialog.getByRole("button", { name: "Apply" }).click();
+    await expect(filterDialog).toBeHidden();
+    await expect(page.getByTestId("ticket-row-TKT-2L8N5Q")).toBeVisible();
+    await expect(page.getByTestId("ticket-row-TKT-7P2M9K")).toHaveCount(0);
+
+    // Reset Assignee filter
+    await page.getByTestId("tickets-filter-kebab").click();
+    await filterDialog.getByRole("button", { name: "Reset" }).click();
+    await expect(filterDialog).toBeHidden();
+
+    // Ticket detail: unassigned shows "Claim ticket to set priority"
+    await spaGo("/admin/tickets/TKT-7P2M9K");
+    await expect(page.getByTestId("ticket-priority-unassigned-notice")).toContainText(
+      "Claim ticket to set priority"
+    );
+    await expect(page.getByTestId("ticket-priority-radiogroup")).toHaveCount(0);
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w9/ops-tickets-priority-none-and-lock.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:ticket-priority-none", "light");
+      await assertCleanAxe("ops:ticket-priority-none", "dark");
+      await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    }
+
+    // 3. Return detail page: evidence thumbnails + lightbox + locked checklist until Start Review auto-CAPSLOCK confirm
+    await spaGo("/admin/returns/RET-5N9Q1X");
+    await expect(page.getByTestId("ops-return-detail-page")).toBeVisible();
+    await expect(page.getByTestId("return-linked-ticket-card")).toContainText("TKT-7P2M9K");
+    await expect(page.getByTestId("return-evidence-gallery")).toBeVisible();
+    const galleryBrokenCount = await page.getByTestId("return-evidence-gallery").locator("img").evaluateAll((imgs) =>
+      imgs.filter((img) => !(img instanceof HTMLImageElement) || !img.complete || img.naturalWidth === 0).length
+    );
+    expect(galleryBrokenCount, "return evidence gallery broken images").toBe(0);
+    await expect(page.getByTestId("return-checklist-locked-notice")).toContainText(
+      "Click Start Review to unlock evidence verification"
+    );
+    await expect(page.getByTestId("return-check-box_intact")).toBeDisabled();
+    await expect(page.getByTestId("return-verdict-valid-btn")).toBeDisabled();
+    await expect(page.getByTestId("return-verdict-invalid-btn")).toBeDisabled();
+
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w9/ops-return-review-locked-before-start.png",
+        fullPage: false,
+      });
+    } else {
+      await page.screenshot({
+        path: "../tmp/v1100-w9/ops-w9-mobile.png",
+        fullPage: false,
+      });
+    }
+
+    // Open Lightbox on carried-over .webp evidence thumbnail
+    await page.getByTestId("return-evidence-thumb-0").click();
+    await expect(page.getByTestId("return-evidence-lightbox")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w9/ops-return-evidence-checklist-and-lightbox.png",
+        fullPage: false,
+      });
+    }
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("return-evidence-lightbox")).toBeHidden();
+
+    // Start Review auto-CAPSLOCK double-confirmation modal
+    await page.getByTestId("return-start-review-btn").click();
+    const confirmModal = page.getByTestId("typed-confirm-modal");
+    await expect(confirmModal).toBeVisible();
+    const tokenInput = confirmModal.getByTestId("typed-confirm-input");
+    await tokenInput.fill("start review");
+    await expect(tokenInput).toHaveValue("START REVIEW");
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w9/ops-return-start-review-capslock-modal.png",
+        fullPage: false,
+      });
+    }
+    await confirmModal.getByTestId("typed-confirm-submit").click();
+    await expect(confirmModal).toBeHidden();
+    await expect(page.getByTestId("return-check-box_intact")).toBeEnabled();
+
+    // Option 3A: mark evidence Invalid & Re-open Ticket
+    await page.getByTestId("return-review-notes").fill(
+      "Outsole defect area is blurry; customer must upload a sharp close-up."
+    );
+    await page.getByTestId("return-verdict-invalid-btn").click();
+    await expect(confirmModal).toBeVisible();
+    await confirmModal.getByTestId("typed-confirm-input").fill("verify invalid");
+    await expect(confirmModal.getByTestId("typed-confirm-input")).toHaveValue("VERIFY INVALID");
+    await confirmModal.getByTestId("typed-confirm-submit").click();
+    await expect(confirmModal).toBeHidden();
+
+    // Linked ticket should now show permanently locked Urgent priority
+    await page.getByTestId("return-open-source-ticket-link").click();
+    await expect(page.getByTestId("ops-ticket-detail-page")).toBeVisible();
+    await expect(page.getByTestId("ticket-priority-locked-notice")).toContainText(
+      "Priority permanently locked to Urgent"
+    );
+    await expect(page.getByTestId("ticket-priority-radiogroup")).toHaveCount(0);
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w9/ops-ticket-reopened-urgent-locked.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:ticket-reopened-urgent-locked", "light");
+      await assertCleanAxe("ops:ticket-reopened-urgent-locked", "dark");
+      await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    }
+
+    // CDP leak check on Support Tickets Filters + nested Assignee autocomplete (5x)
+    if (isDesktop) {
+      await spaGo("/admin/tickets");
+      const cdp = await page.context().newCDPSession(page);
+      const getCounts = async () => {
+        const res = await cdp.send("Performance.getMetrics");
+        const map = Object.fromEntries(res.metrics.map((m) => [m.name, m.value]));
+        return { nodes: map.Nodes ?? 0, listeners: map.JSEventListeners ?? 0 };
+      };
+      await page.getByTestId("tickets-filter-kebab").click();
+      await page.keyboard.press("Escape");
+      const before = await getCounts();
+      for (let i = 0; i < 5; i++) {
+        await page.getByTestId("tickets-filter-kebab").click();
         await page.keyboard.press("Escape");
       }
       const after = await getCounts();

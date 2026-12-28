@@ -49,12 +49,6 @@ const TICKET_CATEGORIES = [
   "account_security",
 ] as const;
 
-const HIGH_PRIORITY_CATEGORIES = new Set<string>([
-  "size_exchange",
-  "product_defect",
-  "product_problem",
-]);
-
 const RETURN_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 const ALLOWED_UPLOAD_MIMES = new Set([
@@ -518,9 +512,7 @@ export async function registerHelpRoutes(
 
       const id = `tkt_${generateNonSequentialId(16)}`;
       const ticketCode = generateLookupCode("TKT", 6);
-      const defaultPriority = HIGH_PRIORITY_CATEGORIES.has(parsed.data.category)
-        ? "high"
-        : "normal";
+      const defaultPriority = "none";
       const client = await deps.pool.connect();
       try {
         await client.query("BEGIN");

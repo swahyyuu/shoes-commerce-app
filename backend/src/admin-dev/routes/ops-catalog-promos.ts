@@ -12,17 +12,21 @@ import {
   GenderSchema,
   isValidForwardReturnTransition,
   normalizeReturnStatus,
+  RETURN_EVIDENCE_CHECKLIST_ITEMS,
   type ReturnLifecycleStatus,
 } from "@aus/shared/contracts/common";
 import { formatDateWib, formatIdr } from "@aus/shared/utils/format";
 import {
   AppError,
+  decryptPii,
   generateNonSequentialId,
   parseMultiQueryParam,
   parseOrThrow,
   readPrivateWebp,
   savePromoBannerWebp,
   summarizeIp,
+  type AppEnv,
+  type INotificationDeliveryAdapter,
   type IShippingCourierAdapter,
   type IStorageAdapter,
 } from "../../common/index.js";
@@ -37,10 +41,12 @@ import {
 } from "../typed-confirmation.js";
 
 export interface OpsCatalogPromosDeps {
+  env?: AppEnv;
   pool: Pool;
   realm: StaffAuthRealm;
   shippingAdapter: IShippingCourierAdapter;
   storage?: IStorageAdapter;
+  notifications?: INotificationDeliveryAdapter;
 }
 
 const ServiceTierInputSchema = z
@@ -292,6 +298,12 @@ const ReturnDecisionSchema = z.object({
   restockOriginal: z.boolean().default(false),
 });
 
+const ReturnVerifyEvidenceSchema = z.object({
+  checklist: z.record(z.string(), z.boolean()).default({}),
+  verdict: z.enum(["valid", "invalid"]),
+  notes: z.string().trim().max(2000).optional(),
+});
+
 const FlashSaleItemInputSchema = z.object({
   productId: z.string().min(6).max(40),
   promoPriceIdr: z.number().int().positive().nullable().optional(),
@@ -395,6 +407,12 @@ interface ReturnRequestRow {
   source_ticket_id?: string | null;
   review_notes?: string | null;
   evidence_checklist_json?: Record<string, boolean> | null;
+  review_started_at?: Date | null;
+  review_started_by_staff_id?: string | null;
+  evidence_verdict?: "valid" | "invalid" | null;
+  evidence_verdict_notes?: string | null;
+  evidence_verified_at?: Date | null;
+  claimed_evidence_attachment_ids?: string[] | null;
   resolution_status?: string | null;
   order_id: string;
   order_item_id: string;
@@ -1856,6 +1874,11 @@ export async function registerOpsCatalogPromosRoutes(
           source_ticket_subject: string | null;
           source_ticket_category: string | null;
           source_ticket_message: string | null;
+          source_ticket_status: string | null;
+          source_ticket_priority: string | null;
+          source_ticket_priority_locked: boolean | null;
+          source_ticket_assignee_name: string | null;
+          review_started_by_name: string | null;
           customer_name: string;
           customer_email_masked: string;
           requested_size_eu: string | null;
@@ -1868,6 +1891,10 @@ export async function registerOpsCatalogPromosRoutes(
                 (SELECT p.images_json->>0 FROM commerce.products p WHERE p.id = oi.product_id LIMIT 1) AS product_image,
                 st.ticket_code AS source_ticket_code, st.subject AS source_ticket_subject,
                 st.category AS source_ticket_category, st.message AS source_ticket_message,
+                st.status AS source_ticket_status, st.priority AS source_ticket_priority,
+                COALESCE(st.priority_locked, FALSE) AS source_ticket_priority_locked,
+                st_sa.full_name AS source_ticket_assignee_name,
+                rev_sa.full_name AS review_started_by_name,
                 u.full_name AS customer_name, u.email_masked AS customer_email_masked,
                 rv.size_eu::text AS requested_size_eu
          FROM commerce.return_exchange_requests r
@@ -1875,6 +1902,8 @@ export async function registerOpsCatalogPromosRoutes(
          JOIN auth_customer.users u ON u.id = r.user_id
          LEFT JOIN commerce.order_items oi ON oi.id = r.order_item_id
          LEFT JOIN commerce.support_tickets st ON st.id = r.source_ticket_id
+         LEFT JOIN auth_staff.staff_accounts st_sa ON st_sa.id = st.assignee_staff_id
+         LEFT JOIN auth_staff.staff_accounts rev_sa ON rev_sa.id = r.review_started_by_staff_id
          LEFT JOIN commerce.product_variants rv ON rv.id = r.requested_variant_id
          WHERE r.id = $1 OR UPPER(COALESCE(r.return_code, r.request_code)) = UPPER($1)
          LIMIT 1`,
@@ -1886,6 +1915,9 @@ export async function registerOpsCatalogPromosRoutes(
       }
 
       const code = r.return_code ?? r.request_code;
+      const claimedIds = Array.isArray(r.claimed_evidence_attachment_ids)
+        ? r.claimed_evidence_attachment_ids.filter((id): id is string => typeof id === "string")
+        : [];
       const [attRes, auditRes] = await Promise.all([
         r.source_ticket_id
           ? deps.pool.query<{ id: string; original_name_sanitized: string }>(
@@ -1910,6 +1942,11 @@ export async function registerOpsCatalogPromosRoutes(
         ),
       ]);
 
+      const filteredAtts =
+        claimedIds.length > 0
+          ? attRes.rows.filter((a) => claimedIds.includes(a.id))
+          : attRes.rows;
+
       return {
         returnRequest: {
           id: r.id,
@@ -1920,6 +1957,10 @@ export async function registerOpsCatalogPromosRoutes(
           sourceTicketSubject: r.source_ticket_subject ?? null,
           sourceTicketCategory: r.source_ticket_category ?? null,
           sourceTicketMessage: r.source_ticket_message ?? null,
+          sourceTicketStatus: r.source_ticket_status ?? null,
+          sourceTicketPriority: r.source_ticket_priority ?? null,
+          sourceTicketPriorityLocked: Boolean(r.source_ticket_priority_locked),
+          sourceTicketAssigneeName: r.source_ticket_assignee_name ?? null,
           orderId: r.order_id,
           orderToken: r.order_token,
           orderLookupCode: r.lookup_code,
@@ -1940,6 +1981,13 @@ export async function registerOpsCatalogPromosRoutes(
           reason: r.reason,
           reviewNotes: r.review_notes ?? "",
           evidenceChecklist: r.evidence_checklist_json ?? {},
+          reviewStartedAt: r.review_started_at ? new Date(r.review_started_at).toISOString() : null,
+          reviewStartedByStaffId: r.review_started_by_staff_id ?? null,
+          reviewStartedByName: r.review_started_by_name ?? null,
+          evidenceVerdict: r.evidence_verdict ?? null,
+          evidenceVerdictNotes: r.evidence_verdict_notes ?? null,
+          evidenceVerifiedAt: r.evidence_verified_at ? new Date(r.evidence_verified_at).toISOString() : null,
+          claimedEvidenceAttachmentIds: claimedIds,
           status: normalizeReturnStatus(r.status),
           rawStatus: r.status,
           customerReturnAwb: r.customer_return_awb,
@@ -1947,7 +1995,7 @@ export async function registerOpsCatalogPromosRoutes(
           restockedOriginal: r.restocked_original,
           evidenceAttachments:
             r.source_ticket_code
-              ? attRes.rows.map((a) => ({
+              ? filteredAtts.map((a) => ({
                   id: a.id,
                   name: a.original_name_sanitized,
                   url: `/api/ops/tickets/${encodeURIComponent(r.source_ticket_code!)}/attachments/${encodeURIComponent(a.id)}`,
@@ -1964,6 +2012,349 @@ export async function registerOpsCatalogPromosRoutes(
           createdAtWib: formatDateWib(r.created_at, true),
         },
       };
+    }
+  );
+
+  // FR-1100-31: Double-confirmed Start Review unlocks the Return Evidence Verification Checklist
+  app.post<{ Params: { returnId: string } }>(
+    "/api/ops/returns/:returnId/start-review",
+    async (req, reply) => {
+      const { staff } = await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["ordinary_admin", "admin_manager"],
+      });
+      assertTypedConfirmation(extractTypedConfirmationToken(req), "START REVIEW");
+
+      const client = await deps.pool.connect();
+      try {
+        await client.query("BEGIN");
+        const lockedRes = await client.query<ReturnRequestRow>(
+          `SELECT * FROM commerce.return_exchange_requests
+           WHERE id = $1 OR UPPER(COALESCE(return_code, request_code)) = UPPER($1)
+           FOR UPDATE`,
+          [req.params.returnId]
+        );
+        const locked = lockedRes.rows[0];
+        if (!locked) {
+          throw new AppError(404, "RETURN_NOT_FOUND", "Return/exchange request not found");
+        }
+        const code = locked.return_code ?? locked.request_code;
+        const currentNorm = normalizeReturnStatus(locked.status);
+        const nextNorm: ReturnLifecycleStatus =
+          currentNorm === "pending_review" ? "reviewing" : currentNorm;
+
+        const upd = await client.query<ReturnRequestRow>(
+          `UPDATE commerce.return_exchange_requests
+           SET review_started_at = COALESCE(review_started_at, NOW()),
+               review_started_by_staff_id = COALESCE(review_started_by_staff_id, $2),
+               status = $3,
+               updated_at = NOW()
+           WHERE id = $1
+           RETURNING *`,
+          [locked.id, staff.id, nextNorm]
+        );
+        const updated = upd.rows[0]!;
+
+        await appendAuditLog(client, {
+          actorId: staff.id,
+          actorRole: staff.role,
+          eventType: "RETURN_REVIEW_STARTED",
+          targetType: "return_exchange",
+          targetId: code,
+          beforeJson: { status: currentNorm, reviewStartedAt: locked.review_started_at ?? null },
+          afterJson: {
+            status: nextNorm,
+            reviewStartedAt: updated.review_started_at ? new Date(updated.review_started_at).toISOString() : null,
+            reviewStartedByStaffId: updated.review_started_by_staff_id ?? staff.id,
+          },
+          ipSummary: summarizeIp(req.ip),
+        });
+
+        await client.query("COMMIT");
+        return {
+          returnRequest: {
+            id: updated.id,
+            returnCode: code,
+            status: nextNorm,
+            reviewStartedAt: updated.review_started_at
+              ? new Date(updated.review_started_at).toISOString()
+              : null,
+            reviewStartedByStaffId: updated.review_started_by_staff_id ?? staff.id,
+            reviewStartedByName: staff.full_name,
+          },
+        };
+      } catch (err) {
+        await client.query("ROLLBACK");
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+  );
+
+  // FR-1100-31 (Option 3A): Evidence verification verdict; invalid proof is the SOLE path to re-open a Support Ticket
+  app.post<{ Params: { returnId: string } }>(
+    "/api/ops/returns/:returnId/verify-evidence",
+    async (req, reply) => {
+      const { staff } = await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["ordinary_admin", "admin_manager"],
+      });
+      const body = parseOrThrow(ReturnVerifyEvidenceSchema, req.body);
+      const expectedToken = body.verdict === "valid" ? "VERIFY VALID" : "VERIFY INVALID";
+      assertTypedConfirmation(extractTypedConfirmationToken(req), expectedToken);
+
+      const notesClean = (body.notes ?? "").trim();
+      if (body.verdict === "valid") {
+        const missing = RETURN_EVIDENCE_CHECKLIST_ITEMS.filter(
+          (item) => !body.checklist[item.id]
+        );
+        if (missing.length > 0) {
+          throw new AppError(
+            422,
+            "CHECKLIST_INCOMPLETE",
+            "Complete all required evidence verification checks before marking proof valid."
+          );
+        }
+      } else if (notesClean.length === 0) {
+        throw new AppError(
+          422,
+          "NOTES_REQUIRED",
+          "Provide a clear explanation of why the return evidence is invalid or insufficient."
+        );
+      }
+
+      const ipSummary = summarizeIp(req.ip);
+      let emailPayload: { to: string; subject: string; text: string } | null = null;
+      let reopenedTicketPayload: {
+        ticketCode: string;
+        status: string;
+        priority: string;
+        priorityLocked: boolean;
+      } | null = null;
+
+      const client = await deps.pool.connect();
+      try {
+        await client.query("BEGIN");
+        const lockedRes = await client.query<ReturnRequestRow>(
+          `SELECT * FROM commerce.return_exchange_requests
+           WHERE id = $1 OR UPPER(COALESCE(return_code, request_code)) = UPPER($1)
+           FOR UPDATE`,
+          [req.params.returnId]
+        );
+        const locked = lockedRes.rows[0];
+        if (!locked) {
+          throw new AppError(404, "RETURN_NOT_FOUND", "Return/exchange request not found");
+        }
+        if (!locked.review_started_at) {
+          throw new AppError(
+            409,
+            "RETURN_REVIEW_NOT_STARTED",
+            "Click Start Review before verifying return evidence."
+          );
+        }
+        const code = locked.return_code ?? locked.request_code;
+
+        const updRet = await client.query<ReturnRequestRow>(
+          `UPDATE commerce.return_exchange_requests
+           SET evidence_checklist_json = $2::jsonb,
+               evidence_verdict = $3,
+               evidence_verdict_notes = $4,
+               evidence_verified_at = NOW(),
+               review_notes = CASE WHEN $4 <> '' THEN $4 ELSE review_notes END,
+               updated_at = NOW()
+           WHERE id = $1
+           RETURNING *`,
+          [locked.id, JSON.stringify(body.checklist), body.verdict, notesClean]
+        );
+        const updated = updRet.rows[0]!;
+
+        if (body.verdict === "valid") {
+          await appendAuditLog(client, {
+            actorId: staff.id,
+            actorRole: staff.role,
+            eventType: "RETURN_EVIDENCE_VERIFIED_VALID",
+            targetType: "return_exchange",
+            targetId: code,
+            beforeJson: { evidenceVerdict: locked.evidence_verdict ?? null },
+            afterJson: {
+              evidenceVerdict: "valid",
+              checklist: body.checklist,
+              notes: notesClean || null,
+            },
+            ipSummary,
+          });
+        } else {
+          await appendAuditLog(client, {
+            actorId: staff.id,
+            actorRole: staff.role,
+            eventType: "RETURN_EVIDENCE_VERIFIED_INVALID",
+            targetType: "return_exchange",
+            targetId: code,
+            beforeJson: { evidenceVerdict: locked.evidence_verdict ?? null },
+            afterJson: {
+              evidenceVerdict: "invalid",
+              checklist: body.checklist,
+              notes: notesClean,
+            },
+            ipSummary,
+          });
+
+          if (locked.source_ticket_id) {
+            const tRes = await client.query<{
+              id: string;
+              ticket_code: string;
+              user_id: string;
+              status: string;
+              priority: string;
+              assignee_staff_id: string | null;
+              email_enc: string;
+            }>(
+              `SELECT st.id, st.ticket_code, st.user_id, st.status, st.priority,
+                      st.assignee_staff_id, u.email_enc
+               FROM commerce.support_tickets st
+               JOIN auth_customer.users u ON u.id = st.user_id
+               WHERE st.id = $1
+               FOR UPDATE OF st`,
+              [locked.source_ticket_id]
+            );
+            const ticket = tRes.rows[0];
+            if (ticket) {
+              const reopenedStatus = ticket.assignee_staff_id ? "in_progress" : "open";
+              await client.query(
+                `UPDATE commerce.support_tickets
+                 SET status = $2,
+                     resolved_at = NULL,
+                     closed_at = NULL,
+                     priority = 'urgent',
+                     priority_locked = TRUE,
+                     reopened_from_return_id = $3,
+                     updated_at = NOW()
+                 WHERE id = $1`,
+                [ticket.id, reopenedStatus, locked.id]
+              );
+
+              const roleLabel =
+                staff.role === "admin_manager"
+                  ? "Admin Manager"
+                  : staff.role === "ordinary_admin"
+                    ? "Basic Admin"
+                    : "Developer";
+              await client.query(
+                `INSERT INTO commerce.support_ticket_status_history (
+                   id, ticket_id, from_status, to_status, actor_staff_id,
+                   actor_display_name, actor_role, note, created_at
+                 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())`,
+                [
+                  `sth_${generateNonSequentialId(16)}`,
+                  ticket.id,
+                  ticket.status,
+                  reopenedStatus,
+                  staff.id,
+                  staff.full_name,
+                  roleLabel,
+                  `Re-opened (Urgent — Invalid Return Evidence): ${notesClean.slice(0, 180)}`,
+                ]
+              );
+
+              const customerMsg =
+                `Your return evidence for request ${code} requires valid re-submission. ` +
+                `We have re-opened ticket ${ticket.ticket_code} with Urgent priority so our team can assist you. ` +
+                `Details: ${notesClean}`;
+
+              await client.query(
+                `INSERT INTO commerce.support_ticket_messages (
+                   id, ticket_id, sender_role, sender_id, sender_display_name, body, is_internal
+                 ) VALUES ($1,$2,'staff','system_alpha','Alpha Support System',$3,FALSE)`,
+                [`tkm_${generateNonSequentialId(16)}`, ticket.id, customerMsg]
+              );
+
+              await client.query(
+                `INSERT INTO commerce.notifications (
+                   id, recipient_type, recipient_id, event_type, title, body, link_path
+                 ) VALUES ($1,'customer',$2,'SUPPORT_TICKET_REOPENED',$3,$4,$5)`,
+                [
+                  `ntf_${generateNonSequentialId(16)}`,
+                  ticket.user_id,
+                  `Ticket ${ticket.ticket_code} re-opened (Urgent)`,
+                  `Return ${code} needs valid proof re-submission. Your ticket has been re-opened with Urgent priority.`,
+                  `/account/support/tickets/${encodeURIComponent(ticket.ticket_code)}`,
+                ]
+              );
+
+              await appendAuditLog(client, {
+                actorId: staff.id,
+                actorRole: staff.role,
+                eventType: "SUPPORT_TICKET_REOPENED_FROM_RETURN",
+                targetType: "support_ticket",
+                targetId: ticket.ticket_code,
+                beforeJson: { status: ticket.status, priority: ticket.priority, priorityLocked: false },
+                afterJson: {
+                  status: reopenedStatus,
+                  priority: "urgent",
+                  priorityLocked: true,
+                  reopenedFromReturnCode: code,
+                },
+                reason: notesClean,
+                ipSummary,
+              });
+
+              await emitOpsNotification(client, {
+                recipientScope: "role:ops_staff",
+                category: "tickets",
+                eventType: "SUPPORT_TICKET_REOPENED",
+                title: `Ticket ${ticket.ticket_code} re-opened · Urgent`,
+                body: `Invalid return proof on ${code}. Priority permanently locked to Urgent.`,
+                linkPath: `/admin/tickets/${ticket.ticket_code}`,
+                metadata: { ticketCode: ticket.ticket_code, returnCode: code, priorityLocked: true },
+              });
+
+              reopenedTicketPayload = {
+                ticketCode: ticket.ticket_code,
+                status: reopenedStatus,
+                priority: "urgent",
+                priorityLocked: true,
+              };
+
+              if (deps.env?.PII_ENCRYPTION_KEY_HEX && deps.notifications) {
+                try {
+                  const toEmail = decryptPii(ticket.email_enc, deps.env.PII_ENCRYPTION_KEY_HEX);
+                  emailPayload = {
+                    to: toEmail,
+                    subject: `Action Required: Ticket ${ticket.ticket_code} Re-opened (Urgent)`,
+                    text: customerMsg,
+                  };
+                } catch {
+                  // Do not block DB commit on email decryption issues
+                }
+              }
+            }
+          }
+        }
+
+        await client.query("COMMIT");
+
+        if (emailPayload && deps.notifications) {
+          await deps.notifications.sendEmail(emailPayload).catch(() => undefined);
+        }
+
+        return {
+          returnRequest: {
+            id: updated.id,
+            returnCode: code,
+            evidenceVerdict: updated.evidence_verdict,
+            evidenceVerdictNotes: updated.evidence_verdict_notes,
+            evidenceVerifiedAt: updated.evidence_verified_at
+              ? new Date(updated.evidence_verified_at).toISOString()
+              : null,
+            evidenceChecklist: updated.evidence_checklist_json ?? {},
+          },
+          reopenedTicket: reopenedTicketPayload,
+        };
+      } catch (err) {
+        await client.query("ROLLBACK");
+        throw err;
+      } finally {
+        client.release();
+      }
     }
   );
 
@@ -2016,6 +2407,32 @@ export async function registerOpsCatalogPromosRoutes(
               `Cannot transition ${locked.request_type} request ${code} from ${currentNorm} to ${nextNorm}`
             );
           }
+        }
+        if (
+          body.evidenceChecklist !== undefined &&
+          !locked.review_started_at &&
+          nextNorm === "pending_review"
+        ) {
+          throw new AppError(
+            409,
+            "RETURN_REVIEW_NOT_STARTED",
+            "Click Start Review before editing the evidence verification checklist."
+          );
+        }
+        if (
+          isStatusChanging &&
+          locked.evidence_verdict === "invalid" &&
+          (nextNorm === "done_review" ||
+            nextNorm === "packing" ||
+            nextNorm === "shipping" ||
+            nextNorm === "refunded" ||
+            nextNorm === "delivered")
+        ) {
+          throw new AppError(
+            409,
+            "RETURN_EVIDENCE_INVALID",
+            "Cannot approve or fulfill this return while evidence verdict is invalid."
+          );
         }
 
         const targetVariantId = body.requestedVariantId ?? locked.requested_variant_id;
@@ -2075,6 +2492,8 @@ export async function registerOpsCatalogPromosRoutes(
                customer_return_awb = COALESCE($7, customer_return_awb),
                replacement_awb = COALESCE($8, replacement_awb),
                restocked_original = $9,
+               review_started_at = CASE WHEN $2 = 'reviewing' THEN COALESCE(review_started_at, NOW()) ELSE review_started_at END,
+               review_started_by_staff_id = CASE WHEN $2 = 'reviewing' THEN COALESCE(review_started_by_staff_id, $10) ELSE review_started_by_staff_id END,
                updated_at = NOW()
            WHERE id = $1
            RETURNING *`,
@@ -2088,6 +2507,7 @@ export async function registerOpsCatalogPromosRoutes(
             body.customerReturnAwb ?? null,
             body.replacementAwb ?? null,
             restockedOriginal,
+            staff.id,
           ]
         );
         const updated = upd.rows[0]!;

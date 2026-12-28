@@ -36,6 +36,7 @@ const OpsTicketMultiQuerySchema = z.object({
   priority: multiQueryEnumSchema(TicketPrioritySchema),
   category: multiQueryEnumSchema(TicketCategoryFilterSchema),
   assigneeStaffId: multiQueryEnumSchema(z.string().trim().min(1).max(64)),
+  assigneeQuery: z.string().trim().max(80).optional(),
   sort: TicketSortSchema.default("newest"),
   q: z.string().trim().max(80).optional(),
 });
@@ -58,6 +59,7 @@ const EscalateReturnSchema = z.object({
   orderItemId: z.string().trim().min(4).max(64).optional(),
   requestedVariantId: z.string().trim().min(4).max(64).optional(),
   reason: z.string().trim().max(500).optional(),
+  claimedAttachmentIds: z.array(z.string().trim().min(4).max(64)).max(20).optional(),
 });
 const OwnerPrioritySchema = z.object({
   priority: TicketPrioritySchema,
@@ -240,6 +242,12 @@ export async function registerOpsTicketRoutes(
         where.push(`(${assigneeConds.join(" OR ")})`);
       }
     }
+    if (query.assigneeQuery) {
+      params.push(`%${escapeLike(query.assigneeQuery)}%`);
+      where.push(
+        `(COALESCE(sa.full_name, '') ILIKE $${params.length} ESCAPE '\\' OR COALESCE(st.assignee_staff_id, '') ILIKE $${params.length} ESCAPE '\\')`
+      );
+    }
     if (query.q) {
       params.push(`%${escapeLike(query.q)}%`);
       where.push(
@@ -252,6 +260,9 @@ export async function registerOpsTicketRoutes(
       ticket_code: string;
       category: string;
       priority: string;
+      priority_locked: boolean;
+      reopened_from_return_id: string | null;
+      reopened_from_return_code: string | null;
       assignee_staff_id: string | null;
       assignee_name: string | null;
       order_id: string | null;
@@ -277,6 +288,8 @@ export async function registerOpsTicketRoutes(
     }>(
       `SELECT
          st.id, st.ticket_code, st.category, st.priority,
+         COALESCE(st.priority_locked, FALSE) AS priority_locked,
+         st.reopened_from_return_id, rr.return_code AS reopened_from_return_code,
          st.assignee_staff_id, sa.full_name AS assignee_name,
          st.order_id, st.order_lookup_code,
          st.subject, st.message, st.status, st.created_at, st.updated_at,
@@ -291,6 +304,7 @@ export async function registerOpsTicketRoutes(
        JOIN auth_customer.users u ON u.id = st.user_id
        LEFT JOIN auth_staff.staff_accounts sa ON sa.id = st.assignee_staff_id
        LEFT JOIN commerce.return_exchange_requests r ON r.id = st.linked_return_id
+       LEFT JOIN commerce.return_exchange_requests rr ON rr.id = st.reopened_from_return_id
        ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
        ORDER BY st.created_at ${query.sort === "oldest" ? "ASC" : "DESC"}, st.id ${query.sort === "oldest" ? "ASC" : "DESC"}
        LIMIT 100`,
@@ -320,6 +334,9 @@ export async function registerOpsTicketRoutes(
         ticketCode: r.ticket_code,
         category: r.category,
         priority: r.priority,
+        priorityLocked: Boolean(r.priority_locked),
+        reopenedFromReturnId: r.reopened_from_return_id ?? null,
+        reopenedFromReturnCode: r.reopened_from_return_code ?? null,
         assigneeStaffId: r.assignee_staff_id,
         assigneeName: r.assignee_name,
         orderId: r.order_id,
@@ -575,6 +592,9 @@ export async function registerOpsTicketRoutes(
       user_id: string;
       category: string;
       priority: string;
+      priority_locked: boolean;
+      reopened_from_return_id: string | null;
+      reopened_from_return_code: string | null;
       assignee_staff_id: string | null;
       assignee_name: string | null;
       order_id: string | null;
@@ -605,6 +625,8 @@ export async function registerOpsTicketRoutes(
     }>(
       `SELECT
          st.id, st.ticket_code, st.user_id, st.category, st.priority,
+         COALESCE(st.priority_locked, FALSE) AS priority_locked,
+         st.reopened_from_return_id, rr.return_code AS reopened_from_return_code,
          st.assignee_staff_id, sa.full_name AS assignee_name,
          st.order_id, st.order_lookup_code,
          st.subject, st.message, st.status, st.created_at, st.updated_at,
@@ -620,6 +642,7 @@ export async function registerOpsTicketRoutes(
        LEFT JOIN auth_staff.staff_accounts sa ON sa.id = st.assignee_staff_id
        LEFT JOIN commerce.orders o ON o.id = st.order_id
        LEFT JOIN commerce.return_exchange_requests r ON r.id = st.linked_return_id
+       LEFT JOIN commerce.return_exchange_requests rr ON rr.id = st.reopened_from_return_id
        WHERE st.ticket_code = $1
        LIMIT 1`,
       [paramParsed.data.ticketCode]
@@ -706,6 +729,9 @@ export async function registerOpsTicketRoutes(
         ticketCode: row.ticket_code,
         category: row.category,
         priority: row.priority,
+        priorityLocked: Boolean(row.priority_locked),
+        reopenedFromReturnId: row.reopened_from_return_id ?? null,
+        reopenedFromReturnCode: row.reopened_from_return_code ?? null,
         assigneeStaffId: row.assignee_staff_id,
         assigneeName: row.assignee_name,
         subject: row.subject,
@@ -830,8 +856,8 @@ export async function registerOpsTicketRoutes(
         if (ticket.assignee_staff_id && ticket.assignee_staff_id !== staff.id) {
           throw new AppError(
             409,
-            "TICKET_OWNED_BY_OTHER_ADMIN",
-            "This ticket has already been taken by another admin."
+            "TICKET_ALREADY_ASSIGNED",
+            "This ticket has already been assigned to another admin and cannot be taken over."
           );
         }
         if (ticket.assignee_staff_id === staff.id) {
@@ -859,8 +885,8 @@ export async function registerOpsTicketRoutes(
         if (!updRes.rows[0]) {
           throw new AppError(
             409,
-            "TICKET_OWNED_BY_OTHER_ADMIN",
-            "This ticket was just claimed by another admin."
+            "TICKET_ALREADY_ASSIGNED",
+            "This ticket was just assigned to another admin."
           );
         }
 
@@ -950,9 +976,10 @@ export async function registerOpsTicketRoutes(
         ticket_code: string;
         status: string;
         priority: string;
+        priority_locked: boolean;
         assignee_staff_id: string | null;
       }>(
-        "SELECT id, ticket_code, status, priority, assignee_staff_id FROM commerce.support_tickets WHERE ticket_code = $1 LIMIT 1",
+        "SELECT id, ticket_code, status, priority, COALESCE(priority_locked, FALSE) AS priority_locked, assignee_staff_id FROM commerce.support_tickets WHERE ticket_code = $1 LIMIT 1",
         [paramParsed.data.ticketCode]
       );
       const existing = cur.rows[0];
@@ -969,15 +996,22 @@ export async function registerOpsTicketRoutes(
       if (!existing.assignee_staff_id) {
         throw new AppError(
           409,
-          "TICKET_NOT_CLAIMED",
-          "Take this support ticket before changing its priority."
+          "TICKET_UNASSIGNED",
+          "Claim this ticket before setting priority."
         );
       }
       if (existing.assignee_staff_id !== staff.id) {
         throw new AppError(
+          403,
+          "TICKET_NOT_OWNER",
+          "Only the responsible admin can change priority."
+        );
+      }
+      if (existing.priority_locked) {
+        throw new AppError(
           409,
-          "TICKET_OWNED_BY_OTHER_ADMIN",
-          "Only the owning admin can change this ticket's priority."
+          "PRIORITY_LOCKED",
+          "Priority is permanently locked to Urgent after Return evidence re-open."
         );
       }
 
@@ -1224,8 +1258,8 @@ export async function registerOpsTicketRoutes(
         if (ticket.assignee_staff_id && ticket.assignee_staff_id !== staff.id) {
           throw new AppError(
             409,
-            "TICKET_OWNED_BY_OTHER_ADMIN",
-            "Only the assigned admin can escalate this ticket. Reassign it first."
+            "TICKET_ALREADY_ASSIGNED",
+            "Responsibility is locked to the assigned admin. Only the responsible admin can escalate this ticket."
           );
         }
         if (!isTicketCategoryEscalatable(ticket.category)) {
@@ -1303,11 +1337,32 @@ export async function registerOpsTicketRoutes(
         const returnCode = generateLookupCode("RET", 6);
         const reasonText = (body.reason?.trim() || `${ticket.subject}: ${ticket.message}`).slice(0, 500);
 
+        const ticketAttRes = await client.query<{ id: string }>(
+          "SELECT id FROM commerce.support_ticket_attachments WHERE ticket_id = $1 ORDER BY created_at ASC",
+          [ticket.id]
+        );
+        const validAttIds = new Set(ticketAttRes.rows.map((a) => a.id));
+        let claimedAttachmentIds: string[];
+        if (body.claimedAttachmentIds && body.claimedAttachmentIds.length > 0) {
+          const invalid = body.claimedAttachmentIds.find((id) => !validAttIds.has(id));
+          if (invalid) {
+            throw new AppError(
+              422,
+              "INVALID_ATTACHMENT_ID",
+              "One or more selected evidence attachments do not belong to this support ticket."
+            );
+          }
+          claimedAttachmentIds = [...new Set(body.claimedAttachmentIds)];
+        } else {
+          claimedAttachmentIds = ticketAttRes.rows.map((a) => a.id);
+        }
+
         await client.query(
           `INSERT INTO commerce.return_exchange_requests (
              id, request_code, return_code, source_ticket_id, order_id, order_item_id, user_id,
-             request_type, requested_variant_id, reason, proof_photos_json, status, evidence_checklist_json
-           ) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,'[]'::jsonb,'pending_review','{}'::jsonb)`,
+             request_type, requested_variant_id, reason, proof_photos_json, status,
+             evidence_checklist_json, claimed_evidence_attachment_ids
+           ) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,'[]'::jsonb,'pending_review','{}'::jsonb,$10::jsonb)`,
           [
             returnId,
             returnCode,
@@ -1318,6 +1373,7 @@ export async function registerOpsTicketRoutes(
             body.requestType,
             body.requestedVariantId ?? null,
             reasonText,
+            JSON.stringify(claimedAttachmentIds),
           ]
         );
 
@@ -1441,14 +1497,25 @@ export async function registerOpsTicketRoutes(
         ticket_code: string;
         status: string;
         priority: string;
+        priority_locked: boolean;
         assignee_staff_id: string | null;
       }>(
-        "SELECT id, ticket_code, status, priority, assignee_staff_id FROM commerce.support_tickets WHERE ticket_code = $1 LIMIT 1",
+        "SELECT id, ticket_code, status, priority, COALESCE(priority_locked, FALSE) AS priority_locked, assignee_staff_id FROM commerce.support_tickets WHERE ticket_code = $1 LIMIT 1",
         [paramParsed.data.ticketCode]
       );
       const existing = cur.rows[0];
       if (!existing) {
         throw new AppError(404, "TICKET_NOT_FOUND", "Support ticket not found");
+      }
+      if (hasAssignee) {
+        const nextAssignedId = body.assigneeStaffId ?? null;
+        if (existing.assignee_staff_id !== null && nextAssignedId !== existing.assignee_staff_id) {
+          throw new AppError(
+            409,
+            "TICKET_ALREADY_ASSIGNED",
+            "Responsibility is locked to the assigned admin. Takeover or reassignment is not allowed."
+          );
+        }
       }
       if (body.priority !== undefined) {
         if (existing.status === "closed" || existing.status === "resolved") {
@@ -1461,15 +1528,22 @@ export async function registerOpsTicketRoutes(
         if (!existing.assignee_staff_id) {
           throw new AppError(
             409,
-            "TICKET_NOT_CLAIMED",
-            "Take this support ticket before changing its priority."
+            "TICKET_UNASSIGNED",
+            "Claim this ticket before setting priority."
           );
         }
         if (existing.assignee_staff_id !== staff.id) {
           throw new AppError(
+            403,
+            "TICKET_NOT_OWNER",
+            "Only the responsible admin can change priority."
+          );
+        }
+        if (existing.priority_locked) {
+          throw new AppError(
             409,
-            "TICKET_OWNED_BY_OTHER_ADMIN",
-            "Only the owning admin can change this ticket's priority."
+            "PRIORITY_LOCKED",
+            "Priority is permanently locked to Urgent after Return evidence re-open."
           );
         }
       }
@@ -1494,9 +1568,17 @@ export async function registerOpsTicketRoutes(
              assignee_display_name = CASE WHEN $3::boolean THEN $5 ELSE assignee_display_name END,
              updated_at = NOW()
          WHERE id = $1
+           AND ($3::boolean = FALSE OR assignee_staff_id IS NULL OR assignee_staff_id = $4)
          RETURNING priority, assignee_staff_id, updated_at`,
         [existing.id, body.priority ?? null, hasAssignee, body.assigneeStaffId ?? null, nextAssigneeName]
       );
+      if (!upd.rows[0]) {
+        throw new AppError(
+          409,
+          "TICKET_ALREADY_ASSIGNED",
+          "Responsibility is locked to the assigned admin. Takeover or reassignment is not allowed."
+        );
+      }
 
       const assigneeChanged = hasAssignee && (body.assigneeStaffId ?? null) !== existing.assignee_staff_id;
       await appendAuditLog(deps.pool, {
@@ -1577,6 +1659,16 @@ export async function registerOpsTicketRoutes(
           };
         }
         const isLegacyResolveAutoClose = ticket.status === "resolved" && nextStatus === "resolved";
+        if (
+          (ticket.status === "closed" || ticket.status === "resolved") &&
+          (nextStatus === "open" || nextStatus === "in_progress")
+        ) {
+          throw new AppError(
+            409,
+            "TICKET_REOPEN_RETURN_ONLY",
+            "Closed or resolved support tickets can only be re-opened when Return evidence verification finds proof invalid."
+          );
+        }
         if (!isLegacyResolveAutoClose && !ALLOWED_TICKET_TRANSITIONS[ticket.status].includes(nextStatus)) {
           throw new AppError(
             409,

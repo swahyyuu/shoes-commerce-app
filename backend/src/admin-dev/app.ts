@@ -157,7 +157,14 @@ export async function buildAdminDevApp(
   await registerDashboardAndNotificationRoutes(app, { pool, realm });
   await registerProductsRoutes(app, { pool, realm, storage });
   await registerOrdersRoutes(app, { env, pool, realm, shippingAdapter });
-  await registerOpsCatalogPromosRoutes(app, { pool, realm, shippingAdapter, storage });
+  await registerOpsCatalogPromosRoutes(app, {
+    env,
+    pool,
+    realm,
+    shippingAdapter,
+    storage,
+    notifications,
+  });
   await registerAnalyticsAndReportRoutes(app, { pool, analyticsPool, realm });
   await registerGovernanceAndPiiRoutes(app, { env, pool, redis, realm, notifications });
   await registerOpsChatRoutes(app, {

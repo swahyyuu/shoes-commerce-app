@@ -427,11 +427,12 @@ export function isTicketCategoryEscalatable(category: string): boolean {
   return (ESCALATABLE_TICKET_CATEGORIES as readonly string[]).includes(category.toLowerCase());
 }
 
-export const TICKET_PRIORITIES = ["low", "normal", "high", "urgent"] as const;
+export const TICKET_PRIORITIES = ["none", "low", "normal", "high", "urgent"] as const;
 export const TicketPrioritySchema = /* @__PURE__ */ z.enum(TICKET_PRIORITIES);
 export type TicketPriority = z.infer<typeof TicketPrioritySchema>;
 
 export const TICKET_PRIORITY_LABELS: Record<TicketPriority, string> = {
+  none: "None",
   low: "Low",
   normal: "Normal",
   high: "High",
@@ -451,7 +452,7 @@ export type TicketSort = z.infer<typeof TicketSortSchema>;
 
 export const OpsTicketListQuerySchema = /* @__PURE__ */ z.object({
   status: /* @__PURE__ */ z.enum(["all", "open", "in_progress", "resolved", "closed"]).default("all"),
-  priority: /* @__PURE__ */ z.enum(["all", "low", "normal", "high", "urgent"]).default("all"),
+  priority: /* @__PURE__ */ z.enum(["all", "none", "low", "normal", "high", "urgent"]).default("all"),
   assigneeStaffId: /* @__PURE__ */ z.string().trim().max(64).optional(),
   category: /* @__PURE__ */ z.string().trim().max(64).optional(),
   sort: TicketSortSchema.default("newest"),

@@ -47,6 +47,9 @@ interface OpsTicketSummary {
   ticketCode: string;
   category: string;
   priority: TicketPriority;
+  priorityLocked?: boolean;
+  reopenedFromReturnId?: string | null;
+  reopenedFromReturnCode?: string | null;
   assigneeStaffId: string | null;
   assigneeName: string | null;
   orderId: string | null;
@@ -75,6 +78,9 @@ interface OpsTicketDetail {
   ticketCode: string;
   category: string;
   priority: TicketPriority;
+  priorityLocked?: boolean;
+  reopenedFromReturnId?: string | null;
+  reopenedFromReturnCode?: string | null;
   assigneeStaffId: string | null;
   assigneeName: string | null;
   linkedReturnId?: string | null;
@@ -170,6 +176,7 @@ function priorityBadgeTone(
     case "normal":
       return "info";
     case "low":
+    case "none":
       return "neutral";
   }
 }
@@ -231,7 +238,10 @@ const INITIAL_MOCK_OPS_DETAILS: Record<string, OpsTicketDetail> = {
     id: "tkt_mock_open_1",
     ticketCode: "TKT-7P2M9K",
     category: "size_exchange",
-    priority: "high",
+    priority: "none",
+    priorityLocked: false,
+    reopenedFromReturnId: null,
+    reopenedFromReturnCode: null,
     assigneeStaffId: null,
     assigneeName: null,
     linkedReturnId: null,
@@ -428,8 +438,87 @@ const INITIAL_MOCK_OPS_DETAILS: Record<string, OpsTicketDetail> = {
   },
 };
 
-// Lightweight module-level mock store so claiming on /admin/tickets persists into /admin/tickets/:ticketCode
+// Lightweight module-level mock store so claiming & Return Option 3A re-open persist across /admin/tickets & /admin/returns
 let mockTicketsStore: Record<string, OpsTicketDetail> = { ...INITIAL_MOCK_OPS_DETAILS };
+
+export function getMockTicketSummary(ticketCode: string): {
+  status: TicketStatus;
+  priority: TicketPriority;
+  priorityLocked: boolean;
+  assigneeName: string | null;
+} | null {
+  const found = mockTicketsStore[ticketCode.trim().toUpperCase()];
+  if (!found) return null;
+  return {
+    status: found.status,
+    priority: found.priority,
+    priorityLocked: Boolean(found.priorityLocked),
+    assigneeName: found.assigneeName,
+  };
+}
+
+export function reopenMockTicketFromReturn(
+  ticketCode: string,
+  returnCode: string,
+  notes: string,
+  actorName: string,
+  actorRole: string
+): {
+  ticketCode: string;
+  status: TicketStatus;
+  priority: TicketPriority;
+  priorityLocked: boolean;
+} | null {
+  const key = ticketCode.trim().toUpperCase();
+  const existing = mockTicketsStore[key];
+  if (!existing) return null;
+  const nowIso = new Date().toISOString();
+  const reopenedStatus: TicketStatus = existing.assigneeStaffId ? "in_progress" : "open";
+  const customerMsg =
+    `Your return evidence for request ${returnCode} requires valid re-submission. ` +
+    `We have re-opened ticket ${existing.ticketCode} with Urgent priority so our team can assist you. ` +
+    `Details: ${notes}`;
+  const updated: OpsTicketDetail = {
+    ...existing,
+    status: reopenedStatus,
+    priority: "urgent",
+    priorityLocked: true,
+    reopenedFromReturnCode: returnCode,
+    resolvedAt: null,
+    closedAt: null,
+    updatedAt: nowIso,
+    messages: [
+      ...existing.messages,
+      {
+        id: `tkm_sys_${Date.now()}`,
+        senderRole: "staff",
+        senderDisplayName: "Alpha Support System",
+        body: customerMsg,
+        isInternal: false,
+        createdAt: nowIso,
+      },
+    ],
+    statusHistory: [
+      ...existing.statusHistory,
+      {
+        id: `sth_reopen_${Date.now()}`,
+        fromStatus: existing.status,
+        toStatus: reopenedStatus,
+        actorDisplayName: actorName,
+        actorRole: formatActorRoleLabel(actorRole),
+        note: `Re-opened (Urgent — Invalid Return Evidence): ${notes.slice(0, 140)}`,
+        createdAt: nowIso,
+      },
+    ],
+  };
+  mockTicketsStore = { ...mockTicketsStore, [key]: updated };
+  return {
+    ticketCode: existing.ticketCode,
+    status: reopenedStatus,
+    priority: "urgent",
+    priorityLocked: true,
+  };
+}
 
 function toSummary(d: OpsTicketDetail): OpsTicketSummary {
   return {
@@ -437,6 +526,9 @@ function toSummary(d: OpsTicketDetail): OpsTicketSummary {
     ticketCode: d.ticketCode,
     category: d.category,
     priority: d.priority,
+    priorityLocked: Boolean(d.priorityLocked),
+    reopenedFromReturnId: d.reopenedFromReturnId ?? null,
+    reopenedFromReturnCode: d.reopenedFromReturnCode ?? null,
     assigneeStaffId: d.assigneeStaffId,
     assigneeName: d.assigneeName,
     orderId: d.linkedOrder?.id ?? null,
@@ -469,6 +561,7 @@ export function AdminTicketsPage() {
   const [categoryFilters, setCategoryFilters] = useState<string[]>([]);
   const [priorityFilters, setPriorityFilters] = useState<string[]>([]);
   const [assigneeFilters, setAssigneeFilters] = useState<string[]>([]);
+  const [assigneeSearchDraft, setAssigneeSearchDraft] = useState("");
   const [sortOrder, setSortOrder] = useState<TicketSort>("newest");
   const [draftFilters, setDraftFilters] = useState<{
     statuses: string[];
@@ -543,7 +636,10 @@ export function AdminTicketsPage() {
         setAvgResponseMinutes(res.avgResponseMinutes ?? null);
         const mapped: OpsTicketSummary[] = res.tickets.map((t) => ({
           ...t,
-          priority: t.priority ?? "normal",
+          priority: t.priority ?? "none",
+          priorityLocked: Boolean(t.priorityLocked),
+          reopenedFromReturnId: t.reopenedFromReturnId ?? null,
+          reopenedFromReturnCode: t.reopenedFromReturnCode ?? null,
           assigneeStaffId: t.assigneeStaffId ?? null,
           assigneeName: t.assigneeName ?? null,
         }));
@@ -813,15 +909,16 @@ export function AdminTicketsPage() {
               serializeMultiParam(draftFilters.assignees) !== serializeMultiParam(assigneeFilters) ||
               draftFilters.sort !== sortOrder
             }
-            onOpen={() =>
+            onOpen={() => {
+              setAssigneeSearchDraft("");
               setDraftFilters({
                 statuses: statusChecklist,
                 categories: categoryFilters,
                 priorities: priorityFilters,
                 assignees: assigneeFilters,
                 sort: sortOrder,
-              })
-            }
+              });
+            }}
             onApply={() => {
               setStatusChecklist(draftFilters.statuses);
               setCategoryFilters(draftFilters.categories);
@@ -830,6 +927,7 @@ export function AdminTicketsPage() {
               setSortOrder(draftFilters.sort);
             }}
             onReset={() => {
+              setAssigneeSearchDraft("");
               setDraftFilters({
                 statuses: [],
                 categories: [],
@@ -891,22 +989,106 @@ export function AdminTicketsPage() {
               selected={draftFilters.priorities}
               onChange={(priorities) => setDraftFilters((d) => ({ ...d, priorities }))}
               options={[
+                { value: "none", label: "None" },
                 { value: "urgent", label: "Urgent" },
                 { value: "high", label: "High" },
                 { value: "normal", label: "Normal" },
                 { value: "low", label: "Low" },
               ]}
             />
-            <FilterChecklistGroup
-              label="Assignee"
-              testIdPrefix="tickets-filter-assignee"
-              selected={draftFilters.assignees}
-              onChange={(assignees) => setDraftFilters((d) => ({ ...d, assignees }))}
-              options={[
-                { value: "unassigned", label: "Unassigned" },
-                ...staffOptions.map((s) => ({ value: s.id, label: s.fullName })),
-              ]}
-            />
+            <div data-filter-section="Assignee" className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[12.5px] text-[var(--text-primary)]">
+                  Assignee
+                </span>
+                {draftFilters.assignees.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftFilters((d) => ({ ...d, assignees: [] }));
+                      setAssigneeSearchDraft("");
+                    }}
+                    className="text-[11px] font-semibold text-[var(--brand-link-aa)] hover:underline cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <AdminSearchAutocomplete
+                compact
+                ariaLabel="Filter by assignee"
+                value={assigneeSearchDraft}
+                onChange={setAssigneeSearchDraft}
+                placeholder="Search admin display name or role..."
+                testId="tickets-filter-assignee-search"
+                suggestions={[
+                  {
+                    id: "assignee-unassigned",
+                    value: "Unassigned",
+                    label: "Unassigned",
+                    meta: "Open queue",
+                    keywords: ["unassigned", "open", "none"],
+                  },
+                  ...staffOptions.map((s) => ({
+                    id: `assignee-${s.id}`,
+                    value: s.fullName,
+                    label: s.fullName,
+                    meta: formatActorRoleLabel(s.role),
+                    keywords: [formatActorRoleLabel(s.role), s.role, s.id],
+                  })),
+                ]}
+                onSelect={(item) => {
+                  const nextId =
+                    item.id === "assignee-unassigned"
+                      ? "unassigned"
+                      : item.id.replace(/^assignee-/, "");
+                  setDraftFilters((d) => ({
+                    ...d,
+                    assignees: d.assignees.includes(nextId)
+                      ? d.assignees
+                      : [...d.assignees, nextId],
+                  }));
+                  setAssigneeSearchDraft("");
+                }}
+              />
+              {draftFilters.assignees.length > 0 && (
+                <div
+                  className="flex flex-wrap gap-1.5"
+                  data-testid="tickets-filter-assignee-chips"
+                >
+                  {draftFilters.assignees.map((id) => {
+                    const st = staffOptions.find((s) => s.id === id);
+                    const chipLabel =
+                      id === "unassigned"
+                        ? "Unassigned"
+                        : st
+                          ? `${st.fullName} · ${formatActorRoleLabel(st.role)}`
+                          : id;
+                    return (
+                      <span
+                        key={id}
+                        className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-peach-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--brand-link-aa)]"
+                      >
+                        <span>{chipLabel}</span>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${chipLabel} filter`}
+                          onClick={() =>
+                            setDraftFilters((d) => ({
+                              ...d,
+                              assignees: d.assignees.filter((x) => x !== id),
+                            }))
+                          }
+                          className="rounded-full hover:bg-[var(--bg-muted)] p-0.5 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </FilterPopover>
         </div>
       </div>
@@ -988,6 +1170,7 @@ export function AdminTicketsPage() {
                     <td className="py-3.5 px-4 whitespace-nowrap">
                       <StatusBadge tone={priorityBadgeTone(t.priority)}>
                         {PRIORITY_LABELS[t.priority]}
+                        {t.priorityLocked ? " · Locked" : ""}
                       </StatusBadge>
                     </td>
                     <td className="py-3.5 px-4 whitespace-nowrap">
@@ -1093,7 +1276,10 @@ export function AdminTicketDetailPage() {
         if (!active) return;
         setDetail({
           ...res.ticket,
-          priority: res.ticket.priority ?? "normal",
+          priority: res.ticket.priority ?? "none",
+          priorityLocked: Boolean(res.ticket.priorityLocked),
+          reopenedFromReturnId: res.ticket.reopenedFromReturnId ?? null,
+          reopenedFromReturnCode: res.ticket.reopenedFromReturnCode ?? null,
           assigneeStaffId: res.ticket.assigneeStaffId ?? null,
           assigneeName: res.ticket.assigneeName ?? null,
           statusHistory: res.ticket.statusHistory ?? [],
@@ -1135,6 +1321,7 @@ export function AdminTicketDetailPage() {
 
   const isUnassigned = !detail.assigneeStaffId;
   const isClosedOrInactive = detail.status === "closed" || detail.status === "resolved";
+  const isPriorityLocked = Boolean(detail.priorityLocked);
   const isOwner = Boolean(canMutate && detail.assigneeStaffId && staffUser?.id && detail.assigneeStaffId === staffUser.id);
   const isOwnedByOther = Boolean(canMutate && detail.assigneeStaffId && staffUser?.id && detail.assigneeStaffId !== staffUser.id);
   const publicMessages = detail.messages.filter((m) => !m.isInternal);
@@ -1299,7 +1486,7 @@ export function AdminTicketDetailPage() {
   };
 
   const handlePriorityChange = async (nextPriority: TicketPriority) => {
-    if (!isOwner || isClosedOrInactive || busy || nextPriority === detail.priority) return;
+    if (!isOwner || isClosedOrInactive || isPriorityLocked || busy || nextPriority === detail.priority) return;
     setErrorMsg(null);
     try {
       if (liveMode) {
@@ -1901,8 +2088,19 @@ export function AdminTicketDetailPage() {
               )}
 
               <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
-                <span className="text-[var(--text-muted)] block font-medium">Priority</span>
-                {isOwner && !isClosedOrInactive ? (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--text-muted)] block font-medium">Priority</span>
+                  {detail.assigneeName && (
+                    <span
+                      data-testid="ticket-owner-locked-badge"
+                      className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--text-secondary)]"
+                    >
+                      <Lock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                      Assigned to {detail.assigneeName} · Locked
+                    </span>
+                  )}
+                </div>
+                {isOwner && !isClosedOrInactive && !isPriorityLocked ? (
                   <div
                     role="radiogroup"
                     aria-label="Ticket priority level"
@@ -1938,8 +2136,31 @@ export function AdminTicketDetailPage() {
                   <div data-testid="ticket-priority-readonly" className="space-y-1.5">
                     <StatusBadge tone={priorityBadgeTone(detail.priority)}>
                       {PRIORITY_LABELS[detail.priority]}
+                      {isPriorityLocked ? " · Locked" : ""}
                     </StatusBadge>
-                    {isClosedOrInactive && (
+                    {isPriorityLocked ? (
+                      <p
+                        data-testid="ticket-priority-locked-notice"
+                        className="text-[11.5px] text-[var(--status-danger-ink)] flex items-start gap-1.5"
+                      >
+                        <Lock className="w-3 h-3 shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>
+                          Priority permanently locked to Urgent — re-opened from Return evidence review
+                          {detail.reopenedFromReturnCode ? (
+                            <>
+                              {" ("}
+                              <Link
+                                to={`/admin/returns/${encodeURIComponent(detail.reopenedFromReturnCode)}`}
+                                className="font-mono underline"
+                              >
+                                {detail.reopenedFromReturnCode}
+                              </Link>
+                              {")"}
+                            </>
+                          ) : null}
+                        </span>
+                      </p>
+                    ) : isClosedOrInactive ? (
                       <p
                         data-testid="ticket-priority-locked-notice"
                         className="text-[11.5px] text-[var(--text-muted)] flex items-center gap-1.5"
@@ -1947,7 +2168,23 @@ export function AdminTicketDetailPage() {
                         <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
                         Priority locked — ticket is closed
                       </p>
-                    )}
+                    ) : isUnassigned ? (
+                      <p
+                        data-testid="ticket-priority-unassigned-notice"
+                        className="text-[11.5px] text-[var(--text-muted)] flex items-center gap-1.5"
+                      >
+                        <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        Claim ticket to set priority
+                      </p>
+                    ) : isOwnedByOther ? (
+                      <p
+                        data-testid="ticket-priority-owner-notice"
+                        className="text-[11.5px] text-[var(--text-muted)] flex items-center gap-1.5"
+                      >
+                        <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        Priority controlled by {detail.assigneeName ?? "assigned admin"}
+                      </p>
+                    ) : null}
                   </div>
                 )}
               </div>

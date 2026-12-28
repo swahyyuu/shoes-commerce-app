@@ -287,28 +287,24 @@ describe("v1.7.0 Wave 3: tickets ownership & escalation, ticket-driven returns/e
     const custBodies = (custDetail.json().ticket.messages as Array<{ body: string }>).map((m) => m.body);
     expect(custBodies).not.toContain("INTERNAL-QA-SECRET-NOTE");
 
-    // 5. Explicit reassignment logs SUPPORT_TICKET_REASSIGNED and unlocks manager
+    // 5. v1.10.0 Wave 9 (FR-1100-32): responsibility is exclusively locked — reassignment blocked with 409 TICKET_ALREADY_ASSIGNED
     const reassign = await opsCtx.app.inject({
       method: "PATCH",
       url: `/api/ops/tickets/${tkt.ticketCode}`,
       headers: { cookie: staff1Cookie },
       payload: { assigneeStaffId: managerId },
     });
-    expect(reassign.statusCode).toBe(200);
+    expect(reassign.statusCode).toBe(409);
+    expect(reassign.json().error).toBe("TICKET_ALREADY_ASSIGNED");
 
     const mgrReply = await opsCtx.app.inject({
       method: "POST",
       url: `/api/ops/tickets/${tkt.ticketCode}/messages`,
       headers: { cookie: managerCookie },
-      payload: { body: "Manager taking over now." },
+      payload: { body: "Manager trying to take over." },
     });
-    expect(mgrReply.statusCode).toBe(201);
-
-    const auditCheck = await migrator.query(
-      "SELECT 1 FROM ops.audit_logs WHERE target_id = $1 AND event_type = 'SUPPORT_TICKET_REASSIGNED' LIMIT 1",
-      [tkt.ticketCode]
-    );
-    expect(auditCheck.rowCount).toBe(1);
+    expect(mgrReply.statusCode).toBe(409);
+    expect(mgrReply.json().error).toBe("TICKET_OWNED_BY_OTHER_ADMIN");
   });
 
   it("FR-add-10 & FR-add-11: blocks manual POST /api/ops/returns bypass & runs ticket-driven Refund lifecycle to unified order timeline", async () => {

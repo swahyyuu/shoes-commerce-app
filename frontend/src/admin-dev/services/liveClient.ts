@@ -721,6 +721,10 @@ export const opsLiveApi = {
         sourceTicketSubject: string | null;
         sourceTicketCategory: string | null;
         sourceTicketMessage: string | null;
+        sourceTicketStatus?: string | null;
+        sourceTicketPriority?: string | null;
+        sourceTicketPriorityLocked?: boolean;
+        sourceTicketAssigneeName?: string | null;
         orderId: string;
         orderToken: string;
         orderLookupCode: string;
@@ -741,6 +745,13 @@ export const opsLiveApi = {
         reason: string;
         reviewNotes: string;
         evidenceChecklist: Record<string, boolean>;
+        reviewStartedAt?: string | null;
+        reviewStartedByStaffId?: string | null;
+        reviewStartedByName?: string | null;
+        evidenceVerdict?: "valid" | "invalid" | null;
+        evidenceVerdictNotes?: string | null;
+        evidenceVerifiedAt?: string | null;
+        claimedEvidenceAttachmentIds?: string[];
         status: string;
         rawStatus: string;
         customerReturnAwb: string | null;
@@ -766,6 +777,50 @@ export const opsLiveApi = {
   ) =>
     opsJson<{ returnRequest: Record<string, unknown> }>(`/returns/${encodeURIComponent(returnCodeOrId)}`, {
       method: "PATCH",
+      typedConfirmationToken,
+      body: JSON.stringify({ ...payload, typedConfirmationToken }),
+    }),
+  startReturnReview: (returnCodeOrId: string, typedConfirmationToken: string) =>
+    opsJson<{
+      returnRequest: {
+        id: string;
+        returnCode: string;
+        status: string;
+        reviewStartedAt: string | null;
+        reviewStartedByStaffId: string | null;
+        reviewStartedByName: string | null;
+      };
+    }>(`/returns/${encodeURIComponent(returnCodeOrId)}/start-review`, {
+      method: "POST",
+      typedConfirmationToken,
+      body: JSON.stringify({ typedConfirmationToken }),
+    }),
+  verifyReturnEvidence: (
+    returnCodeOrId: string,
+    payload: {
+      checklist: Record<string, boolean>;
+      verdict: "valid" | "invalid";
+      notes?: string;
+    },
+    typedConfirmationToken: string
+  ) =>
+    opsJson<{
+      returnRequest: {
+        id: string;
+        returnCode: string;
+        evidenceVerdict: "valid" | "invalid" | null;
+        evidenceVerdictNotes: string | null;
+        evidenceVerifiedAt: string | null;
+        evidenceChecklist: Record<string, boolean>;
+      };
+      reopenedTicket: {
+        ticketCode: string;
+        status: string;
+        priority: string;
+        priorityLocked: boolean;
+      } | null;
+    }>(`/returns/${encodeURIComponent(returnCodeOrId)}/verify-evidence`, {
+      method: "POST",
       typedConfirmationToken,
       body: JSON.stringify({ ...payload, typedConfirmationToken }),
     }),
@@ -1816,6 +1871,7 @@ export const opsLiveApi = {
     priority?: string;
     category?: string;
     assigneeStaffId?: string;
+    assigneeQuery?: string;
     sort?: "oldest" | "newest";
     q?: string;
   }) =>
@@ -1825,7 +1881,10 @@ export const opsLiveApi = {
         id: string;
         ticketCode: string;
         category: string;
-        priority?: "low" | "normal" | "high" | "urgent";
+        priority?: "none" | "low" | "normal" | "high" | "urgent";
+        priorityLocked?: boolean;
+        reopenedFromReturnId?: string | null;
+        reopenedFromReturnCode?: string | null;
         assigneeStaffId?: string | null;
         assigneeName?: string | null;
         orderId: string | null;
@@ -1913,11 +1972,11 @@ export const opsLiveApi = {
     }),
   updateTicketPriority: (
     ticketCode: string,
-    priority: "low" | "normal" | "high" | "urgent"
+    priority: "none" | "low" | "normal" | "high" | "urgent"
   ) =>
     opsJson<{
       ticketCode: string;
-      priority: "low" | "normal" | "high" | "urgent";
+      priority: "none" | "low" | "normal" | "high" | "urgent";
       updatedAt: string;
     }>(`/tickets/${encodeURIComponent(ticketCode)}/priority`, {
       method: "PATCH",
@@ -1925,11 +1984,11 @@ export const opsLiveApi = {
     }),
   updateTicketMeta: (
     ticketCode: string,
-    payload: { priority?: "low" | "normal" | "high" | "urgent"; assigneeStaffId?: string | null }
+    payload: { priority?: "none" | "low" | "normal" | "high" | "urgent"; assigneeStaffId?: string | null }
   ) =>
     opsJson<{
       ticketCode: string;
-      priority: "low" | "normal" | "high" | "urgent";
+      priority: "none" | "low" | "normal" | "high" | "urgent";
       assigneeStaffId: string | null;
       updatedAt: string;
     }>(`/tickets/${encodeURIComponent(ticketCode)}`, {
@@ -1942,7 +2001,10 @@ export const opsLiveApi = {
         id: string;
         ticketCode: string;
         category: string;
-        priority?: "low" | "normal" | "high" | "urgent";
+        priority?: "none" | "low" | "normal" | "high" | "urgent";
+        priorityLocked?: boolean;
+        reopenedFromReturnId?: string | null;
+        reopenedFromReturnCode?: string | null;
         assigneeStaffId?: string | null;
         assigneeName?: string | null;
         linkedReturnId?: string | null;
@@ -2026,7 +2088,11 @@ export const opsLiveApi = {
     }),
   escalateTicketToReturn: (
     ticketCode: string,
-    payload: { requestType: "refund" | "size_exchange"; reason?: string }
+    payload: {
+      requestType: "refund" | "size_exchange";
+      reason?: string;
+      claimedAttachmentIds?: string[];
+    }
   ) =>
     opsJson<{
       historyEntries?: LiveTicketStatusHistoryItem[];

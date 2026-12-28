@@ -6,20 +6,30 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns3,
+  Lock,
+  ShieldAlert,
+  X,
+  ZoomIn,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   RETURN_EVIDENCE_CHECKLIST_ITEMS,
+  TICKET_PRIORITY_LABELS,
   formatReturnStatusLabel,
   formatTicketSourceBadge,
   normalizeReturnStatus,
   type ReturnLifecycleStatus,
+  type TicketPriority,
 } from "@aus/shared/contracts/common";
 import { StatusBadge } from "@common/components/States";
 import { formatDateWib, formatIdr } from "@common/format";
 import { useOps } from "../context/OpsContext";
 import { opsLiveApi } from "../services/liveClient";
+import {
+  getMockTicketSummary,
+  reopenMockTicketFromReturn,
+} from "./AdminTicketsPage";
 import { FilterPopover } from "../components/FilterPopover";
 import {
   FilterChecklistGroup,
@@ -59,6 +69,10 @@ interface ReturnDetailState {
   id: string;
   returnCode: string;
   sourceTicketCode: string | null;
+  sourceTicketStatus: string | null;
+  sourceTicketPriority: string | null;
+  sourceTicketPriorityLocked: boolean;
+  sourceTicketAssigneeName: string | null;
   orderToken: string;
   orderLookupCode: string;
   orderTotalIdr: number;
@@ -72,6 +86,11 @@ interface ReturnDetailState {
   reason: string;
   reviewNotes: string;
   evidenceChecklist: Record<string, boolean>;
+  reviewStartedAt: string | null;
+  reviewStartedByName: string | null;
+  evidenceVerdict: "valid" | "invalid" | null;
+  evidenceVerdictNotes: string | null;
+  evidenceVerifiedAt: string | null;
   status: ReturnLifecycleStatus;
   replacementAwb: string | null;
   evidenceAttachments: Array<{ id: string; name: string; url: string }>;
@@ -613,26 +632,42 @@ function mapMockReturnToDetail(
   );
   if (!m) return null;
   const linkedOrder = orders.find((o) => o.lookupCode === m.orderCode);
+  const ticketCode = linkedOrder?.linkedTicketCode ?? "TKT-7P2M9K";
+  const mockTkt = getMockTicketSummary(ticketCode);
+  const baseImg = m.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp";
+  const angleImg = baseImg.replace("01-hero.webp", "02-angle.webp");
   return {
     id: m.id,
     returnCode: m.code,
-    sourceTicketCode: linkedOrder?.linkedTicketCode ?? "TKT-7P2M9K",
+    sourceTicketCode: ticketCode,
+    sourceTicketStatus: mockTkt?.status ?? "open",
+    sourceTicketPriority: mockTkt?.priority ?? "none",
+    sourceTicketPriorityLocked: mockTkt?.priorityLocked ?? false,
+    sourceTicketAssigneeName: mockTkt?.assigneeName ?? null,
     orderToken: linkedOrder?.orderToken ?? "ord_tkn_B4nQ8yWrM3kP6vCx", // gitleaks:allow
     orderLookupCode: m.orderCode,
     orderTotalIdr: linkedOrder?.totalIdr ?? 1850000,
     customerName: "Protected",
     customerEmailMasked: "b***@aus.local",
     productName: m.item,
-    productImage: m.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+    productImage: baseImg,
     sizeEu: linkedOrder?.sizeEu ?? 42,
     requestedSizeEu: m.type === "size_exchange" ? (linkedOrder?.sizeEu ?? 42) + 1 : null,
     requestType: m.type,
     reason: m.reason,
     reviewNotes: "",
     evidenceChecklist: {},
+    reviewStartedAt: normalizeReturnStatus(m.status) === "pending_review" ? null : m.createdAt,
+    reviewStartedByName: normalizeReturnStatus(m.status) === "pending_review" ? null : "Dewi Kartika",
+    evidenceVerdict: null,
+    evidenceVerdictNotes: null,
+    evidenceVerifiedAt: null,
     status: normalizeReturnStatus(m.status),
     replacementAwb: m.replacementAwb ?? null,
-    evidenceAttachments: [],
+    evidenceAttachments: [
+      { id: "tka_mock_ev_1", name: "complaint-hero-proof.webp", url: baseImg },
+      { id: "tka_mock_ev_2", name: "complaint-angle-proof.webp", url: angleImg },
+    ],
     timeline: [
       {
         eventType: "RETURN_ESCALATED_FROM_TICKET",
@@ -654,7 +689,7 @@ export function AdminReturnDetailPage() {
     }
   }, [rawReturnCode]);
 
-  const { liveMode, role, returns: mockReturns, orders } = useOps();
+  const { liveMode, role, staffUser, returns: mockReturns, orders } = useOps();
   const canMutate = role !== "developer";
 
   // BUG-180-01 fix: resolve mock return synchronously so first paint never flashes "not found"
@@ -672,13 +707,39 @@ export function AdminReturnDetailPage() {
   const [checklist, setChecklist] = useState<Record<string, boolean>>(initialMock?.evidenceChecklist ?? {});
   const [awbDraft, setAwbDraft] = useState(initialMock?.replacementAwb ?? "");
   const [confirmNext, setConfirmNext] = useState<{ status: ReturnLifecycleStatus; label: string } | null>(null);
+  const [startReviewConfirmOpen, setStartReviewConfirmOpen] = useState(false);
+  const [verdictConfirm, setVerdictConfirm] = useState<"valid" | "invalid" | null>(null);
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (lightboxIdx === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxIdx(null);
+      if (!detail || detail.evidenceAttachments.length === 0) return;
+      if (e.key === "ArrowRight") {
+        setLightboxIdx((i) => (i === null ? null : (i + 1) % detail.evidenceAttachments.length));
+      }
+      if (e.key === "ArrowLeft") {
+        setLightboxIdx((i) =>
+          i === null
+            ? null
+            : (i - 1 + detail.evidenceAttachments.length) % detail.evidenceAttachments.length
+        );
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightboxIdx, detail]);
 
   useEffect(() => {
     setToast(null);
     setErrorMsg(null);
     setConfirmNext(null);
+    setStartReviewConfirmOpen(false);
+    setVerdictConfirm(null);
+    setLightboxIdx(null);
     setMockOverrides({});
 
     if (!liveMode) {
@@ -701,6 +762,10 @@ export function AdminReturnDetailPage() {
           id: r.id,
           returnCode: r.returnCode,
           sourceTicketCode: r.sourceTicketCode,
+          sourceTicketStatus: r.sourceTicketStatus ?? null,
+          sourceTicketPriority: r.sourceTicketPriority ?? null,
+          sourceTicketPriorityLocked: Boolean(r.sourceTicketPriorityLocked),
+          sourceTicketAssigneeName: r.sourceTicketAssigneeName ?? null,
           orderToken: r.orderToken,
           orderLookupCode: r.orderLookupCode,
           orderTotalIdr: r.orderTotalIdr,
@@ -714,6 +779,11 @@ export function AdminReturnDetailPage() {
           reason: r.reason,
           reviewNotes: r.reviewNotes ?? "",
           evidenceChecklist: r.evidenceChecklist ?? {},
+          reviewStartedAt: r.reviewStartedAt ?? null,
+          reviewStartedByName: r.reviewStartedByName ?? null,
+          evidenceVerdict: r.evidenceVerdict ?? null,
+          evidenceVerdictNotes: r.evidenceVerdictNotes ?? null,
+          evidenceVerifiedAt: r.evidenceVerifiedAt ?? null,
           status: normalizeReturnStatus(r.status),
           replacementAwb: r.replacementAwb,
           evidenceAttachments: r.evidenceAttachments ?? [],
@@ -777,11 +847,18 @@ export function AdminReturnDetailPage() {
   ];
   const currentIdx = steps.indexOf(detail.status);
   const nextStep = NEXT_STEP[detail.status](detail.requestType);
+  const reviewStarted = Boolean(detail.reviewStartedAt);
+  const checklistUnlocked = canMutate && reviewStarted;
+  const allChecksChecked = RETURN_EVIDENCE_CHECKLIST_ITEMS.every((item) => Boolean(checklist[item.id]));
   const canReject = canMutate && (detail.status === "pending_review" || detail.status === "reviewing");
 
   const handleSaveNotes = async () => {
     if (!canMutate) return;
     setErrorMsg(null);
+    if (!reviewStarted) {
+      setErrorMsg("Click Start Review to unlock evidence verification.");
+      return;
+    }
     if (liveMode) {
       try {
         await opsLiveApi.updateReturnDetail(
@@ -853,7 +930,18 @@ export function AdminReturnDetailPage() {
               Reject
             </button>
           )}
-          {canMutate && nextStep && (
+          {canMutate && !reviewStarted && (
+            <button
+              type="button"
+              data-testid="return-start-review-btn"
+              onClick={() => setStartReviewConfirmOpen(true)}
+              className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              Start Review
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
+          {canMutate && reviewStarted && nextStep && (
             <button
               type="button"
               data-testid="return-advance-btn"
@@ -907,14 +995,88 @@ export function AdminReturnDetailPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div className="lg:col-span-7 space-y-4">
-          <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
-            <h2 className="text-[15px] font-bold">Evidence Verification Checklist</h2>
-            <div className="space-y-2">
+          {detail.evidenceAttachments.length > 0 && (
+            <div
+              data-testid="return-evidence-gallery"
+              className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-[15px] font-bold">Carried-Over Complaint Evidence (.webp)</h2>
+                <span className="text-[11.5px] text-[var(--text-muted)]">
+                  Click any image to zoom &amp; re-inspect
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {detail.evidenceAttachments.map((att, idx) => (
+                  <button
+                    key={att.id}
+                    type="button"
+                    data-testid={`return-evidence-thumb-${idx}`}
+                    onClick={() => setLightboxIdx(idx)}
+                    className="group relative aspect-square rounded-[var(--radius-md)] overflow-hidden border border-[var(--border-strong)] bg-[var(--bg-canvas)] cursor-pointer text-left"
+                    aria-label={`Inspect ${att.name}`}
+                  >
+                    <img
+                      src={att.url}
+                      alt={att.name}
+                      className="w-full h-full object-cover"
+                    />
+                    <span className="absolute inset-x-0 bottom-0 bg-[#15110F]/70 text-white text-[10.5px] font-mono px-2 py-1 truncate flex items-center justify-between gap-1">
+                      <span className="truncate">{att.name}</span>
+                      <ZoomIn className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div
+            data-testid="return-evidence-checklist-card"
+            className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-[15px] font-bold">Evidence Verification Checklist</h2>
+              {detail.evidenceVerdict === "valid" && (
+                <StatusBadge tone="success">Proof Verified · Valid</StatusBadge>
+              )}
+              {detail.evidenceVerdict === "invalid" && (
+                <StatusBadge tone="danger">Proof Invalid · Ticket Re-opened</StatusBadge>
+              )}
+            </div>
+
+            {!reviewStarted && (
+              <div
+                role="status"
+                data-testid="return-checklist-locked-notice"
+                className="rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-[12.5px] font-medium text-[var(--text-secondary)] flex flex-wrap items-center justify-between gap-2"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  Click Start Review to unlock evidence verification
+                </span>
+                {canMutate && (
+                  <button
+                    type="button"
+                    onClick={() => setStartReviewConfirmOpen(true)}
+                    className="h-8 px-3 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[12px] font-semibold cursor-pointer"
+                  >
+                    Start Review
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className={`space-y-2 ${!checklistUnlocked ? "opacity-60" : ""}`}>
               {RETURN_EVIDENCE_CHECKLIST_ITEMS.map((item) => (
-                <label key={item.id} className="flex items-center gap-2.5 text-[13px] cursor-pointer">
+                <label
+                  key={item.id}
+                  className={`flex items-center gap-2.5 text-[13px] ${checklistUnlocked ? "cursor-pointer" : "cursor-not-allowed"}`}
+                >
                   <input
                     type="checkbox"
-                    disabled={!canMutate}
+                    data-testid={`return-check-${item.id}`}
+                    disabled={!checklistUnlocked}
                     checked={Boolean(checklist[item.id])}
                     onChange={(e) => setChecklist((c) => ({ ...c, [item.id]: e.target.checked }))}
                     className="w-4 h-4 accent-[var(--brand-primary-aa)]"
@@ -923,18 +1085,53 @@ export function AdminReturnDetailPage() {
                 </label>
               ))}
             </div>
+
+            {canMutate && (
+              <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="return-verdict-valid-btn"
+                  disabled={!checklistUnlocked || !allChecksChecked}
+                  onClick={() => {
+                    setErrorMsg(null);
+                    setVerdictConfirm("valid");
+                  }}
+                  className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--status-success-solid,#15803d)] hover:opacity-95 text-[#FFFDF9] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Check className="w-4 h-4" aria-hidden="true" />
+                  Mark Proof Valid
+                </button>
+                <button
+                  type="button"
+                  data-testid="return-verdict-invalid-btn"
+                  disabled={!checklistUnlocked}
+                  onClick={() => {
+                    if (!notesDraft.trim()) {
+                      setErrorMsg("Enter verification notes explaining why evidence is invalid before re-opening the ticket.");
+                      return;
+                    }
+                    setErrorMsg(null);
+                    setVerdictConfirm("invalid");
+                  }}
+                  className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--status-danger-ink)]/50 bg-[var(--status-danger-bg)] text-[var(--status-danger-ink)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <ShieldAlert className="w-4 h-4" aria-hidden="true" />
+                  Mark Proof Invalid &amp; Re-open Ticket
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
             <h2 className="text-[15px] font-bold">Admin Review Notes</h2>
             <textarea
               rows={4}
-              disabled={!canMutate}
+              disabled={!checklistUnlocked}
               data-testid="return-review-notes"
               value={notesDraft}
               onChange={(e) => setNotesDraft(e.target.value)}
-              placeholder="Document physical inspection findings, box condition, and decision rationale..."
-              className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
+              placeholder="Document physical inspection findings, evidence validity notes, and decision rationale..."
+              className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] disabled:opacity-60"
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-[12px] flex items-center gap-2">
@@ -951,34 +1148,73 @@ export function AdminReturnDetailPage() {
               {canMutate && (
                 <button
                   type="button"
+                  disabled={!checklistUnlocked}
                   data-testid="return-save-notes-btn"
                   onClick={() => void handleSaveNotes()}
-                  className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[12.5px] font-semibold cursor-pointer"
+                  className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[12.5px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   Save Checklist &amp; Notes
                 </button>
               )}
             </div>
           </div>
-
-          {detail.evidenceAttachments.length > 0 && (
-            <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
-              <h2 className="text-[15px] font-bold">Ticket Evidence Photos</h2>
-              <div className="flex flex-wrap gap-3">
-                {detail.evidenceAttachments.map((att) => (
-                  <img
-                    key={att.id}
-                    src={att.url}
-                    alt={att.name}
-                    className="w-24 h-24 rounded-[var(--radius-md)] object-cover border border-[var(--border-subtle)]"
-                  />
-                ))}
-              </div>
-            </div>
-          )}
         </div>
 
         <div className="lg:col-span-5 space-y-4">
+          {detail.sourceTicketCode && (
+            <div
+              data-testid="return-linked-ticket-card"
+              className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[15px] font-bold">Linked Support Ticket</h2>
+                <Link
+                  to={`/admin/tickets/${encodeURIComponent(detail.sourceTicketCode)}`}
+                  data-testid="return-open-source-ticket-link"
+                  className="text-[12px] font-semibold brand-link inline-flex items-center gap-0.5 hover:underline"
+                >
+                  Open {detail.sourceTicketCode} <ArrowUpRight className="w-3.5 h-3.5" />
+                </Link>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                <StatusBadge tone="neutral">
+                  {(detail.sourceTicketStatus ?? "open").replace(/_/g, " ")}
+                </StatusBadge>
+                <StatusBadge
+                  tone={
+                    detail.sourceTicketPriority === "urgent"
+                      ? "danger"
+                      : detail.sourceTicketPriority === "high"
+                        ? "warning"
+                        : detail.sourceTicketPriority === "normal"
+                          ? "info"
+                          : "neutral"
+                  }
+                >
+                  {TICKET_PRIORITY_LABELS[(detail.sourceTicketPriority as TicketPriority) ?? "none"] ??
+                    detail.sourceTicketPriority ??
+                    "None"}
+                  {detail.sourceTicketPriorityLocked ? " · Locked" : ""}
+                </StatusBadge>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-[12px] border-t border-[var(--border-subtle)] pt-2.5">
+                <div>
+                  <span className="text-[var(--text-muted)] block text-[11px]">Customer</span>
+                  <span className="font-semibold">{detail.customerName}</span>
+                  <span className="block font-mono text-[11px] text-[var(--text-muted)]">
+                    {detail.customerEmailMasked}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[var(--text-muted)] block text-[11px]">Responsible Admin</span>
+                  <span className="font-semibold">
+                    {detail.sourceTicketAssigneeName ?? "Unassigned"}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-[15px] font-bold">Linked Order Summary</h2>
@@ -1023,6 +1259,229 @@ export function AdminReturnDetailPage() {
           </div>
         </div>
       </div>
+
+      {startReviewConfirmOpen && (
+        <TypedConfirmCrudModal
+          open
+          onClose={() => setStartReviewConfirmOpen(false)}
+          title={`Start Review · ${detail.returnCode}`}
+          description="Type START REVIEW to unlock the Evidence Verification Checklist and audit-log the start of physical/evidence inspection."
+          expectedToken="START REVIEW"
+          diffs={[
+            { field: "evidenceChecklist", before: "Locked", after: "Unlocked" },
+            {
+              field: "status",
+              before: formatReturnStatusLabel(detail.status),
+              after: detail.status === "pending_review" ? "Reviewing" : formatReturnStatusLabel(detail.status),
+            },
+          ]}
+          onConfirm={async (token) => {
+            setStartReviewConfirmOpen(false);
+            setErrorMsg(null);
+            if (liveMode) {
+              try {
+                const res = await opsLiveApi.startReturnReview(detail.returnCode, token);
+                const r = res.returnRequest;
+                setLiveDetail((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        status: normalizeReturnStatus(r.status),
+                        reviewStartedAt: r.reviewStartedAt,
+                        reviewStartedByName: r.reviewStartedByName,
+                      }
+                    : prev
+                );
+                setToast(`Review started for ${detail.returnCode}. Evidence checklist unlocked.`);
+              } catch (err) {
+                setErrorMsg(err instanceof Error ? err.message : "Failed to start review.");
+              }
+            } else {
+              const nowIso = new Date().toISOString();
+              setMockOverrides((prev) => ({
+                ...prev,
+                status: detail.status === "pending_review" ? "reviewing" : detail.status,
+                reviewStartedAt: nowIso,
+                reviewStartedByName: staffUser?.fullName ?? "Staff",
+                timeline: [
+                  ...detail.timeline,
+                  {
+                    eventType: "RETURN_REVIEW_STARTED",
+                    actor: staffUser?.fullName ?? "Staff",
+                    atWib: formatDateWib(nowIso, true),
+                  },
+                ],
+              }));
+              setToast(`Review started for ${detail.returnCode}. Evidence checklist unlocked.`);
+            }
+          }}
+        />
+      )}
+
+      {verdictConfirm && (
+        <TypedConfirmCrudModal
+          open
+          onClose={() => setVerdictConfirm(null)}
+          title={
+            verdictConfirm === "valid"
+              ? `Confirm Valid Evidence · ${detail.returnCode}`
+              : `Invalid Evidence & Re-open Ticket · ${detail.returnCode}`
+          }
+          description={
+            verdictConfirm === "valid"
+              ? "Type VERIFY VALID to record valid evidence without re-opening the linked Support Ticket."
+              : "Type VERIFY INVALID to record insufficient evidence, notify the customer, re-open the linked Support Ticket, and permanently lock its priority to Urgent."
+          }
+          expectedToken={verdictConfirm === "valid" ? "VERIFY VALID" : "VERIFY INVALID"}
+          risk={verdictConfirm === "invalid" ? "destructive" : "standard"}
+          diffs={
+            verdictConfirm === "valid"
+              ? [
+                  { field: "evidenceVerdict", before: detail.evidenceVerdict ?? "Pending", after: "Valid" },
+                  { field: "linkedTicket", before: detail.sourceTicketCode ?? "—", after: "Unchanged" },
+                ]
+              : [
+                  { field: "evidenceVerdict", before: detail.evidenceVerdict ?? "Pending", after: "Invalid" },
+                  { field: "linkedTicket", before: detail.sourceTicketStatus ?? "closed", after: "Re-opened (Urgent · Locked)" },
+                ]
+          }
+          onConfirm={async (token) => {
+            const verdict = verdictConfirm;
+            setVerdictConfirm(null);
+            setErrorMsg(null);
+            if (liveMode) {
+              try {
+                const res = await opsLiveApi.verifyReturnEvidence(
+                  detail.returnCode,
+                  { checklist, verdict, notes: notesDraft.trim() },
+                  token
+                );
+                setLiveDetail((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        evidenceVerdict: res.returnRequest.evidenceVerdict,
+                        evidenceVerdictNotes: res.returnRequest.evidenceVerdictNotes,
+                        evidenceVerifiedAt: res.returnRequest.evidenceVerifiedAt,
+                        evidenceChecklist: res.returnRequest.evidenceChecklist,
+                        sourceTicketStatus: res.reopenedTicket?.status ?? prev.sourceTicketStatus,
+                        sourceTicketPriority: res.reopenedTicket?.priority ?? prev.sourceTicketPriority,
+                        sourceTicketPriorityLocked: res.reopenedTicket?.priorityLocked ?? prev.sourceTicketPriorityLocked,
+                      }
+                    : prev
+                );
+                setToast(
+                  verdict === "valid"
+                    ? "Evidence marked Valid. Proceed to return approval."
+                    : `Evidence marked Invalid. Ticket ${res.reopenedTicket?.ticketCode ?? detail.sourceTicketCode ?? ""} re-opened with permanently locked Urgent priority.`
+                );
+              } catch (err) {
+                setErrorMsg(err instanceof Error ? err.message : "Failed to verify evidence.");
+              }
+            } else {
+              const nowIso = new Date().toISOString();
+              const reopened =
+                verdict === "invalid" && detail.sourceTicketCode
+                  ? reopenMockTicketFromReturn(
+                      detail.sourceTicketCode,
+                      detail.returnCode,
+                      notesDraft.trim(),
+                      staffUser?.fullName ?? "Staff",
+                      role
+                    )
+                  : null;
+              setMockOverrides((prev) => ({
+                ...prev,
+                evidenceVerdict: verdict,
+                evidenceVerdictNotes: notesDraft.trim(),
+                evidenceVerifiedAt: nowIso,
+                evidenceChecklist: checklist,
+                sourceTicketStatus: reopened?.status ?? detail.sourceTicketStatus,
+                sourceTicketPriority: reopened?.priority ?? detail.sourceTicketPriority,
+                sourceTicketPriorityLocked: reopened?.priorityLocked ?? detail.sourceTicketPriorityLocked,
+                timeline: [
+                  ...detail.timeline,
+                  {
+                    eventType:
+                      verdict === "valid"
+                        ? "RETURN_EVIDENCE_VERIFIED_VALID"
+                        : "RETURN_EVIDENCE_VERIFIED_INVALID",
+                    actor: staffUser?.fullName ?? "Staff",
+                    atWib: formatDateWib(nowIso, true),
+                  },
+                ],
+              }));
+              setToast(
+                verdict === "valid"
+                  ? "Evidence marked Valid. Proceed to return approval."
+                  : `Evidence marked Invalid. Ticket ${detail.sourceTicketCode ?? ""} re-opened with permanently locked Urgent priority.`
+              );
+            }
+          }}
+        />
+      )}
+
+      {lightboxIdx !== null && detail.evidenceAttachments[lightboxIdx] && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Evidence image lightbox"
+          data-testid="return-evidence-lightbox"
+          className="fixed inset-0 z-[90] bg-black/85 flex items-center justify-center p-4 sm:p-6"
+          onClick={() => setLightboxIdx(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-3xl w-full space-y-3 text-center"
+          >
+            <button
+              type="button"
+              aria-label="Close lightbox"
+              data-testid="return-lightbox-close"
+              onClick={() => setLightboxIdx(null)}
+              className="absolute -top-2 right-0 w-9 h-9 rounded-full bg-black/70 text-white hover:bg-black flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+            <img
+              src={detail.evidenceAttachments[lightboxIdx]!.url}
+              alt={detail.evidenceAttachments[lightboxIdx]!.name}
+              className="max-h-[75vh] mx-auto rounded-[var(--radius-lg)] border border-white/20 bg-white/95 p-3"
+            />
+            <div className="flex items-center justify-center gap-3 text-white text-[12px] font-mono">
+              <button
+                type="button"
+                aria-label="Previous evidence image"
+                disabled={detail.evidenceAttachments.length <= 1}
+                onClick={() =>
+                  setLightboxIdx(
+                    (lightboxIdx - 1 + detail.evidenceAttachments.length) %
+                      detail.evidenceAttachments.length
+                  )
+                }
+                className="w-8 h-8 rounded-full border border-white/30 flex items-center justify-center disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+              </button>
+              <span>
+                {detail.evidenceAttachments[lightboxIdx]!.name} ({lightboxIdx + 1}/
+                {detail.evidenceAttachments.length})
+              </span>
+              <button
+                type="button"
+                aria-label="Next evidence image"
+                disabled={detail.evidenceAttachments.length <= 1}
+                onClick={() =>
+                  setLightboxIdx((lightboxIdx + 1) % detail.evidenceAttachments.length)
+                }
+                className="w-8 h-8 rounded-full border border-white/30 flex items-center justify-center disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {confirmNext && (
         <TypedConfirmCrudModal

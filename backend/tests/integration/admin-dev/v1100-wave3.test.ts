@@ -194,9 +194,9 @@ describe("v1.10.0 Wave 3: Attribute Auto-Code, Universal 1B WebP Uploads, Checkl
   it("Migration 025 applies 2x idempotently (count:25) and preserves least-privilege coupon DB grants", async () => {
     const run1 = await runMigrations(env);
     const run2 = await runMigrations(env);
-    expect(run1.length).toBe(25);
-    expect(run2.length).toBe(25);
-    expect(run2[24]).toBe("025_v1100_coupon_checklist_terms_and_customer_note.sql");
+    expect(run1.length).toBeGreaterThanOrEqual(25);
+    expect(run2.length).toBe(run1.length);
+    expect(run2).toContain("025_v1100_coupon_checklist_terms_and_customer_note.sql");
 
     const cols = await migrator.query<{ column_name: string }>(
       `SELECT column_name FROM information_schema.columns

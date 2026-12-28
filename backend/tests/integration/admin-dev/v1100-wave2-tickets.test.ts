@@ -187,9 +187,9 @@ describe("v1.10.0 Wave 2: Support Tickets Low Priority, Closed Lock, Auto-Close,
     const olderTicket = await createCustTicket("shipping_delivery", "W2 Older Shipping Inquiry");
     const newerTicket = await createCustTicket("size_exchange", "W2 Newer Size Exchange");
 
-    // Preserve customer auto-default priority rules
-    expect(olderTicket.priority).toBe("normal");
-    expect(newerTicket.priority).toBe("high");
+    // v1.10.0 Wave 9 (FR-1100-32): all incoming customer support tickets default to 'none' priority
+    expect(olderTicket.priority).toBe("none");
+    expect(newerTicket.priority).toBe("none");
 
     // Make timestamps cleanly separated so sort ordering is deterministic
     await migrator.query(

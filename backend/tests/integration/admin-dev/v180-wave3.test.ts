@@ -372,10 +372,11 @@ describe("v1.8.0 Wave 3: default_shoe_box, exclusive Focus Chat 2B + product URL
     const prTicket = await createCustTicket("product_problem", "Box torn inside parcel");
     const shTicket = await createCustTicket("shipping_delivery", "ETA check for Bandung");
 
-    expect(szTicket.priority).toBe("high");
-    expect(dfTicket.priority).toBe("high");
-    expect(prTicket.priority).toBe("high");
-    expect(shTicket.priority).toBe("normal");
+    // v1.10.0 Wave 9 (FR-1100-32): all incoming customer tickets start with priority 'none'
+    expect(szTicket.priority).toBe("none");
+    expect(dfTicket.priority).toBe("none");
+    expect(prTicket.priority).toBe("none");
+    expect(shTicket.priority).toBe("none");
 
     // Unassigned reply & priority change -> 409 TICKET_NOT_CLAIMED
     const unassignedReply = await opsCtx.app.inject({
@@ -394,7 +395,7 @@ describe("v1.8.0 Wave 3: default_shoe_box, exclusive Focus Chat 2B + product URL
       payload: { priority: "urgent" },
     });
     expect(unassignedPriority.statusCode).toBe(409);
-    expect(unassignedPriority.json().error).toBe("TICKET_NOT_CLAIMED");
+    expect(unassignedPriority.json().error).toBe("TICKET_UNASSIGNED");
 
     // Developer cannot take ticket -> 403
     const devTake = await opsCtx.app.inject({
@@ -430,7 +431,7 @@ describe("v1.8.0 Wave 3: default_shoe_box, exclusive Focus Chat 2B + product URL
       headers: { cookie: managerCookie, "x-typed-confirmation-token": szTicket.ticketCode },
     });
     expect(otherTake.statusCode).toBe(409);
-    expect(otherTake.json().error).toBe("TICKET_OWNED_BY_OTHER_ADMIN");
+    expect(otherTake.json().error).toBe("TICKET_ALREADY_ASSIGNED");
 
     const otherPriority = await opsCtx.app.inject({
       method: "PATCH",
@@ -438,7 +439,8 @@ describe("v1.8.0 Wave 3: default_shoe_box, exclusive Focus Chat 2B + product URL
       headers: { cookie: managerCookie },
       payload: { priority: "urgent" },
     });
-    expect(otherPriority.statusCode).toBe(409);
+    expect(otherPriority.statusCode).toBe(403);
+    expect(otherPriority.json().error).toBe("TICKET_NOT_OWNER");
 
     const devPriority = await opsCtx.app.inject({
       method: "PATCH",

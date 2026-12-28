@@ -332,14 +332,15 @@ describe("v1.6.0 Wave 3: Chats, Support Tickets (priority/assignee/evidence), An
     });
     expect(devPatch.statusCode).toBe(403);
 
-    // Non-owner Manager cannot mutate priority (409 TICKET_OWNED_BY_OTHER_ADMIN; owner-only per v1.8.0 FR-180-09)
+    // Non-owner Manager cannot mutate priority (403 TICKET_NOT_OWNER per v1.10.0 Wave 9 FR-1100-32)
     const mgrPatch = await opsCtx.app.inject({
       method: "PATCH",
       url: `/api/ops/tickets/${ticketCode}`,
       headers: { cookie: managerCookie },
       payload: { priority: "urgent" },
     });
-    expect(mgrPatch.statusCode).toBe(409);
+    expect(mgrPatch.statusCode).toBe(403);
+    expect(mgrPatch.json().error).toBe("TICKET_NOT_OWNER");
 
     // Owning admin (staff1) updates priority to urgent
     const ownerPatch = await opsCtx.app.inject({
