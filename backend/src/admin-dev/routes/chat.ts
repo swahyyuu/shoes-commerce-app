@@ -29,6 +29,8 @@ export interface OpsChatRoutesDeps {
 }
 
 const ChatListQuerySchema = z.object({
+  scope: z.enum(["general", "focus"]).optional(),
+  generalStatus: z.enum(["all", "open", "unanswered", "resolved"]).optional(),
   status: z.enum(["open", "waiting_customer", "resolved", "closed"]).optional(),
   tab: z
     .enum(["all", "open", "unanswered", "focus", "assigned_focus", "my_focus", "unassigned", "resolved"])
@@ -83,6 +85,20 @@ export async function registerOpsChatRoutes(
     const params: unknown[] = [];
     const where: string[] = [];
 
+    if (query.scope === "general") {
+      where.push("ct.focus_staff_id IS NULL");
+    } else if (query.scope === "focus") {
+      where.push("ct.focus_staff_id IS NOT NULL");
+    }
+    if (query.generalStatus === "open") {
+      where.push("ct.status = 'open'");
+    } else if (query.generalStatus === "unanswered") {
+      where.push(
+        "ct.status NOT IN ('resolved', 'closed') AND (ct.unanswered_since IS NOT NULL OR lm.sender_type = 'customer' OR (lm.id IS NULL AND ct.status = 'open'))"
+      );
+    } else if (query.generalStatus === "resolved") {
+      where.push("ct.status IN ('resolved', 'closed')");
+    }
     if (query.status) {
       params.push(query.status);
       where.push(`ct.status = $${params.length}`);
@@ -91,7 +107,7 @@ export async function registerOpsChatRoutes(
       where.push("ct.status = 'open'");
     } else if (query.tab === "unanswered") {
       where.push(
-        "(ct.unanswered_since IS NOT NULL OR (lm.sender_type = 'customer' AND ct.status IN ('open', 'waiting_customer')))"
+        "ct.status NOT IN ('resolved', 'closed') AND (ct.unanswered_since IS NOT NULL OR lm.sender_type = 'customer' OR (lm.id IS NULL AND ct.status = 'open'))"
       );
     } else if (query.tab === "assigned_focus") {
       where.push("ct.focus_staff_id IS NOT NULL");
@@ -157,14 +173,14 @@ export async function registerOpsChatRoutes(
          lm.body AS last_body,
          lm.sender_display_name AS last_sender_name,
          lm.sender_type AS last_sender_type,
-         CASE WHEN ct.unanswered_since IS NOT NULL OR (lm.sender_type = 'customer' AND ct.status IN ('open', 'waiting_customer')) THEN 1 ELSE 0 END::int AS unread_count
+         CASE WHEN ct.status NOT IN ('resolved', 'closed') AND (ct.unanswered_since IS NOT NULL OR lm.sender_type = 'customer' OR (lm.id IS NULL AND ct.status = 'open')) THEN 1 ELSE 0 END::int AS unread_count
        FROM commerce.chat_threads ct
        JOIN auth_customer.users u ON u.id = ct.user_id
        LEFT JOIN commerce.products p ON p.id = ct.product_id
        LEFT JOIN auth_staff.staff_accounts sa ON sa.id = ct.assigned_staff_id
        LEFT JOIN auth_staff.staff_accounts fa ON fa.id = ct.focus_staff_id
        LEFT JOIN LATERAL (
-         SELECT body, sender_display_name, sender_type
+         SELECT id, body, sender_display_name, sender_type
          FROM commerce.chat_messages
          WHERE thread_id = ct.id
          ORDER BY created_at DESC

@@ -524,17 +524,21 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await shell.loginAs("dev@aus.local", "482917");
     await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
 
-    // 1. Customer Chat Inbox (v1.7.0 W3: removed export/settings/dropdown, Focus Mode & Unanswered tabs, Developer read-only)
+    // 1. Customer Chat Inbox (v1.10.0 W6: separated General Chats & Focus Mode tab pages, Developer read-only)
     await navigateViaSidebar(page, "Chats");
-    await expect(page.getByRole("heading", { name: "Customer Chat Inbox" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "General Chats" })).toBeVisible();
     await expect(page.getByText(/UI State:/i)).toHaveCount(0);
     await expect(page.getByTestId("chats-export-btn")).toHaveCount(0);
     await expect(page.getByTestId("chats-settings-btn")).toHaveCount(0);
     await expect(page.getByTestId("chats-new-btn")).toHaveCount(0);
+    await expect(page.getByTestId("chats-page-tab-general")).toBeVisible();
+    await expect(page.getByTestId("chats-page-tab-focus")).toBeVisible();
     await expect(page.getByTestId("chats-filter-unanswered")).toBeVisible();
+    await expect(page.getByTestId("chats-developer-readonly-notice")).toBeVisible();
+    await page.getByTestId("chats-page-tab-focus").click();
+    await expect(page).toHaveURL(/\/admin\/chats\/focus$/);
     await expect(page.getByTestId("chats-filter-assigned-focus")).toBeVisible();
     await expect(page.getByTestId("chats-filter-my-focus")).toBeVisible();
-    await expect(page.getByTestId("chats-developer-readonly-notice")).toBeVisible();
     await expect(page.locator("body")).not.toContainText("Replying as");
 
     // 2. Support Tickets (v1.7.0 W3: removed export/settings, 4 KPIs, 5 tabs, 3-column workspace)
@@ -824,13 +828,17 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     const prodHref = await prodCard.getAttribute("href");
     expect(prodHref).toMatch(/\/(local|imported)\/[a-z0-9-]+-\d{18,20}-\d{18,20}$/);
 
-    // Thread 2 is focused by Budi Santoso -> Manager sees read-only lock banner + Reassign Focus button
+    // Thread 2 is focused by Budi Santoso -> lives on Focus Mode tab page with read-only lock banner + Reassign Focus
+    await page.getByTestId("chats-page-tab-focus").click();
+    await expect(page).toHaveURL(/\/admin\/chats\/focus$/);
     await page.getByTestId("chat-thread-cht_2_M4qL9vCxR2kP7wTz").click();
     await expect(page.getByTestId("chats-focus-lock-banner")).toContainText("Budi Santoso");
     await expect(page.getByTestId("chats-reassign-focus-btn")).toBeVisible();
     await expect(page.getByTestId("chats-reply-input")).toBeDisabled();
 
-    // Thread 1 is unfocused -> Manager enables Focus Chat via auto-CAPSLOCK typed double-confirm
+    // Thread 1 is unfocused -> lives on General Chats; Manager enables Focus Chat via auto-CAPSLOCK typed double-confirm
+    await page.getByTestId("chats-page-tab-general").click();
+    await expect(page).toHaveURL(/\/admin\/chats\/general$/);
     await page.getByTestId("chat-thread-cht_1_K8mP2xLqR7vN4wTz").click();
     await page.getByTestId("chats-focus-toggle-btn").click();
     const focusConfirmInput = page.getByTestId("typed-confirm-input");
@@ -838,6 +846,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await focusConfirmInput.fill("focus chat");
     await expect(focusConfirmInput).toHaveValue("FOCUS CHAT");
     await page.getByTestId("typed-confirm-submit").click();
+    await page.getByTestId("chats-page-tab-focus").click();
     await page.getByTestId("chats-filter-my-focus").click();
     await expect(page.getByTestId("chats-focus-toggle-btn")).toContainText("Release Focus");
 
@@ -1562,7 +1571,11 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     const isDesktop = vp.width >= 1024;
     const assertPortalInViewport = async (portal: ReturnType<typeof page.getByTestId>) => {
       await expect(portal).toBeVisible();
-      const directBody = await portal.evaluate((el) => el.parentElement === document.body);
+      const directBody = await portal.evaluate(
+        (el) =>
+          el.parentElement === document.body ||
+          el.closest('[data-testid="filter-modal-backdrop"]')?.parentElement === document.body
+      );
       expect(directBody).toBe(true);
       const box = await portal.boundingBox();
       expect(box).not.toBeNull();
@@ -1659,7 +1672,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await ordersFilterBtn.click();
     const ordersPortal = page.getByTestId("filter-popover-portal");
     await assertPortalInViewport(ordersPortal);
-    await expect(ordersPortal.getByText("Column View")).toBeVisible();
+    await expect(ordersPortal.getByRole("group", { name: "Column View" })).toBeVisible();
     await expect(ordersPortal.getByTestId("orders-filter-status-group")).toBeVisible();
     await expect(ordersPortal.getByLabel("Filter orders from date")).toBeVisible();
     await expect(ordersPortal.getByLabel("Sort incoming orders")).toBeVisible();
@@ -2513,8 +2526,10 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       await page.keyboard.press("Escape");
     }
 
-    // 3. Chats Assigned Focus (read-only non-owner) + My Focus + Auto-CAPSLOCK typed confirm
+    // 3. Chats separated tab pages: General Chats (All/Open/Unanswered/Resolved) & Focus Mode (Assigned Focus / My Focus)
     await spaGo("/admin/chats");
+    await page.getByTestId("chats-page-tab-focus").click();
+    await expect(page).toHaveURL(/\/admin\/chats\/focus$/);
     await page.getByTestId("chats-filter-assigned-focus").click();
     await expect(page.getByTestId("chats-focus-lock-banner")).toContainText("Budi Santoso");
     await expect(page.getByTestId("chats-focus-lock-banner")).toContainText(/Read-only/i);
@@ -2530,15 +2545,17 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
         fullPage: true,
       });
     }
-    await assertCleanAxe("admin:/admin/chats:assigned-focus", "light");
-    await assertCleanAxe("admin:/admin/chats:assigned-focus", "dark");
+    await assertCleanAxe("admin:/admin/chats/focus:assigned-focus", "light");
+    await assertCleanAxe("admin:/admin/chats/focus:assigned-focus", "dark");
     await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
 
     // Empty My Focus initially for manager
     await page.getByTestId("chats-filter-my-focus").click();
     await expect(page.getByText(/You have not focused any chats yet/i)).toBeVisible();
 
-    // Switch back to All -> click unfocused thread -> Focus Chat -> auto-CAPSLOCK double confirm
+    // Switch back to General Chats -> click unfocused thread -> Focus Chat -> auto-CAPSLOCK double confirm
+    await page.getByTestId("chats-page-tab-general").click();
+    await expect(page).toHaveURL(/\/admin\/chats\/general$/);
     await page.getByTestId("chats-filter-all").click();
     await page.getByTestId("chat-thread-cht_1_K8mP2xLqR7vN4wTz").click();
     await page.getByTestId("chats-focus-toggle-btn").click();
@@ -2558,7 +2575,8 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     }
     await submitBtn.click();
 
-    // Now appears in My Focus with Release Focus control
+    // Now appears in Focus Mode -> My Focus with Release Focus control
+    await page.getByTestId("chats-page-tab-focus").click();
     await page.getByTestId("chats-filter-my-focus").click();
     await expect(page.getByTestId("chat-thread-cht_1_K8mP2xLqR7vN4wTz")).toBeVisible();
     await expect(page.getByTestId("chats-focus-toggle-btn")).toContainText("Release Focus");
@@ -2568,6 +2586,213 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
         fullPage: false,
       });
     }
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow, `${testInfo.project.name} horizontal overflow`).toBeLessThanOrEqual(0);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("J-29 @mock v1.10.0 Wave 6: Full Audit exports, split independent Filters modal, PII Vault multi-select, separated Chats tabs & 6 Action Detail pages", async ({
+    page,
+  }, testInfo) => {
+    const isDesktop = (page.viewportSize()?.width ?? 1440) >= 1024;
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await page.evaluate((t) => {
+        window.localStorage.setItem("aus-theme", t);
+        document.documentElement.setAttribute("data-theme", t);
+        document.documentElement.style.colorScheme = t;
+      }, theme);
+      await page.waitForTimeout(80);
+      const res = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze();
+      const serious = res.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(
+        serious,
+        `${label} [${theme}] axe-core: ${serious.map((v) => `${v.id}(${v.impact})`).join(", ")}`
+      ).toEqual([]);
+    };
+
+    const spaGo = async (route: string) => {
+      await page.evaluate((to) => {
+        window.history.pushState({}, "", to);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, route);
+      await page.waitForTimeout(150);
+    };
+
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("dev@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    // 1. Developer Full Audit Generate Report (.html/.csv/.pdf) + Action Detail Page
+    await spaGo("/dev/audit");
+    await expect(page.getByTestId("audit-page-all")).toBeVisible();
+    const fullExportBtn = page.getByTestId("audit-generate-report-btn-all");
+    await expect(fullExportBtn).toBeVisible();
+    await fullExportBtn.click();
+    await expect(page.getByTestId("audit-generate-report-btn-all-html")).toBeVisible();
+    await expect(page.getByTestId("audit-generate-report-btn-all-csv")).toBeVisible();
+    await expect(page.getByTestId("audit-generate-report-btn-all-pdf")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w6/dev-full-audit-export.png",
+        fullPage: false,
+      });
+    }
+    await page.keyboard.press("Escape");
+
+    // 2. Split Independent Filters Pop-Up Modal (2-col on desktop, stacked on mobile, nested autocomplete does not close)
+    await spaGo("/admin/orders");
+    await page.getByTestId("orders-more-filters-btn").click();
+    const splitModal = page.getByTestId("filter-popover-portal");
+    await expect(splitModal).toBeVisible();
+    await expect(splitModal).toHaveAttribute("aria-modal", "true");
+    expect(await splitModal.evaluate((el) => getComputedStyle(el).transitionProperty)).toBe("none");
+    await expect(splitModal.getByRole("complementary", { name: "Filter sections" })).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w6/ops-split-filter-modal-desktop.png",
+        fullPage: false,
+      });
+    } else {
+      await page.screenshot({
+        path: "../tmp/v1100-w6/ops-split-filter-modal-mobile.png",
+        fullPage: false,
+      });
+    }
+    await assertCleanAxe("ops:split-filter-modal", "light");
+    await assertCleanAxe("ops:split-filter-modal", "dark");
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    await page.keyboard.press("Escape");
+
+    // Verify nested AdminSearchAutocomplete inside Dashboard Recent Orders split modal does NOT dismiss modal
+    await spaGo("/admin/dashboard");
+    await page.getByTestId("recent-orders-kebab-btn").click();
+    await expect(page.getByTestId("filter-popover-portal")).toBeVisible();
+    const nestedSearch = page.getByTestId("recent-orders-code-search");
+    await nestedSearch.click();
+    await nestedSearch.fill("AUS");
+    const listbox = page.getByTestId("recent-orders-code-search-listbox");
+    await expect(listbox).toBeVisible();
+    await listbox.getByRole("option").first().click();
+    await expect(page.getByTestId("filter-popover-portal")).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // 3. Developer PII Vault multi-select checklist filters (masked PII preserved)
+    await spaGo("/dev/customers");
+    await page.getByTestId("pii-directory-filter-btn").click();
+    const piiDirModal = page.getByTestId("filter-popover-portal");
+    await expect(piiDirModal).toBeVisible();
+    expect(await piiDirModal.locator('input[type="checkbox"]').count()).toBeGreaterThanOrEqual(6);
+    await expect(piiDirModal.getByTestId("pii-dir-verification-group")).toBeVisible();
+    await expect(piiDirModal.getByTestId("pii-dir-province-group")).toBeVisible();
+    await expect(piiDirModal.getByTestId("pii-dir-orders-group")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w6/dev-pii-vault-multifilter.png",
+        fullPage: false,
+      });
+    }
+    await page.keyboard.press("Escape");
+
+    await page.getByTestId("pii-history-filter-btn").scrollIntoViewIfNeeded();
+    await page.getByTestId("pii-history-filter-btn").click();
+    const piiHistModal = page.getByTestId("filter-popover-portal");
+    await expect(piiHistModal).toBeVisible();
+    expect(await piiHistModal.locator('input[type="checkbox"]').count()).toBeGreaterThanOrEqual(6);
+    await page.keyboard.press("Escape");
+
+    // 4. Chats separated General Chats vs Focus Mode tab pages
+    await spaGo("/admin/chats");
+    await expect(page.getByRole("heading", { name: "General Chats" })).toBeVisible();
+    await expect(page.getByTestId("chats-filter-all")).toBeVisible();
+    await expect(page.getByTestId("chats-filter-open")).toBeVisible();
+    await expect(page.getByTestId("chats-filter-unanswered")).toBeVisible();
+    await expect(page.getByTestId("chats-filter-resolved")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w6/ops-chats-general-tabs.png",
+        fullPage: false,
+      });
+    }
+    await page.getByTestId("chats-page-tab-focus").click();
+    await expect(page).toHaveURL(/\/admin\/chats\/focus$/);
+    await expect(page.getByRole("heading", { name: "Focus Mode Chats" })).toBeVisible();
+    await expect(page.getByTestId("chats-filter-my-focus")).toBeVisible();
+    await expect(page.getByTestId("chats-filter-assigned-focus")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w6/ops-chats-focus-page.png",
+        fullPage: false,
+      });
+    } else {
+      await page.screenshot({
+        path: "../tmp/v1100-w6/ops-w6-mobile.png",
+        fullPage: true,
+      });
+    }
+
+    // 5. All 6 Action Detail Pages (open via View Details link, copy Event ID, reload preserves route, axe clean)
+    const detailChecks: Array<{ listRoute: string; scope: string }> = [
+      { listRoute: "/admin/audit/orders", scope: "order" },
+      { listRoute: "/admin/audit/products", scope: "product" },
+      { listRoute: "/dev/audit", scope: "full" },
+      { listRoute: "/admin/staff", scope: "staff_history" },
+      { listRoute: "/dev/admins", scope: "admins_history" },
+    ];
+    for (const check of detailChecks) {
+      await spaGo(check.listRoute);
+      const firstDetail = page
+        .locator('[data-testid^="audit-view-detail-"], [data-testid^="history-view-detail-"]')
+        .first();
+      await firstDetail.scrollIntoViewIfNeeded();
+      await firstDetail.click();
+      await expect(page.getByTestId(`audit-detail-page-${check.scope}`)).toBeVisible();
+      if (check.scope === "order") {
+        await page.getByTestId("audit-detail-copy-id").click();
+        await expect(page.getByTestId("audit-detail-copy-id")).toContainText("Copied");
+        if (isDesktop) {
+          await page.screenshot({
+            path: "../tmp/v1100-w6/ops-audit-action-detail.png",
+            fullPage: false,
+          });
+        }
+        await assertCleanAxe("ops:audit-detail-order", "light");
+        await assertCleanAxe("ops:audit-detail-order", "dark");
+        await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+      }
+      const overflowDetail = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      );
+      expect(overflowDetail, `${check.scope} detail overflow`).toBeLessThanOrEqual(0);
+    }
+
+    // Also verify Chat Audit detail route resolves cleanly (with 404 card or detail content)
+    await spaGo("/admin/audit/chats/aud_chat_sample_missing");
+    await expect(page.getByTestId("audit-detail-page-chat")).toBeVisible();
+
+    // Verify Manager is 403-blocked from Full Audit Generate Report & Action Detail
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await spaGo("/dev/audit");
+    await expect(page.getByTestId("audit-generate-report-btn-all")).toHaveCount(0);
+    await expect(page.getByText(/403/)).toBeVisible();
+    await spaGo("/dev/admins/history/aud_6_M9kL2pRsT4vX");
+    await expect(page.getByText(/403/)).toBeVisible();
 
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth

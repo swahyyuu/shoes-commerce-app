@@ -277,6 +277,9 @@ const AuditListQuerySchema = z.object({
   actorRole: multiQueryEnumSchema(
     z.enum(["ordinary_admin", "admin_manager", "developer", "system"])
   ),
+  auditScope: multiQueryEnumSchema(
+    z.enum(["orders", "products", "chats", "accounts", "governance"])
+  ),
   category: z.enum(["all", "admin_accounts"]).default("all"),
   q: z.string().trim().max(80).optional(),
   startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -284,6 +287,103 @@ const AuditListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
   page: z.coerce.number().int().min(1).default(1),
 });
+
+const PiiVaultListQuerySchema = z.object({
+  q: z.string().trim().max(80).optional(),
+  status: multiQueryEnumSchema(z.enum(["active", "dormant", "suspended", "anonymized"])),
+  verification: multiQueryEnumSchema(
+    z.enum(["email_verified", "email_unverified", "phone_verified", "phone_unverified"])
+  ),
+  province: multiQueryEnumSchema(z.string().trim().min(1).max(80)),
+  orderActivity: multiQueryEnumSchema(z.enum(["with_orders", "no_orders"])),
+  targetCustomerId: multiQueryEnumSchema(z.string().trim().min(1).max(64)),
+});
+
+const PiiVaultAuditQuerySchema = z.object({
+  category: multiQueryEnumSchema(
+    z.enum(["access_opened", "policy_changes", "record_views", "blocked_405"])
+  ),
+  eventType: multiQueryEnumSchema(z.string().trim().min(1).max(80)),
+  actorRole: multiQueryEnumSchema(
+    z.enum(["ordinary_admin", "admin_manager", "developer", "system"])
+  ),
+  outcome: multiQueryEnumSchema(z.enum(["allowed", "blocked", "denied"])),
+  targetId: multiQueryEnumSchema(z.string().trim().min(1).max(80)),
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  q: z.string().trim().max(80).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(200).default(20),
+});
+
+const AUDIT_SCOPE_SQL: Record<string, string> = {
+  orders: "a.target_type IN ('order','return_exchange') AND a.event_type <> 'ORDER_PII_VIEWED'",
+  products: "(a.target_type IN ('product','variant','csv_import','product_csv_import') OR a.event_type LIKE 'PRODUCT_%' OR a.event_type LIKE 'CSV_IMPORT_%')",
+  chats: "(a.target_type IN ('chat','chat_thread') OR a.event_type LIKE 'CHAT_%')",
+  accounts: "a.target_type = 'staff_account'",
+  governance: "(a.target_type IN ('fee_config','platform_settings','customer_pii','pii_grant','audit_export') OR a.event_type LIKE 'PII_%' OR a.event_type LIKE 'FEE_%')",
+};
+
+const SENSITIVE_AUDIT_KEY_RE =
+  /(password|passcode|hash|secret|token|cookie|session|totp|recovery|otp|private_key|authorization|bearer|api_key|credential|signature|email|phone|street|address)/i;
+
+function maskEmailSimple(email: string | null | undefined): string {
+  if (!email) return "";
+  const [local, domain] = email.split("@");
+  if (!domain) return "***";
+  const prefix = (local ?? "").slice(0, 2);
+  return `${prefix}***@${domain}`;
+}
+
+function redactAuditString(v: string): string {
+  return v
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[REDACTED_EMAIL]")
+    .replace(/(?:\+62|62|0)8\d{7,11}/g, "[REDACTED_PHONE]")
+    .replace(/\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]");
+}
+
+function redactAuditPayload(val: unknown, depth = 0): unknown {
+  if (val === null || val === undefined) return val;
+  if (depth > 8) return "[TRUNCATED]";
+  if (typeof val === "string") return redactAuditString(val);
+  if (typeof val !== "object") return val;
+  if (Array.isArray(val)) return val.map((item) => redactAuditPayload(item, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+    out[k] = SENSITIVE_AUDIT_KEY_RE.test(k) ? "[REDACTED]" : redactAuditPayload(v, depth + 1);
+  }
+  return out;
+}
+
+function deriveAuditOutcome(eventType: string, afterJson: unknown): "success" | "blocked" | "failure" {
+  const upper = eventType.toUpperCase();
+  if (upper.includes("BLOCKED") || upper.includes("DENIED") || upper.includes("FORBIDDEN")) {
+    return "blocked";
+  }
+  if (upper.includes("FAILED") || upper.includes("ERROR")) {
+    return "failure";
+  }
+  if (afterJson && typeof afterJson === "object") {
+    const rec = afterJson as Record<string, unknown>;
+    const outcomeStr = String(rec.outcome ?? "").toLowerCase();
+    if (outcomeStr.includes("405") || outcomeStr.includes("403") || outcomeStr.includes("denied") || outcomeStr.includes("blocked")) {
+      return "blocked";
+    }
+  }
+  return "success";
+}
+
+function buildRelatedRoute(targetType: string, targetId: string, scope: string): string | null {
+  if (!targetId || targetId.includes("*")) return null;
+  if (targetType === "order") return `/admin/orders?q=${encodeURIComponent(targetId)}`;
+  if (targetType === "return_exchange") return `/admin/returns?q=${encodeURIComponent(targetId)}`;
+  if (targetType === "product" || targetType === "variant") return `/admin/products?q=${encodeURIComponent(targetId)}`;
+  if (targetType === "chat" || targetType === "chat_thread") return "/admin/chats/general";
+  if (targetType === "staff_account") return scope === "admins_history" ? "/dev/admins" : "/admin/staff";
+  if (targetType === "fee_config") return "/dev/fees";
+  if (targetType === "customer_pii" || targetType === "pii_grant") return "/dev/customers";
+  return null;
+}
 
 const FeeUpdateBodySchema = FeeConfigSchema.extend({
   changeReason: z.string().trim().min(5).max(300),
@@ -1069,6 +1169,7 @@ export async function registerGovernanceAndPiiRoutes(
       ip: string;
       linkPath: string;
       footerNote?: string;
+      notificationScope?: "role:staff_managers_devs" | "role:developer";
     }
   ) {
     const ext = opts.format;
@@ -1084,7 +1185,7 @@ export async function registerGovernanceAndPiiRoutes(
     });
 
     await emitOpsNotification(deps.pool, {
-      recipientScope: "role:staff_managers_devs",
+      recipientScope: opts.notificationScope ?? "role:staff_managers_devs",
       category: "reports",
       eventType: "REPORT_GENERATED",
       title: `Audit Export Downloaded (${ext.toUpperCase()})`,
@@ -1174,6 +1275,14 @@ export async function registerGovernanceAndPiiRoutes(
     if (query.category === "admin_accounts") {
       conditions.push("a.target_type = 'staff_account'");
     }
+    if (query.auditScope && query.auditScope.length > 0) {
+      const scopeParts = query.auditScope
+        .map((s) => AUDIT_SCOPE_SQL[s])
+        .filter((sql): sql is string => Boolean(sql));
+      if (scopeParts.length > 0) {
+        conditions.push(`(${scopeParts.join(" OR ")})`);
+      }
+    }
     if (query.startDate) {
       params.push(`${query.startDate}T00:00:00+07:00`);
       conditions.push(`a.occurred_at >= $${params.length}::timestamptz`);
@@ -1253,35 +1362,38 @@ export async function registerGovernanceAndPiiRoutes(
     );
   });
 
-  // v1.10.0 Wave 3 (#14): Multi-format audit exports (.html, .pdf, .csv) for Order, Product, and Chat Audit
-  const SENSITIVE_AUDIT_KEY_RE = /(password|secret|token|hash|otp|totp|credential|cookie|key|email|phone|street|address)/i;
+  // v1.10.0 Wave 3 (#14) & Wave 6 (FR-1100-16): Multi-format audit exports (.html, .pdf, .csv)
+  // Scopes: order, product, chat (Manager/Dev) and full (Developer ONLY)
   function sanitizeAuditValue(val: unknown): string {
     if (val === null || val === undefined) return "";
     if (typeof val === "object") {
       try {
-        const sanitized = JSON.stringify(val, (k, v) => {
-          if (k && SENSITIVE_AUDIT_KEY_RE.test(k)) return "[REDACTED]";
-          if (typeof v === "string") {
-            return v
-              .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[REDACTED_EMAIL]")
-              .replace(/(?:\+62|62|0)8\d{7,11}/g, "[REDACTED_PHONE]");
-          }
-          return v;
-        });
-        return sanitized.slice(0, 320);
+        return JSON.stringify(redactAuditPayload(val)).slice(0, 320);
       } catch {
         return "[OBJECT]";
       }
     }
-    return String(val)
-      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[REDACTED_EMAIL]")
-      .replace(/(?:\+62|62|0)8\d{7,11}/g, "[REDACTED_PHONE]")
-      .slice(0, 320);
+    return redactAuditString(String(val)).slice(0, 320);
   }
 
   app.get<{ Params: { scope: string } }>("/api/ops/audit/:scope/export", async (req, reply) => {
-    const { staff } = await requireManagerOrDev(req, reply);
     const rawScope = req.params.scope.toLowerCase();
+    const normalizedScope =
+      rawScope === "orders"
+        ? "order"
+        : rawScope === "products"
+          ? "product"
+          : rawScope === "chats"
+            ? "chat"
+            : rawScope === "all"
+              ? "full"
+              : rawScope;
+
+    const { staff } =
+      normalizedScope === "full"
+        ? await requireDevOnly(req, reply)
+        : await requireManagerOrDev(req, reply);
+
     const scopeConfig: Record<
       string,
       {
@@ -1292,39 +1404,50 @@ export async function registerGovernanceAndPiiRoutes(
         eventType: string;
         prefix: string;
         linkPath: string;
+        notificationScope: "role:staff_managers_devs" | "role:developer";
       }
     > = {
       order: {
-        baseCondition: "a.target_type IN ('order','return_exchange') AND a.event_type <> 'ORDER_PII_VIEWED'",
+        baseCondition: AUDIT_SCOPE_SQL.orders!,
         baseFilename: "aus-order-audit",
         title: "Alpha Operations — Order Audit Log",
         subtitle: "Filtered order & return lifecycle audit trail (secrets & raw PII excluded)",
         eventType: "ORDER_AUDIT_EXPORTED",
         prefix: "ord_exp",
         linkPath: "/admin/audit/orders",
+        notificationScope: "role:staff_managers_devs",
       },
       product: {
-        baseCondition:
-          "(a.target_type IN ('product','variant','csv_import','product_csv_import') OR a.event_type LIKE 'PRODUCT_%' OR a.event_type LIKE 'CSV_IMPORT_%')",
+        baseCondition: AUDIT_SCOPE_SQL.products!,
         baseFilename: "aus-product-audit",
         title: "Alpha Operations — Product Audit Log",
         subtitle: "Filtered catalog, variant & import audit trail (secrets & raw PII excluded)",
         eventType: "PRODUCT_AUDIT_EXPORTED",
         prefix: "prd_exp",
         linkPath: "/admin/audit/products",
+        notificationScope: "role:staff_managers_devs",
       },
       chat: {
-        baseCondition: "(a.target_type IN ('chat','chat_thread') OR a.event_type LIKE 'CHAT_%')",
+        baseCondition: AUDIT_SCOPE_SQL.chats!,
         baseFilename: "aus-chat-audit",
         title: "Alpha Operations — Chat Audit Log",
         subtitle: "Filtered customer chat claims, focus locks & replies (secrets & raw PII excluded)",
         eventType: "CHAT_AUDIT_EXPORTED",
         prefix: "cht_exp",
         linkPath: "/admin/audit/chats",
+        notificationScope: "role:staff_managers_devs",
+      },
+      full: {
+        baseCondition: "TRUE",
+        baseFilename: "aus-full-audit",
+        title: "Alpha Operations — Full Immutable Audit Trail",
+        subtitle: "Developer-only filtered audit trail (secrets, hashes, tokens & raw PII excluded)",
+        eventType: "FULL_AUDIT_EXPORTED",
+        prefix: "ful_exp",
+        linkPath: "/dev/audit",
+        notificationScope: "role:developer",
       },
     };
-    const normalizedScope =
-      rawScope === "orders" ? "order" : rawScope === "products" ? "product" : rawScope === "chats" ? "chat" : rawScope;
     const cfg = scopeConfig[normalizedScope];
     if (!cfg) {
       throw new AppError(404, "AUDIT_SCOPE_NOT_FOUND", "Invalid audit export scope");
@@ -1365,8 +1488,93 @@ export async function registerGovernanceAndPiiRoutes(
       auditTargetPrefix: cfg.prefix,
       ip: req.ip,
       linkPath: cfg.linkPath,
+      notificationScope: cfg.notificationScope,
     });
   });
+
+  // v1.10.0 Wave 6 (FR-1100-20): Dedicated redacted Action Detail endpoint for all 6 Audit & History views
+  app.get<{ Params: { scope: string; eventId: string } }>(
+    "/api/ops/audit/:scope/:eventId",
+    async (req, reply) => {
+      const rawScope = req.params.scope.toLowerCase();
+      const normalizedScope =
+        rawScope === "orders"
+          ? "order"
+          : rawScope === "products"
+            ? "product"
+            : rawScope === "chats"
+              ? "chat"
+              : rawScope === "all"
+                ? "full"
+                : rawScope;
+
+      const detailScopeSql: Record<string, { sql: string; devOnly: boolean }> = {
+        order: { sql: AUDIT_SCOPE_SQL.orders!, devOnly: false },
+        product: { sql: AUDIT_SCOPE_SQL.products!, devOnly: false },
+        chat: { sql: AUDIT_SCOPE_SQL.chats!, devOnly: false },
+        full: { sql: "TRUE", devOnly: true },
+        staff_history: { sql: "a.target_type = 'staff_account'", devOnly: false },
+        admins_history: { sql: "a.target_type = 'staff_account'", devOnly: true },
+      };
+
+      const cfg = detailScopeSql[normalizedScope];
+      if (!cfg) {
+        throw new AppError(404, "AUDIT_SCOPE_NOT_FOUND", "Invalid audit detail scope");
+      }
+
+      if (cfg.devOnly) {
+        await requireDevOnly(req, reply);
+      } else {
+        await requireManagerOrDev(req, reply);
+      }
+
+      const res = await deps.pool.query<
+        AuditLogRow & { actor_email?: string | null }
+      >(
+        `SELECT a.id, a.occurred_at, a.actor_id, a.actor_role,
+                sa.full_name AS actor_name, sa.email AS actor_email,
+                a.event_type, a.target_type, a.target_id,
+                a.before_json, a.after_json, a.ip_summary, a.reason
+         FROM ops.audit_logs a
+         LEFT JOIN auth_staff.staff_accounts sa ON sa.id = a.actor_id
+         WHERE a.id = $1 AND (${cfg.sql})
+         LIMIT 1`,
+        [req.params.eventId]
+      );
+      const row = res.rows[0];
+      if (!row) {
+        throw new AppError(404, "AUDIT_EVENT_NOT_FOUND", "Audit event not found in this scope");
+      }
+
+      const redactedBefore = redactAuditPayload(row.before_json);
+      const redactedAfter = redactAuditPayload(row.after_json);
+      const outcome = deriveAuditOutcome(row.event_type, row.after_json);
+
+      return {
+        event: {
+          id: row.id,
+          scope: normalizedScope,
+          occurredAt: new Date(row.occurred_at).toISOString(),
+          occurredAtWib: formatDateWib(row.occurred_at, true),
+          eventType: row.event_type,
+          outcome,
+          targetType: row.target_type,
+          targetId: row.target_id,
+          actorId: row.actor_id,
+          actorName: row.actor_name ?? null,
+          actorRole: row.actor_role,
+          actorEmailMasked: maskEmailSimple(row.actor_email),
+          before: redactedBefore,
+          after: redactedAfter,
+          reason: row.reason ? redactAuditString(row.reason) : null,
+          ipSummary: row.ip_summary,
+          userAgentSummary: "Alpha Operations Staff Console",
+          requestId: `req_${row.id.replace(/^aud_/, "").slice(0, 14)}`,
+          relatedRoute: buildRelatedRoute(row.target_type, row.target_id, normalizedScope),
+        },
+      };
+    }
+  );
 
   app.get("/api/ops/settings", async (req, reply) => {
     await requireManagerOrDev(req, reply);
@@ -1809,6 +2017,7 @@ export async function registerGovernanceAndPiiRoutes(
 
   app.get("/api/ops/dev/customers", async (req, reply) => {
     const { staff } = await requireManagerOrDev(req, reply);
+    const query = parseOrThrow(PiiVaultListQuerySchema, req.query ?? {});
     const activeGrant = await findActiveBreakGlassGrant(staff);
     let scopedCustomerId: string | null = null;
     const grantId: string | null = activeGrant?.id ?? null;
@@ -1829,24 +2038,89 @@ export async function registerGovernanceAndPiiRoutes(
       }
     }
 
-    const res = scopedCustomerId
-      ? await deps.pool.query<CustomerVaultRow>(
-          `SELECT id, full_name, email_enc, email_masked, phone_enc, phone_masked,
-                  email_verified, phone_verified, terms_version, terms_accepted_at,
-                  theme_preference, status, last_active_at, created_at
-           FROM auth_customer.users
-           WHERE id = $1
-           LIMIT 1`,
-          [scopedCustomerId]
-        )
-      : await deps.pool.query<CustomerVaultRow>(
-          `SELECT id, full_name, email_enc, email_masked, phone_enc, phone_masked,
-                  email_verified, phone_verified, terms_version, terms_accepted_at,
-                  theme_preference, status, last_active_at, created_at
-           FROM auth_customer.users
-           ORDER BY created_at DESC
-           LIMIT 100`
-        );
+    const params: unknown[] = [];
+    const where: string[] = [];
+
+    if (scopedCustomerId) {
+      params.push(scopedCustomerId);
+      where.push(`u.id = $${params.length}`);
+    }
+    if (query.targetCustomerId && query.targetCustomerId.length > 0) {
+      params.push(query.targetCustomerId);
+      where.push(`u.id = ANY($${params.length}::text[])`);
+    }
+    if (query.status && query.status.length > 0) {
+      const statusClauses: string[] = [];
+      if (query.status.includes("active")) {
+        statusClauses.push("(u.status = 'active' AND u.last_active_at > NOW() - INTERVAL '30 days')");
+      }
+      if (query.status.includes("dormant")) {
+        statusClauses.push("(u.last_active_at <= NOW() - INTERVAL '30 days')");
+      }
+      if (query.status.includes("suspended")) {
+        statusClauses.push("(u.status = 'suspended')");
+      }
+      if (query.status.includes("anonymized")) {
+        statusClauses.push("(u.status = 'anonymized')");
+      }
+      if (statusClauses.length > 0) {
+        where.push(`(${statusClauses.join(" OR ")})`);
+      }
+    }
+    if (query.verification && query.verification.length > 0) {
+      const verClauses: string[] = [];
+      if (query.verification.includes("email_verified")) verClauses.push("u.email_verified = TRUE");
+      if (query.verification.includes("email_unverified")) verClauses.push("u.email_verified = FALSE");
+      if (query.verification.includes("phone_verified")) verClauses.push("u.phone_verified = TRUE");
+      if (query.verification.includes("phone_unverified")) verClauses.push("u.phone_verified = FALSE");
+      if (verClauses.length > 0) {
+        where.push(`(${verClauses.join(" OR ")})`);
+      }
+    }
+    if (query.province && query.province.length > 0) {
+      params.push(query.province);
+      where.push(
+        `EXISTS (SELECT 1 FROM commerce.customer_addresses ca WHERE ca.user_id = u.id AND ca.province = ANY($${params.length}::text[]))`
+      );
+    }
+    if (query.orderActivity && query.orderActivity.length > 0) {
+      const wantsWith = query.orderActivity.includes("with_orders");
+      const wantsWithout = query.orderActivity.includes("no_orders");
+      if (wantsWith && !wantsWithout) {
+        where.push("EXISTS (SELECT 1 FROM commerce.orders co WHERE co.user_id = u.id)");
+      } else if (wantsWithout && !wantsWith) {
+        where.push("NOT EXISTS (SELECT 1 FROM commerce.orders co WHERE co.user_id = u.id)");
+      }
+    }
+    if (query.q && query.q.length > 0) {
+      params.push(`%${escapeLike(query.q)}%`);
+      where.push(
+        `(u.id ILIKE $${params.length} ESCAPE '\\' OR u.full_name ILIKE $${params.length} ESCAPE '\\' OR u.email_masked ILIKE $${params.length} ESCAPE '\\' OR COALESCE(u.phone_masked, '') ILIKE $${params.length} ESCAPE '\\')`
+      );
+    }
+
+    const [res, provRes] = await Promise.all([
+      deps.pool.query<
+        CustomerVaultRow & {
+          order_count: number;
+          provinces: string[] | null;
+        }
+      >(
+        `SELECT u.id, u.full_name, u.email_enc, u.email_masked, u.phone_enc, u.phone_masked,
+                u.email_verified, u.phone_verified, u.terms_version, u.terms_accepted_at,
+                u.theme_preference, u.status, u.last_active_at, u.created_at,
+                (SELECT COUNT(*)::int FROM commerce.orders co WHERE co.user_id = u.id) AS order_count,
+                (SELECT ARRAY_AGG(DISTINCT ca.province) FROM commerce.customer_addresses ca WHERE ca.user_id = u.id) AS provinces
+         FROM auth_customer.users u
+         ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
+         ORDER BY u.created_at DESC
+         LIMIT 100`,
+        params
+      ),
+      deps.pool.query<{ province: string }>(
+        "SELECT DISTINCT province FROM commerce.customer_addresses WHERE province IS NOT NULL AND province <> '' ORDER BY province ASC LIMIT 50"
+      ),
+    ]);
 
     const masked = !activeGrant;
     if (res.rows.length > 0 && (staff.role === "admin_manager" || staff.role === "developer")) {
@@ -1866,7 +2140,12 @@ export async function registerGovernanceAndPiiRoutes(
       breakGlassActive: Boolean(activeGrant),
       activeGrant: activeGrant ? formatGrant(activeGrant) : null,
       scopedGrantId: grantId,
-      customers: res.rows.map((c) => formatCustomerSummary(c, deps.env.PII_ENCRYPTION_KEY_HEX, masked)),
+      availableProvinces: provRes.rows.map((p) => p.province),
+      customers: res.rows.map((c) => ({
+        ...formatCustomerSummary(c, deps.env.PII_ENCRYPTION_KEY_HEX, masked),
+        orderCount: c.order_count ?? 0,
+        provinces: (c.provinces ?? []).filter(Boolean),
+      })),
     };
   });
 
@@ -2277,27 +2556,66 @@ export async function registerGovernanceAndPiiRoutes(
     return { policies: next, updatedAt };
   });
 
-  async function queryPiiVaultAudit(
-    categoryRaw: string | undefined,
-    qRaw: string | undefined,
-    page: number,
-    limit: number
-  ) {
+  async function queryPiiVaultAudit(query: z.infer<typeof PiiVaultAuditQuerySchema>) {
     const params: unknown[] = [];
     const conditions = [
       "(target_type IN ('customer_pii','pii_grant') OR (target_type = 'platform_settings' AND target_id = 'vault_policies') OR event_type LIKE 'PII_%')",
     ];
-    if (categoryRaw === "access_opened") {
-      conditions.push("event_type IN ('PII_ACCESS_GRANTED','PII_ACCESS_REQUESTED')");
-    } else if (categoryRaw === "policy_changes") {
-      conditions.push("event_type IN ('PII_POLICY_UPDATED','PII_ACCESS_REVOKED')");
-    } else if (categoryRaw === "record_views") {
-      conditions.push("event_type = 'PII_RECORD_VIEWED'");
-    } else if (categoryRaw === "blocked_405") {
-      conditions.push("event_type = 'PII_MUTATION_BLOCKED'");
+    if (query.category && query.category.length > 0) {
+      const catClauses: string[] = [];
+      if (query.category.includes("access_opened")) {
+        catClauses.push("event_type IN ('PII_ACCESS_GRANTED','PII_ACCESS_REQUESTED')");
+      }
+      if (query.category.includes("policy_changes")) {
+        catClauses.push("event_type IN ('PII_POLICY_UPDATED','PII_ACCESS_REVOKED')");
+      }
+      if (query.category.includes("record_views")) {
+        catClauses.push("event_type = 'PII_RECORD_VIEWED'");
+      }
+      if (query.category.includes("blocked_405")) {
+        catClauses.push("event_type = 'PII_MUTATION_BLOCKED'");
+      }
+      if (catClauses.length > 0) {
+        conditions.push(`(${catClauses.join(" OR ")})`);
+      }
     }
-    if (qRaw && qRaw.trim().length > 0) {
-      params.push(`%${escapeLike(qRaw.trim())}%`);
+    if (query.eventType && query.eventType.length > 0) {
+      params.push(query.eventType);
+      conditions.push(`event_type = ANY($${params.length}::text[])`);
+    }
+    if (query.actorRole && query.actorRole.length > 0) {
+      params.push(query.actorRole);
+      conditions.push(`actor_role = ANY($${params.length}::text[])`);
+    }
+    if (query.outcome && query.outcome.length > 0) {
+      const outClauses: string[] = [];
+      if (query.outcome.includes("blocked")) {
+        outClauses.push("event_type = 'PII_MUTATION_BLOCKED'");
+      }
+      if (query.outcome.includes("denied")) {
+        outClauses.push("event_type = 'PII_ACCESS_DENIED'");
+      }
+      if (query.outcome.includes("allowed")) {
+        outClauses.push("event_type NOT IN ('PII_MUTATION_BLOCKED','PII_ACCESS_DENIED')");
+      }
+      if (outClauses.length > 0) {
+        conditions.push(`(${outClauses.join(" OR ")})`);
+      }
+    }
+    if (query.targetId && query.targetId.length > 0) {
+      params.push(query.targetId);
+      conditions.push(`target_id = ANY($${params.length}::text[])`);
+    }
+    if (query.startDate) {
+      params.push(`${query.startDate}T00:00:00+07:00`);
+      conditions.push(`occurred_at >= $${params.length}::timestamptz`);
+    }
+    if (query.endDate) {
+      params.push(`${query.endDate}T23:59:59.999+07:00`);
+      conditions.push(`occurred_at <= $${params.length}::timestamptz`);
+    }
+    if (query.q && query.q.trim().length > 0) {
+      params.push(`%${escapeLike(query.q.trim())}%`);
       conditions.push(
         `(event_type ILIKE $${params.length} ESCAPE '\\' OR actor_id ILIKE $${params.length} ESCAPE '\\' OR target_id ILIKE $${params.length} ESCAPE '\\' OR COALESCE(reason,'') ILIKE $${params.length} ESCAPE '\\')`
       );
@@ -2308,7 +2626,7 @@ export async function registerGovernanceAndPiiRoutes(
       params
     );
     const total = countRes.rows[0]?.count ?? 0;
-    const offset = (page - 1) * limit;
+    const offset = (query.page - 1) * query.limit;
     const rowsRes = await deps.pool.query<AuditLogRow>(
       `SELECT id, occurred_at, actor_id, actor_role, event_type, target_type, target_id,
               before_json, after_json, ip_summary, reason
@@ -2316,27 +2634,24 @@ export async function registerGovernanceAndPiiRoutes(
        WHERE ${whereSql}
        ORDER BY occurred_at DESC
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
-      [...params, limit, offset]
+      [...params, query.limit, offset]
     );
-    return { total, page, limit, entries: rowsRes.rows.map(formatAuditEntry) };
+    return { total, page: query.page, limit: query.limit, entries: rowsRes.rows.map(formatAuditEntry) };
   }
 
   app.get("/api/ops/dev/pii/audit", async (req, reply) => {
     await requireDevOnly(req, reply);
-    const q = (req.query ?? {}) as { category?: string; q?: string; page?: string; limit?: string };
-    return queryPiiVaultAudit(
-      q.category,
-      q.q,
-      Math.max(1, Number(q.page) || 1),
-      Math.min(200, Math.max(1, Number(q.limit) || 20))
-    );
+    const query = parseOrThrow(PiiVaultAuditQuerySchema, req.query ?? {});
+    return queryPiiVaultAudit(query);
   });
 
   // Strictly PII-free audit metadata export (csv/html/pdf, zero raw unmasked emails or phones)
   app.get("/api/ops/dev/pii/audit/export", async (req, reply) => {
     const { staff } = await requireDevOnly(req, reply);
-    const format = parseOrThrow(ExportFormatSchema, (req.query as { format?: string } | undefined)?.format);
-    const data = await queryPiiVaultAudit("all", undefined, 1, 200);
+    const rawQuery = (req.query ?? {}) as Record<string, unknown>;
+    const format = parseOrThrow(ExportFormatSchema, rawQuery.format);
+    const query = parseOrThrow(PiiVaultAuditQuerySchema, { ...rawQuery, page: 1, limit: 200 });
+    const data = await queryPiiVaultAudit(query);
     return sendFormattedAuditExport(reply, {
       format,
       baseFilename: "aus-pii-vault-access-log",

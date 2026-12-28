@@ -125,6 +125,11 @@ const DevCustomersVaultPage = lazy(() =>
     default: m.DevCustomersVaultPage,
   }))
 );
+const AuditActionDetailPage = lazy(() =>
+  import("./pages/AuditActionDetailPage").then((m) => ({
+    default: m.AuditActionDetailPage,
+  }))
+);
 
 function OpsRouteSkeleton() {
   return (
@@ -221,7 +226,9 @@ export function App() {
                     <Route path="/admin/returns/:returnCode" element={<AdminReturnDetailPage />} />
                     <Route path="/admin/coupons" element={<AdminCouponsPage />} />
                     <Route path="/admin/couriers" element={<AdminCouriersPage />} />
-                    <Route path="/admin/chats" element={<AdminChatsPage />} />
+                    <Route path="/admin/chats" element={<AdminChatsPage section="general" />} />
+                    <Route path="/admin/chats/general" element={<AdminChatsPage section="general" />} />
+                    <Route path="/admin/chats/focus" element={<AdminChatsPage section="focus" />} />
                     <Route path="/admin/tickets" element={<AdminTicketsPage />} />
                     <Route path="/admin/tickets/:ticketCode" element={<AdminTicketDetailPage />} />
 
@@ -311,6 +318,18 @@ export function App() {
                       }
                     />
                     <Route
+                      path="/admin/staff/history/:eventId"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["admin_manager", "developer"]}
+                          title="Staff History Detail Restricted"
+                          message="Staff History action details require Admin Manager or Developer clearance."
+                        >
+                          <AuditActionDetailPage scope="staff_history" />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
                       path="/admin/pii-requests"
                       element={
                         <RequireStaffRole
@@ -347,6 +366,18 @@ export function App() {
                       }
                     />
                     <Route
+                      path="/admin/audit/chats/:eventId"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["admin_manager", "developer"]}
+                          title="Chat Audit Detail Restricted"
+                          message="Chat Audit action details require Admin Manager or Developer clearance."
+                        >
+                          <AuditActionDetailPage scope="chat" />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
                       path="/admin/audit/orders"
                       element={
                         <RequireStaffRole
@@ -359,6 +390,18 @@ export function App() {
                       }
                     />
                     <Route
+                      path="/admin/audit/orders/:eventId"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["admin_manager", "developer"]}
+                          title="Order Audit Detail Restricted"
+                          message="Order Audit action details require Admin Manager or Developer clearance."
+                        >
+                          <AuditActionDetailPage scope="order" />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
                       path="/admin/audit/products"
                       element={
                         <RequireStaffRole
@@ -367,6 +410,18 @@ export function App() {
                           message="Products Audit History requires Admin Manager or Developer clearance."
                         >
                           <AuditLogPage scope="products" />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
+                      path="/admin/audit/products/:eventId"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["admin_manager", "developer"]}
+                          title="Product Audit Detail Restricted"
+                          message="Product Audit action details require Admin Manager or Developer clearance."
+                        >
+                          <AuditActionDetailPage scope="product" />
                         </RequireStaffRole>
                       }
                     />
@@ -397,6 +452,18 @@ export function App() {
                       }
                     />
                     <Route
+                      path="/dev/admins/history/:eventId"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["developer"]}
+                          title="Developer Only (/dev/admins/history)"
+                          message="Admin History action details are strictly restricted to the Developer role."
+                        >
+                          <AuditActionDetailPage scope="admins_history" />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
                       path="/dev/fees"
                       element={
                         <RequireStaffRole
@@ -417,6 +484,18 @@ export function App() {
                           message="The full append-only Audit Trail (including Admin Account Audit History) is Developer-only."
                         >
                           <AuditLogPage scope="all" />
+                        </RequireStaffRole>
+                      }
+                    />
+                    <Route
+                      path="/dev/audit/:eventId"
+                      element={
+                        <RequireStaffRole
+                          allowedRoles={["developer"]}
+                          title="Full Audit Detail Restricted (/dev/audit)"
+                          message="Full Audit action details are strictly restricted to the Developer role."
+                        >
+                          <AuditActionDetailPage scope="full" />
                         </RequireStaffRole>
                       }
                     />

@@ -85,6 +85,28 @@ export interface LiveStaffProfile {
   lastSeenAt: string | null;
 }
 
+export interface LiveAuditActionDetail {
+  id: string;
+  scope: string;
+  occurredAt: string;
+  occurredAtWib: string;
+  eventType: string;
+  outcome: "success" | "blocked" | "failure";
+  targetType: string;
+  targetId: string;
+  actorId: string;
+  actorName: string | null;
+  actorRole: string;
+  actorEmailMasked: string;
+  before: unknown;
+  after: unknown;
+  reason: string | null;
+  ipSummary: string;
+  userAgentSummary: string;
+  requestId: string;
+  relatedRoute: string | null;
+}
+
 export interface LiveOpsNotification {
   id: string;
   category?:
@@ -1264,12 +1286,13 @@ export const opsLiveApi = {
     };
   },
   exportScopedAuditBinary: async (
-    scope: "order" | "product" | "chat",
+    scope: "order" | "product" | "chat" | "full",
     format: "csv" | "html" | "pdf",
     params?: {
       q?: string;
       eventType?: string;
       actorRole?: string;
+      auditScope?: string;
       startDate?: string;
       endDate?: string;
     }
@@ -1288,6 +1311,13 @@ export const opsLiveApi = {
       filename: match?.[1] ?? `aus-${scope}-audit.${format}`,
     };
   },
+  getAuditActionDetail: (
+    scope: "order" | "product" | "chat" | "full" | "staff_history" | "admins_history",
+    eventId: string
+  ) =>
+    opsJson<{ event: LiveAuditActionDetail }>(
+      `/audit/${encodeURIComponent(scope)}/${encodeURIComponent(eventId)}`
+    ),
   getPlatformSettings: () =>
     opsJson<{ settings: Array<{ key: string; value: Record<string, unknown>; updatedAt: string }> }>("/settings"),
   updatePlatformSetting: (
@@ -1339,6 +1369,7 @@ export const opsLiveApi = {
       q?: string;
       eventType?: string;
       actorRole?: string;
+      auditScope?: string;
       startDate?: string;
       endDate?: string;
       page?: number;
@@ -1426,12 +1457,20 @@ export const opsLiveApi = {
       typedConfirmationToken: payload.typedConfirmationToken,
       body: JSON.stringify(payload),
     }),
-  listCustomersVault: () =>
+  listCustomersVault: (params?: {
+    q?: string;
+    status?: string;
+    verification?: string;
+    province?: string;
+    orderActivity?: string;
+    targetCustomerId?: string;
+  }) =>
     opsJson<{
       readOnly: boolean;
       breakGlassActive: boolean;
       activeGrant: LivePiiGrant | null;
       scopedGrantId: string | null;
+      availableProvinces?: string[];
       customers: Array<{
         id: string;
         fullName: string;
@@ -1440,13 +1479,17 @@ export const opsLiveApi = {
         emailMasked: string;
         phoneMasked: string;
         masked: boolean;
+        emailVerified?: boolean;
+        phoneVerified?: boolean;
         termsVersion: string;
         termsAcceptedAtWib: string;
         lastActiveAt: string;
         isDormant30Days: boolean;
         status: string;
+        orderCount?: number;
+        provinces?: string[];
       }>;
-    }>("/dev/customers"),
+    }>(`/dev/customers${toQueryString(params ?? {})}`),
   grantSelfPiiBreakGlass: (payload: {
     scope: PiiAccessScope;
     durationMinutes: number;
@@ -1488,7 +1531,18 @@ export const opsLiveApi = {
       typedConfirmationToken,
       body: JSON.stringify({ ...policies, typedConfirmationToken }),
     }),
-  getPiiAudit: (params?: { category?: string; q?: string; page?: number; limit?: number }) =>
+  getPiiAudit: (params?: {
+    category?: string;
+    eventType?: string;
+    actorRole?: string;
+    outcome?: string;
+    targetId?: string;
+    startDate?: string;
+    endDate?: string;
+    q?: string;
+    page?: number;
+    limit?: number;
+  }) =>
     opsJson<{ total: number; page: number; limit: number; entries: LiveAuditEntry[] }>(
       `/dev/pii/audit${toQueryString(params ?? {})}`
     ),
@@ -1637,7 +1691,12 @@ export const opsLiveApi = {
     opsJson<{ updated: boolean }>("/notifications/read-all", {
       method: "POST",
     }),
-  listChats: (params?: { tab?: string; q?: string }) =>
+  listChats: (params?: {
+    scope?: "general" | "focus";
+    generalStatus?: "all" | "open" | "unanswered" | "resolved";
+    tab?: string;
+    q?: string;
+  }) =>
     opsJson<{
       threads: LiveOpsChatThreadSummary[];
     }>(`/chats${toQueryString(params ?? {})}`),

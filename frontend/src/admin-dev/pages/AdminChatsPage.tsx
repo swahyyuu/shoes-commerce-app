@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { StatusBadge } from "@common/components/States";
 import { formatDateWib, formatIdr } from "@common/format";
 import { useOps } from "../context/OpsContext";
@@ -18,7 +19,8 @@ import { formatStaffRoleLabel, getStaffInitials, getStorefrontOrigin } from "../
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 
-type ChatFilterTab = "all" | "open" | "unanswered" | "assigned_focus" | "my_focus" | "resolved";
+type GeneralStatusTab = "all" | "open" | "unanswered" | "resolved";
+type FocusFilterTab = "my_focus" | "assigned_focus";
 
 interface DisplayThread {
   id: string;
@@ -69,7 +71,7 @@ function formatStatusLabel(status: string): string {
   return status.replace("_", " ");
 }
 
-export function AdminChatsPage() {
+export function AdminChatsPage({ section = "general" }: { section?: "general" | "focus" }) {
   const {
     liveMode,
     role,
@@ -86,7 +88,8 @@ export function AdminChatsPage() {
   const isManager = role === "admin_manager";
   const storefrontOrigin = getStorefrontOrigin();
 
-  const [filterTab, setFilterTab] = useState<ChatFilterTab>("all");
+  const [generalStatus, setGeneralStatus] = useState<GeneralStatusTab>("all");
+  const [focusTab, setFocusTab] = useState<FocusFilterTab>("assigned_focus");
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState(liveMode ? "" : (chatThreads[0]?.id ?? ""));
   const [mockFocusMap, setMockFocusMap] = useState<
@@ -152,7 +155,7 @@ export function AdminChatsPage() {
     return () => {
       active = false;
     };
-  }, [liveMode]);
+  }, [liveMode, section]);
 
   useEffect(() => {
     if (!liveMode || !selectedId) {
@@ -234,7 +237,11 @@ export function AdminChatsPage() {
             (focusStaffId
               ? (staffList.find((s) => s.id === focusStaffId)?.role ?? "ordinary_admin")
               : null));
-      const isUnanswered = !mockRepliedIds[t.id] && (last ? last.senderRole === "customer" : t.unreadCount > 0);
+      const isResolved = (t.status as string) === "resolved" || (t.status as string) === "closed";
+      const isUnanswered =
+        !isResolved &&
+        !mockRepliedIds[t.id] &&
+        (last ? last.senderRole === "customer" : t.unreadCount > 0 || t.status === "open");
       return {
         id: t.id,
         customerName: t.customerName,
@@ -265,26 +272,40 @@ export function AdminChatsPage() {
     });
   }, [liveMode, liveThreads, liveMessages, liveActiveMeta, selectedId, chatThreads, mockFocusMap, mockRepliedIds]);
 
+  const generalThreads = useMemo(
+    () => allThreads.filter((t) => !t.focusStaffId),
+    [allThreads]
+  );
+  const focusThreads = useMemo(
+    () => allThreads.filter((t) => Boolean(t.focusStaffId)),
+    [allThreads]
+  );
+
   const counts = useMemo(
     () => ({
-      all: allThreads.length,
-      open: allThreads.filter((t) => t.status === "open").length,
-      unanswered: allThreads.filter((t) => t.isUnanswered).length,
-      assigned_focus: allThreads.filter((t) => Boolean(t.focusStaffId)).length,
-      my_focus: allThreads.filter((t) => Boolean(t.focusStaffId && t.focusStaffId === staffUser?.id)).length,
-      resolved: allThreads.filter((t) => t.status === "resolved" || t.status === "closed").length,
+      generalTotal: generalThreads.length,
+      focusTotal: focusThreads.length,
+      all: generalThreads.length,
+      open: generalThreads.filter((t) => t.status === "open").length,
+      unanswered: generalThreads.filter((t) => t.isUnanswered).length,
+      resolved: generalThreads.filter((t) => t.status === "resolved" || t.status === "closed").length,
+      assigned_focus: focusThreads.length,
+      my_focus: focusThreads.filter((t) => t.focusStaffId === staffUser?.id).length,
     }),
-    [allThreads, staffUser?.id]
+    [generalThreads, focusThreads, staffUser?.id]
   );
 
   const filteredThreads = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return allThreads.filter((t) => {
-      if (filterTab === "open" && t.status !== "open") return false;
-      if (filterTab === "unanswered" && !t.isUnanswered) return false;
-      if (filterTab === "assigned_focus" && !t.focusStaffId) return false;
-      if (filterTab === "my_focus" && (!t.focusStaffId || t.focusStaffId !== staffUser?.id)) return false;
-      if (filterTab === "resolved" && t.status !== "resolved" && t.status !== "closed") return false;
+    const base = section === "focus" ? focusThreads : generalThreads;
+    return base.filter((t) => {
+      if (section === "general") {
+        if (generalStatus === "open" && t.status !== "open") return false;
+        if (generalStatus === "unanswered" && !t.isUnanswered) return false;
+        if (generalStatus === "resolved" && t.status !== "resolved" && t.status !== "closed") return false;
+      } else {
+        if (focusTab === "my_focus" && t.focusStaffId !== staffUser?.id) return false;
+      }
       if (
         q &&
         !t.customerName.toLowerCase().includes(q) &&
@@ -296,7 +317,7 @@ export function AdminChatsPage() {
       }
       return true;
     });
-  }, [allThreads, filterTab, search, staffUser?.id]);
+  }, [section, generalThreads, focusThreads, generalStatus, focusTab, search, staffUser?.id]);
 
   const activeThread = filteredThreads.find((t) => t.id === selectedId) ?? filteredThreads[0] ?? null;
   const isActiveFocusedByMe = Boolean(activeThread?.focusStaffId && activeThread.focusStaffId === staffUser?.id);
@@ -476,18 +497,69 @@ export function AdminChatsPage() {
 
   return (
     <div className="space-y-4" data-testid="ops-chats-inbox">
-      {/* Header — Export Transcripts, Chat Settings & top-right admin dropdown REMOVED per v1.7.0 FR-add-12 */}
+      {/* Header — Separated General Chats & Focus Mode Tab Pages (FR-1100-19) */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
         <div className="min-w-0">
           <h1 className="font-display text-[26px] sm:text-[30px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
-            Customer Chat Inbox
+            {section === "focus" ? "Focus Mode Chats" : "General Chats"}
           </h1>
           <p className="text-[13px] text-[var(--text-secondary)]">
-            Respond to live product inquiries, claim conversations in Focus Mode, and track every action in Chat Audit.
+            {section === "focus"
+              ? "Claimed Focus Mode conversations separated into My Focus and Assigned Focus across all admins."
+              : "Unfocused customer conversations organized by All, Open, Unanswered, and Resolved."}
           </p>
         </div>
         {!canMutate && <StatusBadge tone="info">Developer Read-Only Audit</StatusBadge>}
       </div>
+
+      {/* Top-Level Routable Tab Navigation */}
+      <nav
+        aria-label="Chat workspace sections"
+        className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] pb-2.5"
+      >
+        <Link
+          to="/admin/chats/general"
+          data-testid="chats-page-tab-general"
+          aria-current={section === "general" ? "page" : undefined}
+          className={`h-9 px-4 rounded-[var(--radius-md)] text-[13px] font-semibold inline-flex items-center gap-2 transition-colors ${
+            section === "general"
+              ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
+              : "border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <span>General Chats</span>
+          <span
+            className={`min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-mono-num inline-flex items-center justify-center ${
+              section === "general"
+                ? "bg-[#15110F]/35 text-[#FFFDF9]"
+                : "bg-[var(--bg-muted)] text-[var(--text-secondary)]"
+            }`}
+          >
+            {counts.generalTotal}
+          </span>
+        </Link>
+        <Link
+          to="/admin/chats/focus"
+          data-testid="chats-page-tab-focus"
+          aria-current={section === "focus" ? "page" : undefined}
+          className={`h-9 px-4 rounded-[var(--radius-md)] text-[13px] font-semibold inline-flex items-center gap-2 transition-colors ${
+            section === "focus"
+              ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
+              : "border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <span>Focus Mode</span>
+          <span
+            className={`min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-mono-num inline-flex items-center justify-center ${
+              section === "focus"
+                ? "bg-[#15110F]/35 text-[#FFFDF9]"
+                : "bg-[var(--bg-muted)] text-[var(--text-secondary)]"
+            }`}
+          >
+            {counts.focusTotal}
+          </span>
+        </Link>
+      </nav>
 
       {toast && (
         <p
@@ -530,35 +602,58 @@ export function AdminChatsPage() {
               inputClassName="w-full h-9 pl-9 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
             />
 
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter conversations">
-              {(
-                [
-                  { id: "all", label: "All", count: counts.all },
-                  { id: "open", label: "Open", count: counts.open },
-                  { id: "unanswered", label: "Unanswered", count: counts.unanswered },
-                  { id: "assigned_focus", label: "Assigned Focus", count: counts.assigned_focus },
-                  { id: "my_focus", label: "My Focus", count: counts.my_focus },
-                  { id: "resolved", label: "Resolved", count: counts.resolved },
-                ] as const
-              ).map((t) => {
-                const active = filterTab === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    aria-pressed={active}
-                    data-testid={`chats-filter-${t.id.replaceAll("_", "-")}`}
-                    onClick={() => setFilterTab(t.id)}
-                    className={`h-7 px-2.5 rounded-full text-[11px] font-semibold cursor-pointer transition-colors ${
-                      active
-                        ? "bg-[var(--brand-soft)] text-[var(--brand-link-aa)] border border-[var(--brand-primary-aa)]/40"
-                        : "border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {t.label} ({t.count})
-                  </button>
-                );
-              })}
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label={section === "focus" ? "Filter focused conversations" : "Filter general conversations"}>
+              {section === "general"
+                ? (
+                    [
+                      { id: "all", label: "All", count: counts.all },
+                      { id: "open", label: "Open", count: counts.open },
+                      { id: "unanswered", label: "Unanswered", count: counts.unanswered },
+                      { id: "resolved", label: "Resolved", count: counts.resolved },
+                    ] as const
+                  ).map((t) => {
+                    const active = generalStatus === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        aria-pressed={active}
+                        data-testid={`chats-filter-${t.id}`}
+                        onClick={() => setGeneralStatus(t.id)}
+                        className={`h-7 px-2.5 rounded-full text-[11px] font-semibold cursor-pointer transition-colors ${
+                          active
+                            ? "bg-[var(--brand-soft)] text-[var(--brand-link-aa)] border border-[var(--brand-primary-aa)]/40"
+                            : "border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {t.label} ({t.count})
+                      </button>
+                    );
+                  })
+                : (
+                    [
+                      { id: "my_focus", label: "My Focus", count: counts.my_focus },
+                      { id: "assigned_focus", label: "Assigned Focus", count: counts.assigned_focus },
+                    ] as const
+                  ).map((t) => {
+                    const active = focusTab === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        aria-pressed={active}
+                        data-testid={`chats-filter-${t.id.replaceAll("_", "-")}`}
+                        onClick={() => setFocusTab(t.id)}
+                        className={`h-7 px-2.5 rounded-full text-[11px] font-semibold cursor-pointer transition-colors ${
+                          active
+                            ? "bg-[var(--brand-soft)] text-[var(--brand-link-aa)] border border-[var(--brand-primary-aa)]/40"
+                            : "border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {t.label} ({t.count})
+                      </button>
+                    );
+                  })}
             </div>
           </div>
 
@@ -567,9 +662,9 @@ export function AdminChatsPage() {
               <p className="p-6 text-center text-[13px] text-[var(--text-muted)]">Loading conversations...</p>
             ) : filteredThreads.length === 0 ? (
               <p className="p-6 text-center text-[13px] text-[var(--text-muted)]">
-                {filterTab === "my_focus"
+                {section === "focus" && focusTab === "my_focus"
                   ? "You have not focused any chats yet."
-                  : filterTab === "assigned_focus"
+                  : section === "focus"
                     ? "No chats are currently assigned to Focus Mode."
                     : "No conversations match filters."}
               </p>

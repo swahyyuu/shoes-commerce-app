@@ -431,6 +431,7 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
     refreshStaffList,
   } = useOps();
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
   const q = searchParams.get("q") || "";
   const [roleFilters, setRoleFilters] = useState<string[]>([]);
   const [statusFilters, setStatusFilters] = useState<string[]>([]);
@@ -1177,27 +1178,47 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
                 <th className="py-2.5 px-4 font-medium">Action / Event</th>
                 <th className="py-2.5 px-4 font-medium">Details</th>
                 <th className="py-2.5 px-4 font-medium">Date &amp; Time (WIB)</th>
+                <th className="py-2.5 px-4 font-medium text-right">Details</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
               {pagedHistory.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-6 text-center text-[var(--text-muted)]">
+                  <td colSpan={6} className="py-6 text-center text-[var(--text-muted)]">
                     No audit entries match the active filter.
                   </td>
                 </tr>
               ) : (
-                pagedHistory.map((e) => (
-                  <tr key={e.id} className="h-[46px]">
-                    <td className="px-4 font-medium whitespace-nowrap">{e.actor}</td>
-                    <td className="px-4 font-mono text-[11.5px] whitespace-nowrap">{e.target}</td>
-                    <td className="px-4 whitespace-nowrap font-semibold">{e.eventType}</td>
-                    <td className="px-4 text-[var(--text-secondary)] max-w-[340px] truncate">{e.details}</td>
-                    <td className="px-4 font-mono text-[11.5px] text-[var(--text-muted)] whitespace-nowrap">
-                      {formatDateWib(e.at, true)}
-                    </td>
-                  </tr>
-                ))
+                pagedHistory.map((e) => {
+                  const detailHref = devMode
+                    ? `/dev/admins/history/${encodeURIComponent(e.id)}`
+                    : `/admin/staff/history/${encodeURIComponent(e.id)}`;
+                  return (
+                    <tr
+                      key={e.id}
+                      onClick={() => navigate(detailHref)}
+                      className="h-[46px] hover:bg-[var(--bg-surface)]/70 cursor-pointer"
+                    >
+                      <td className="px-4 font-medium whitespace-nowrap">{e.actor}</td>
+                      <td className="px-4 font-mono text-[11.5px] whitespace-nowrap">{e.target}</td>
+                      <td className="px-4 whitespace-nowrap font-semibold">{e.eventType}</td>
+                      <td className="px-4 text-[var(--text-secondary)] max-w-[340px] truncate">{e.details}</td>
+                      <td className="px-4 font-mono text-[11.5px] text-[var(--text-muted)] whitespace-nowrap">
+                        {formatDateWib(e.at, true)}
+                      </td>
+                      <td className="px-4 text-right whitespace-nowrap">
+                        <Link
+                          to={detailHref}
+                          onClick={(ev) => ev.stopPropagation()}
+                          data-testid={`history-view-detail-${e.id}`}
+                          className="text-[12px] font-semibold text-[var(--brand-link-aa)] hover:underline"
+                        >
+                          View Details
+                        </Link>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -3048,6 +3069,7 @@ export function AdminSettingsPage() {
 export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats" | "all" }) {
   const { liveMode, role, staffUser, auditLogs, appendAudit } = useOps();
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
   const [exportToast, setExportToast] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const q = searchParams.get("q") || "";
@@ -3087,6 +3109,7 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
         q: q || undefined,
         eventType: eventTypeParam || undefined,
         actorRole: roleParam || undefined,
+        auditScope: scope === "all" ? scopeParam || undefined : undefined,
         startDate: startDate || undefined,
         endDate: endDate || undefined,
         page,
@@ -3103,7 +3126,7 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
     return () => {
       active = false;
     };
-  }, [liveMode, role, scope, q, eventTypeParam, roleParam, startDate, endDate, page]);
+  }, [liveMode, role, scope, q, eventTypeParam, roleParam, scopeParam, startDate, endDate, page]);
 
   if (scope === "all" ? role !== "developer" : role === "ordinary_admin") {
     return (
@@ -3188,12 +3211,21 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
     (scope === "all" ? scopeFilters.length : 0);
 
   const canExportScoped =
-    scope !== "all" && (role === "admin_manager" || role === "developer");
+    scope === "all"
+      ? role === "developer"
+      : role === "admin_manager" || role === "developer";
 
   const handleExportScopedReport = async (format: ExportFormat) => {
     if (!canExportScoped) return;
     setExportError(null);
-    const apiScope = scope === "orders" ? "order" : scope === "products" ? "product" : "chat";
+    const apiScope =
+      scope === "all"
+        ? "full"
+        : scope === "orders"
+          ? "order"
+          : scope === "products"
+            ? "product"
+            : "chat";
     const filename = `aus-${apiScope}-audit.${format}`;
     if (liveMode) {
       try {
@@ -3204,6 +3236,7 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
             q: q || undefined,
             eventType: eventTypeParam || undefined,
             actorRole: roleParam || undefined,
+            auditScope: scope === "all" ? scopeParam || undefined : undefined,
             startDate: startDate || undefined,
             endDate: endDate || undefined,
           }
@@ -3228,7 +3261,15 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
       downloadCsvFile(filename, buildCsv(headers, exportRows));
     } else if (format === "html") {
       const html = buildPrintableHtmlReport({
-        title: `Alpha Operations — ${apiScope === "order" ? "Order" : apiScope === "product" ? "Product" : "Chat"} Audit Log`,
+        title: `Alpha Operations — ${
+          apiScope === "full"
+            ? "Full Immutable"
+            : apiScope === "order"
+              ? "Order"
+              : apiScope === "product"
+                ? "Product"
+                : "Chat"
+        } Audit Log`,
         subtitle: "Filtered immutable audit ledger export (secrets & raw PII excluded)",
         generatedAtWib: formatDateWib(new Date(), true),
         summaryPairs: [
@@ -3251,7 +3292,7 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
     if (staffUser) {
       appendAudit(
         createAuditEntry(
-          scope,
+          scope === "all" ? "governance" : scope,
           `${apiScope.toUpperCase()}_AUDIT_EXPORTED`,
           staffUser,
           `REPORT:${format.toUpperCase()} (${allRows.length})`,
@@ -3422,29 +3463,50 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
                 <th className="py-2.5 px-3 font-medium">Target</th>
                 <th className="py-2.5 px-3 font-medium">Before → After</th>
                 <th className="py-2.5 px-3 font-medium whitespace-nowrap">Timestamp (WIB)</th>
+                <th className="py-2.5 px-3 font-medium text-right">Details</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
               {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="p-8 text-center text-[var(--text-muted)]">
+                  <td colSpan={6} className="p-8 text-center text-[var(--text-muted)]">
                     No audit entries match these filters.
                   </td>
                 </tr>
               ) : (
-                rows.map((a) => (
-                  <tr key={a.id} className="h-[48px]">
-                    <td className="px-3 font-mono text-[11.5px] font-semibold whitespace-nowrap">{a.action}</td>
-                    <td className="px-3 whitespace-nowrap">{a.actor}</td>
-                    <td className="px-3 font-mono text-[11.5px] max-w-[180px] truncate">{a.target}</td>
-                    <td className="px-3 text-[12px] text-[var(--text-secondary)] max-w-[230px] truncate">
-                      {a.before} → <strong>{a.after}</strong>
-                    </td>
-                    <td className="px-3 font-mono text-[11.5px] text-[var(--text-muted)] whitespace-nowrap">
-                      {formatDateWib(a.at, true)}
-                    </td>
-                  </tr>
-                ))
+                rows.map((a) => {
+                  const detailHref =
+                    scope === "all"
+                      ? `/dev/audit/${encodeURIComponent(a.id)}`
+                      : `/admin/audit/${scope}/${encodeURIComponent(a.id)}`;
+                  return (
+                    <tr
+                      key={a.id}
+                      onClick={() => navigate(detailHref)}
+                      className="h-[48px] hover:bg-[var(--bg-surface)]/70 cursor-pointer"
+                    >
+                      <td className="px-3 font-mono text-[11.5px] font-semibold whitespace-nowrap">{a.action}</td>
+                      <td className="px-3 whitespace-nowrap">{a.actor}</td>
+                      <td className="px-3 font-mono text-[11.5px] max-w-[180px] truncate">{a.target}</td>
+                      <td className="px-3 text-[12px] text-[var(--text-secondary)] max-w-[230px] truncate">
+                        {a.before} → <strong>{a.after}</strong>
+                      </td>
+                      <td className="px-3 font-mono text-[11.5px] text-[var(--text-muted)] whitespace-nowrap">
+                        {formatDateWib(a.at, true)}
+                      </td>
+                      <td className="px-3 text-right whitespace-nowrap">
+                        <Link
+                          to={detailHref}
+                          onClick={(ev) => ev.stopPropagation()}
+                          data-testid={`audit-view-detail-${a.id}`}
+                          className="text-[12px] font-semibold text-[var(--brand-link-aa)] hover:underline"
+                        >
+                          View Details
+                        </Link>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -4549,17 +4611,43 @@ export function DevCustomersVaultPage() {
 
   const [selectedId, setSelectedId] = useState<string | null>(customerId ?? null);
   const [recQuery, setRecQuery] = useState("");
-  const [recFilter, setRecFilter] = useState<"all" | "active" | "dormant">("all");
-  const [draftRecQuery, setDraftRecQuery] = useState("");
-  const [draftRecFilter, setDraftRecFilter] = useState<"all" | "active" | "dormant">("all");
+  const [recStatuses, setRecStatuses] = useState<string[]>([]);
+  const [recVerifications, setRecVerifications] = useState<string[]>([]);
+  const [recProvinces, setRecProvinces] = useState<string[]>([]);
+  const [recOrderActivities, setRecOrderActivities] = useState<string[]>([]);
+  const [recCustomerIds, setRecCustomerIds] = useState<string[]>([]);
+  const [draftRecFilters, setDraftRecFilters] = useState<{
+    statuses: string[];
+    verifications: string[];
+    provinces: string[];
+    orderActivities: string[];
+    customerIds: string[];
+    q: string;
+  }>({
+    statuses: [],
+    verifications: [],
+    provinces: [],
+    orderActivities: [],
+    customerIds: [],
+    q: "",
+  });
+  const [availableProvinces, setAvailableProvinces] = useState<string[]>([]);
   const [histQuery, setHistQuery] = useState("");
-  const [histCat, setHistCat] = useState("all");
-  const [histRole, setHistRole] = useState("");
+  const [histCats, setHistCats] = useState<string[]>([]);
+  const [histRoles, setHistRoles] = useState<string[]>([]);
+  const [histOutcomes, setHistOutcomes] = useState<string[]>([]);
   const [histStartDate, setHistStartDate] = useState("");
   const [histEndDate, setHistEndDate] = useState("");
-  const [draftPiiHistFilters, setDraftPiiHistFilters] = useState({
-    category: "all",
-    role: "",
+  const [draftPiiHistFilters, setDraftPiiHistFilters] = useState<{
+    categories: string[];
+    roles: string[];
+    outcomes: string[];
+    startDate: string;
+    endDate: string;
+  }>({
+    categories: [],
+    roles: [],
+    outcomes: [],
     startDate: "",
     endDate: "",
   });
@@ -4586,10 +4674,20 @@ export function DevCustomersVaultPage() {
     if (!liveMode) return;
     let active = true;
     opsLiveApi
-      .listCustomersVault()
+      .listCustomersVault({
+        q: recQuery || undefined,
+        status: serializeMultiParam(recStatuses) || undefined,
+        verification: serializeMultiParam(recVerifications) || undefined,
+        province: serializeMultiParam(recProvinces) || undefined,
+        orderActivity: serializeMultiParam(recOrderActivities) || undefined,
+        targetCustomerId: serializeMultiParam(recCustomerIds) || undefined,
+      })
       .then((res) => {
         if (!active) return;
         setVaultError(null);
+        if (Array.isArray(res.availableProvinces)) {
+          setAvailableProvinces(res.availableProvinces);
+        }
         setLiveCustomers(
           res.customers.map((c) => ({
             id: c.id,
@@ -4602,8 +4700,16 @@ export function DevCustomersVaultPage() {
             isDormant30Days: c.isDormant30Days,
             lastActiveAt: c.lastActiveAt,
             createdAt: c.termsAcceptedAtWib,
-            ordersCount: 0,
-            addresses: [],
+            ordersCount: c.orderCount ?? 0,
+            addresses: (c.provinces ?? []).map((prov) => ({
+              label: "Saved",
+              street: "",
+              city: "",
+              province: prov,
+              postalCode: "",
+              lat: 0,
+              lng: 0,
+            })),
             devices: [],
           }))
         );
@@ -4616,7 +4722,16 @@ export function DevCustomersVaultPage() {
     if (isDev) {
       opsLiveApi.getVaultPolicies().then((r) => active && setVaultPolicies(r.policies)).catch(() => undefined);
       opsLiveApi
-        .getPiiAudit({ category: histCat, q: histQuery, page: histPage, limit: 50 })
+        .getPiiAudit({
+          category: serializeMultiParam(histCats) || undefined,
+          actorRole: serializeMultiParam(histRoles) || undefined,
+          outcome: serializeMultiParam(histOutcomes) || undefined,
+          startDate: histStartDate || undefined,
+          endDate: histEndDate || undefined,
+          q: histQuery || undefined,
+          page: histPage,
+          limit: 50,
+        })
         .then((res) => active && setLiveAudit(res.entries))
         .catch(() => undefined);
       opsLiveApi
@@ -4627,19 +4742,84 @@ export function DevCustomersVaultPage() {
     return () => {
       active = false;
     };
-  }, [liveMode, isDev, piiGrant?.grantId, piiGrant?.active, histCat, histQuery, histPage]);
+  }, [
+    liveMode,
+    isDev,
+    piiGrant?.grantId,
+    piiGrant?.active,
+    recQuery,
+    recStatuses,
+    recVerifications,
+    recProvinces,
+    recOrderActivities,
+    recCustomerIds,
+    histCats,
+    histRoles,
+    histOutcomes,
+    histStartDate,
+    histEndDate,
+    histQuery,
+    histPage,
+  ]);
 
   const baseCustomers = liveMode
     ? liveCustomers
     : filterVisiblePiiCustomers(OPS_CUSTOMER_PII_DETAILS, role, piiGrant);
 
+  const provinceOptions = useMemo(() => {
+    const provs = new Set<string>(availableProvinces);
+    for (const c of baseCustomers) {
+      for (const a of c.addresses) {
+        if (a.province) provs.add(a.province);
+      }
+    }
+    return Array.from(provs)
+      .sort()
+      .map((p) => ({ value: p, label: p }));
+  }, [availableProvinces, baseCustomers]);
+
+  const customerOptions = useMemo(
+    () =>
+      baseCustomers.map((c) => {
+        const safeEmail =
+          isBreakGlassActive ? c.email : c.email.includes("*") ? c.email : maskEmailForVault(c.email);
+        return {
+          value: c.id,
+          label: `${c.fullName} (${safeEmail})`,
+        };
+      }),
+    [baseCustomers, isBreakGlassActive]
+  );
+
   const visibleCustomers = baseCustomers.filter((c) => {
-    if (recFilter === "active" && c.isDormant30Days) return false;
-    if (recFilter === "dormant" && !c.isDormant30Days) return false;
+    if (recCustomerIds.length > 0 && !recCustomerIds.includes(c.id)) return false;
+    if (recStatuses.length > 0) {
+      const derivedSt = c.isDormant30Days ? "dormant" : "active";
+      if (!recStatuses.includes(derivedSt)) return false;
+    }
+    if (recProvinces.length > 0) {
+      const cProvs = c.addresses.map((a) => a.province);
+      if (!recProvinces.some((p) => cProvs.includes(p))) return false;
+    }
+    if (recOrderActivities.length > 0) {
+      const hasOrders = c.ordersCount > 0;
+      const matches =
+        (recOrderActivities.includes("with_orders") && hasOrders) ||
+        (recOrderActivities.includes("no_orders") && !hasOrders);
+      if (!matches) return false;
+    }
     if (!recQuery.trim()) return true;
     const n = recQuery.toLowerCase();
     return c.fullName.toLowerCase().includes(n) || c.email.toLowerCase().includes(n) || c.phone.toLowerCase().includes(n);
   });
+
+  const recFilterCount =
+    recStatuses.length +
+    recVerifications.length +
+    recProvinces.length +
+    recOrderActivities.length +
+    recCustomerIds.length +
+    (recQuery ? 1 : 0);
 
   const combinedQueue: BreakGlassRequestItem[] = liveMode
     ? liveQueue
@@ -4707,24 +4887,40 @@ export function DevCustomersVaultPage() {
             verification: a.action === "PII_MUTATION_BLOCKED" ? "HTTP 405 Denied" : "Audit Verified",
           }));
     return base.filter((e) => {
-      if (histCat === "access_opened" && !e.eventType.includes("GRANTED") && !e.eventType.includes("REQUESTED")) return false;
-      if (histCat === "policy_changes" && !e.eventType.includes("POLICY") && !e.eventType.includes("REVOKED")) return false;
-      if (histCat === "record_views" && !e.eventType.includes("VIEWED")) return false;
-      if (histCat === "blocked_405" && e.eventType !== "PII_MUTATION_BLOCKED") return false;
-      if (histRole && e.actorRole !== histRole) return false;
+      if (histCats.length > 0) {
+        const matchesCat =
+          (histCats.includes("access_opened") &&
+            (e.eventType.includes("GRANTED") || e.eventType.includes("REQUESTED"))) ||
+          (histCats.includes("policy_changes") &&
+            (e.eventType.includes("POLICY") || e.eventType.includes("REVOKED"))) ||
+          (histCats.includes("record_views") && e.eventType.includes("VIEWED")) ||
+          (histCats.includes("blocked_405") && e.eventType === "PII_MUTATION_BLOCKED");
+        if (!matchesCat) return false;
+      }
+      if (histRoles.length > 0 && !histRoles.includes(e.actorRole)) return false;
+      if (histOutcomes.length > 0) {
+        const outcome =
+          e.eventType === "PII_MUTATION_BLOCKED"
+            ? "blocked"
+            : e.eventType === "PII_ACCESS_DENIED"
+              ? "denied"
+              : "allowed";
+        if (!histOutcomes.includes(outcome)) return false;
+      }
       if (histStartDate && Date.parse(e.at) < Date.parse(histStartDate)) return false;
       if (histEndDate && Date.parse(e.at) > Date.parse(`${histEndDate}T23:59:59+07:00`)) return false;
       if (!histQuery.trim()) return true;
       const n = histQuery.toLowerCase();
       return e.actor.toLowerCase().includes(n) || e.target.toLowerCase().includes(n) || e.eventType.toLowerCase().includes(n);
     });
-  }, [liveMode, liveAudit, auditLogs, histCat, histRole, histStartDate, histEndDate, histQuery]);
+  }, [liveMode, liveAudit, auditLogs, histCats, histRoles, histOutcomes, histStartDate, histEndDate, histQuery]);
 
   const pageSize = 5;
   const pagedVaultAudit = vaultAuditRows.slice((histPage - 1) * pageSize, histPage * pageSize);
   const histFilterCount =
-    (histCat !== "all" ? 1 : 0) +
-    (histRole ? 1 : 0) +
+    histCats.length +
+    histRoles.length +
+    histOutcomes.length +
     (histStartDate ? 1 : 0) +
     (histEndDate ? 1 : 0);
 
@@ -4980,8 +5176,8 @@ export function DevCustomersVaultPage() {
                     <AdminSearchAutocomplete
                       compact
                       ariaLabel="Search customer records"
-                      value={draftRecQuery}
-                      onChange={setDraftRecQuery}
+                      value={recQuery}
+                      onChange={setRecQuery}
                       suggestions={baseCustomers.map((c): AutocompleteSuggestion => {
                         const safeEmail = isBreakGlassActive
                           ? c.email
@@ -5008,37 +5204,100 @@ export function DevCustomersVaultPage() {
                     />
                     <FilterPopover
                       label="Filters"
+                      title="PII Vault Directory Filters"
                       testId="pii-directory-filter-btn"
-                      activeCount={(recFilter !== "all" ? 1 : 0) + (recQuery ? 1 : 0)}
-                      hasDraftChanges={draftRecFilter !== recFilter || draftRecQuery !== recQuery}
-                      onOpen={() => {
-                        setDraftRecFilter(recFilter);
-                        setDraftRecQuery(recQuery);
-                      }}
+                      activeCount={recFilterCount}
+                      hasDraftChanges={
+                        serializeMultiParam(draftRecFilters.statuses) !== serializeMultiParam(recStatuses) ||
+                        serializeMultiParam(draftRecFilters.verifications) !== serializeMultiParam(recVerifications) ||
+                        serializeMultiParam(draftRecFilters.provinces) !== serializeMultiParam(recProvinces) ||
+                        serializeMultiParam(draftRecFilters.orderActivities) !== serializeMultiParam(recOrderActivities) ||
+                        serializeMultiParam(draftRecFilters.customerIds) !== serializeMultiParam(recCustomerIds) ||
+                        draftRecFilters.q !== recQuery
+                      }
+                      onOpen={() =>
+                        setDraftRecFilters({
+                          statuses: recStatuses,
+                          verifications: recVerifications,
+                          provinces: recProvinces,
+                          orderActivities: recOrderActivities,
+                          customerIds: recCustomerIds,
+                          q: recQuery,
+                        })
+                      }
                       onApply={() => {
-                        setRecFilter(draftRecFilter);
-                        setRecQuery(draftRecQuery);
+                        setRecStatuses(draftRecFilters.statuses);
+                        setRecVerifications(draftRecFilters.verifications);
+                        setRecProvinces(draftRecFilters.provinces);
+                        setRecOrderActivities(draftRecFilters.orderActivities);
+                        setRecCustomerIds(draftRecFilters.customerIds);
+                        setRecQuery(draftRecFilters.q);
                       }}
                       onReset={() => {
-                        setDraftRecFilter("all");
-                        setDraftRecQuery("");
-                        setRecFilter("all");
+                        const empty = {
+                          statuses: [],
+                          verifications: [],
+                          provinces: [],
+                          orderActivities: [],
+                          customerIds: [],
+                          q: "",
+                        };
+                        setDraftRecFilters(empty);
+                        setRecStatuses([]);
+                        setRecVerifications([]);
+                        setRecProvinces([]);
+                        setRecOrderActivities([]);
+                        setRecCustomerIds([]);
                         setRecQuery("");
                       }}
                     >
-                      <label className="block space-y-1">
-                        <span className="font-medium text-[var(--text-secondary)]">Record Status</span>
-                        <select
-                          aria-label="Filter customer status"
-                          value={draftRecFilter}
-                          onChange={(e) => setDraftRecFilter(e.target.value as "all" | "active" | "dormant")}
-                          className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px]"
-                        >
-                          <option value="all">All Records</option>
-                          <option value="active">Active</option>
-                          <option value="dormant">Dormant (30d)</option>
-                        </select>
-                      </label>
+                      <FilterChecklistGroup
+                        label="Record Status"
+                        testIdPrefix="pii-dir-status"
+                        selected={draftRecFilters.statuses}
+                        onChange={(statuses) => setDraftRecFilters((d) => ({ ...d, statuses }))}
+                        options={[
+                          { value: "active", label: "Active" },
+                          { value: "dormant", label: "Dormant (30d)" },
+                          { value: "suspended", label: "Suspended" },
+                        ]}
+                      />
+                      <FilterChecklistGroup
+                        label="Verification State"
+                        testIdPrefix="pii-dir-verification"
+                        selected={draftRecFilters.verifications}
+                        onChange={(verifications) => setDraftRecFilters((d) => ({ ...d, verifications }))}
+                        options={[
+                          { value: "email_verified", label: "Email Verified" },
+                          { value: "email_unverified", label: "Email Unverified" },
+                          { value: "phone_verified", label: "Phone Verified" },
+                          { value: "phone_unverified", label: "Phone Unverified" },
+                        ]}
+                      />
+                      <FilterChecklistGroup
+                        label="Province / Region"
+                        testIdPrefix="pii-dir-province"
+                        selected={draftRecFilters.provinces}
+                        onChange={(provinces) => setDraftRecFilters((d) => ({ ...d, provinces }))}
+                        options={provinceOptions}
+                      />
+                      <FilterChecklistGroup
+                        label="Order Activity"
+                        testIdPrefix="pii-dir-orders"
+                        selected={draftRecFilters.orderActivities}
+                        onChange={(orderActivities) => setDraftRecFilters((d) => ({ ...d, orderActivities }))}
+                        options={[
+                          { value: "with_orders", label: "With Orders" },
+                          { value: "no_orders", label: "No Orders Yet" },
+                        ]}
+                      />
+                      <FilterChecklistGroup
+                        label="Target Customer (Masked)"
+                        testIdPrefix="pii-dir-customer"
+                        selected={draftRecFilters.customerIds}
+                        onChange={(customerIds) => setDraftRecFilters((d) => ({ ...d, customerIds }))}
+                        options={customerOptions}
+                      />
                     </FilterPopover>
                   </div>
                 </div>
@@ -5330,64 +5589,83 @@ export function DevCustomersVaultPage() {
               />
               <FilterPopover
                 label="Filters"
+                title="PII Vault Audit Filters"
                 testId="pii-history-filter-btn"
                 activeCount={histFilterCount}
                 hasDraftChanges={
-                  draftPiiHistFilters.category !== histCat ||
-                  draftPiiHistFilters.role !== histRole ||
+                  serializeMultiParam(draftPiiHistFilters.categories) !== serializeMultiParam(histCats) ||
+                  serializeMultiParam(draftPiiHistFilters.roles) !== serializeMultiParam(histRoles) ||
+                  serializeMultiParam(draftPiiHistFilters.outcomes) !== serializeMultiParam(histOutcomes) ||
                   draftPiiHistFilters.startDate !== histStartDate ||
                   draftPiiHistFilters.endDate !== histEndDate
                 }
                 onOpen={() =>
                   setDraftPiiHistFilters({
-                    category: histCat,
-                    role: histRole,
+                    categories: histCats,
+                    roles: histRoles,
+                    outcomes: histOutcomes,
                     startDate: histStartDate,
                     endDate: histEndDate,
                   })
                 }
                 onApply={() => {
-                  setHistCat(draftPiiHistFilters.category);
-                  setHistRole(draftPiiHistFilters.role);
+                  setHistCats(draftPiiHistFilters.categories);
+                  setHistRoles(draftPiiHistFilters.roles);
+                  setHistOutcomes(draftPiiHistFilters.outcomes);
                   setHistStartDate(draftPiiHistFilters.startDate);
                   setHistEndDate(draftPiiHistFilters.endDate);
                   setHistPage(1);
                 }}
                 onReset={() => {
-                  setDraftPiiHistFilters({ category: "all", role: "", startDate: "", endDate: "" });
-                  setHistCat("all");
-                  setHistRole("");
+                  setDraftPiiHistFilters({
+                    categories: [],
+                    roles: [],
+                    outcomes: [],
+                    startDate: "",
+                    endDate: "",
+                  });
+                  setHistCats([]);
+                  setHistRoles([]);
+                  setHistOutcomes([]);
                   setHistStartDate("");
                   setHistEndDate("");
                   setHistPage(1);
                 }}
               >
-                <label className="block space-y-1">
-                  <span className="font-medium text-[var(--text-secondary)]">Event Type</span>
-                  <select
-                    value={draftPiiHistFilters.category}
-                    onChange={(e) => setDraftPiiHistFilters((d) => ({ ...d, category: e.target.value }))}
-                    className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-                  >
-                    <option value="all">All Events</option>
-                    <option value="access_opened">Access Opened / Requested</option>
-                    <option value="policy_changes">Policy Changes / Revoked</option>
-                    <option value="record_views">Record Views</option>
-                    <option value="blocked_405">Blocked (HTTP 405)</option>
-                  </select>
-                </label>
-                <label className="block space-y-1">
-                  <span className="font-medium text-[var(--text-secondary)]">Actor Role Level</span>
-                  <select
-                    value={draftPiiHistFilters.role}
-                    onChange={(e) => setDraftPiiHistFilters((d) => ({ ...d, role: e.target.value }))}
-                    className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-                  >
-                    <option value="">All Roles</option>
-                    <option value="admin_manager">Admin Manager</option>
-                    <option value="developer">Developer</option>
-                  </select>
-                </label>
+                <FilterChecklistGroup
+                  label="Event Type"
+                  testIdPrefix="pii-hist-cat"
+                  selected={draftPiiHistFilters.categories}
+                  onChange={(categories) => setDraftPiiHistFilters((d) => ({ ...d, categories }))}
+                  options={[
+                    { value: "access_opened", label: "Access Opened / Requested" },
+                    { value: "policy_changes", label: "Policy Changes / Revoked" },
+                    { value: "record_views", label: "Record Views" },
+                    { value: "blocked_405", label: "Blocked (HTTP 405)" },
+                  ]}
+                />
+                <FilterChecklistGroup
+                  label="Actor Role Level"
+                  testIdPrefix="pii-hist-role"
+                  selected={draftPiiHistFilters.roles}
+                  onChange={(roles) => setDraftPiiHistFilters((d) => ({ ...d, roles }))}
+                  options={[
+                    { value: "ordinary_admin", label: "Basic Admin" },
+                    { value: "admin_manager", label: "Admin Manager" },
+                    { value: "developer", label: "Developer" },
+                  ]}
+                />
+                <FilterChecklistGroup
+                  label="Outcome"
+                  testIdPrefix="pii-hist-outcome"
+                  selected={draftPiiHistFilters.outcomes}
+                  onChange={(outcomes) => setDraftPiiHistFilters((d) => ({ ...d, outcomes }))}
+                  options={[
+                    { value: "allowed", label: "Allowed / Verified" },
+                    { value: "blocked", label: "Blocked (HTTP 405)" },
+                    { value: "denied", label: "Denied" },
+                  ]}
+                />
                 <div className="grid grid-cols-2 gap-2">
                   <label className="block space-y-1">
                     <span className="font-medium text-[var(--text-secondary)]">From</span>
