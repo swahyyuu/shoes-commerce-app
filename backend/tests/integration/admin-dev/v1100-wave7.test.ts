@@ -34,8 +34,6 @@ const SARI_ID = "cst_drm_Q5vR9nJxP6mK3wHt";
 
 const extractStaffCookie = (header: string | string[] | undefined): string =>
   extractCookiePairWithPrefix(header, "aus_staff.");
-const extractCustCookie = (header: string | string[] | undefined): string =>
-  extractCookiePairWithPrefix(header, "aus_cust.");
 
 describe("v1.10.0 Wave 7: Dynamic Coupon T&C AND-Enforcement, Dev Role Tier Selection & Peer Dev Actions", () => {
   let env: AppEnv;
