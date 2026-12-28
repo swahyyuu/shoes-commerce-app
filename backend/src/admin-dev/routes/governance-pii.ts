@@ -278,7 +278,33 @@ const AuditListQuerySchema = z.object({
     z.enum(["ordinary_admin", "admin_manager", "developer", "system"])
   ),
   auditScope: multiQueryEnumSchema(
-    z.enum(["orders", "products", "chats", "accounts", "governance"])
+    z.enum([
+      "orders",
+      "order",
+      "products",
+      "product",
+      "flash_sales",
+      "flash_sale",
+      "coupons",
+      "coupon",
+      "support_tickets",
+      "support_ticket",
+      "tickets",
+      "ticket",
+      "returns",
+      "return",
+      "couriers",
+      "courier",
+      "chats",
+      "chat",
+      "staffs_admins_history",
+      "accounts",
+      "staff_history",
+      "admins_history",
+      "pii_vault",
+      "governance",
+      "tax_fee",
+    ])
   ),
   category: z.enum(["all", "admin_accounts"]).default("all"),
   q: z.string().trim().max(80).optional(),
@@ -318,10 +344,195 @@ const PiiVaultAuditQuerySchema = z.object({
 
 const AUDIT_SCOPE_SQL: Record<string, string> = {
   orders: "a.target_type IN ('order','return_exchange') AND a.event_type <> 'ORDER_PII_VIEWED'",
-  products: "(a.target_type IN ('product','variant','csv_import','product_csv_import') OR a.event_type LIKE 'PRODUCT_%' OR a.event_type LIKE 'CSV_IMPORT_%')",
+  order: "a.target_type IN ('order','return_exchange') AND a.event_type <> 'ORDER_PII_VIEWED'",
+  products: "(a.target_type IN ('product','variant','csv_import','product_csv_import','product_csv','product_image','catalog_attribute') OR a.event_type LIKE 'PRODUCT_%' OR a.event_type LIKE 'CSV_IMPORT_%' OR a.event_type LIKE 'CATALOG_ATTRIBUTE_%')",
+  product: "(a.target_type IN ('product','variant','csv_import','product_csv_import','product_csv','product_image','catalog_attribute') OR a.event_type LIKE 'PRODUCT_%' OR a.event_type LIKE 'CSV_IMPORT_%' OR a.event_type LIKE 'CATALOG_ATTRIBUTE_%')",
+  flash_sales: "(a.target_type IN ('flash_sale','flash_sale_banner') OR a.event_type LIKE 'PROMO_%' OR a.event_type LIKE 'FLASH_SALE_%')",
+  flash_sale: "(a.target_type IN ('flash_sale','flash_sale_banner') OR a.event_type LIKE 'PROMO_%' OR a.event_type LIKE 'FLASH_SALE_%')",
+  coupons: "(a.target_type IN ('coupon','coupon_report') OR a.event_type LIKE 'COUPON_%')",
+  coupon: "(a.target_type IN ('coupon','coupon_report') OR a.event_type LIKE 'COUPON_%')",
+  support_tickets: "(a.target_type IN ('support_ticket','support_tickets_export') OR a.event_type LIKE 'SUPPORT_TICKET_%' OR a.event_type LIKE 'TICKET_%')",
+  support_ticket: "(a.target_type IN ('support_ticket','support_tickets_export') OR a.event_type LIKE 'SUPPORT_TICKET_%' OR a.event_type LIKE 'TICKET_%')",
+  tickets: "(a.target_type IN ('support_ticket','support_tickets_export') OR a.event_type LIKE 'SUPPORT_TICKET_%' OR a.event_type LIKE 'TICKET_%')",
+  ticket: "(a.target_type IN ('support_ticket','support_tickets_export') OR a.event_type LIKE 'SUPPORT_TICKET_%' OR a.event_type LIKE 'TICKET_%')",
+  returns: "(a.target_type IN ('return_exchange','return_exchange_csv') OR a.event_type LIKE 'RETURN_%' OR a.event_type IN ('ORDER_RETURN_UPDATED','ORDER_RETURN_ESCALATED'))",
+  return: "(a.target_type IN ('return_exchange','return_exchange_csv') OR a.event_type LIKE 'RETURN_%' OR a.event_type IN ('ORDER_RETURN_UPDATED','ORDER_RETURN_ESCALATED'))",
+  couriers: "(a.target_type IN ('courier','courier_service_tiers') OR a.event_type LIKE 'COURIER_%' OR a.event_type = 'SHIPPING_RULES_UPDATED')",
+  courier: "(a.target_type IN ('courier','courier_service_tiers') OR a.event_type LIKE 'COURIER_%' OR a.event_type = 'SHIPPING_RULES_UPDATED')",
   chats: "(a.target_type IN ('chat','chat_thread') OR a.event_type LIKE 'CHAT_%')",
+  chat: "(a.target_type IN ('chat','chat_thread') OR a.event_type LIKE 'CHAT_%')",
+  staffs_admins_history: "a.target_type = 'staff_account'",
   accounts: "a.target_type = 'staff_account'",
+  staff_history: "a.target_type = 'staff_account'",
+  admins_history: "a.target_type = 'staff_account'",
+  pii_vault: "(a.target_type IN ('customer_pii','pii_grant') OR (a.target_type = 'platform_settings' AND a.target_id = 'vault_policies') OR a.event_type LIKE 'PII_%')",
+  tax_fee: "(a.target_type = 'fee_config' OR a.event_type LIKE 'FEE_%')",
   governance: "(a.target_type IN ('fee_config','platform_settings','customer_pii','pii_grant','audit_export') OR a.event_type LIKE 'PII_%' OR a.event_type LIKE 'FEE_%')",
+  full: "TRUE",
+};
+
+type CanonicalAuditScope =
+  | "order"
+  | "product"
+  | "flash_sale"
+  | "coupon"
+  | "support_ticket"
+  | "return"
+  | "courier"
+  | "chat"
+  | "staff_history"
+  | "admins_history"
+  | "pii_vault"
+  | "tax_fee"
+  | "full";
+
+function normalizeAuditScope(raw: string): CanonicalAuditScope | null {
+  const s = raw.toLowerCase();
+  if (s === "order" || s === "orders") return "order";
+  if (s === "product" || s === "products") return "product";
+  if (s === "flash_sale" || s === "flash_sales" || s === "flash-sales" || s === "flash-sale") return "flash_sale";
+  if (s === "coupon" || s === "coupons") return "coupon";
+  if (s === "support_ticket" || s === "support_tickets" || s === "tickets" || s === "ticket" || s === "support-tickets") return "support_ticket";
+  if (s === "return" || s === "returns") return "return";
+  if (s === "courier" || s === "couriers") return "courier";
+  if (s === "chat" || s === "chats") return "chat";
+  if (s === "staff_history" || s === "staff-history") return "staff_history";
+  if (s === "admins_history" || s === "admins-history") return "admins_history";
+  if (s === "pii_vault" || s === "pii-vault" || s === "pii") return "pii_vault";
+  if (s === "tax_fee" || s === "tax-fee" || s === "fees") return "tax_fee";
+  if (s === "full" || s === "all") return "full";
+  return null;
+}
+
+const AUDIT_SCOPE_META: Record<
+  CanonicalAuditScope,
+  {
+    sql: string;
+    baseFilename: string;
+    title: string;
+    subtitle: string;
+    eventType: string;
+    prefix: string;
+    linkPath: string;
+  }
+> = {
+  order: {
+    sql: AUDIT_SCOPE_SQL.orders!,
+    baseFilename: "aus-order-audit",
+    title: "Alpha Operations — Order Audit Log",
+    subtitle: "Filtered order & return lifecycle audit trail (secrets & raw PII excluded)",
+    eventType: "ORDER_AUDIT_EXPORTED",
+    prefix: "ord_exp",
+    linkPath: "/admin/audit/orders",
+  },
+  product: {
+    sql: AUDIT_SCOPE_SQL.products!,
+    baseFilename: "aus-product-audit",
+    title: "Alpha Operations — Product Audit Log",
+    subtitle: "Filtered catalog, variant & import audit trail (secrets & raw PII excluded)",
+    eventType: "PRODUCT_AUDIT_EXPORTED",
+    prefix: "prd_exp",
+    linkPath: "/admin/audit/products",
+  },
+  flash_sale: {
+    sql: AUDIT_SCOPE_SQL.flash_sales!,
+    baseFilename: "aus-flash-sale-audit",
+    title: "Alpha Operations — Flash Sale Audit Log",
+    subtitle: "Filtered flash sale, banner & schedule audit trail (secrets & raw PII excluded)",
+    eventType: "FLASH_SALE_AUDIT_EXPORTED",
+    prefix: "fls_exp",
+    linkPath: "/dev/audit/flash-sales",
+  },
+  coupon: {
+    sql: AUDIT_SCOPE_SQL.coupons!,
+    baseFilename: "aus-coupon-audit",
+    title: "Alpha Operations — Coupon Audit Log",
+    subtitle: "Filtered coupon lifecycle & settings audit trail (secrets & raw PII excluded)",
+    eventType: "COUPON_AUDIT_EXPORTED",
+    prefix: "cpn_exp",
+    linkPath: "/dev/audit/coupons",
+  },
+  support_ticket: {
+    sql: AUDIT_SCOPE_SQL.support_tickets!,
+    baseFilename: "aus-ticket-audit",
+    title: "Alpha Operations — Support Ticket Audit Log",
+    subtitle: "Filtered support ticket claims, priority, notes & status audit trail (secrets & raw PII excluded)",
+    eventType: "SUPPORT_TICKET_AUDIT_EXPORTED",
+    prefix: "tkt_exp",
+    linkPath: "/dev/audit/tickets",
+  },
+  return: {
+    sql: AUDIT_SCOPE_SQL.returns!,
+    baseFilename: "aus-return-audit",
+    title: "Alpha Operations — Return Audit Log",
+    subtitle: "Filtered return, exchange & escalation audit trail (secrets & raw PII excluded)",
+    eventType: "RETURN_AUDIT_EXPORTED",
+    prefix: "rtn_exp",
+    linkPath: "/dev/audit/returns",
+  },
+  courier: {
+    sql: AUDIT_SCOPE_SQL.couriers!,
+    baseFilename: "aus-courier-audit",
+    title: "Alpha Operations — Courier Audit Log",
+    subtitle: "Filtered courier rate, tier & shipping rule audit trail (secrets & raw PII excluded)",
+    eventType: "COURIER_AUDIT_EXPORTED",
+    prefix: "cur_exp",
+    linkPath: "/dev/audit/couriers",
+  },
+  chat: {
+    sql: AUDIT_SCOPE_SQL.chats!,
+    baseFilename: "aus-chat-audit",
+    title: "Alpha Operations — Chat Audit Log",
+    subtitle: "Full customer chat history: claims, focus locks, blocks, replies & status changes",
+    eventType: "CHAT_AUDIT_EXPORTED",
+    prefix: "cht_exp",
+    linkPath: "/admin/audit/chats",
+  },
+  staff_history: {
+    sql: AUDIT_SCOPE_SQL.staff_history!,
+    baseFilename: "aus-staff-audit",
+    title: "Alpha Operations — Staff Account Change History",
+    subtitle: "Internal staff account creation, role updates, suspensions & TOTP resets",
+    eventType: "STAFF_AUDIT_EXPORTED",
+    prefix: "stf_exp",
+    linkPath: "/admin/staff",
+  },
+  admins_history: {
+    sql: AUDIT_SCOPE_SQL.admins_history!,
+    baseFilename: "aus-admin-audit",
+    title: "Alpha Operations — Admins Account Change History",
+    subtitle: "Privileged staff lifecycle, role tier changes, suspensions & TOTP resets",
+    eventType: "ADMIN_AUDIT_EXPORTED",
+    prefix: "adm_exp",
+    linkPath: "/dev/admins",
+  },
+  pii_vault: {
+    sql: AUDIT_SCOPE_SQL.pii_vault!,
+    baseFilename: "aus-pii-vault-audit",
+    title: "Alpha Operations — PII Vault Audit Log",
+    subtitle: "PII break-glass, policy & blocked mutation audit metadata (zero raw PII)",
+    eventType: "PII_AUDIT_EXPORTED",
+    prefix: "pii_exp",
+    linkPath: "/dev/customers",
+  },
+  tax_fee: {
+    sql: AUDIT_SCOPE_SQL.tax_fee!,
+    baseFilename: "aus-tax-fee-audit",
+    title: "Alpha Operations — Tax & Fees Audit Log",
+    subtitle: "Developer tax (PPN) & service charge audit trail",
+    eventType: "FEE_AUDIT_EXPORTED",
+    prefix: "fee_exp",
+    linkPath: "/dev/fees",
+  },
+  full: {
+    sql: "TRUE",
+    baseFilename: "aus-full-audit",
+    title: "Alpha Operations — Full Immutable Audit Trail",
+    subtitle: "Developer-only filtered audit trail (secrets, hashes, tokens & raw PII excluded)",
+    eventType: "FULL_AUDIT_EXPORTED",
+    prefix: "ful_exp",
+    linkPath: "/dev/audit",
+  },
 };
 
 const SENSITIVE_AUDIT_KEY_RE =
@@ -378,6 +589,10 @@ function buildRelatedRoute(targetType: string, targetId: string, scope: string):
   if (targetType === "order") return `/admin/orders?q=${encodeURIComponent(targetId)}`;
   if (targetType === "return_exchange") return `/admin/returns?q=${encodeURIComponent(targetId)}`;
   if (targetType === "product" || targetType === "variant") return `/admin/products?q=${encodeURIComponent(targetId)}`;
+  if (targetType === "flash_sale") return `/admin/flash-sales/${encodeURIComponent(targetId)}`;
+  if (targetType === "coupon") return `/admin/coupons?q=${encodeURIComponent(targetId)}`;
+  if (targetType === "support_ticket") return `/admin/tickets/${encodeURIComponent(targetId)}`;
+  if (targetType === "courier") return `/admin/couriers?q=${encodeURIComponent(targetId)}`;
   if (targetType === "chat" || targetType === "chat_thread") return "/admin/chats/general";
   if (targetType === "staff_account") return scope === "admins_history" ? "/dev/admins" : "/admin/staff";
   if (targetType === "fee_config") return "/dev/fees";
@@ -566,7 +781,7 @@ export async function registerGovernanceAndPiiRoutes(
   // =========================================================
   // Shared Staff Lifecycle Helpers (/api/ops/staff & /api/ops/dev/admins)
   // =========================================================
-  async function handleListStaff(req: FastifyRequest) {
+  async function handleListStaff(req: FastifyRequest, actor: StaffAccountRow) {
     const query = parseOrThrow(StaffListQuerySchema, req.query ?? {});
     const params: unknown[] = [];
     const where: string[] = [];
@@ -626,9 +841,11 @@ export async function registerGovernanceAndPiiRoutes(
            COUNT(*) FILTER (WHERE role = 'ordinary_admin')::int AS basic_admins
          FROM auth_staff.staff_accounts`
       ),
-      deps.pool.query<{ count: number }>(
-        "SELECT COUNT(*)::int AS count FROM ops.audit_logs WHERE target_type = 'staff_account'"
-      ),
+      actor.role === "developer"
+        ? deps.pool.query<{ count: number }>(
+            "SELECT COUNT(*)::int AS count FROM ops.audit_logs WHERE target_type = 'staff_account'"
+          )
+        : Promise.resolve({ rows: [{ count: 0 }] }),
     ]);
 
     const s = allStatsRes.rows[0];
@@ -1113,8 +1330,8 @@ export async function registerGovernanceAndPiiRoutes(
   // Manager Staff Governance & Scoped Audits (403 for ordinary_admin)
   // =========================================================
   app.get("/api/ops/staff", async (req, reply) => {
-    await requireManagerOrDev(req, reply);
-    return handleListStaff(req);
+    const { staff } = await requireManagerOrDev(req, reply);
+    return handleListStaff(req, staff);
   });
 
   app.post("/api/ops/staff/verification-code", async (req, reply) => {
@@ -1173,7 +1390,7 @@ export async function registerGovernanceAndPiiRoutes(
   });
 
   app.get("/api/ops/staff/audit", async (req, reply) => {
-    await requireManagerOrDev(req, reply);
+    await requireDevOnly(req, reply);
     const q = (req.query ?? {}) as { category?: string; q?: string; page?: string; limit?: string };
     const page = Math.max(1, Number(q.page) || 1);
     const limit = Math.min(200, Math.max(1, Number(q.limit) || 20));
@@ -1250,7 +1467,7 @@ export async function registerGovernanceAndPiiRoutes(
   }
 
   app.get("/api/ops/staff/audit/export", async (req, reply) => {
-    const { staff } = await requireManagerOrDev(req, reply);
+    const { staff } = await requireDevOnly(req, reply);
     const format = parseOrThrow(ExportFormatSchema, (req.query as { format?: string } | undefined)?.format);
     const data = await queryScopedAccountAudit(undefined, undefined, 1, 200);
     return sendFormattedAuditExport(reply, {
@@ -1273,6 +1490,7 @@ export async function registerGovernanceAndPiiRoutes(
       auditTargetPrefix: "stf_exp",
       ip: req.ip,
       linkPath: "/admin/staff",
+      notificationScope: "role:developer",
     });
   });
 
@@ -1361,36 +1579,19 @@ export async function registerGovernanceAndPiiRoutes(
     };
   }
 
-  app.get("/api/ops/audit/orders", async (req, reply) => {
-    await requireManagerOrDev(req, reply);
+  // v1.10.0 Wave 8 (FR-1100-29 & FR-1100-30): ALL Audit list, export & detail routes strictly Developer ONLY.
+  app.get<{ Params: { scope: string } }>("/api/ops/audit/:scope", async (req, reply) => {
+    await requireDevOnly(req, reply);
+    const normalizedScope = normalizeAuditScope(req.params.scope);
+    if (!normalizedScope) {
+      throw new AppError(404, "AUDIT_SCOPE_NOT_FOUND", "Invalid audit scope");
+    }
     const query = parseOrThrow(AuditListQuerySchema, req.query ?? {});
-    // ORDER_PII_VIEWED stays strictly in the Developer-only full audit trail (FR-20).
-    return queryAuditLogs(
-      "a.target_type IN ('order','return_exchange') AND a.event_type <> 'ORDER_PII_VIEWED'",
-      query
-    );
+    return queryAuditLogs(AUDIT_SCOPE_META[normalizedScope].sql, query);
   });
 
-  app.get("/api/ops/audit/products", async (req, reply) => {
-    await requireManagerOrDev(req, reply);
-    const query = parseOrThrow(AuditListQuerySchema, req.query ?? {});
-    return queryAuditLogs(
-      "(a.target_type IN ('product','variant','csv_import','product_csv_import') OR a.event_type LIKE 'PRODUCT_%' OR a.event_type LIKE 'CSV_IMPORT_%')",
-      query
-    );
-  });
-
-  app.get("/api/ops/audit/chats", async (req, reply) => {
-    await requireManagerOrDev(req, reply);
-    const query = parseOrThrow(AuditListQuerySchema, req.query ?? {});
-    return queryAuditLogs(
-      "(a.target_type IN ('chat','chat_thread') OR a.event_type LIKE 'CHAT_%')",
-      query
-    );
-  });
-
-  // v1.10.0 Wave 3 (#14) & Wave 6 (FR-1100-16): Multi-format audit exports (.html, .pdf, .csv)
-  // Scopes: order, product, chat (Manager/Dev) and full (Developer ONLY)
+  // v1.10.0 Wave 3 (#14), Wave 6 (FR-1100-16) & Wave 8 (FR-1100-29/30): Multi-format audit exports (.html, .pdf, .csv)
+  // Strictly Developer ONLY across ALL scopes.
   function sanitizeAuditValue(val: unknown): string {
     if (val === null || val === undefined) return "";
     if (typeof val === "object") {
@@ -1404,85 +1605,16 @@ export async function registerGovernanceAndPiiRoutes(
   }
 
   app.get<{ Params: { scope: string } }>("/api/ops/audit/:scope/export", async (req, reply) => {
-    const rawScope = req.params.scope.toLowerCase();
-    const normalizedScope =
-      rawScope === "orders"
-        ? "order"
-        : rawScope === "products"
-          ? "product"
-          : rawScope === "chats"
-            ? "chat"
-            : rawScope === "all"
-              ? "full"
-              : rawScope;
-
-    const { staff } =
-      normalizedScope === "full"
-        ? await requireDevOnly(req, reply)
-        : await requireManagerOrDev(req, reply);
-
-    const scopeConfig: Record<
-      string,
-      {
-        baseCondition: string;
-        baseFilename: string;
-        title: string;
-        subtitle: string;
-        eventType: string;
-        prefix: string;
-        linkPath: string;
-        notificationScope: "role:staff_managers_devs" | "role:developer";
-      }
-    > = {
-      order: {
-        baseCondition: AUDIT_SCOPE_SQL.orders!,
-        baseFilename: "aus-order-audit",
-        title: "Alpha Operations — Order Audit Log",
-        subtitle: "Filtered order & return lifecycle audit trail (secrets & raw PII excluded)",
-        eventType: "ORDER_AUDIT_EXPORTED",
-        prefix: "ord_exp",
-        linkPath: "/admin/audit/orders",
-        notificationScope: "role:staff_managers_devs",
-      },
-      product: {
-        baseCondition: AUDIT_SCOPE_SQL.products!,
-        baseFilename: "aus-product-audit",
-        title: "Alpha Operations — Product Audit Log",
-        subtitle: "Filtered catalog, variant & import audit trail (secrets & raw PII excluded)",
-        eventType: "PRODUCT_AUDIT_EXPORTED",
-        prefix: "prd_exp",
-        linkPath: "/admin/audit/products",
-        notificationScope: "role:staff_managers_devs",
-      },
-      chat: {
-        baseCondition: AUDIT_SCOPE_SQL.chats!,
-        baseFilename: "aus-chat-audit",
-        title: "Alpha Operations — Chat Audit Log",
-        subtitle: "Filtered customer chat claims, focus locks & replies (secrets & raw PII excluded)",
-        eventType: "CHAT_AUDIT_EXPORTED",
-        prefix: "cht_exp",
-        linkPath: "/admin/audit/chats",
-        notificationScope: "role:staff_managers_devs",
-      },
-      full: {
-        baseCondition: "TRUE",
-        baseFilename: "aus-full-audit",
-        title: "Alpha Operations — Full Immutable Audit Trail",
-        subtitle: "Developer-only filtered audit trail (secrets, hashes, tokens & raw PII excluded)",
-        eventType: "FULL_AUDIT_EXPORTED",
-        prefix: "ful_exp",
-        linkPath: "/dev/audit",
-        notificationScope: "role:developer",
-      },
-    };
-    const cfg = scopeConfig[normalizedScope];
-    if (!cfg) {
+    const { staff } = await requireDevOnly(req, reply);
+    const normalizedScope = normalizeAuditScope(req.params.scope);
+    if (!normalizedScope) {
       throw new AppError(404, "AUDIT_SCOPE_NOT_FOUND", "Invalid audit export scope");
     }
+    const cfg = AUDIT_SCOPE_META[normalizedScope];
     const rawQuery = (req.query ?? {}) as Record<string, unknown>;
     const format = parseOrThrow(ExportFormatSchema, rawQuery.format);
     const filterQuery = parseOrThrow(AuditListQuerySchema, { ...rawQuery, page: 1, limit: 200 });
-    const data = await queryAuditLogs(cfg.baseCondition, filterQuery);
+    const data = await queryAuditLogs(cfg.sql, filterQuery);
 
     return sendFormattedAuditExport(reply, {
       format,
@@ -1515,45 +1647,20 @@ export async function registerGovernanceAndPiiRoutes(
       auditTargetPrefix: cfg.prefix,
       ip: req.ip,
       linkPath: cfg.linkPath,
-      notificationScope: cfg.notificationScope,
+      notificationScope: "role:developer",
     });
   });
 
-  // v1.10.0 Wave 6 (FR-1100-20): Dedicated redacted Action Detail endpoint for all 6 Audit & History views
+  // v1.10.0 Wave 6 (FR-1100-20) & Wave 8 (FR-1100-29/30): Dedicated redacted Action Detail endpoint for ALL Audit scopes
   app.get<{ Params: { scope: string; eventId: string } }>(
     "/api/ops/audit/:scope/:eventId",
     async (req, reply) => {
-      const rawScope = req.params.scope.toLowerCase();
-      const normalizedScope =
-        rawScope === "orders"
-          ? "order"
-          : rawScope === "products"
-            ? "product"
-            : rawScope === "chats"
-              ? "chat"
-              : rawScope === "all"
-                ? "full"
-                : rawScope;
-
-      const detailScopeSql: Record<string, { sql: string; devOnly: boolean }> = {
-        order: { sql: AUDIT_SCOPE_SQL.orders!, devOnly: false },
-        product: { sql: AUDIT_SCOPE_SQL.products!, devOnly: false },
-        chat: { sql: AUDIT_SCOPE_SQL.chats!, devOnly: false },
-        full: { sql: "TRUE", devOnly: true },
-        staff_history: { sql: "a.target_type = 'staff_account'", devOnly: false },
-        admins_history: { sql: "a.target_type = 'staff_account'", devOnly: true },
-      };
-
-      const cfg = detailScopeSql[normalizedScope];
-      if (!cfg) {
+      await requireDevOnly(req, reply);
+      const normalizedScope = normalizeAuditScope(req.params.scope);
+      if (!normalizedScope) {
         throw new AppError(404, "AUDIT_SCOPE_NOT_FOUND", "Invalid audit detail scope");
       }
-
-      if (cfg.devOnly) {
-        await requireDevOnly(req, reply);
-      } else {
-        await requireManagerOrDev(req, reply);
-      }
+      const cfg = AUDIT_SCOPE_META[normalizedScope];
 
       const res = await deps.pool.query<
         AuditLogRow & { actor_email?: string | null }
@@ -1665,8 +1772,8 @@ export async function registerGovernanceAndPiiRoutes(
   // Developer-Only Routes (403 for ordinary_admin & admin_manager)
   // =========================================================
   app.get("/api/ops/dev/admins", async (req, reply) => {
-    await requireDevOnly(req, reply);
-    return handleListStaff(req);
+    const { staff } = await requireDevOnly(req, reply);
+    return handleListStaff(req, staff);
   });
 
   app.post("/api/ops/dev/admins", async (req, reply) => {
@@ -1732,6 +1839,7 @@ export async function registerGovernanceAndPiiRoutes(
       auditTargetPrefix: "adm_exp",
       ip: req.ip,
       linkPath: "/dev/admins",
+      notificationScope: "role:developer",
     });
   });
 
@@ -2701,6 +2809,7 @@ export async function registerGovernanceAndPiiRoutes(
       ip: req.ip,
       linkPath: "/dev/customers",
       footerNote: "Strict PII-free export: contains audit metadata only, zero unmasked emails, phones, or tokens.",
+      notificationScope: "role:developer",
     });
   });
 

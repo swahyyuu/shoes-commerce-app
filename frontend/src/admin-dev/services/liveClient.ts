@@ -1286,7 +1286,20 @@ export const opsLiveApi = {
     };
   },
   exportScopedAuditBinary: async (
-    scope: "order" | "product" | "chat" | "full",
+    scope:
+      | "order"
+      | "product"
+      | "flash_sale"
+      | "coupon"
+      | "support_ticket"
+      | "return"
+      | "courier"
+      | "chat"
+      | "staff_history"
+      | "admins_history"
+      | "pii_vault"
+      | "tax_fee"
+      | "full",
     format: "csv" | "html" | "pdf",
     params?: {
       q?: string;
@@ -1312,7 +1325,20 @@ export const opsLiveApi = {
     };
   },
   getAuditActionDetail: (
-    scope: "order" | "product" | "chat" | "full" | "staff_history" | "admins_history",
+    scope:
+      | "order"
+      | "product"
+      | "flash_sale"
+      | "coupon"
+      | "support_ticket"
+      | "return"
+      | "courier"
+      | "chat"
+      | "full"
+      | "staff_history"
+      | "admins_history"
+      | "pii_vault"
+      | "tax_fee",
     eventId: string
   ) =>
     opsJson<{ event: LiveAuditActionDetail }>(
@@ -1364,7 +1390,16 @@ export const opsLiveApi = {
       `/dev/admins/audit${toQueryString(params ?? {})}`
     ),
   getAuditLogs: (
-    scope: "orders" | "products" | "chats" | "all",
+    scope:
+      | "orders"
+      | "products"
+      | "flash_sales"
+      | "coupons"
+      | "tickets"
+      | "returns"
+      | "couriers"
+      | "chats"
+      | "all",
     params?: {
       q?: string;
       eventType?: string;

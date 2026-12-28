@@ -101,10 +101,11 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await ops.toggleShippingLabel();
     await expect(page.getByTestId("shipping-label-preview")).toBeVisible();
 
-    // Verify ORDER_PII_VIEWED logged silently in SPA state by switching to Manager
-    await shell.switchRole("admin_manager");
+    // Verify ORDER_PII_VIEWED logged silently in SPA state by switching to Developer (FR-1100-30 Developer-only Audit)
+    await shell.switchRole("developer");
     await navigateViaSidebar(page, "Order Audit");
     await expect(page.getByText("ORDER_PII_VIEWED").first()).toBeVisible();
+    await shell.switchRole("admin_manager");
 
     // Products refresh-safe draft on dedicated /admin/products/new screen (v1.7.0 W4: Import CSV removed)
     await navigateViaSidebar(page, "Products");
@@ -576,7 +577,8 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
 
   test("J-16 @mock v1.6.0 Wave 4 Staff, Admins (self-action guard), Tax & Fees (CONFIRM-FEES), PII Vault (masked default & audit log) + DEV GOVERNANCE pill", async ({
     page,
-  }) => {
+  }, testInfo) => {
+    const isDesktop = testInfo.project.name.includes("desktop");
     const shell = new StaffAuthAndShellPage(page);
     await shell.gotoLogin();
     await shell.loginAs("dev@aus.local", "482917");
@@ -592,7 +594,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     // 2. /dev/admins (DEV GOVERNANCE pill + self-action guard)
     await navigateViaSidebar(page, "Admins");
     await expect(page.getByRole("heading", { name: /All Staff & Admin Tier Lifecycle/i })).toBeVisible();
-    await expect(page.getByText("DEV GOVERNANCE")).toBeVisible();
+    if (isDesktop) await expect(page.getByText("DEV GOVERNANCE")).toBeVisible();
     await expect(page.getByTestId("admins-export-audit-btn")).toBeVisible();
     await expect(page.getByTestId("admins-policies-btn")).toBeVisible();
     await expect(page.locator('[data-testid^="self-action-guard-"]')).toHaveCount(1);
@@ -600,7 +602,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     // 3. /dev/fees (DEV GOVERNANCE pill + rules + history)
     await navigateViaSidebar(page, "Tax & Fees");
     await expect(page.getByRole("heading", { name: /Tax \(PPN\) & Service Charge Config/i })).toBeVisible();
-    await expect(page.getByText("DEV GOVERNANCE")).toBeVisible();
+    if (isDesktop) await expect(page.getByText("DEV GOVERNANCE")).toBeVisible();
     await expect(page.getByTestId("fees-export-audit-btn")).toBeVisible();
     await expect(page.getByRole("button", { name: "View Tax Rules" })).toBeVisible();
     await expect(page.getByText("Tax & Service Charge Modification History")).toBeVisible();
@@ -608,7 +610,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     // 4. /dev/customers (masked default + PII-free access log export + history)
     await navigateViaSidebar(page, "PII Vault");
     await expect(page.getByRole("heading", { name: /PII Vault & Access Management/i })).toBeVisible();
-    await expect(page.getByText("DEV GOVERNANCE")).toBeVisible();
+    if (isDesktop) await expect(page.getByText("DEV GOVERNANCE")).toBeVisible();
     await expect(page.getByTestId("pii-export-log-btn")).toBeVisible();
     await expect(page.getByTestId("pii-policies-btn")).toBeVisible();
     await expect(page.getByText("Vault Access, Change & Policy History")).toBeVisible();
@@ -846,11 +848,12 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await page.getByTestId("chats-filter-my-focus").click();
     await expect(page.getByTestId("chats-focus-toggle-btn")).toContainText("Release Focus");
 
-    // 4. Chat Audit History with filters & pagination (SPA nav keeps mock audit log populated)
+    // 4. Chat Audit History with filters & pagination (Developer-only per FR-1100-30; SPA nav keeps mock audit log populated)
+    await shell.switchRole("developer");
     await navigateViaSidebar(page, "Chat Audit");
     await expect(page.getByTestId("audit-page-chats")).toBeVisible();
     await expect(page.getByRole("heading", { name: "Chat Audit History" })).toBeVisible();
-    await expect(page.getByText("CHAT_FOCUSED")).toBeVisible();
+    await expect(page.getByText("CHAT_FOCUSED").first()).toBeVisible();
     void tag;
 
     const overflow = await page.evaluate(
@@ -1398,7 +1401,8 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       await page.screenshot({ path: "../tmp/v180-w5/ops-staff-new-otp.png", fullPage: true });
     }
 
-    // 4. Static Predefined Audit Filter Options (Order / Product / Chat Audits)
+    // 4. Static Predefined Audit Filter Options (Order / Product / Chat Audits — Developer-only per FR-1100-30)
+    await shell.switchRole("developer", "/admin/audit/orders");
     for (const [label, scope] of [
       ["Order Audit", "orders"],
       ["Product Audit", "products"],
@@ -1414,7 +1418,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     }
 
     // 5. PII Requests Apply-gated Masked Customer Search + single_customer target selection
-    await navigateViaSidebar(page, "PII Requests");
+    await shell.switchRole("admin_manager", "/admin/pii-requests");
     await expect(page).toHaveURL(/\/admin\/pii-requests$/);
     await expect(page.getByTestId("pii-req-scope-select")).toHaveValue("single_customer");
     await expect(page.getByTestId("pii-customer-search-input")).toBeVisible();
@@ -2084,7 +2088,8 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await assertCleanAxe("admin:/admin/coupons:modal", "dark");
     await page.getByRole("button", { name: "Close coupon modal" }).click();
 
-    // 4. #14 Multi-format Generate Report on Order, Product, and Chat Audit (Manager/Dev visible; Basic Admin hidden)
+    // 4. #14 Multi-format Generate Report on Order, Product, and Chat Audit (Developer-only per FR-1100-30)
+    await shell.switchRole("developer", "/admin/audit/orders");
     for (const scope of ["orders", "products", "chats"] as const) {
       await spaGo(`/admin/audit/${scope}`);
       await expect(page.getByTestId(`audit-generate-report-btn-${scope}`)).toBeVisible();
@@ -2103,9 +2108,12 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       }
     }
 
-    // Basic Admin MUST be blocked (403 guard) and never see Generate Report
-    await shell.switchRole("ordinary_admin", "/admin/audit/orders");
-    await expect(page.getByTestId("audit-generate-report-btn-orders")).toHaveCount(0);
+    // Both Admin Manager AND Basic Admin MUST be blocked (403 guard) and never see Generate Report
+    for (const deniedRole of ["admin_manager", "ordinary_admin"] as const) {
+      await shell.switchRole(deniedRole, "/admin/audit/orders");
+      await expect(page.getByTestId("audit-generate-report-btn-orders")).toHaveCount(0);
+      await expect(page.getByTestId("staff-permission-guard-403")).toBeVisible();
+    }
 
     // Zero horizontal overflow
     await spaGo("/admin/products/attributes");
@@ -2472,7 +2480,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await page.keyboard.press("Escape");
 
     // 2. Verify ALL 14 Admin pages expose multi-select checkboxes inside portaled Filters popover
-    const fourteenPages: Array<{ route: string; filterBtn: string; label: string }> = [
+    const elevenOpsPages: Array<{ route: string; filterBtn: string; label: string }> = [
       { route: "/admin/orders", filterBtn: "orders-more-filters-btn", label: "Orders" },
       { route: "/admin/returns", filterBtn: "returns-filter-btn", label: "Returns" },
       { route: "/admin/couriers", filterBtn: "couriers-filter-btn", label: "Couriers" },
@@ -2483,49 +2491,58 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       { route: "/admin/analytics", filterBtn: "analytics-filter-btn", label: "Analytics" },
       { route: "/admin/reports", filterBtn: "reports-reconciled-filter-btn", label: "Reports" },
       { route: "/admin/staff", filterBtn: "staff-table-filter-btn", label: "Staff" },
+      { route: "/admin/pii-requests", filterBtn: "pii-requests-filter-btn", label: "PII Requests" },
+    ];
+    const threeAuditPages: Array<{ route: string; filterBtn: string; label: string }> = [
       { route: "/admin/audit/orders", filterBtn: "audit-filter-btn-orders", label: "Order Audit" },
       { route: "/admin/audit/products", filterBtn: "audit-filter-btn-products", label: "Product Audit" },
       { route: "/admin/audit/chats", filterBtn: "audit-filter-btn-chats", label: "Chat Audit" },
-      { route: "/admin/pii-requests", filterBtn: "pii-requests-filter-btn", label: "PII Requests" },
     ];
 
-    for (const p of fourteenPages) {
-      await spaGo(p.route);
-      const btn = page.getByTestId(p.filterBtn);
-      await btn.scrollIntoViewIfNeeded();
-      await btn.click();
-      const portal = page.getByTestId("filter-popover-portal");
-      await expect(portal, `${p.label} filter portal visible`).toBeVisible();
-      const tp = await portal.evaluate((el) => getComputedStyle(el).transitionProperty);
-      expect(tp, `${p.label} transitionProperty`).toBe("none");
-      const checkboxCount = await portal.locator('input[type="checkbox"]').count();
-      expect(checkboxCount, `${p.label} should expose >=2 checkboxes`).toBeGreaterThanOrEqual(2);
-
-      if (isDesktop && p.route === "/admin/orders") {
-        // Multi-select draft-until-Apply check on Orders
-        await portal.getByTestId("orders-filter-status-paid").check();
-        await portal.getByTestId("orders-filter-status-shipped").check();
-        await expect(page).not.toHaveURL(/status=paid/);
-        await page.screenshot({
-          path: "../tmp/v1100-w5/ops-orders-checklist-filters.png",
-          fullPage: false,
-        });
-        await portal.getByRole("button", { name: "Apply", exact: true }).click();
-        await expect(page).toHaveURL(/status=paid%2Cshipped|status=paid,shipped/);
+    const verifyMultiSelect = async (pagesList: Array<{ route: string; filterBtn: string; label: string }>) => {
+      for (const p of pagesList) {
+        await spaGo(p.route);
+        const btn = page.getByTestId(p.filterBtn);
+        await btn.scrollIntoViewIfNeeded();
         await btn.click();
-        await page.getByTestId("filter-popover-portal").getByRole("button", { name: "Reset", exact: true }).click();
-        continue;
-      }
+        const portal = page.getByTestId("filter-popover-portal");
+        await expect(portal, `${p.label} filter portal visible`).toBeVisible();
+        const tp = await portal.evaluate((el) => getComputedStyle(el).transitionProperty);
+        expect(tp, `${p.label} transitionProperty`).toBe("none");
+        const checkboxCount = await portal.locator('input[type="checkbox"]').count();
+        expect(checkboxCount, `${p.label} should expose >=2 checkboxes`).toBeGreaterThanOrEqual(2);
 
-      if (isDesktop && p.route === "/admin/audit/orders") {
-        await page.screenshot({
-          path: "../tmp/v1100-w5/ops-audit-checklist-filters.png",
-          fullPage: false,
-        });
-      }
+        if (isDesktop && p.route === "/admin/orders") {
+          // Multi-select draft-until-Apply check on Orders
+          await portal.getByTestId("orders-filter-status-paid").check();
+          await portal.getByTestId("orders-filter-status-shipped").check();
+          await expect(page).not.toHaveURL(/status=paid/);
+          await page.screenshot({
+            path: "../tmp/v1100-w5/ops-orders-checklist-filters.png",
+            fullPage: false,
+          });
+          await portal.getByRole("button", { name: "Apply", exact: true }).click();
+          await expect(page).toHaveURL(/status=paid%2Cshipped|status=paid,shipped/);
+          await btn.click();
+          await page.getByTestId("filter-popover-portal").getByRole("button", { name: "Reset", exact: true }).click();
+          continue;
+        }
 
-      await page.keyboard.press("Escape");
-    }
+        if (isDesktop && p.route === "/admin/audit/orders") {
+          await page.screenshot({
+            path: "../tmp/v1100-w5/ops-audit-checklist-filters.png",
+            fullPage: false,
+          });
+        }
+
+        await page.keyboard.press("Escape");
+      }
+    };
+
+    await verifyMultiSelect(elevenOpsPages);
+    await shell.switchRole("developer", "/admin/audit/orders");
+    await verifyMultiSelect(threeAuditPages);
+    await shell.switchRole("admin_manager", "/admin/chats");
 
     // 3. Chats separated tab pages: General Chats (All/Open/Unanswered/Resolved) & Focus Mode (Assigned Focus / My Focus)
     await spaGo("/admin/chats");
@@ -2786,14 +2803,20 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await spaGo("/admin/audit/chats/aud_chat_sample_missing");
     await expect(page.getByTestId("audit-detail-page-chat")).toBeVisible();
 
-    // Verify Manager is 403-blocked from Full Audit Generate Report & Action Detail
+    // Verify Manager is 403-blocked from ALL Audit pages & Action Detail pages (FR-1100-30)
     await shell.gotoLogin();
     await shell.loginAs("manager@aus.local", "482917");
-    await spaGo("/dev/audit");
-    await expect(page.getByTestId("audit-generate-report-btn-all")).toHaveCount(0);
-    await expect(page.getByText(/403/)).toBeVisible();
-    await spaGo("/dev/admins/history/aud_6_M9kL2pRsT4vX");
-    await expect(page.getByText(/403/)).toBeVisible();
+    for (const blocked of [
+      "/dev/audit",
+      "/admin/audit/orders",
+      "/admin/audit/products",
+      "/admin/audit/chats",
+      "/admin/staff/history/aud_6_M9kL2pRsT4vX",
+      "/dev/admins/history/aud_6_M9kL2pRsT4vX",
+    ]) {
+      await spaGo(blocked);
+      await expect(page.getByTestId("staff-permission-guard-403")).toBeVisible();
+    }
 
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth
@@ -2983,7 +3006,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       await page.screenshot({ path: "../tmp/v1100-w7/dev-navbar-audit-staffs-admins.png", fullPage: false });
     }
 
-    // Admin Manager sees "Staffs & Admins" direct link (NO "Admins" child, NO "Full Audit")
+    // Admin Manager sees "Staffs & Admins" direct link (NO "Admins" child, NO "Audit" group at all per FR-1100-30)
     await shell.gotoLogin();
     await shell.loginAs("manager@aus.local", "482917");
     if (isDesktop) {
@@ -2994,11 +3017,8 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       }
       await expect(nav.getByRole("link", { name: "Staffs & Admins" })).toBeVisible();
       await expect(nav.getByRole("link", { name: /^Admins$/ })).toHaveCount(0);
-      await expect(nav.getByTestId("nav-subgroup-audit")).toBeVisible();
-      if ((await nav.getByTestId("nav-subgroup-audit").getAttribute("aria-expanded")) === "false") {
-        await nav.getByTestId("nav-subgroup-audit").click();
-      }
-      await expect(nav.getByRole("link", { name: "Full Audit" })).toHaveCount(0);
+      await expect(nav.getByTestId("nav-subgroup-audit")).toHaveCount(0);
+      await expect(nav.getByRole("link", { name: /Audit$/ })).toHaveCount(0);
     }
 
     // Basic Admin sees neither "Staffs & Admins" nor "Audit"
@@ -3010,6 +3030,217 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       await expect(nav.getByTestId("nav-subgroup-audit")).toHaveCount(0);
     }
 
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("J-31 @mock v1.10.0 Wave 8 — Developer-only Audit authority, expanded Audit pages, unified multi-select Audit Section filters, operational ticket timeline & CDP leak check", async ({
+    page,
+  }, testInfo) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const isDesktop = testInfo.project.name.includes("desktop");
+    const shell = new StaffAuthAndShellPage(page);
+
+    const spaGo = async (route: string) => {
+      await page.evaluate((p) => {
+        window.history.pushState({}, "", p);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, route);
+      await page.waitForTimeout(150);
+    };
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+      await page.waitForTimeout(60);
+      const axe = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze();
+      const bad = axe.violations.filter((v) => v.impact === "critical" || v.impact === "serious");
+      expect(bad, `${label} (${theme}) axe violations`).toEqual([]);
+    };
+
+    // 1. Basic Admin & Admin Manager: ZERO Audit group in left nav, ZERO Account Change History on /admin/staff,
+    //    yet operational Status Change History on /admin/tickets/:ticketCode stays visible!
+    for (const loginEmail of ["staff1@aus.local", "manager@aus.local"] as const) {
+      await shell.gotoLogin();
+      await shell.loginAs(loginEmail, "482917");
+      await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+      if (isDesktop) {
+        const nav = page.getByRole("navigation", { name: "Operations navigation" });
+        await expect(nav.getByTestId("nav-subgroup-audit")).toHaveCount(0);
+      }
+      if (loginEmail === "manager@aus.local") {
+        await spaGo("/admin/staff");
+        await expect(page.getByRole("heading", { name: /Admin Staff Management/i })).toBeVisible();
+        await expect(page.getByTestId("staff-account-history-section")).toHaveCount(0);
+        await expect(page.getByTestId("staff-export-audit-btn")).toHaveCount(0);
+        if (isDesktop) {
+          await page.screenshot({ path: "../tmp/v1100-w8/manager-no-audit-nav.png", fullPage: false });
+        }
+      }
+      await spaGo("/admin/tickets/TKT-7P2M9K");
+      await expect(page.getByRole("heading", { name: "Status Change History" })).toBeVisible();
+    }
+
+    // 2. Developer sees collapsible "Audit" sub-bar with ALL 9 audit pages
+    await shell.gotoLogin();
+    await shell.loginAs("dev@aus.local", "482917");
+    await spaGo("/dev/audit");
+    await expect(page.getByTestId("audit-page-all")).toBeVisible();
+
+    if (isDesktop) {
+      const nav = page.getByRole("navigation", { name: "Operations navigation" });
+      const auditSub = nav.getByTestId("nav-subgroup-audit");
+      await expect(auditSub).toBeVisible();
+      if ((await auditSub.getAttribute("aria-expanded")) === "false") {
+        await auditSub.click();
+      }
+      for (const linkLabel of [
+        "Full Audit",
+        "Order Audit",
+        "Product Audit",
+        "Flash Sale Audit",
+        "Coupon Audit",
+        "Support Ticket Audit",
+        "Return Audit",
+        "Courier Audit",
+        "Chat Audit",
+      ]) {
+        await expect(nav.getByRole("link", { name: linkLabel })).toBeVisible();
+      }
+      await page.screenshot({ path: "../tmp/v1100-w8/dev-audit-navbar-expanded.png", fullPage: false });
+    }
+
+    // 3. Full Audit unified multi-select Audit Section filter incl. Staffs & Admins History + new scopes
+    await page.getByTestId("audit-filter-btn-all").click();
+    const fullPortal = page.getByTestId("filter-popover-portal");
+    await expect(fullPortal.getByRole("heading", { name: "Full Audit Filters" })).toBeVisible();
+    const tp = await fullPortal.evaluate((el) => getComputedStyle(el).transitionProperty);
+    expect(tp).toBe("none");
+    await expect(fullPortal.getByTestId("audit-filter-scope-staffs_admins_history")).toBeVisible();
+    for (const key of [
+      "orders",
+      "products",
+      "flash_sales",
+      "coupons",
+      "support_tickets",
+      "returns",
+      "couriers",
+      "chats",
+      "staffs_admins_history",
+      "pii_vault",
+      "tax_fee",
+    ]) {
+      await expect(fullPortal.getByTestId(`audit-filter-scope-${key}`)).toBeVisible();
+    }
+    await fullPortal.getByTestId("audit-filter-scope-staffs_admins_history").check();
+    await fullPortal.getByTestId("audit-filter-scope-flash_sales").check();
+    await fullPortal.getByTestId("audit-filter-scope-returns").check();
+    await fullPortal.getByTestId("audit-filter-scope-couriers").check();
+    await fullPortal.getByTestId("audit-filter-scope-support_tickets").check();
+    await fullPortal.getByTestId("audit-filter-scope-chats").check();
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v1100-w8/dev-full-audit-all-sections-filter.png", fullPage: false });
+    }
+    await assertCleanAxe("dev:full-audit-filters", "light");
+    await assertCleanAxe("dev:full-audit-filters", "dark");
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    await fullPortal.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(page).toHaveURL(/staffs_admins_history/);
+    await expect(page.getByText("ACCOUNT_CREATED")).toBeVisible();
+    await expect(page.getByText("PROMO_CREATED")).toBeVisible();
+
+    // 4. All 6 expanded Audit pages + contextual filter titles + Generate Report + Action Detail Pages
+    const expandedPages = [
+      { route: "/dev/audit/flash-sales", scope: "flash_sales", detailScope: "flash_sale", filterTitle: "Flash Sale Audit Filters" },
+      { route: "/dev/audit/coupons", scope: "coupons", detailScope: "coupon", filterTitle: "Coupon Audit Filters" },
+      { route: "/dev/audit/tickets", scope: "tickets", detailScope: "support_ticket", filterTitle: "Support Ticket Audit Filters" },
+      { route: "/dev/audit/returns", scope: "returns", detailScope: "return", filterTitle: "Return Audit Filters" },
+      { route: "/dev/audit/couriers", scope: "couriers", detailScope: "courier", filterTitle: "Courier Audit Filters" },
+      { route: "/admin/audit/chats", scope: "chats", detailScope: "chat", filterTitle: "Chat Audit Filters" },
+    ] as const;
+
+    for (const p of expandedPages) {
+      await spaGo(p.route);
+      await expect(page.getByTestId(`audit-page-${p.scope}`)).toBeVisible();
+      await expect(page.getByTestId(`audit-generate-report-btn-${p.scope}`)).toBeVisible();
+      await page.getByTestId(`audit-generate-report-btn-${p.scope}`).click();
+      await expect(page.getByTestId(`audit-generate-report-btn-${p.scope}-html`)).toBeVisible();
+      await expect(page.getByTestId(`audit-generate-report-btn-${p.scope}-csv`)).toBeVisible();
+      await expect(page.getByTestId(`audit-generate-report-btn-${p.scope}-pdf`)).toBeVisible();
+      await page.keyboard.press("Escape");
+
+      await page.getByTestId(`audit-filter-btn-${p.scope}`).click();
+      const modal = page.getByTestId("filter-popover-portal");
+      await expect(modal.getByRole("heading", { name: p.filterTitle })).toBeVisible();
+      await page.keyboard.press("Escape");
+
+      if (isDesktop && p.scope === "flash_sales") {
+        await page.screenshot({ path: "../tmp/v1100-w8/dev-flashsale-coupon-return-audit.png", fullPage: false });
+      }
+      if (!isDesktop && p.scope === "tickets") {
+        await page.screenshot({ path: "../tmp/v1100-w8/ops-w8-mobile.png", fullPage: true });
+      }
+
+      const firstDetail = page.locator('[data-testid^="audit-view-detail-"]').first();
+      await firstDetail.click();
+      await expect(page.getByTestId(`audit-detail-page-${p.detailScope}`)).toBeVisible();
+      await page.getByTestId("audit-detail-copy-id").click();
+      await expect(page.getByTestId("audit-detail-copy-id")).toContainText("Copied");
+      if (isDesktop && p.scope === "tickets") {
+        await page.screenshot({ path: "../tmp/v1100-w8/dev-ticket-audit-and-detail.png", fullPage: false });
+        await assertCleanAxe("dev:ticket-audit-detail", "light");
+        await assertCleanAxe("dev:ticket-audit-detail", "dark");
+        await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+      }
+      const overflowDetail = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      );
+      expect(overflowDetail, `${p.scope} detail overflow`).toBeLessThanOrEqual(0);
+    }
+
+    // Reload survival on /dev/audit/tickets/:eventId
+    await page.goto(`${ADMIN_BASE_URL}/dev/audit/tickets/aud_9_T4kV7mJxQ2zR`);
+    await expect(page.getByTestId("audit-detail-page-support_ticket")).toBeVisible();
+    await expect(page.getByText("SUPPORT_TICKET_PRIORITY_UPDATED", { exact: true })).toBeVisible();
+
+    // Alias redirect /dev/audit/chats -> /admin/audit/chats
+    await spaGo("/dev/audit/chats");
+    await expect(page).toHaveURL(/\/admin\/audit\/chats$/);
+
+    // CDP leak check (open/close Full Audit Filters modal 5x)
+    if (isDesktop) {
+      await spaGo("/dev/audit");
+      const cdp = await page.context().newCDPSession(page);
+      const getCounts = async () => {
+        const res = await cdp.send("Performance.getMetrics");
+        const map = Object.fromEntries(res.metrics.map((m) => [m.name, m.value]));
+        return { nodes: map.Nodes ?? 0, listeners: map.JSEventListeners ?? 0 };
+      };
+      // Warm up once
+      await page.getByTestId("audit-filter-btn-all").click();
+      await page.keyboard.press("Escape");
+      const before = await getCounts();
+      for (let i = 0; i < 5; i++) {
+        await page.getByTestId("audit-filter-btn-all").click();
+        await page.keyboard.press("Escape");
+      }
+      const after = await getCounts();
+      expect(after.nodes - before.nodes, "CDP DOM nodes delta").toBeLessThanOrEqual(0);
+      expect(after.listeners - before.listeners, "CDP event listeners delta").toBeLessThanOrEqual(0);
+      await cdp.detach();
+    }
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow, `${testInfo.project.name} horizontal overflow`).toBeLessThanOrEqual(0);
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });

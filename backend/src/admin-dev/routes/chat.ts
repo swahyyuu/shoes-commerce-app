@@ -604,6 +604,20 @@ export async function registerOpsChatRoutes(
         // Exclusive Focus Chat lock (2B): only owning admin can reply while focused
         if (locked.focus_staff_id && locked.focus_staff_id !== staff.id) {
           await client.query("ROLLBACK");
+          await appendAuditLog(deps.pool, {
+            actorId: staff.id,
+            actorRole: staff.role,
+            eventType: "CHAT_FOCUS_BLOCKED",
+            targetType: "chat_thread",
+            targetId: locked.id,
+            afterJson: {
+              focusStaffId: locked.focus_staff_id,
+              attemptedAction: "reply",
+              outcome: "409 Conflict",
+            },
+            ipSummary: summarizeIp(req.ip),
+            reason: `Non-owner reply blocked; focused by ${locked.focus_staff_name ?? "another admin"}`,
+          }).catch(() => undefined);
           throw new AppError(
             409,
             "CHAT_FOCUSED_BY_OTHER_ADMIN",
@@ -844,6 +858,20 @@ export async function registerOpsChatRoutes(
       }
       if (locked.focus_staff_id && locked.focus_staff_id !== staff.id) {
         await client.query("ROLLBACK");
+        await appendAuditLog(deps.pool, {
+          actorId: staff.id,
+          actorRole: staff.role,
+          eventType: "CHAT_FOCUS_BLOCKED",
+          targetType: "chat_thread",
+          targetId: locked.id,
+          afterJson: {
+            focusStaffId: locked.focus_staff_id,
+            attemptedAction: hasFocusMode ? "toggle_focus" : body.status ? "status_update" : "mutate",
+            outcome: "409 Conflict",
+          },
+          ipSummary: summarizeIp(req.ip),
+          reason: `Non-owner update blocked; focused by ${locked.focus_staff_name ?? "another admin"}`,
+        }).catch(() => undefined);
         throw new AppError(
           409,
           "CHAT_FOCUSED_BY_OTHER_ADMIN",

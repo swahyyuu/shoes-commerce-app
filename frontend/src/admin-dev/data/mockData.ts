@@ -450,7 +450,17 @@ export const OPS_RETURNS: OpsReturn[] = [
   },
 ];
 
-export type AuditScope = "orders" | "products" | "chats" | "accounts" | "governance";
+export type AuditScope =
+  | "orders"
+  | "products"
+  | "flash_sales"
+  | "coupons"
+  | "tickets"
+  | "returns"
+  | "couriers"
+  | "chats"
+  | "accounts"
+  | "governance";
 
 export interface AuditLogEntry {
   id: string;
@@ -523,6 +533,86 @@ export const AUDIT_LOGS: AuditLogEntry[] = [
     before: "—",
     after: "Created ordinary_admin (pending email verify + TOTP)",
     at: "2026-12-19T08:00:00.000Z",
+  },
+  {
+    id: "aud_7_F2sL9aQmK4pW",
+    scope: "flash_sales",
+    action: "PROMO_CREATED",
+    actor: "Rina Putri (admin_manager)",
+    target: "year-end-drop-2026",
+    before: "—",
+    after: "Scheduled 25% Flash Sale (12 SKUs)",
+    at: "2026-12-21T09:15:00.000Z",
+  },
+  {
+    id: "aud_8_C6pN3tRwM8xB",
+    scope: "coupons",
+    action: "COUPON_UPDATED",
+    actor: "Rina Putri (admin_manager)",
+    target: "WELCOME10",
+    before: "minBuyIdr: Rp 500.000",
+    after: "minBuyIdr: Rp 750.000 · firstOrderOnly: true",
+    at: "2026-12-21T10:30:00.000Z",
+  },
+  {
+    id: "aud_9_T4kV7mJxQ2zR",
+    scope: "tickets",
+    action: "SUPPORT_TICKET_PRIORITY_UPDATED",
+    actor: "Budi Santoso (ordinary_admin)",
+    target: "TKT-9R2M4K",
+    before: "priority: normal",
+    after: "priority: high (Size Exchange)",
+    at: "2026-12-21T11:05:00.000Z",
+  },
+  {
+    id: "aud_10_R8bH5nCpL6yD",
+    scope: "returns",
+    action: "RETURN_UPDATED",
+    actor: "Budi Santoso (ordinary_admin)",
+    target: "RTN-4P8W2M",
+    before: "status: pending_review",
+    after: "status: approved_exchange",
+    at: "2026-12-21T12:20:00.000Z",
+  },
+  {
+    id: "aud_11_K3wJ6qFsN9mT",
+    scope: "couriers",
+    action: "COURIER_RATES_BULK_UPDATED",
+    actor: "Rina Putri (admin_manager)",
+    target: "JNE-REG",
+    before: "baseRateIdr: Rp 18.000",
+    after: "baseRateIdr: Rp 20.000",
+    at: "2026-12-21T13:10:00.000Z",
+  },
+  {
+    id: "aud_12_X7mC2vKpR5nQ",
+    scope: "chats",
+    action: "CHAT_FOCUSED",
+    actor: "Budi Santoso (ordinary_admin)",
+    target: "cht_9x2k4m8p",
+    before: "focusStaffId: null",
+    after: "focusStaffId: stf_adm_budi (Locked)",
+    at: "2026-12-21T14:00:00.000Z",
+  },
+  {
+    id: "aud_13_Z5tR8bLnW3kF",
+    scope: "chats",
+    action: "CHAT_FOCUS_BLOCKED",
+    actor: "Rina Putri (admin_manager)",
+    target: "cht_9x2k4m8p",
+    before: "attemptedAction: reply",
+    after: "outcome: 409 Conflict (Non-owner blocked)",
+    at: "2026-12-21T14:04:00.000Z",
+  },
+  {
+    id: "aud_14_P9dQ4hYmV7sK",
+    scope: "chats",
+    action: "CHAT_REPLIED",
+    actor: "Budi Santoso (ordinary_admin)",
+    target: "cht_9x2k4m8p",
+    before: "status: open",
+    after: "status: waiting_customer",
+    at: "2026-12-21T14:06:00.000Z",
   },
 ];
 

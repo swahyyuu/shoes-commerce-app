@@ -145,15 +145,19 @@ describe("v1.7.0 Wave 1: Basic Admin 403 locks, forward-only order guard, and ca
       expect(res.statusCode, `Expected 403 for Basic Admin on ${url}`).toBe(403);
     }
 
-    // Admin Manager retains access to Settings and Chat Audit
-    for (const url of ["/api/ops/settings", "/api/ops/audit/chats"]) {
-      const res = await ctx.app.inject({
-        method: "GET",
-        url,
-        headers: { cookie: managerCookie },
-      });
-      expect(res.statusCode, `Expected 200 for Admin Manager on ${url}`).toBe(200);
-    }
+    // Admin Manager retains access to Settings (200), but Chat Audit is now Developer-only (403, FR-1100-30)
+    const mgrSettings = await ctx.app.inject({
+      method: "GET",
+      url: "/api/ops/settings",
+      headers: { cookie: managerCookie },
+    });
+    expect(mgrSettings.statusCode).toBe(200);
+    const mgrAudit = await ctx.app.inject({
+      method: "GET",
+      url: "/api/ops/audit/chats",
+      headers: { cookie: managerCookie },
+    });
+    expect(mgrAudit.statusCode).toBe(403);
   });
 
   it("rejects backward order transitions with 422 BACKWARD_ORDER_TRANSITION", async () => {

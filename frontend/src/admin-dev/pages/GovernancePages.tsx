@@ -147,7 +147,18 @@ interface BreakGlassRequestItem {
   targetCustomerEmailMasked?: string | null;
 }
 
-const STATIC_AUDIT_EVENT_OPTIONS: Record<"orders" | "products" | "chats" | "all", Array<{ value: string; label: string }>> = {
+const STATIC_AUDIT_EVENT_OPTIONS: Record<
+  | "orders"
+  | "products"
+  | "flash_sales"
+  | "coupons"
+  | "tickets"
+  | "returns"
+  | "couriers"
+  | "chats"
+  | "all",
+  Array<{ value: string; label: string }>
+> = {
   orders: [
     { value: "ORDER_STATUS_UPDATED", label: "Order Status Updated" },
     { value: "ORDER_SHIPPED", label: "Order Shipped" },
@@ -167,10 +178,56 @@ const STATIC_AUDIT_EVENT_OPTIONS: Record<"orders" | "products" | "chats" | "all"
     { value: "PRODUCT_STOCK_UPDATED", label: "Product Stock Updated" },
     { value: "PRODUCT_ARCHIVED", label: "Product Archived" },
     { value: "PRODUCT_DELETED", label: "Product Deleted" },
+    { value: "PRODUCT_IMAGE_UPLOADED", label: "Product Image Uploaded" },
     { value: "CATALOG_ATTRIBUTE_CREATED", label: "Taxonomy Attribute Created" },
     { value: "CATALOG_ATTRIBUTE_UPDATED", label: "Taxonomy Attribute Updated" },
     { value: "CATALOG_ATTRIBUTE_DEACTIVATED", label: "Taxonomy Attribute Deactivated" },
     { value: "CSV_IMPORT_COMMITTED", label: "CSV Import Committed" },
+  ],
+  flash_sales: [
+    { value: "PROMO_CREATED", label: "Flash Sale Created" },
+    { value: "PROMO_DRAFT_SAVED", label: "Flash Sale Draft Saved" },
+    { value: "PROMO_UPDATED", label: "Flash Sale Updated" },
+    { value: "PROMO_PAUSED", label: "Flash Sale Paused" },
+    { value: "PROMO_RESUMED", label: "Flash Sale Resumed" },
+    { value: "PROMO_ENDED_EARLY", label: "Flash Sale Ended Early" },
+    { value: "PROMO_CANCELLED", label: "Flash Sale Cancelled" },
+    { value: "PROMO_BANNER_UPLOADED", label: "Promo Banner Uploaded" },
+    { value: "PROMO_RULES_UPDATED", label: "Promo Rules Updated" },
+  ],
+  coupons: [
+    { value: "COUPON_CREATED", label: "Coupon Created" },
+    { value: "COUPON_UPDATED", label: "Coupon Updated" },
+    { value: "COUPON_DEACTIVATED", label: "Coupon Deactivated" },
+    { value: "COUPON_SETTINGS_UPDATED", label: "Coupon Settings Updated" },
+    { value: "COUPONS_REPORT_EXPORTED", label: "Coupons Report Exported" },
+  ],
+  tickets: [
+    { value: "SUPPORT_TICKET_CREATED_BY_STAFF", label: "Ticket Created by Staff" },
+    { value: "SUPPORT_TICKET_CLAIMED", label: "Ticket Claimed" },
+    { value: "SUPPORT_TICKET_PRIORITY_UPDATED", label: "Priority Updated" },
+    { value: "SUPPORT_TICKET_INTERNAL_NOTE", label: "Internal Note Added" },
+    { value: "SUPPORT_TICKET_REASSIGNED", label: "Ticket Reassigned" },
+    { value: "SUPPORT_TICKET_UPDATED", label: "Ticket Updated" },
+    { value: "SUPPORT_TICKET_STATUS_UPDATED", label: "Status Updated" },
+    { value: "TICKET_CONTACT_REVEALED", label: "Contact Revealed" },
+    { value: "TICKET_SETTINGS_UPDATED", label: "Ticket Settings Updated" },
+  ],
+  returns: [
+    { value: "RETURN_UPDATED", label: "Return Updated" },
+    { value: "RETURN_REJECTED", label: "Return Rejected" },
+    { value: "RETURN_NOTES_UPDATED", label: "Return Notes Updated" },
+    { value: "RETURN_ESCALATED_FROM_TICKET", label: "Escalated from Ticket" },
+    { value: "ORDER_RETURN_UPDATED", label: "Order Return Updated" },
+    { value: "ORDER_RETURN_ESCALATED", label: "Order Return Escalated" },
+    { value: "RETURN_POLICY_UPDATED", label: "Return Policy Updated" },
+  ],
+  couriers: [
+    { value: "COURIER_CREATED", label: "Courier Created" },
+    { value: "COURIER_UPDATED", label: "Courier Updated" },
+    { value: "COURIER_DEACTIVATED", label: "Courier Deactivated" },
+    { value: "COURIER_RATES_BULK_UPDATED", label: "Rates Bulk Updated" },
+    { value: "SHIPPING_RULES_UPDATED", label: "Shipping Rules Updated" },
   ],
   chats: [
     { value: "CHAT_CREATED_BY_STAFF", label: "Chat Opened / Created" },
@@ -178,20 +235,25 @@ const STATIC_AUDIT_EVENT_OPTIONS: Record<"orders" | "products" | "chats" | "all"
     { value: "CHAT_FOCUSED", label: "Chat Focused (Locked)" },
     { value: "CHAT_UNFOCUSED", label: "Chat Unfocused (Released)" },
     { value: "CHAT_FOCUS_REASSIGNED", label: "Chat Focus Reassigned" },
+    { value: "CHAT_FOCUS_BLOCKED", label: "Non-Owner Block (409)" },
     { value: "CHAT_REPLIED", label: "Chat Replied" },
-    { value: "CHAT_STATUS_UPDATED", label: "Chat Status Updated" },
+    { value: "CHAT_STATUS_UPDATED", label: "Chat Status / Resolve" },
     { value: "CHAT_SETTINGS_UPDATED", label: "Chat Settings Updated" },
   ],
   all: [
     { value: "ORDER_STATUS_UPDATED", label: "Order Status Updated" },
     { value: "PRODUCT_CREATED", label: "Product Created" },
     { value: "PRODUCT_UPDATED", label: "Product Updated" },
-    { value: "PRODUCT_DELETED", label: "Product Deleted" },
+    { value: "PROMO_CREATED", label: "Flash Sale Created" },
+    { value: "COUPON_UPDATED", label: "Coupon Updated" },
+    { value: "SUPPORT_TICKET_STATUS_UPDATED", label: "Ticket Status Updated" },
+    { value: "RETURN_UPDATED", label: "Return Updated" },
+    { value: "COURIER_RATES_BULK_UPDATED", label: "Courier Rates Updated" },
     { value: "CHAT_FOCUSED", label: "Chat Focused" },
+    { value: "CHAT_FOCUS_BLOCKED", label: "Chat Non-Owner Blocked" },
     { value: "CHAT_REPLIED", label: "Chat Replied" },
     { value: "ACCOUNT_CREATED", label: "Staff Account Created" },
-    { value: "STAFF_PASSWORD_CHANGED", label: "Staff Password Changed" },
-    { value: "PII_ACCESS_REQUESTED", label: "PII Access Requested" },
+    { value: "ACCOUNT_UPDATED", label: "Staff Account Updated" },
     { value: "PII_ACCESS_GRANTED", label: "PII Access Granted" },
     { value: "PII_MUTATION_BLOCKED", label: "PII Mutation Blocked (405)" },
     { value: "FEE_CONFIG_UPDATED", label: "Fee Config Updated" },
@@ -346,10 +408,10 @@ function rolePermissions(role: StaffRole): Array<{ label: string; allowed: boole
   }
   if (role === "admin_manager") {
     return [
-      { label: "Manage Basic Admin staff & view scoped Audit Histories", allowed: true },
+      { label: "Manage Basic Admin staff accounts", allowed: true },
       { label: "Access Insights (Analytics & multi-format Reports)", allowed: true },
       { label: "Configure operational Settings & submit PII requests", allowed: true },
-      { label: "No Tax & Fees edits or self-approval on PII Vault", allowed: false },
+      { label: "No Audit Trails, Tax & Fees edits, or PII approval", allowed: false },
     ];
   }
   return [
@@ -565,24 +627,26 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
         if (active && res.summary) setLiveSummary(res.summary);
       })
       .catch(() => undefined);
-    const req = devMode
-      ? opsLiveApi.getAdminAudit({
-          category: histCategories.length === 1 ? histCategories[0] : "all",
-          q: histQuery,
-          page: histPage,
-          limit: 50,
+    if (role === "developer") {
+      const req = devMode
+        ? opsLiveApi.getAdminAudit({
+            category: histCategories.length === 1 ? histCategories[0] : "all",
+            q: histQuery,
+            page: histPage,
+            limit: 50,
+          })
+        : opsLiveApi.getStaffAudit({
+            category: histCategories.length === 1 ? histCategories[0] : "all",
+            q: histQuery,
+            page: histPage,
+            limit: 50,
+          });
+      req
+        .then((res) => {
+          if (active) setLiveAudit(res.entries);
         })
-      : opsLiveApi.getStaffAudit({
-          category: histCategories.length === 1 ? histCategories[0] : "all",
-          q: histQuery,
-          page: histPage,
-          limit: 50,
-        });
-    req
-      .then((res) => {
-        if (active) setLiveAudit(res.entries);
-      })
-      .catch(() => undefined);
+        .catch(() => undefined);
+    }
     if (devMode) {
       opsLiveApi.getAdminAccessPolicies().then((r) => active && setAdminPolicies(r.policies)).catch(() => undefined);
     } else {
@@ -591,7 +655,7 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
     return () => {
       active = false;
     };
-  }, [liveMode, allowed, devMode, histCategories, histQuery, histPage]);
+  }, [liveMode, allowed, devMode, role, histCategories, histQuery, histPage]);
 
   const scopedAll = devMode ? staffList : staffList.filter((s) => s.role === "ordinary_admin");
   const rows = scopedAll.filter((s) => {
@@ -737,16 +801,20 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
           <p className="text-[13px] text-[var(--text-secondary)] mt-0.5">
             {devMode
               ? "Admin staff directory, role tiers, TOTP compliance, and immutable account modification history."
-              : "Manage Basic Admin staff accounts, TOTP/MFA enrollment, and account modification logs."}
+              : role === "developer"
+                ? "Manage Basic Admin staff accounts, TOTP/MFA enrollment, and account modification logs."
+                : "Manage Basic Admin staff accounts and TOTP/MFA enrollment."}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 xl:shrink-0">
-          <ExportFormatMenu
-            label="Generate Audit Log"
-            testId={devMode ? "admins-export-audit-btn" : "staff-export-audit-btn"}
-            onSelect={(fmt) => void handleExportAudit(fmt)}
-          />
+          {role === "developer" && (
+            <ExportFormatMenu
+              label="Generate Audit Log"
+              testId={devMode ? "admins-export-audit-btn" : "staff-export-audit-btn"}
+              onSelect={(fmt) => void handleExportAudit(fmt)}
+            />
+          )}
           <button
             type="button"
             data-testid={devMode ? "admins-policies-btn" : "staff-rules-btn"}
@@ -812,11 +880,19 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
               sub="2FA active protection"
               tone="success"
             />
-            <KpiCard
-              label="Account Modifications"
-              value={liveSummary?.accountModifications ?? accountHistory.length}
-              sub="Audit logged modifications"
-            />
+            {role === "developer" ? (
+              <KpiCard
+                label="Account Modifications"
+                value={liveSummary?.accountModifications ?? accountHistory.length}
+                sub="Audit logged modifications"
+              />
+            ) : (
+              <KpiCard
+                label="Active Accounts"
+                value={onlineCount + offlineCount}
+                sub="Verified operational accounts"
+              />
+            )}
           </>
         )}
       </div>
@@ -1058,8 +1134,9 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
         </aside>
       </div>
 
-      {/* Account Change & Update History */}
-      <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
+      {/* Account Change & Update History — Strictly Developer ONLY (FR-1100-30) */}
+      {role === "developer" && (
+      <section data-testid="staff-account-history-section" className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
         <div className="p-4 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-[14.5px] font-bold">Account Change &amp; Update History</h2>
@@ -1233,6 +1310,7 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
           onPage={setHistPage}
         />
       </section>
+      )}
 
       {openMenu &&
         menuPos &&
@@ -3105,10 +3183,131 @@ export function AdminSettingsPage() {
 }
 
 // =====================================================================
-// 4. STANDARDIZED PAGINATED AUDIT HISTORY (/admin/audit/* & /dev/audit)
+// 4. STANDARDIZED PAGINATED AUDIT HISTORY (/admin/audit/* & /dev/audit/*)
+//    Strictly Developer ONLY across ALL scopes (FR-1100-29 & FR-1100-30).
 // =====================================================================
-export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats" | "all" }) {
+type AuditLogPageScope =
+  | "orders"
+  | "products"
+  | "flash_sales"
+  | "coupons"
+  | "tickets"
+  | "returns"
+  | "couriers"
+  | "chats"
+  | "all";
+
+const AUDIT_PAGE_META: Record<
+  AuditLogPageScope,
+  {
+    title: string;
+    subtitle: string;
+    filterModalTitle: string;
+    apiScope:
+      | "order"
+      | "product"
+      | "flash_sale"
+      | "coupon"
+      | "support_ticket"
+      | "return"
+      | "courier"
+      | "chat"
+      | "full";
+    exportTitle: string;
+    detailBasePath: string;
+  }
+> = {
+  orders: {
+    title: "Orders Audit History",
+    subtitle: "Append-only ledger · Zero UPDATE/DELETE privileges granted on ops.audit_logs.",
+    filterModalTitle: "Order Audit Filters",
+    apiScope: "order",
+    exportTitle: "Order",
+    detailBasePath: "/admin/audit/orders",
+  },
+  products: {
+    title: "Products Audit History",
+    subtitle: "Append-only ledger · Zero UPDATE/DELETE privileges granted on ops.audit_logs.",
+    filterModalTitle: "Product Audit Filters",
+    apiScope: "product",
+    exportTitle: "Product",
+    detailBasePath: "/admin/audit/products",
+  },
+  flash_sales: {
+    title: "Flash Sale Audit History",
+    subtitle: "Tracks flash sale schedules, drafts, pauses, early endings, cancellations, and promo banners.",
+    filterModalTitle: "Flash Sale Audit Filters",
+    apiScope: "flash_sale",
+    exportTitle: "Flash Sale",
+    detailBasePath: "/dev/audit/flash-sales",
+  },
+  coupons: {
+    title: "Coupon Audit History",
+    subtitle: "Tracks coupon creation, dynamic T&C rule edits, deactivations, and settings changes.",
+    filterModalTitle: "Coupon Audit Filters",
+    apiScope: "coupon",
+    exportTitle: "Coupon",
+    detailBasePath: "/dev/audit/coupons",
+  },
+  tickets: {
+    title: "Support Ticket Audit History",
+    subtitle: "Developer-only immutable audit of ticket claims, priority updates, internal notes, and status changes.",
+    filterModalTitle: "Support Ticket Audit Filters",
+    apiScope: "support_ticket",
+    exportTitle: "Support Ticket",
+    detailBasePath: "/dev/audit/tickets",
+  },
+  returns: {
+    title: "Return Audit History",
+    subtitle: "Tracks return reviews, rejections, notes, ticket escalations, and policy changes.",
+    filterModalTitle: "Return Audit Filters",
+    apiScope: "return",
+    exportTitle: "Return",
+    detailBasePath: "/dev/audit/returns",
+  },
+  couriers: {
+    title: "Courier Audit History",
+    subtitle: "Tracks courier additions, service tier edits, bulk rate updates, and shipping rules.",
+    filterModalTitle: "Courier Audit Filters",
+    apiScope: "courier",
+    exportTitle: "Courier",
+    detailBasePath: "/dev/audit/couriers",
+  },
+  chats: {
+    title: "Chat Audit History",
+    subtitle: "Full chats history: claims, focus locks, release/unfocus, non-owner blocks, replies, and resolves.",
+    filterModalTitle: "Chat Audit Filters",
+    apiScope: "chat",
+    exportTitle: "Chat",
+    detailBasePath: "/admin/audit/chats",
+  },
+  all: {
+    title: "Full Immutable Audit Trail",
+    subtitle: "Developer-only append-only ledger covering all audit sections · Zero UPDATE/DELETE privileges.",
+    filterModalTitle: "Full Audit Filters",
+    apiScope: "full",
+    exportTitle: "Full Immutable",
+    detailBasePath: "/dev/audit",
+  },
+};
+
+function matchesMockFullAuditScope(
+  entry: { scope: string; action: string },
+  selectedScopes: string[]
+): boolean {
+  if (selectedScopes.length === 0) return true;
+  return selectedScopes.some((s) => {
+    if (s === "staffs_admins_history" || s === "accounts") return entry.scope === "accounts";
+    if (s === "support_tickets") return entry.scope === "tickets";
+    if (s === "pii_vault") return entry.scope === "governance" && (entry.action.includes("PII") || entry.action.includes("REPORT"));
+    if (s === "tax_fee") return entry.scope === "governance" && entry.action.includes("FEE");
+    return entry.scope === s;
+  });
+}
+
+export function AuditLogPage({ scope }: { scope: AuditLogPageScope }) {
   const { liveMode, role, staffUser, auditLogs, appendAudit } = useOps();
+  const meta = AUDIT_PAGE_META[scope];
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const [exportToast, setExportToast] = useState<string | null>(null);
@@ -3142,8 +3341,7 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
   const [liveTotal, setLiveTotal] = useState(0);
 
   useEffect(() => {
-    if (!liveMode) return;
-    if (scope === "all" ? role !== "developer" : role === "ordinary_admin") return;
+    if (!liveMode || role !== "developer") return;
     let active = true;
     opsLiveApi
       .getAuditLogs(scope, {
@@ -3169,13 +3367,13 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
     };
   }, [liveMode, role, scope, q, eventTypeParam, roleParam, scopeParam, startDate, endDate, page]);
 
-  if (scope === "all" ? role !== "developer" : role === "ordinary_admin") {
+  if (role !== "developer") {
     return (
       <PermissionGuardCard
         asPageHeading
         code="403"
         title="Audit Trail Restricted"
-        message="Immutable audit logs require Admin Manager (scoped) or Developer (full) clearance."
+        message="All immutable audit logs and change histories are strictly restricted to the Developer role."
       />
     );
   }
@@ -3193,7 +3391,7 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
     : auditLogs
         .filter((a) => {
           if (scope !== "all" && a.scope !== scope) return false;
-          if (scope === "all" && scopeFilters.length > 0 && !scopeFilters.includes(a.scope)) return false;
+          if (scope === "all" && !matchesMockFullAuditScope(a, scopeFilters)) return false;
           if (
             roleFilters.length > 0 &&
             !roleFilters.some(
@@ -3251,22 +3449,9 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
     (endDate ? 1 : 0) +
     (scope === "all" ? scopeFilters.length : 0);
 
-  const canExportScoped =
-    scope === "all"
-      ? role === "developer"
-      : role === "admin_manager" || role === "developer";
-
   const handleExportScopedReport = async (format: ExportFormat) => {
-    if (!canExportScoped) return;
     setExportError(null);
-    const apiScope =
-      scope === "all"
-        ? "full"
-        : scope === "orders"
-          ? "order"
-          : scope === "products"
-            ? "product"
-            : "chat";
+    const apiScope = meta.apiScope;
     const filename = `aus-${apiScope}-audit.${format}`;
     if (liveMode) {
       try {
@@ -3302,15 +3487,7 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
       downloadCsvFile(filename, buildCsv(headers, exportRows));
     } else if (format === "html") {
       const html = buildPrintableHtmlReport({
-        title: `Alpha Operations — ${
-          apiScope === "full"
-            ? "Full Immutable"
-            : apiScope === "order"
-              ? "Order"
-              : apiScope === "product"
-                ? "Product"
-                : "Chat"
-        } Audit Log`,
+        title: `Alpha Operations — ${meta.exportTitle} Audit Log`,
         subtitle: "Filtered immutable audit ledger export (secrets & raw PII excluded)",
         generatedAtWib: formatDateWib(new Date(), true),
         summaryPairs: [
@@ -3328,7 +3505,7 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
         headers.join(" | "),
         ...exportRows.slice(0, 35).map((r) => r.map((v) => String(v ?? "")).join(" | ").slice(0, 120)),
       ];
-      downloadBlobFile(filename, buildSimplePdfBlob(`Alpha Operations — ${apiScope} Audit Log`, lines));
+      downloadBlobFile(filename, buildSimplePdfBlob(`Alpha Operations — ${meta.exportTitle} Audit Log`, lines));
     }
     if (staffUser) {
       appendAudit(
@@ -3356,26 +3533,16 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="font-display text-[24px] sm:text-[26px] font-bold tracking-tight">
-            {scope === "all"
-              ? "Full Immutable Audit Trail"
-              : scope === "chats"
-                ? "Chat Audit History"
-                : `${scope === "orders" ? "Orders" : "Products"} Audit History`}
+            {meta.title}
           </h1>
-          <p className="text-[12.5px] text-[var(--text-muted)]">
-            {scope === "chats"
-              ? "Tracks every chat claim, Focus Mode toggle, reply, and status change with responsible actor name and role."
-              : "Append-only ledger · Zero UPDATE/DELETE privileges granted on ops.audit_logs."}
-          </p>
+          <p className="text-[12.5px] text-[var(--text-muted)]">{meta.subtitle}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {canExportScoped && (
-            <ExportFormatMenu
-              label="Generate Report"
-              testId={`audit-generate-report-btn-${scope}`}
-              onSelect={(fmt) => void handleExportScopedReport(fmt)}
-            />
-          )}
+          <ExportFormatMenu
+            label="Generate Report"
+            testId={`audit-generate-report-btn-${scope}`}
+            onSelect={(fmt) => void handleExportScopedReport(fmt)}
+          />
           <AdminSearchAutocomplete
             ariaLabel="Search audit events"
             value={q}
@@ -3396,15 +3563,7 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
           />
           <FilterPopover
             label="Filters"
-            title={
-              scope === "orders"
-                ? "Order Audit Filters"
-                : scope === "products"
-                  ? "Product Audit Filters"
-                  : scope === "chats"
-                    ? "Chat Audit Filters"
-                    : "Full Audit Filters"
-            }
+            title={meta.filterModalTitle}
             testId={`audit-filter-btn-${scope}`}
             activeCount={activeFilterCount}
             hasDraftChanges={
@@ -3444,6 +3603,27 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
               resetFilters();
             }}
           >
+            {scope === "all" && (
+              <FilterChecklistGroup
+                label="Audit Section"
+                testIdPrefix="audit-filter-scope"
+                selected={draftAuditFilters.scopes}
+                onChange={(scopes) => setDraftAuditFilters((d) => ({ ...d, scopes }))}
+                options={[
+                  { value: "orders", label: "Orders" },
+                  { value: "products", label: "Products" },
+                  { value: "flash_sales", label: "Flash Sales" },
+                  { value: "coupons", label: "Coupons" },
+                  { value: "support_tickets", label: "Support Tickets" },
+                  { value: "returns", label: "Returns" },
+                  { value: "couriers", label: "Couriers" },
+                  { value: "chats", label: "Chats" },
+                  { value: "staffs_admins_history", label: "Staffs & Admins History" },
+                  { value: "pii_vault", label: "PII Vault" },
+                  { value: "tax_fee", label: "Tax & Fees" },
+                ]}
+              />
+            )}
             <FilterChecklistGroup
               label="Account Role Level"
               testIdPrefix={`audit-filter-role-${scope}`}
@@ -3462,21 +3642,6 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
               onChange={(eventTypes) => setDraftAuditFilters((d) => ({ ...d, eventTypes }))}
               options={STATIC_AUDIT_EVENT_OPTIONS[scope]}
             />
-            {scope === "all" && (
-              <FilterChecklistGroup
-                label="Audit Scope"
-                testIdPrefix="audit-filter-scope"
-                selected={draftAuditFilters.scopes}
-                onChange={(scopes) => setDraftAuditFilters((d) => ({ ...d, scopes }))}
-                options={[
-                  { value: "orders", label: "Orders" },
-                  { value: "products", label: "Products" },
-                  { value: "chats", label: "Chats" },
-                  { value: "accounts", label: "Account History" },
-                  { value: "governance", label: "Governance & PII" },
-                ]}
-              />
-            )}
             <div className="grid grid-cols-2 gap-2">
               <label className="block space-y-1">
                 <span className="font-medium text-[var(--text-secondary)]">From</span>
@@ -3525,10 +3690,7 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
                 </tr>
               ) : (
                 rows.map((a) => {
-                  const detailHref =
-                    scope === "all"
-                      ? `/dev/audit/${encodeURIComponent(a.id)}`
-                      : `/admin/audit/${scope}/${encodeURIComponent(a.id)}`;
+                  const detailHref = `${meta.detailBasePath}/${encodeURIComponent(a.id)}`;
                   return (
                     <tr
                       key={a.id}

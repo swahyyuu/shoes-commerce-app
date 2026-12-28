@@ -590,20 +590,21 @@ describe("v1.10.0 Wave 3: Attribute Auto-Code, Universal 1B WebP Uploads, Checkl
     createdAuditIds.push(audId);
 
     for (const scope of ["order", "product", "chat"] as const) {
-      const denied = await opsCtx.app.inject({
-        method: "GET",
-        url: `/api/ops/audit/${scope}/export?format=csv`,
-        headers: { cookie: staff1Cookie },
-      });
-      expect(denied.statusCode).toBe(403);
+      for (const deniedCookie of [staff1Cookie, managerCookie]) {
+        const denied = await opsCtx.app.inject({
+          method: "GET",
+          url: `/api/ops/audit/${scope}/export?format=csv`,
+          headers: { cookie: deniedCookie },
+        });
+        expect(denied.statusCode).toBe(403);
+      }
 
       for (const fmt of ["html", "pdf", "csv"] as const) {
-        const cookie = fmt === "pdf" ? devCookie : managerCookie;
         const qs = scope === "order" ? `format=${fmt}&q=${encodeURIComponent(markerId)}` : `format=${fmt}`;
         const res = await opsCtx.app.inject({
           method: "GET",
           url: `/api/ops/audit/${scope}/export?${qs}`,
-          headers: { cookie },
+          headers: { cookie: devCookie },
         });
         expect(res.statusCode).toBe(200);
         expect(res.headers["x-content-type-options"]).toBe("nosniff");

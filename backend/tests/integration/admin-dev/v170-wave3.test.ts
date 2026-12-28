@@ -520,25 +520,27 @@ describe("v1.7.0 Wave 3: tickets ownership & escalation, ticket-driven returns/e
     expect(afterDetail.statusCode).toBe(200);
     expect(afterDetail.json().thread.isUnanswered).toBe(false);
 
-    // Basic Admin blocked from Chat Audit -> 403
-    const basicAudit = await opsCtx.app.inject({
-      method: "GET",
-      url: "/api/ops/audit/chats",
-      headers: { cookie: staff1Cookie },
-    });
-    expect(basicAudit.statusCode).toBe(403);
+    // Basic Admin & Admin Manager blocked from Chat Audit -> 403 (FR-1100-30)
+    for (const deniedCookie of [staff1Cookie, managerCookie]) {
+      const deniedAudit = await opsCtx.app.inject({
+        method: "GET",
+        url: "/api/ops/audit/chats",
+        headers: { cookie: deniedCookie },
+      });
+      expect(deniedAudit.statusCode).toBe(403);
+    }
 
-    // Manager reads paginated Chat Audit with actorName & CHAT_FOCUSED / CHAT_REPLIED
-    const mgrAudit = await opsCtx.app.inject({
+    // Developer reads paginated Chat Audit with actorName & CHAT_FOCUSED / CHAT_REPLIED
+    const devAudit = await opsCtx.app.inject({
       method: "GET",
       url: `/api/ops/audit/chats?q=${encodeURIComponent(threadId)}&page=1&limit=10`,
-      headers: { cookie: managerCookie },
+      headers: { cookie: devCookie },
     });
-    expect(mgrAudit.statusCode).toBe(200);
-    expect(typeof mgrAudit.json().total).toBe("number");
-    const events = (mgrAudit.json().entries as Array<{ eventType: string; actorName: string | null }>).map((e) => e.eventType);
+    expect(devAudit.statusCode).toBe(200);
+    expect(typeof devAudit.json().total).toBe("number");
+    const events = (devAudit.json().entries as Array<{ eventType: string; actorName: string | null }>).map((e) => e.eventType);
     expect(events).toContain("CHAT_FOCUSED");
     expect(events).toContain("CHAT_REPLIED");
-    expect((mgrAudit.json().entries as Array<{ actorName: string | null }>)[0]?.actorName).toBeTruthy();
+    expect((devAudit.json().entries as Array<{ actorName: string | null }>)[0]?.actorName).toBeTruthy();
   });
 });

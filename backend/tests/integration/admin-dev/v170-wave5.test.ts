@@ -221,12 +221,18 @@ describe("v1.7.0 Wave 5: centralized Settings RBAC, Staff KPIs & multi-format ex
     expect(selfSuspend.statusCode).toBe(403);
     expect(selfSuspend.json()).toMatchObject({ error: "SELF_ACTION_FORBIDDEN" });
 
-    // Multi-format audit export sanitization (.csv / .html / .pdf)
+    // Multi-format audit export sanitization (.csv / .html / .pdf; Developer-only per FR-1100-30)
     for (const fmt of ["csv", "html", "pdf"] as const) {
-      const exp = await opsCtx.app.inject({
+      const mgrDenied = await opsCtx.app.inject({
         method: "GET",
         url: `/api/ops/staff/audit/export?format=${fmt}`,
         headers: { cookie: managerCookie },
+      });
+      expect(mgrDenied.statusCode).toBe(403);
+      const exp = await opsCtx.app.inject({
+        method: "GET",
+        url: `/api/ops/staff/audit/export?format=${fmt}`,
+        headers: { cookie: devCookie },
       });
       expect(exp.statusCode).toBe(200);
       expect(String(exp.headers["x-content-type-options"])).toBe("nosniff");
@@ -441,16 +447,22 @@ describe("v1.7.0 Wave 5: centralized Settings RBAC, Staff KPIs & multi-format ex
     expect(mgrRows.every((r) => r.requesterStaffId === managerPersona.id)).toBe(true);
   });
 
-  it("supports paginated and filtered Management & Audit endpoints", async () => {
+  it("supports paginated and filtered Audit endpoints (Developer-only per FR-1100-30)", async () => {
     for (const path of [
       "/api/ops/audit/orders?page=1&limit=5&actorRole=admin_manager",
       "/api/ops/audit/products?page=1&limit=5",
       "/api/ops/audit/chats?page=1&limit=5",
     ]) {
-      const res = await opsCtx.app.inject({
+      const mgrDenied = await opsCtx.app.inject({
         method: "GET",
         url: path,
         headers: { cookie: managerCookie },
+      });
+      expect(mgrDenied.statusCode).toBe(403);
+      const res = await opsCtx.app.inject({
+        method: "GET",
+        url: path,
+        headers: { cookie: devCookie },
       });
       expect(res.statusCode).toBe(200);
       const data = res.json() as { page: number; limit: number; totalPages: number; entries: unknown[] };

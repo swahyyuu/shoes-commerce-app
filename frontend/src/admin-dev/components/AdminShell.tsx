@@ -188,32 +188,62 @@ const NAV_GROUPS: NavGroup[] = [
       },
       {
         label: "Audit",
-        to: "/admin/audit/orders",
+        to: "/dev/audit",
         icon: History,
-        roles: ["admin_manager", "developer"],
+        roles: ["developer"],
         children: [
+          {
+            label: "Full Audit",
+            to: "/dev/audit",
+            icon: History,
+            roles: ["developer"],
+          },
           {
             label: "Order Audit",
             to: "/admin/audit/orders",
-            icon: History,
-            roles: ["admin_manager", "developer"],
+            icon: ShoppingBag,
+            roles: ["developer"],
           },
           {
             label: "Product Audit",
             to: "/admin/audit/products",
-            icon: History,
-            roles: ["admin_manager", "developer"],
+            icon: Package,
+            roles: ["developer"],
+          },
+          {
+            label: "Flash Sale Audit",
+            to: "/dev/audit/flash-sales",
+            icon: Zap,
+            roles: ["developer"],
+          },
+          {
+            label: "Coupon Audit",
+            to: "/dev/audit/coupons",
+            icon: Tag,
+            roles: ["developer"],
+          },
+          {
+            label: "Support Ticket Audit",
+            to: "/dev/audit/tickets",
+            icon: LifeBuoy,
+            roles: ["developer"],
+          },
+          {
+            label: "Return Audit",
+            to: "/dev/audit/returns",
+            icon: RotateCcw,
+            roles: ["developer"],
+          },
+          {
+            label: "Courier Audit",
+            to: "/dev/audit/couriers",
+            icon: Truck,
+            roles: ["developer"],
           },
           {
             label: "Chat Audit",
             to: "/admin/audit/chats",
             icon: MessageSquare,
-            roles: ["admin_manager", "developer"],
-          },
-          {
-            label: "Full Audit",
-            to: "/dev/audit",
-            icon: History,
             roles: ["developer"],
           },
         ],
@@ -254,8 +284,15 @@ function isRouteActive(pathname: string, to: string): boolean {
     (to === "/dev/admins" && pathname.startsWith("/dev/admins/")) ||
     (to === "/admin/audit/orders" && pathname.startsWith("/admin/audit/orders/")) ||
     (to === "/admin/audit/products" && pathname.startsWith("/admin/audit/products/")) ||
+    (to === "/dev/audit/flash-sales" && pathname.startsWith("/dev/audit/flash-sales/")) ||
+    (to === "/dev/audit/coupons" && pathname.startsWith("/dev/audit/coupons/")) ||
+    (to === "/dev/audit/tickets" && pathname.startsWith("/dev/audit/tickets/")) ||
+    (to === "/dev/audit/returns" && pathname.startsWith("/dev/audit/returns/")) ||
+    (to === "/dev/audit/couriers" && pathname.startsWith("/dev/audit/couriers/")) ||
     (to === "/admin/audit/chats" && pathname.startsWith("/admin/audit/chats/")) ||
-    (to === "/dev/audit" && pathname.startsWith("/dev/audit/")) ||
+    (to === "/dev/audit" &&
+      pathname.startsWith("/dev/audit/") &&
+      !/^\/dev\/audit\/(flash-sales|coupons|tickets|returns|couriers|chats)(\/|$)/.test(pathname)) ||
     (to === "/dev/customers" && pathname.startsWith("/dev/customers/"))
   );
 }
@@ -812,7 +849,9 @@ export function AdminShell({ children }: { children: ReactNode }) {
               </button>
 
               {isDevRoute ? (
-                <StatusBadge tone="brand">DEV GOVERNANCE</StatusBadge>
+                <span className="hidden sm:inline-flex shrink-0">
+                  <StatusBadge tone="brand">DEV GOVERNANCE</StatusBadge>
+                </span>
               ) : (
                 <span className="hidden sm:inline text-[12.5px] font-medium text-[var(--text-muted)]">
                   Alpha Operations Console

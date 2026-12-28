@@ -331,10 +331,17 @@ describe("v1.8.0 Wave 3: default_shoe_box, exclusive Focus Chat 2B + product URL
     expect(oldOwnerBlocked.statusCode).toBe(409);
     expect(oldOwnerBlocked.json().error).toBe("CHAT_FOCUSED_BY_OTHER_ADMIN");
 
-    const auditRes = await opsCtx.app.inject({
+    const mgrAuditDenied = await opsCtx.app.inject({
       method: "GET",
       url: `/api/ops/audit/chats?q=${encodeURIComponent(threadId)}&page=1&limit=20`,
       headers: { cookie: managerCookie },
+    });
+    expect(mgrAuditDenied.statusCode).toBe(403);
+
+    const auditRes = await opsCtx.app.inject({
+      method: "GET",
+      url: `/api/ops/audit/chats?q=${encodeURIComponent(threadId)}&page=1&limit=20`,
+      headers: { cookie: devCookie },
     });
     expect(auditRes.statusCode).toBe(200);
     const events = (auditRes.json().entries as Array<{ eventType: string }>).map((e) => e.eventType);

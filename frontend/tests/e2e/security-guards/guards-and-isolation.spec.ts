@@ -115,7 +115,7 @@ test.describe("Security Guards, RBAC, Storage & Bundle Isolation (US-011)", () =
     }
   });
 
-  test("admin_manager receives HTTP 403 on Developer routes and ungranted PII vault", async ({
+  test("admin_manager receives HTTP 403 on Developer routes, ALL Audit routes, and ungranted PII vault", async ({
     page,
   }) => {
     const shell = new StaffAuthAndShellPage(page);
@@ -127,6 +127,16 @@ test.describe("Security Guards, RBAC, Storage & Bundle Isolation (US-011)", () =
       "/dev/admins",
       "/dev/fees",
       "/dev/audit",
+      "/dev/audit/flash-sales",
+      "/dev/audit/coupons",
+      "/dev/audit/tickets",
+      "/dev/audit/returns",
+      "/dev/audit/couriers",
+      "/admin/audit/orders",
+      "/admin/audit/products",
+      "/admin/audit/chats",
+      "/admin/staff/history/aud_6_M9kL2pRsT4vX",
+      "/dev/admins/history/aud_6_M9kL2pRsT4vX",
       "/dev/customers",
     ]) {
       await page.goto(`${ADMIN_BASE_URL}${route}`);

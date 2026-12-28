@@ -488,14 +488,14 @@ describe("v1.10.0 Wave 6: Full Audit Exports, PII Vault Multi-Filters, Separated
   // =========================================================================
   // FR-1100-20: Dedicated Action Detail Endpoints for ALL 6 Scopes
   // =========================================================================
-  it("enforces strict RBAC, 404 cross-scope isolation, and deep secret/PII redaction on GET /api/ops/audit/:scope/:eventId", async () => {
-    const cases: Array<{ scope: string; id: string; managerAllowed: boolean }> = [
-      { scope: "order", id: orderAuditId, managerAllowed: true },
-      { scope: "product", id: productAuditId, managerAllowed: true },
-      { scope: "chat", id: chatAuditId, managerAllowed: true },
-      { scope: "full", id: govAuditId, managerAllowed: false },
-      { scope: "staff_history", id: staffAuditId, managerAllowed: true },
-      { scope: "admins_history", id: staffAuditId, managerAllowed: false },
+  it("enforces Developer-only RBAC, 404 cross-scope isolation, and deep secret/PII redaction on GET /api/ops/audit/:scope/:eventId", async () => {
+    const cases: Array<{ scope: string; id: string }> = [
+      { scope: "order", id: orderAuditId },
+      { scope: "product", id: productAuditId },
+      { scope: "chat", id: chatAuditId },
+      { scope: "full", id: govAuditId },
+      { scope: "staff_history", id: staffAuditId },
+      { scope: "admins_history", id: staffAuditId },
     ];
 
     for (const c of cases) {
@@ -507,13 +507,13 @@ describe("v1.10.0 Wave 6: Full Audit Exports, PII Vault Multi-Filters, Separated
       });
       expect(basicRes.statusCode, `basic_admin on ${c.scope}`).toBe(403);
 
-      // Admin Manager check
+      // Admin Manager MUST receive 403 on ALL 6 (FR-1100-30 Developer-only Audit authority)
       const mgrRes = await opsCtx.app.inject({
         method: "GET",
         url: `/api/ops/audit/${c.scope}/${c.id}`,
         headers: { cookie: managerCookie },
       });
-      expect(mgrRes.statusCode, `admin_manager on ${c.scope}`).toBe(c.managerAllowed ? 200 : 403);
+      expect(mgrRes.statusCode, `admin_manager on ${c.scope}`).toBe(403);
 
       // Developer MUST receive 200 on ALL 6 with deep redaction
       const devRes = await opsCtx.app.inject({

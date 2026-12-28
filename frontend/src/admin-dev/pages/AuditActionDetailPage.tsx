@@ -10,6 +10,11 @@ import { formatStaffRoleLabel } from "../utils/opsHelpers";
 export type ActionDetailScope =
   | "order"
   | "product"
+  | "flash_sale"
+  | "coupon"
+  | "support_ticket"
+  | "return"
+  | "courier"
   | "chat"
   | "full"
   | "staff_history"
@@ -17,43 +22,73 @@ export type ActionDetailScope =
 
 const SCOPE_META: Record<
   ActionDetailScope,
-  { label: string; backPath: string; backLabel: string; devOnly: boolean }
+  { label: string; backPath: string; backLabel: string; mockScopes: string[] }
 > = {
   order: {
     label: "Order Audit",
     backPath: "/admin/audit/orders",
     backLabel: "Back to Order Audit",
-    devOnly: false,
+    mockScopes: ["orders"],
   },
   product: {
     label: "Product Audit",
     backPath: "/admin/audit/products",
     backLabel: "Back to Product Audit",
-    devOnly: false,
+    mockScopes: ["products"],
+  },
+  flash_sale: {
+    label: "Flash Sale Audit",
+    backPath: "/dev/audit/flash-sales",
+    backLabel: "Back to Flash Sale Audit",
+    mockScopes: ["flash_sales"],
+  },
+  coupon: {
+    label: "Coupon Audit",
+    backPath: "/dev/audit/coupons",
+    backLabel: "Back to Coupon Audit",
+    mockScopes: ["coupons"],
+  },
+  support_ticket: {
+    label: "Support Ticket Audit",
+    backPath: "/dev/audit/tickets",
+    backLabel: "Back to Support Ticket Audit",
+    mockScopes: ["tickets"],
+  },
+  return: {
+    label: "Return Audit",
+    backPath: "/dev/audit/returns",
+    backLabel: "Back to Return Audit",
+    mockScopes: ["returns"],
+  },
+  courier: {
+    label: "Courier Audit",
+    backPath: "/dev/audit/couriers",
+    backLabel: "Back to Courier Audit",
+    mockScopes: ["couriers"],
   },
   chat: {
     label: "Chat Audit",
     backPath: "/admin/audit/chats",
     backLabel: "Back to Chat Audit",
-    devOnly: false,
+    mockScopes: ["chats"],
   },
   full: {
     label: "Full Audit",
     backPath: "/dev/audit",
     backLabel: "Back to Full Audit",
-    devOnly: true,
+    mockScopes: ["*"],
   },
   staff_history: {
     label: "Staff History",
     backPath: "/admin/staff",
     backLabel: "Back to Staff",
-    devOnly: false,
+    mockScopes: ["accounts"],
   },
   admins_history: {
     label: "Admins History",
     backPath: "/dev/admins",
     backLabel: "Back to Admins",
-    devOnly: true,
+    mockScopes: ["accounts"],
   },
 };
 
@@ -111,9 +146,7 @@ export function AuditActionDetailPage({ scope }: { scope: ActionDetailScope }) {
   const { liveMode, role, auditLogs, staffList } = useOps();
   const meta = SCOPE_META[scope];
 
-  const allowed = meta.devOnly
-    ? role === "developer"
-    : role === "admin_manager" || role === "developer";
+  const allowed = role === "developer";
 
   const [liveDetail, setLiveDetail] = useState<LiveAuditActionDetail | null>(null);
   const [loading, setLoading] = useState(liveMode);
@@ -153,11 +186,7 @@ export function AuditActionDetailPage({ scope }: { scope: ActionDetailScope }) {
     const found = auditLogs.find((a) => a.id === eventId);
     if (!found) return null;
     const matchesScope =
-      scope === "full" ||
-      (scope === "order" && found.scope === "orders") ||
-      (scope === "product" && found.scope === "products") ||
-      (scope === "chat" && found.scope === "chats") ||
-      ((scope === "staff_history" || scope === "admins_history") && found.scope === "accounts");
+      meta.mockScopes.includes("*") || meta.mockScopes.includes(found.scope);
     if (!matchesScope) return null;
     const actorLower = found.actor.toLowerCase();
     const matchedStaff = staffList.find((s) =>
@@ -179,23 +208,43 @@ export function AuditActionDetailPage({ scope }: { scope: ActionDetailScope }) {
         ? "order"
         : found.scope === "products"
           ? "product"
-          : found.scope === "chats"
-            ? "chat_thread"
-            : found.scope === "accounts"
-              ? "staff_account"
-              : "governance";
+          : found.scope === "flash_sales"
+            ? "flash_sale"
+            : found.scope === "coupons"
+              ? "coupon"
+              : found.scope === "tickets"
+                ? "support_ticket"
+                : found.scope === "returns"
+                  ? "return_exchange"
+                  : found.scope === "couriers"
+                    ? "courier"
+                    : found.scope === "chats"
+                      ? "chat_thread"
+                      : found.scope === "accounts"
+                        ? "staff_account"
+                        : "governance";
     const relatedRoute =
       found.scope === "orders"
         ? `/admin/orders?q=${encodeURIComponent(found.target)}`
         : found.scope === "products"
           ? `/admin/products?q=${encodeURIComponent(found.target)}`
-          : found.scope === "chats"
-            ? "/admin/chats/general"
-            : found.scope === "accounts"
-              ? scope === "admins_history"
-                ? "/dev/admins"
-                : "/admin/staff"
-              : null;
+          : found.scope === "flash_sales"
+            ? `/admin/flash-sales/${encodeURIComponent(found.target)}`
+            : found.scope === "coupons"
+              ? `/admin/coupons?q=${encodeURIComponent(found.target)}`
+              : found.scope === "tickets"
+                ? `/admin/tickets/${encodeURIComponent(found.target)}`
+                : found.scope === "returns"
+                  ? `/admin/returns?q=${encodeURIComponent(found.target)}`
+                  : found.scope === "couriers"
+                    ? `/admin/couriers?q=${encodeURIComponent(found.target)}`
+                    : found.scope === "chats"
+                      ? "/admin/chats/general"
+                      : found.scope === "accounts"
+                        ? scope === "admins_history"
+                          ? "/dev/admins"
+                          : "/admin/staff"
+                        : null;
     return {
       id: found.id,
       scope,
@@ -225,11 +274,7 @@ export function AuditActionDetailPage({ scope }: { scope: ActionDetailScope }) {
         asPageHeading
         code="403"
         title={`${meta.label} Detail Restricted`}
-        message={
-          meta.devOnly
-            ? `${meta.label} action details are strictly restricted to the Developer role.`
-            : `${meta.label} action details require Admin Manager or Developer clearance.`
-        }
+        message={`${meta.label} action details are strictly restricted to the Developer role.`}
       />
     );
   }

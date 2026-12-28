@@ -321,22 +321,36 @@ describe("v1.6.0 Wave 4: Staff/Admin Governance, Self-Action Guard, Tax (CONFIRM
     });
     expect(polRes.statusCode).toBe(200);
 
-    // Staff & Admin audit history endpoints return entries + total
-    const staffAudit = await ctx.app.inject({
+    // Staff & Admin audit history endpoints are strictly Developer-only (FR-1100-30: 403 for Manager)
+    const mgrStaffAuditDenied = await ctx.app.inject({
       method: "GET",
       url: "/api/ops/staff/audit?category=all",
       headers: { cookie: managerCookie },
+    });
+    expect(mgrStaffAuditDenied.statusCode).toBe(403);
+
+    const staffAudit = await ctx.app.inject({
+      method: "GET",
+      url: "/api/ops/staff/audit?category=all",
+      headers: { cookie: devCookie },
     });
     expect(staffAudit.statusCode).toBe(200);
     const staffAuditJson = staffAudit.json() as { total: number; entries: Array<{ eventType: string }> };
     expect(staffAuditJson.total).toBeGreaterThanOrEqual(1);
     expect(staffAuditJson.entries.some((e) => e.eventType === "ACCOUNT_INVITE_RESENT")).toBe(true);
 
-    // Formula-safe CSV export (zero secrets, formula cells prefixed with ')
-    const staffCsv = await ctx.app.inject({
+    // Formula-safe CSV export (zero secrets, formula cells prefixed with '; Developer only)
+    const mgrCsvDenied = await ctx.app.inject({
       method: "GET",
       url: "/api/ops/staff/audit/export",
       headers: { cookie: managerCookie },
+    });
+    expect(mgrCsvDenied.statusCode).toBe(403);
+
+    const staffCsv = await ctx.app.inject({
+      method: "GET",
+      url: "/api/ops/staff/audit/export",
+      headers: { cookie: devCookie },
     });
     expect(staffCsv.statusCode).toBe(200);
     expect(staffCsv.headers["content-type"]).toContain("text/csv");

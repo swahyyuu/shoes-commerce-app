@@ -212,10 +212,17 @@ describe("v1.10.0 Wave 5: Multi-Value Checklist Filters & Chats Focus Tabs / Own
       expect(["paid", "delivered"]).toContain(o.status);
     }
 
+    const audMgrDenied = await opsCtx.app.inject({
+      method: "GET",
+      url: "/api/ops/audit/orders?actorRole=ordinary_admin,admin_manager",
+      headers: { cookie: managerCookie },
+    });
+    expect(audMgrDenied.statusCode).toBe(403);
+
     const aud = await opsCtx.app.inject({
       method: "GET",
       url: "/api/ops/audit/orders?actorRole=ordinary_admin,admin_manager&eventType=ORDER_STATUS_UPDATED,ORDER_PACKED",
-      headers: { cookie: managerCookie },
+      headers: { cookie: devCookie },
     });
     expect(aud.statusCode).toBe(200);
     const audBody = aud.json() as {
@@ -228,7 +235,7 @@ describe("v1.10.0 Wave 5: Multi-Value Checklist Filters & Chats Focus Tabs / Own
     const audBad = await opsCtx.app.inject({
       method: "GET",
       url: "/api/ops/audit/orders?actorRole=ordinary_admin,ghost_role",
-      headers: { cookie: managerCookie },
+      headers: { cookie: devCookie },
     });
     expect([400, 422]).toContain(audBad.statusCode);
   });

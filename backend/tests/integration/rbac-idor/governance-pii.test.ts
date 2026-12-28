@@ -279,11 +279,25 @@ describe("admin-dev-api 5-role governance, fees, read-only PII vault & triple-co
     expect(rawList).not.toContain("totp_secret_enc");
     expect(rawList).not.toContain("$argon2id$");
 
-    // Scoped audits allow manager (200) while excluding ORDER_PII_VIEWED and ACCOUNT_*
-    const ordAudit = await ctx.app.inject({
+    // Scoped audits are Developer-only (FR-1100-30: 403 for Admin Manager); Developer sees 200 without ORDER_PII_VIEWED/ACCOUNT_*
+    const mgrOrdAuditDenied = await ctx.app.inject({
       method: "GET",
       url: "/api/ops/audit/orders",
       headers: { cookie: managerCookie },
+    });
+    expect(mgrOrdAuditDenied.statusCode).toBe(403);
+
+    const mgrProdAuditDenied = await ctx.app.inject({
+      method: "GET",
+      url: "/api/ops/audit/products",
+      headers: { cookie: managerCookie },
+    });
+    expect(mgrProdAuditDenied.statusCode).toBe(403);
+
+    const ordAudit = await ctx.app.inject({
+      method: "GET",
+      url: "/api/ops/audit/orders",
+      headers: { cookie: devCookie },
     });
     expect(ordAudit.statusCode).toBe(200);
     const ordEvents = (ordAudit.json() as { entries: Array<{ eventType: string }> }).entries.map(
@@ -295,7 +309,7 @@ describe("admin-dev-api 5-role governance, fees, read-only PII vault & triple-co
     const prodAudit = await ctx.app.inject({
       method: "GET",
       url: "/api/ops/audit/products",
-      headers: { cookie: managerCookie },
+      headers: { cookie: devCookie },
     });
     expect(prodAudit.statusCode).toBe(200);
   });
