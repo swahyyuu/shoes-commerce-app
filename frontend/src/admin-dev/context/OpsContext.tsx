@@ -125,6 +125,7 @@ function mapLiveOrderRow(o: Record<string, unknown>): OpsOrder {
     courierTier: String(o.courierTier ?? "REG"),
     awb: typeof o.awb === "string" ? o.awb : null,
     paymentChannel: String(o.paymentChannel ?? "qris"),
+    paymentStatus: typeof o.paymentStatus === "string" ? o.paymentStatus : undefined,
     status,
     bucket: mapOrderBucket(status),
     subtotalIdr: Number(o.subtotalIdr ?? total),

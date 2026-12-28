@@ -54,8 +54,6 @@ const FORWARD_STEPS: Array<{ key: OrderStatus; label: string }> = [
   { key: "delivered", label: "Delivered" },
 ];
 
-type OrdersTab = "storefront" | "ticket_review";
-
 function TicketSourceBadge({
   linkedReturnType,
 }: {
@@ -67,6 +65,26 @@ function TicketSourceBadge({
     <StatusBadge tone={linkedReturnType === "size_exchange" ? "info" : "warning"}>
       {label}
     </StatusBadge>
+  );
+}
+
+function OrderStatusBadges({
+  status,
+  paymentStatus,
+}: {
+  status: OrderStatus;
+  paymentStatus?: string;
+}) {
+  const isDeliveredAndRefunded = status === "delivered" && paymentStatus === "refunded";
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      <StatusBadge tone={ORDER_TONE[status]}>
+        {formatOrderStatusLabel(status)}
+      </StatusBadge>
+      {isDeliveredAndRefunded && (
+        <StatusBadge tone="danger">Refunded</StatusBadge>
+      )}
+    </div>
   );
 }
 
@@ -184,8 +202,6 @@ export function AdminOrdersPage() {
   } = useOps();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const tab: OrdersTab =
-    searchParams.get("tab") === "ticket_review" ? "ticket_review" : "storefront";
   const q = searchParams.get("q") || "";
   const statusFilters = useMemo(() => parseMultiParam(searchParams.get("status")), [searchParams]);
   const ticketFlagFilters = useMemo(
@@ -248,7 +264,7 @@ export function AdminOrdersPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [tab, q, statusFilters, ticketFlagFilters, dateFrom, dateTo, sortOrder]);
+  }, [q, statusFilters, ticketFlagFilters, dateFrom, dateTo, sortOrder]);
 
   useEffect(() => {
     if (drawerOrder) {
@@ -273,15 +289,13 @@ export function AdminOrdersPage() {
 
   const setParam = (key: string, val: string) => {
     const next = new URLSearchParams(searchParams);
-    if (val && val !== "all" && !(key === "tab" && val === "storefront")) next.set(key, val);
+    if (val && val !== "all") next.set(key, val);
     else next.delete(key);
     setSearchParams(next, { replace: true });
   };
 
   const resetAllFilters = () => {
-    const next = new URLSearchParams();
-    if (tab === "ticket_review") next.set("tab", "ticket_review");
-    setSearchParams(next, { replace: true });
+    setSearchParams(new URLSearchParams(), { replace: true });
     const resetCols = { payment: false, courier: false, notes: false };
     setVisibleCols(resetCols);
     setDraftFilters({
@@ -330,21 +344,15 @@ export function AdminOrdersPage() {
     setToast(`Customer contact details revealed for ${order.lookupCode}.`);
   };
 
-  const storefrontCount = useMemo(
-    () => orders.filter((o) => !o.hasActiveTicketReview).length,
-    [orders]
-  );
-  const ticketReviewCount = useMemo(
-    () => orders.filter((o) => Boolean(o.hasActiveTicketReview)).length,
-    [orders]
-  );
-
   const filtered = useMemo(() => {
     const queryLower = q.trim().toLowerCase();
     const list = orders.filter((o) => {
-      if (tab === "ticket_review" && !o.hasActiveTicketReview) return false;
-      if (tab === "storefront" && o.hasActiveTicketReview) return false;
-      if (statusFilters.length > 0 && !statusFilters.includes(o.status)) return false;
+      if (statusFilters.length > 0) {
+        const matchesStatus =
+          statusFilters.includes(o.status) ||
+          (statusFilters.includes("refunded") && o.paymentStatus === "refunded");
+        if (!matchesStatus) return false;
+      }
       if (ticketFlagFilters.length > 0) {
         const matchesFlag =
           (ticketFlagFilters.includes("storefront_only") && !o.linkedReturnType) ||
@@ -374,7 +382,7 @@ export function AdminOrdersPage() {
       const diff = Date.parse(a.createdAt) - Date.parse(b.createdAt);
       return sortOrder === "oldest" ? diff : -diff;
     });
-  }, [orders, tab, q, statusFilters, ticketFlagFilters, dateFrom, dateTo, sortOrder]);
+  }, [orders, q, statusFilters, ticketFlagFilters, dateFrom, dateTo, sortOrder]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / ORDERS_PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -454,42 +462,6 @@ export function AdminOrdersPage() {
             <p className="font-mono-num text-[24px] font-extrabold mt-1">{k.v}</p>
           </div>
         ))}
-      </div>
-
-      {/* 2 Isolated Tabs: Storefront Orders vs Ticket Review Orders */}
-      <div
-        role="tablist"
-        aria-label="Order source tabs"
-        className="flex items-center gap-5 overflow-x-auto flex-nowrap whitespace-nowrap border-b border-[var(--border-subtle)]"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "storefront"}
-          data-testid="orders-tab-storefront"
-          onClick={() => setParam("tab", "storefront")}
-          className={`pb-2.5 text-[13px] font-semibold border-b-2 transition-colors cursor-pointer shrink-0 font-mono-num ${
-            tab === "storefront"
-              ? "border-[var(--brand-primary-aa)] text-[var(--brand-link-aa)]"
-              : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          Storefront Orders ({storefrontCount})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "ticket_review"}
-          data-testid="orders-tab-ticket-review"
-          onClick={() => setParam("tab", "ticket_review")}
-          className={`pb-2.5 text-[13px] font-semibold border-b-2 transition-colors cursor-pointer shrink-0 font-mono-num ${
-            tab === "ticket_review"
-              ? "border-[var(--brand-primary-aa)] text-[var(--brand-link-aa)]"
-              : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          Ticket Review Orders ({ticketReviewCount})
-        </button>
       </div>
 
       {/* Search + Smooth Apply-Gated "Filters" Popover */}
@@ -768,10 +740,16 @@ export function AdminOrdersPage() {
                     </td>
                     <td className="px-4 whitespace-nowrap">
                       <div className="flex flex-col items-start gap-1">
-                        <StatusBadge tone={ORDER_TONE[o.status]}>
-                          {formatOrderStatusLabel(o.status)}
-                        </StatusBadge>
+                        <OrderStatusBadges
+                          status={o.status}
+                          paymentStatus={o.paymentStatus}
+                        />
                         <TicketSourceBadge linkedReturnType={o.linkedReturnType} />
+                        {(o.linkedReturnCode || o.linkedTicketCode) && (
+                          <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                            {[o.linkedReturnCode, o.linkedTicketCode].filter(Boolean).join(" · ")}
+                          </span>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -844,9 +822,10 @@ export function AdminOrdersPage() {
                     <h2 className="font-mono-num text-[18px] font-bold">
                       {drawerOrder.lookupCode}
                     </h2>
-                    <StatusBadge tone={ORDER_TONE[drawerOrder.status]}>
-                      {formatOrderStatusLabel(drawerOrder.status)}
-                    </StatusBadge>
+                    <OrderStatusBadges
+                      status={drawerOrder.status}
+                      paymentStatus={drawerOrder.paymentStatus}
+                    />
                     <TicketSourceBadge linkedReturnType={drawerOrder.linkedReturnType} />
                   </div>
                   <p className="text-[12px] font-mono text-[var(--text-muted)]">
@@ -1277,9 +1256,7 @@ export function AdminOrderDetailPage() {
           </Link>
           <div className="flex flex-wrap items-center gap-2.5 mt-1">
             <h1 className="font-mono-num text-[26px] font-bold">{order.lookupCode}</h1>
-            <StatusBadge tone={ORDER_TONE[order.status]}>
-              {formatOrderStatusLabel(order.status)}
-            </StatusBadge>
+            <OrderStatusBadges status={order.status} paymentStatus={order.paymentStatus} />
             <TicketSourceBadge linkedReturnType={effectiveReturnType} />
           </div>
           <p className="text-[12px] font-mono text-[var(--text-muted)]">

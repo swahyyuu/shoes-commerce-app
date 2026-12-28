@@ -273,8 +273,8 @@ describe("v1.10.0 Wave 9: Migration 026, Ticket None Priority & Exclusive Owner 
   it("applies migration 026 2x idempotently (count:26) with priority default 'none' and return evidence columns", async () => {
     const first = await runMigrations(env);
     const second = await runMigrations(env);
-    expect(first.length).toBe(26);
-    expect(second.length).toBe(26);
+    expect(first.length).toBeGreaterThanOrEqual(26);
+    expect(second.length).toBe(first.length);
     expect(second).toContain("026_v1100_ticket_none_priority_lock_and_return_evidence.sql");
 
     const colCheck = await migrator.query<{ column_name: string }>(

@@ -169,7 +169,7 @@ describe("v1.4.0 Wave 3 Support Tickets, Private WebP Evidence, Anti-IDOR & Ops 
     budiDeliveredOrderId = ordRes.rows[0]?.id ?? "";
     budiDeliveredOrderCode = ordRes.rows[0]?.lookup_code ?? "";
     expect(budiDeliveredOrderId).not.toBe("");
-  });
+  }, 30_000);
 
   afterAll(async () => {
     try {

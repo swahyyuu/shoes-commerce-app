@@ -2153,17 +2153,24 @@ export async function registerOpsCatalogPromosRoutes(
         }
         const code = locked.return_code ?? locked.request_code;
 
+        const currentNorm = normalizeReturnStatus(locked.status);
+        const nextNorm: ReturnLifecycleStatus =
+          body.verdict === "valid" && (currentNorm === "pending_review" || currentNorm === "reviewing")
+            ? "done_review"
+            : currentNorm;
+
         const updRet = await client.query<ReturnRequestRow>(
           `UPDATE commerce.return_exchange_requests
            SET evidence_checklist_json = $2::jsonb,
                evidence_verdict = $3,
                evidence_verdict_notes = $4,
                evidence_verified_at = NOW(),
+               status = $5,
                review_notes = CASE WHEN $4 <> '' THEN $4 ELSE review_notes END,
                updated_at = NOW()
            WHERE id = $1
            RETURNING *`,
-          [locked.id, JSON.stringify(body.checklist), body.verdict, notesClean]
+          [locked.id, JSON.stringify(body.checklist), body.verdict, notesClean, nextNorm]
         );
         const updated = updRet.rows[0]!;
 
@@ -2174,8 +2181,9 @@ export async function registerOpsCatalogPromosRoutes(
             eventType: "RETURN_EVIDENCE_VERIFIED_VALID",
             targetType: "return_exchange",
             targetId: code,
-            beforeJson: { evidenceVerdict: locked.evidence_verdict ?? null },
+            beforeJson: { status: currentNorm, evidenceVerdict: locked.evidence_verdict ?? null },
             afterJson: {
+              status: nextNorm,
               evidenceVerdict: "valid",
               checklist: body.checklist,
               notes: notesClean || null,
@@ -2189,8 +2197,9 @@ export async function registerOpsCatalogPromosRoutes(
             eventType: "RETURN_EVIDENCE_VERIFIED_INVALID",
             targetType: "return_exchange",
             targetId: code,
-            beforeJson: { evidenceVerdict: locked.evidence_verdict ?? null },
+            beforeJson: { status: currentNorm, evidenceVerdict: locked.evidence_verdict ?? null },
             afterJson: {
+              status: nextNorm,
               evidenceVerdict: "invalid",
               checklist: body.checklist,
               notes: notesClean,
@@ -2198,26 +2207,28 @@ export async function registerOpsCatalogPromosRoutes(
             ipSummary,
           });
 
-          if (locked.source_ticket_id) {
-            const tRes = await client.query<{
-              id: string;
-              ticket_code: string;
-              user_id: string;
-              status: string;
-              priority: string;
-              assignee_staff_id: string | null;
-              email_enc: string;
-            }>(
-              `SELECT st.id, st.ticket_code, st.user_id, st.status, st.priority,
-                      st.assignee_staff_id, u.email_enc
-               FROM commerce.support_tickets st
-               JOIN auth_customer.users u ON u.id = st.user_id
-               WHERE st.id = $1
-               FOR UPDATE OF st`,
-              [locked.source_ticket_id]
-            );
-            const ticket = tRes.rows[0];
-            if (ticket) {
+          const tRes = await client.query<{
+            id: string;
+            ticket_code: string;
+            user_id: string;
+            status: string;
+            priority: string;
+            assignee_staff_id: string | null;
+            email_enc: string;
+          }>(
+            `SELECT st.id, st.ticket_code, st.user_id, st.status, st.priority,
+                    st.assignee_staff_id, u.email_enc
+             FROM commerce.support_tickets st
+             JOIN auth_customer.users u ON u.id = st.user_id
+             WHERE ($1::text IS NOT NULL AND st.id = $1::text)
+                OR st.linked_return_id = $2::text
+             ORDER BY (st.id = $1::text) DESC NULLS LAST, st.updated_at DESC
+             LIMIT 1
+             FOR UPDATE OF st`,
+            [locked.source_ticket_id ?? null, locked.id]
+          );
+          const ticket = tRes.rows[0];
+          if (ticket) {
               const reopenedStatus = ticket.assignee_staff_id ? "in_progress" : "open";
               await client.query(
                 `UPDATE commerce.support_tickets
@@ -2327,7 +2338,6 @@ export async function registerOpsCatalogPromosRoutes(
                 }
               }
             }
-          }
         }
 
         await client.query("COMMIT");
@@ -2340,6 +2350,7 @@ export async function registerOpsCatalogPromosRoutes(
           returnRequest: {
             id: updated.id,
             returnCode: code,
+            status: normalizeReturnStatus(updated.status),
             evidenceVerdict: updated.evidence_verdict,
             evidenceVerdictNotes: updated.evidence_verdict_notes,
             evidenceVerifiedAt: updated.evidence_verified_at
@@ -2512,16 +2523,33 @@ export async function registerOpsCatalogPromosRoutes(
         );
         const updated = upd.rows[0]!;
 
-        // 5A+: Sync parent order status at terminal Refunded / Delivered (Size Exchange)
+        // 5A+ / FR-1100-39: 1:1 parent order sync inside the same transaction (FOR UPDATE)
         if (isStatusChanging && nextNorm === "refunded") {
+          await client.query("SELECT id FROM commerce.orders WHERE id = $1 FOR UPDATE", [
+            locked.order_id,
+          ]);
           await client.query(
-            "UPDATE commerce.orders SET status = 'refunded', payment_status = 'refunded', updated_at = NOW() WHERE id = $1",
-            [locked.order_id]
+            `UPDATE commerce.orders
+             SET status = 'refunded',
+                 payment_status = 'refunded',
+                 source_return_request_id = $2,
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [locked.order_id, locked.id]
           );
         } else if (isStatusChanging && nextNorm === "delivered") {
+          await client.query("SELECT id FROM commerce.orders WHERE id = $1 FOR UPDATE", [
+            locked.order_id,
+          ]);
           await client.query(
-            "UPDATE commerce.orders SET status = 'delivered', delivered_at = COALESCE(delivered_at, NOW()), updated_at = NOW() WHERE id = $1",
-            [locked.order_id]
+            `UPDATE commerce.orders
+             SET status = 'delivered',
+                 payment_status = 'refunded',
+                 delivered_at = COALESCE(delivered_at, NOW()),
+                 source_return_request_id = $2,
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [locked.order_id, locked.id]
           );
         }
 

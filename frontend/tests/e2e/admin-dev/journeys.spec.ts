@@ -302,8 +302,10 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(filterDialog.getByTestId("tickets-filter-assignee-search")).toBeVisible();
     await filterDialog.getByRole("button", { name: "Apply" }).click();
 
-    // Filter by resolved -> shows TKT-4M9K2P only
+    // FR-1100-35: Zero resting resolved tickets; resolved auto-closes to closed (TKT-4M9K2P appears in Closed)
     await page.getByTestId("tickets-tab-resolved").click();
+    await expect(page.getByTestId("ticket-row-TKT-4M9K2P")).toHaveCount(0);
+    await page.getByTestId("tickets-tab-closed").click();
     await expect(page.getByTestId("ticket-row-TKT-4M9K2P")).toBeVisible();
     await expect(page.getByTestId("ticket-row-TKT-7P2M9K")).toHaveCount(0);
     await page.getByTestId("tickets-tab-all").click();
@@ -393,8 +395,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByRole("heading", { name: "Product Orders" })).toBeVisible();
     await expect(page.getByRole("link", { name: /Export via Reports/i })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Create Order/i })).toHaveCount(0);
-    await expect(page.getByTestId("orders-tab-storefront")).toBeVisible();
-    await expect(page.getByTestId("orders-tab-ticket-review")).toBeVisible();
+    await expect(page.getByTestId("orders-tab-ticket-review")).toHaveCount(0);
     await expect(page.getByTestId("orders-more-filters-btn")).toBeVisible();
     await page.getByTestId("order-row-AUS-9L2M7Q").click();
     const drawer = page.getByTestId("orders-preview-drawer");
@@ -734,12 +735,11 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     const vp = page.viewportSize();
     const tag = vp && vp.width < 600 ? "mobile" : "desktop";
 
-    // 2. Product Orders redesign + More Filters + 2 isolated tabs
+    // 2. Product Orders redesign + Filters (Ticket Review Orders tab removed in W10)
     await page.goto(`${ADMIN_BASE_URL}/admin/orders`);
     await expect(page.getByRole("heading", { name: "Product Orders" })).toBeVisible();
     await expect(page.getByRole("link", { name: /Export via Reports/i })).toHaveCount(0);
-    await expect(page.getByTestId("orders-tab-storefront")).toBeVisible();
-    await expect(page.getByTestId("orders-tab-ticket-review")).toBeVisible();
+    await expect(page.getByTestId("orders-tab-ticket-review")).toHaveCount(0);
     await expect(page.getByTestId("orders-more-filters-btn")).toBeVisible();
     await expect(page.getByTestId("orders-pagination")).toBeVisible();
 
@@ -1187,12 +1187,8 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     }
 
     await page.goto(`${ADMIN_BASE_URL}/admin/orders`);
-    await expect(page.getByTestId("orders-tab-storefront")).toBeVisible();
-    await expect(page.getByTestId("orders-tab-ticket-review")).toBeVisible();
-    await page.getByTestId("orders-tab-ticket-review").click();
+    await expect(page.getByTestId("orders-tab-ticket-review")).toHaveCount(0);
     await expect(page.getByText("Via Ticket · Size Exchange").first()).toBeVisible();
-
-    await page.getByTestId("orders-tab-storefront").click();
     await page.getByTestId("orders-more-filters-btn").click();
     await page.getByTestId("orders-filter-ticket-flag-ticket_size_exchange").check();
     // Must not apply before clicking Apply
@@ -3460,6 +3456,164 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       expect(after.listeners - before.listeners, "CDP event listeners delta").toBeLessThanOrEqual(0);
       await cdp.detach();
     }
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow, `${testInfo.project.name} horizontal overflow`).toBeLessThanOrEqual(0);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("J-33 @mock v1.10.0 Wave 10 — Dashboard KPIs/Top Footwear, Returns Ticket Code col, blank checklist validation + Mark Proof Valid continuation, Orders no Ticket Review tab & Delivered+Refunded 1:1", async ({
+    page,
+  }, testInfo) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+    const isDesktop = testInfo.project.name.includes("desktop");
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    const spaGo = async (route: string) => {
+      await page.evaluate((path) => {
+        window.history.pushState({}, "", path);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, route);
+      await page.waitForTimeout(150);
+    };
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await page.evaluate(
+        (t) => document.documentElement.setAttribute("data-theme", t),
+        theme
+      );
+      await page.waitForTimeout(60);
+      const scan = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze();
+      const blocking = scan.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(
+        blocking.map((v) => `${v.id}: ${v.help}`),
+        `${label} (${theme}) axe violations`
+      ).toEqual([]);
+    };
+
+    // 1. Dashboard KPIs + Top Footwear Models + Net Revenue chart
+    await expect(page.getByTestId("kpi-today-revenue")).toBeVisible();
+    await expect(page.getByTestId("kpi-unprocessed-orders")).toBeVisible();
+    await expect(page.getByTestId("dashboard-net-revenue-chart")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Top Footwear Models" })).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w10/ops-dashboard-live-kpis.png",
+        fullPage: false,
+      });
+    }
+
+    // 2. Returns table shows dedicated "Support Ticket Code" column with clickable link
+    await spaGo("/admin/returns");
+    await expect(page.getByRole("columnheader", { name: "Support Ticket Code" })).toBeVisible();
+    await expect(page.getByTestId("return-ticket-code-RET-5N9Q1X")).toContainText("TKT-");
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w10/ops-returns-ticket-code-col.png",
+        fullPage: false,
+      });
+    }
+
+    // 3. Return Detail: Start Review keeps ALL checkboxes unchecked; Mark Proof Valid with blank boxes shows inline validation error;
+    //    ticking all boxes + VERIFY VALID visibly advances Return workflow to Done Review ("Move to Packing")!
+    await page.getByTestId("return-review-link-RET-5N9Q1X").click();
+    await expect(page.getByTestId("ops-return-detail-page")).toBeVisible();
+    await page.getByTestId("return-start-review-btn").click();
+    const modal = page.getByTestId("typed-confirm-modal");
+    await expect(modal).toBeVisible();
+    await modal.getByTestId("typed-confirm-input").fill("start review");
+    await modal.getByTestId("typed-confirm-submit").click();
+    await expect(modal).toBeHidden();
+
+    const checkIds = [
+      "box_intact",
+      "tags_attached",
+      "unworn_condition",
+      "photos_verified",
+      "sku_size_matched",
+    ];
+    for (const id of checkIds) {
+      await expect(page.getByTestId(`return-check-${id}`)).toBeEnabled();
+      await expect(page.getByTestId(`return-check-${id}`)).not.toBeChecked();
+    }
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w10/ops-return-blank-checklist.png",
+        fullPage: false,
+      });
+    }
+
+    // Submitting Mark Proof Valid with unchecked boxes triggers inline error inside checklist card
+    await page.getByTestId("return-verdict-valid-btn").click();
+    await expect(page.getByTestId("return-checklist-error")).toContainText(
+      "Complete all required evidence verification checks"
+    );
+
+    // Tick all required boxes & confirm VERIFY VALID -> advances straight to Done Review -> shows "Move to Packing"
+    for (const id of checkIds) {
+      await page.getByTestId(`return-check-${id}`).check();
+    }
+    await page.getByTestId("return-verdict-valid-btn").click();
+    await expect(modal).toBeVisible();
+    await modal.getByTestId("typed-confirm-input").fill("verify valid");
+    await expect(modal.getByTestId("typed-confirm-input")).toHaveValue("VERIFY VALID");
+    await modal.getByTestId("typed-confirm-submit").click();
+    await expect(modal).toBeHidden();
+    await expect(page.getByTestId("return-advance-btn")).toContainText("Move to Packing");
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w10/ops-return-valid-continued.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:return-valid-continued", "light");
+      await assertCleanAxe("ops:return-valid-continued", "dark");
+      await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    }
+
+    // 4. Orders: NO "Ticket Review Orders" tab + completed return order displays Delivered & Refunded badges 1:1
+    await spaGo("/admin/orders");
+    await expect(page.getByTestId("orders-tab-ticket-review")).toHaveCount(0);
+    await expect(page.getByRole("tab", { name: /Ticket Review Orders/i })).toHaveCount(0);
+    const syncedRow = page.getByTestId("order-row-AUS-5M1K9Z");
+    await expect(syncedRow).toBeVisible();
+    await expect(syncedRow).toContainText("Delivered");
+    await expect(syncedRow).toContainText("Refunded");
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1100-w10/ops-orders-no-review-tab-delivered-refunded.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:orders-w10", "light");
+      await assertCleanAxe("ops:orders-w10", "dark");
+      await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    } else {
+      await page.screenshot({
+        path: "../tmp/v1100-w10/ops-w10-mobile.png",
+        fullPage: false,
+      });
+    }
+
+    // Filter by Refunded finds the 1:1 synced Delivered+Refunded order
+    await page.getByTestId("orders-more-filters-btn").click();
+    await page.getByTestId("orders-filter-status-refunded").check();
+    await page.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(page.getByTestId("order-row-AUS-5M1K9Z")).toBeVisible();
 
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth

@@ -73,26 +73,39 @@ export async function registerDashboardAndNotificationRoutes(
     const hasCustomRevenueRange = Boolean(query.dateFrom && query.dateTo && query.dateFrom <= query.dateTo);
     const revenueSeriesQuery = hasCustomRevenueRange
       ? deps.pool.query<{ day_ymd: string; net_idr: string }>(
-          `SELECT
-             TO_CHAR((created_at AT TIME ZONE 'Asia/Jakarta')::date, 'YYYY-MM-DD') AS day_ymd,
-             COALESCE(SUM(net_merchandise_idr + service_charge_amount_idr + tax_amount_idr), 0)::bigint::text AS net_idr
-           FROM commerce.orders
-           WHERE status IN ('paid','packing','shipped','delivered')
-             AND (created_at AT TIME ZONE 'Asia/Jakarta')::date >= $1::date
-             AND (created_at AT TIME ZONE 'Asia/Jakarta')::date <= $2::date
-           GROUP BY day_ymd
-           ORDER BY day_ymd ASC`,
+          `WITH days AS (
+             SELECT generate_series($1::date, $2::date, INTERVAL '1 day')::date AS d
+           )
+           SELECT
+             TO_CHAR(days.d, 'YYYY-MM-DD') AS day_ymd,
+             COALESCE(SUM(o.net_merchandise_idr + o.service_charge_amount_idr + o.tax_amount_idr), 0)::bigint::text AS net_idr
+           FROM days
+           LEFT JOIN commerce.orders o
+             ON (o.created_at AT TIME ZONE 'Asia/Jakarta')::date = days.d
+            AND o.status IN ('paid','packing','shipped','delivered')
+            AND o.payment_status <> 'refunded'
+           GROUP BY days.d
+           ORDER BY days.d ASC`,
           [query.dateFrom, query.dateTo]
         )
       : deps.pool.query<{ day_ymd: string; net_idr: string }>(
-          `SELECT
-             TO_CHAR((created_at AT TIME ZONE 'Asia/Jakarta')::date, 'YYYY-MM-DD') AS day_ymd,
-             COALESCE(SUM(net_merchandise_idr + service_charge_amount_idr + tax_amount_idr), 0)::bigint::text AS net_idr
-           FROM commerce.orders
-           WHERE status IN ('paid','packing','shipped','delivered')
-             AND (created_at AT TIME ZONE 'Asia/Jakarta')::date >= (NOW() AT TIME ZONE 'Asia/Jakarta')::date - ($1::int - 1)
-           GROUP BY day_ymd
-           ORDER BY day_ymd ASC`,
+          `WITH days AS (
+             SELECT generate_series(
+               (NOW() AT TIME ZONE 'Asia/Jakarta')::date - ($1::int - 1),
+               (NOW() AT TIME ZONE 'Asia/Jakarta')::date,
+               INTERVAL '1 day'
+             )::date AS d
+           )
+           SELECT
+             TO_CHAR(days.d, 'YYYY-MM-DD') AS day_ymd,
+             COALESCE(SUM(o.net_merchandise_idr + o.service_charge_amount_idr + o.tax_amount_idr), 0)::bigint::text AS net_idr
+           FROM days
+           LEFT JOIN commerce.orders o
+             ON (o.created_at AT TIME ZONE 'Asia/Jakarta')::date = days.d
+            AND o.status IN ('paid','packing','shipped','delivered')
+            AND o.payment_status <> 'refunded'
+           GROUP BY days.d
+           ORDER BY days.d ASC`,
           [rangeDays]
         );
     const [
@@ -102,8 +115,10 @@ export async function registerDashboardAndNotificationRoutes(
       revenueDeltaRes,
       revenueSeriesRes,
       genderBreakdownRes,
+      topProductsRes,
       activeStaffRes,
       unreadChatsRes,
+      lowStockCountRes,
       lowStockRes,
     ] = await Promise.all([
       deps.pool.query<{ status: string; count: number }>(
@@ -124,7 +139,8 @@ export async function registerDashboardAndNotificationRoutes(
            COALESCE(SUM(net_merchandise_idr + service_charge_amount_idr + tax_amount_idr)
              FILTER (WHERE (created_at AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date - 1), 0)::bigint::text AS yesterday_net
          FROM commerce.orders
-         WHERE status IN ('paid','packing','shipped','delivered')`
+         WHERE status IN ('paid','packing','shipped','delivered')
+           AND payment_status <> 'refunded'`
       ),
       revenueSeriesQuery,
       deps.pool.query<{ bucket: string; units: number; net_idr: string }>(
@@ -139,7 +155,32 @@ export async function registerDashboardAndNotificationRoutes(
          FROM commerce.order_items oi
          JOIN commerce.orders o ON o.id = oi.order_id
          WHERE o.status IN ('paid','packing','shipped','delivered')
+           AND o.payment_status <> 'refunded'
          GROUP BY bucket`
+      ),
+      deps.pool.query<{
+        product_id: string;
+        name: string;
+        brand: string;
+        image: string | null;
+        units: number;
+        revenue_idr: string;
+      }>(
+        `SELECT
+           p.id AS product_id,
+           p.name,
+           p.brand,
+           p.images_json->>0 AS image,
+           COALESCE(SUM(oi.quantity), 0)::int AS units,
+           COALESCE(SUM(oi.unit_price_idr * oi.quantity), 0)::bigint::text AS revenue_idr
+         FROM commerce.order_items oi
+         JOIN commerce.orders o ON o.id = oi.order_id
+         JOIN commerce.products p ON p.id = oi.product_id
+         WHERE o.status IN ('paid','packing','shipped','delivered')
+           AND o.payment_status <> 'refunded'
+         GROUP BY p.id, p.name, p.brand, p.images_json
+         ORDER BY units DESC, revenue_idr DESC, p.name ASC
+         LIMIT 5`
       ),
       deps.pool.query<{ count: number }>(
         `SELECT COUNT(*)::int AS count
@@ -149,7 +190,25 @@ export async function registerDashboardAndNotificationRoutes(
            AND last_seen_at >= NOW() - INTERVAL '90 seconds'`
       ),
       deps.pool.query<{ count: number }>(
-        "SELECT COUNT(*)::int AS count FROM commerce.chat_threads WHERE status = 'open'"
+        `SELECT COUNT(*)::int AS count
+         FROM commerce.chat_threads ct
+         LEFT JOIN LATERAL (
+           SELECT id, sender_type
+           FROM commerce.chat_messages
+           WHERE thread_id = ct.id
+           ORDER BY created_at DESC
+           LIMIT 1
+         ) lm ON TRUE
+         WHERE ct.status NOT IN ('resolved', 'closed')
+           AND (ct.unanswered_since IS NOT NULL OR lm.sender_type = 'customer' OR (lm.id IS NULL AND ct.status = 'open'))`
+      ),
+      deps.pool.query<{ count: number }>(
+        `SELECT COUNT(*)::int AS count
+         FROM commerce.product_variants pv
+         JOIN commerce.products p ON p.id = pv.product_id
+         WHERE p.archived_at IS NULL AND p.deleted_at IS NULL AND p.is_draft = FALSE
+           AND pv.stock_available > 0
+           AND pv.stock_available <= pv.low_stock_threshold`
       ),
       deps.pool.query<{
         variant_id: string;
@@ -175,6 +234,7 @@ export async function registerDashboardAndNotificationRoutes(
          FROM commerce.product_variants pv
          JOIN commerce.products p ON p.id = pv.product_id
          WHERE p.archived_at IS NULL AND p.deleted_at IS NULL AND p.is_draft = FALSE
+           AND pv.stock_available > 0
            AND pv.stock_available <= pv.low_stock_threshold
          ORDER BY pv.stock_available ASC, p.name ASC
          LIMIT 50`
@@ -316,7 +376,7 @@ export async function registerDashboardAndNotificationRoutes(
         revenueDeltaPercent,
         unprocessedOrdersCount: bucketCounts.not_processed,
         activeReturnsCount: activeReturnOrderIds.length,
-        lowStockVariantsCount: lowStockRes.rows.length,
+        lowStockVariantsCount: lowStockCountRes.rows[0]?.count ?? 0,
         unreadChatsCount: unreadChatsRes.rows[0]?.count ?? 0,
         activeStaffCount: activeStaffRes.rows[0]?.count ?? 0,
       },
@@ -324,6 +384,14 @@ export async function registerDashboardAndNotificationRoutes(
         date: r.day_ymd,
         label: formatDateWib(`${r.day_ymd}T00:00:00+07:00`, false).slice(0, 6),
         netRevenueIdr: Number(r.net_idr),
+      })),
+      topProducts: topProductsRes.rows.map((p) => ({
+        productId: p.product_id,
+        name: p.name,
+        brand: p.brand,
+        image: p.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
+        units: p.units,
+        revenueIdr: Number(p.revenue_idr),
       })),
       genderBreakdown,
       orders: ordersRes.rows.map((o) => ({

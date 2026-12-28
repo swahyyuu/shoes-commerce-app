@@ -61,6 +61,7 @@ export interface OpsOrder {
     | "delivered"
     | "cancelled";
   paymentChannel: string;
+  paymentStatus?: string;
   courierName: string;
   courierTier: string;
   awb: string | null;
@@ -288,12 +289,13 @@ export const OPS_ORDERS: OpsOrder[] = [
     sizeEu: 40,
     qty: 1,
     image: "/shoes-catalog/reebok-club-c-85/01-hero.webp",
-    status: "cancelled",
-    bucket: "cancelled",
+    status: "delivered",
+    bucket: "delivered",
     paymentChannel: "DANA",
+    paymentStatus: "refunded",
     courierName: "J&T Express",
     courierTier: "EZ",
-    awb: null,
+    awb: "JNTW10887766",
     subtotalIdr: 329000,
     discountIdr: 0,
     shippingFeeIdr: 16000,
@@ -301,7 +303,7 @@ export const OPS_ORDERS: OpsOrder[] = [
     taxIdr: 36190,
     totalIdr: 383690,
     createdAt: "2026-12-09T09:10:00.000Z",
-    notes: "Unpaid 30m auto-expire.",
+    notes: "Completed return lifecycle — 1:1 synced Delivered & Refunded.",
     linkedReturnCode: "RET-1J9W5V",
     linkedReturnType: "size_exchange",
     linkedReturnStatus: "delivered",

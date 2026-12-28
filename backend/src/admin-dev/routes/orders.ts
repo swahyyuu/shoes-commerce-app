@@ -69,6 +69,7 @@ interface OpsOrderRow {
   customer_notes?: string | null;
   order_notes?: string | null;
   cancel_reason: string | null;
+  source_return_request_id?: string | null;
   created_at: Date;
   updated_at: Date;
   linked_return_code?: string | null;
@@ -185,7 +186,11 @@ export async function registerOrdersRoutes(
 
     if (query.status && query.status.length > 0) {
       params.push(query.status);
-      where.push(`o.status = ANY($${params.length}::text[])`);
+      if (query.status.includes("refunded")) {
+        where.push(`(o.status = ANY($${params.length}::text[]) OR o.payment_status = 'refunded')`);
+      } else {
+        where.push(`o.status = ANY($${params.length}::text[])`);
+      }
     }
     if (query.tab === "ticket_review") {
       where.push(
@@ -380,6 +385,7 @@ export async function registerOrdersRoutes(
           customerNotes: o.customer_notes ?? o.order_notes ?? null,
           createdAt: new Date(o.created_at).toISOString(),
           createdAtWib: formatDateWib(o.created_at, false),
+          sourceReturnRequestId: o.source_return_request_id ?? null,
           ...ticketLink,
         };
       }),

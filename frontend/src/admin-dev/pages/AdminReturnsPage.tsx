@@ -136,7 +136,7 @@ function ReturnTicketBadge({ type }: { type: "refund" | "size_exchange" }) {
 }
 
 export function AdminReturnsPage() {
-  const { liveMode, returns: mockReturns } = useOps();
+  const { liveMode, returns: mockReturns, orders } = useOps();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const q = searchParams.get("q") || "";
@@ -234,20 +234,23 @@ export function AdminReturnsPage() {
 
   const mockNormalized: DisplayReturn[] = useMemo(
     () =>
-      mockReturns.map((r) => ({
-        id: r.id,
-        code: r.code,
-        orderCode: r.orderCode,
-        sourceTicketCode: "TKT-7P2M9K",
-        type: r.type,
-        item: r.item,
-        image: r.image,
-        reason: r.reason,
-        province: r.province,
-        status: normalizeReturnStatus(r.status),
-        createdAt: r.createdAt,
-      })),
-    [mockReturns]
+      mockReturns.map((r) => {
+        const linkedOrd = orders.find((o) => o.lookupCode === r.orderCode);
+        return {
+          id: r.id,
+          code: r.code,
+          orderCode: r.orderCode,
+          sourceTicketCode: linkedOrd?.linkedTicketCode ?? "TKT-7P2M9K",
+          type: r.type,
+          item: r.item,
+          image: r.image,
+          reason: r.reason,
+          province: r.province,
+          status: normalizeReturnStatus(r.status),
+          createdAt: r.createdAt,
+        };
+      }),
+    [mockReturns, orders]
   );
 
   const kpis = useMemo(() => {
@@ -512,42 +515,55 @@ export function AdminReturnsPage() {
           aria-label="Returns and size exchanges table"
           className="overflow-x-auto"
         >
-          <table className="w-full text-[12.5px]">
+          <table className="w-full text-[12px]">
             <thead className="bg-[var(--bg-peach-soft)] text-[var(--text-secondary)] text-left border-b border-[var(--border-subtle)]">
               <tr>
-                <th className="py-3 px-3 font-semibold whitespace-nowrap">Return Code</th>
-                <th className="py-3 px-3 font-semibold whitespace-nowrap">Order Code</th>
-                <th className="py-3 px-3 font-semibold">Type &amp; Item</th>
+                <th className="py-2.5 px-2.5 font-semibold whitespace-nowrap">Return Code</th>
+                <th className="py-2.5 px-2.5 font-semibold whitespace-nowrap">Support Ticket Code</th>
+                <th className="py-2.5 px-2.5 font-semibold whitespace-nowrap">Order Code</th>
+                <th className="py-2.5 px-2.5 font-semibold">Type &amp; Item</th>
                 {columnView === "full" && (
-                  <th className="py-3 px-3 font-semibold">Source Ticket &amp; Reason</th>
+                  <th className="py-2.5 px-2.5 font-semibold">Reason</th>
                 )}
                 {columnView === "full" && (
-                  <th className="py-3 px-3 font-semibold whitespace-nowrap">Requested</th>
+                  <th className="py-2.5 px-2.5 font-semibold whitespace-nowrap">Requested</th>
                 )}
-                <th className="py-3 px-3 font-semibold whitespace-nowrap">Status</th>
-                <th className="py-3 px-3 font-semibold text-right whitespace-nowrap">Action</th>
+                <th className="py-2.5 px-2.5 font-semibold whitespace-nowrap">Status</th>
+                <th className="py-2.5 px-2.5 font-semibold text-right whitespace-nowrap">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
               {pageRows.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="p-8 text-center text-[var(--text-muted)]">
+                  <td colSpan={8} className="p-8 text-center text-[var(--text-muted)]">
                     No return or size-exchange requests match these filters.
                   </td>
                 </tr>
               ) : (
                 pageRows.map((r) => (
-                  <tr key={r.id} className="h-[64px] hover:bg-[var(--bg-surface)]">
-                    <td className="px-3 font-mono font-bold whitespace-nowrap">{r.code}</td>
-                    <td className="px-3 font-mono whitespace-nowrap">{r.orderCode}</td>
-                    <td className="px-3">
-                      <div className="flex items-center gap-2 max-w-[240px]">
+                  <tr key={r.id} className="h-[60px] hover:bg-[var(--bg-surface)]">
+                    <td className="px-2.5 font-mono font-bold whitespace-nowrap">{r.code}</td>
+                    <td className="px-2.5 font-mono whitespace-nowrap" data-testid={`return-ticket-code-${r.code}`}>
+                      {r.sourceTicketCode ? (
+                        <Link
+                          to={`/admin/tickets/${encodeURIComponent(r.sourceTicketCode)}`}
+                          className="brand-link hover:underline font-semibold"
+                        >
+                          {r.sourceTicketCode}
+                        </Link>
+                      ) : (
+                        <span className="text-[var(--text-muted)]">—</span>
+                      )}
+                    </td>
+                    <td className="px-2.5 font-mono whitespace-nowrap">{r.orderCode}</td>
+                    <td className="px-2.5">
+                      <div className="flex items-center gap-2 max-w-[185px]">
                         <img
                           src={r.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp"}
                           alt=""
-                          width={34}
-                          height={34}
-                          className="w-8.5 h-8.5 rounded-[var(--radius-sm)] shoe-mat object-contain p-0.5 border border-[var(--border-subtle)] shrink-0"
+                          width={32}
+                          height={32}
+                          className="w-8 h-8 rounded-[var(--radius-sm)] shoe-mat object-contain p-0.5 border border-[var(--border-subtle)] shrink-0"
                         />
                         <div className="min-w-0 space-y-0.5">
                           <ReturnTicketBadge type={r.type} />
@@ -556,32 +572,27 @@ export function AdminReturnsPage() {
                       </div>
                     </td>
                     {columnView === "full" && (
-                      <td className="px-3 max-w-[220px]">
+                      <td className="px-2.5 max-w-[145px]">
                         <p className="truncate">{r.reason}</p>
-                        {r.sourceTicketCode && (
-                          <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                            From {r.sourceTicketCode}
-                          </span>
-                        )}
                       </td>
                     )}
                     {columnView === "full" && (
-                      <td className="px-3 font-mono text-[11px] text-[var(--text-muted)] whitespace-nowrap">
+                      <td className="px-2.5 font-mono text-[11px] text-[var(--text-muted)] whitespace-nowrap">
                         {formatDateWib(r.createdAt, true)}
                       </td>
                     )}
-                    <td className="px-3 whitespace-nowrap">
+                    <td className="px-2.5 whitespace-nowrap">
                       <StatusBadge tone={BADGE_TONE[r.status]}>
                         {formatReturnStatusLabel(r.status)}
                       </StatusBadge>
                     </td>
-                    <td className="px-3 text-right whitespace-nowrap">
+                    <td className="px-2.5 text-right whitespace-nowrap">
                       <Link
                         to={`/admin/returns/${encodeURIComponent(r.code)}`}
                         data-testid={`return-review-link-${r.code}`}
-                        className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[11.5px] font-semibold inline-flex items-center"
+                        className="h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[11.5px] font-semibold inline-flex items-center"
                       >
-                        Review Request
+                        Review
                       </Link>
                     </td>
                   </tr>
@@ -689,7 +700,7 @@ export function AdminReturnDetailPage() {
     }
   }, [rawReturnCode]);
 
-  const { liveMode, role, staffUser, returns: mockReturns, orders } = useOps();
+  const { liveMode, role, staffUser, returns: mockReturns, orders, refreshOrders } = useOps();
   const canMutate = role !== "developer";
 
   // BUG-180-01 fix: resolve mock return synchronously so first paint never flashes "not found"
@@ -712,6 +723,7 @@ export function AdminReturnDetailPage() {
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [checklistError, setChecklistError] = useState<string | null>(null);
 
   useEffect(() => {
     if (lightboxIdx === null) return;
@@ -736,6 +748,7 @@ export function AdminReturnDetailPage() {
   useEffect(() => {
     setToast(null);
     setErrorMsg(null);
+    setChecklistError(null);
     setConfirmNext(null);
     setStartReviewConfirmOpen(false);
     setVerdictConfirm(null);
@@ -1086,13 +1099,30 @@ export function AdminReturnDetailPage() {
               ))}
             </div>
 
+            {checklistError && (
+              <p
+                role="alert"
+                data-testid="return-checklist-error"
+                className="rounded-[var(--radius-md)] border border-[var(--status-danger-ink)]/40 bg-[var(--status-danger-bg)] px-3 py-2 text-[12.5px] font-medium text-[var(--status-danger-ink)]"
+              >
+                {checklistError}
+              </p>
+            )}
+
             {canMutate && (
               <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   data-testid="return-verdict-valid-btn"
-                  disabled={!checklistUnlocked || !allChecksChecked}
+                  disabled={!checklistUnlocked}
                   onClick={() => {
+                    if (!allChecksChecked) {
+                      const msg = "Complete all required evidence verification checks before marking proof valid.";
+                      setChecklistError(msg);
+                      setErrorMsg(msg);
+                      return;
+                    }
+                    setChecklistError(null);
                     setErrorMsg(null);
                     setVerdictConfirm("valid");
                   }}
@@ -1107,9 +1137,12 @@ export function AdminReturnDetailPage() {
                   disabled={!checklistUnlocked}
                   onClick={() => {
                     if (!notesDraft.trim()) {
-                      setErrorMsg("Enter verification notes explaining why evidence is invalid before re-opening the ticket.");
+                      const msg = "Enter verification notes explaining why evidence is invalid before re-opening the ticket.";
+                      setChecklistError(msg);
+                      setErrorMsg(msg);
                       return;
                     }
+                    setChecklistError(null);
                     setErrorMsg(null);
                     setVerdictConfirm("invalid");
                   }}
@@ -1349,6 +1382,7 @@ export function AdminReturnDetailPage() {
             const verdict = verdictConfirm;
             setVerdictConfirm(null);
             setErrorMsg(null);
+            setChecklistError(null);
             if (liveMode) {
               try {
                 const res = await opsLiveApi.verifyReturnEvidence(
@@ -1356,10 +1390,16 @@ export function AdminReturnDetailPage() {
                   { checklist, verdict, notes: notesDraft.trim() },
                   token
                 );
+                const nextStatus = res.returnRequest.status
+                  ? normalizeReturnStatus(res.returnRequest.status)
+                  : verdict === "valid" && (detail.status === "pending_review" || detail.status === "reviewing")
+                    ? "done_review"
+                    : detail.status;
                 setLiveDetail((prev) =>
                   prev
                     ? {
                         ...prev,
+                        status: nextStatus,
                         evidenceVerdict: res.returnRequest.evidenceVerdict,
                         evidenceVerdictNotes: res.returnRequest.evidenceVerdictNotes,
                         evidenceVerifiedAt: res.returnRequest.evidenceVerifiedAt,
@@ -1367,19 +1407,36 @@ export function AdminReturnDetailPage() {
                         sourceTicketStatus: res.reopenedTicket?.status ?? prev.sourceTicketStatus,
                         sourceTicketPriority: res.reopenedTicket?.priority ?? prev.sourceTicketPriority,
                         sourceTicketPriorityLocked: res.reopenedTicket?.priorityLocked ?? prev.sourceTicketPriorityLocked,
+                        timeline: [
+                          ...prev.timeline,
+                          {
+                            eventType:
+                              verdict === "valid"
+                                ? "RETURN_EVIDENCE_VERIFIED_VALID"
+                                : "RETURN_EVIDENCE_VERIFIED_INVALID",
+                            actor: staffUser?.fullName ?? "Staff",
+                            atWib: formatDateWib(new Date().toISOString(), true),
+                          },
+                        ],
                       }
                     : prev
                 );
                 setToast(
                   verdict === "valid"
-                    ? "Evidence marked Valid. Proceed to return approval."
+                    ? "Evidence marked Valid. Return advanced to Done Review — ready to Pack, Ship, and Deliver."
                     : `Evidence marked Invalid. Ticket ${res.reopenedTicket?.ticketCode ?? detail.sourceTicketCode ?? ""} re-opened with permanently locked Urgent priority.`
                 );
               } catch (err) {
-                setErrorMsg(err instanceof Error ? err.message : "Failed to verify evidence.");
+                const msg = err instanceof Error ? err.message : "Failed to verify evidence.";
+                setChecklistError(msg);
+                setErrorMsg(msg);
               }
             } else {
               const nowIso = new Date().toISOString();
+              const nextStatus: ReturnLifecycleStatus =
+                verdict === "valid" && (detail.status === "pending_review" || detail.status === "reviewing")
+                  ? "done_review"
+                  : detail.status;
               const reopened =
                 verdict === "invalid" && detail.sourceTicketCode
                   ? reopenMockTicketFromReturn(
@@ -1392,6 +1449,7 @@ export function AdminReturnDetailPage() {
                   : null;
               setMockOverrides((prev) => ({
                 ...prev,
+                status: nextStatus,
                 evidenceVerdict: verdict,
                 evidenceVerdictNotes: notesDraft.trim(),
                 evidenceVerifiedAt: nowIso,
@@ -1413,7 +1471,7 @@ export function AdminReturnDetailPage() {
               }));
               setToast(
                 verdict === "valid"
-                  ? "Evidence marked Valid. Proceed to return approval."
+                  ? "Evidence marked Valid. Return advanced to Done Review — ready to Pack, Ship, and Deliver."
                   : `Evidence marked Invalid. Ticket ${detail.sourceTicketCode ?? ""} re-opened with permanently locked Urgent priority.`
               );
             }
@@ -1520,6 +1578,9 @@ export function AdminReturnDetailPage() {
                       }
                     : prev
                 );
+                if (target === "delivered" || target === "refunded") {
+                  await refreshOrders().catch(() => undefined);
+                }
                 setToast(`${detail.returnCode} updated to ${formatReturnStatusLabel(target)}.`);
               } catch (err) {
                 setErrorMsg(err instanceof Error ? err.message : "Failed to update return status.");

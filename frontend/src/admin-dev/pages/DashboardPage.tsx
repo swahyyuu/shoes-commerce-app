@@ -101,6 +101,14 @@ export function DashboardPage() {
     unreadChatsCount: number;
     unprocessedOrdersCount: number;
     revenueSeries: Array<{ date: string; label: string; netRevenueIdr: number }>;
+    topProducts: Array<{
+      productId: string;
+      name: string;
+      brand: string;
+      image: string;
+      units: number;
+      revenueIdr: number;
+    }>;
     orders?: Array<Record<string, unknown>>;
     pagination?: { page: number; pageSize: number; total: number; totalPages: number };
   } | null>(null);
@@ -191,6 +199,7 @@ export function DashboardPage() {
           unreadChatsCount: res.summary?.unreadChatsCount ?? 0,
           unprocessedOrdersCount: res.summary?.unprocessedOrdersCount ?? 0,
           revenueSeries: res.revenueSeries ?? [],
+          topProducts: res.topProducts ?? [],
           orders: res.orders ?? [],
           pagination: res.pagination,
         });
@@ -245,7 +254,8 @@ export function DashboardPage() {
   const defaultRevenueDays = 14;
 
   const revenueData = useMemo(() => {
-    if (liveMode && liveOverview && liveOverview.revenueSeries.length > 0) {
+    if (liveMode) {
+      if (!liveOverview) return [];
       return liveOverview.revenueSeries.map((d) => ({
         label: d.label,
         netM: Number((d.netRevenueIdr / 1_000_000).toFixed(2)),
@@ -270,22 +280,19 @@ export function DashboardPage() {
     [revenueData]
   );
 
-  const todayRevenueIdr =
-    liveMode && liveOverview
-      ? liveOverview.todayNetRevenueIdr
-      : SEED_ANALYTICS_30_DAYS.at(-1)!.netRevenueIdr;
-  const yesterdayRevenueIdr =
-    liveMode && liveOverview
-      ? liveOverview.yesterdayNetRevenueIdr
-      : SEED_ANALYTICS_30_DAYS.at(-2)!.netRevenueIdr;
-  const revenueDeltaPercent =
-    liveMode && liveOverview
-      ? liveOverview.revenueDeltaPercent ?? 0
-      : yesterdayRevenueIdr > 0
-        ? Math.round(((todayRevenueIdr - yesterdayRevenueIdr) / yesterdayRevenueIdr) * 1000) / 10
-        : todayRevenueIdr > 0
-          ? 100
-          : 0;
+  const todayRevenueIdr = liveMode
+    ? (liveOverview?.todayNetRevenueIdr ?? 0)
+    : SEED_ANALYTICS_30_DAYS.at(-1)!.netRevenueIdr;
+  const yesterdayRevenueIdr = liveMode
+    ? (liveOverview?.yesterdayNetRevenueIdr ?? 0)
+    : SEED_ANALYTICS_30_DAYS.at(-2)!.netRevenueIdr;
+  const revenueDeltaPercent = liveMode
+    ? (liveOverview?.revenueDeltaPercent ?? 0)
+    : yesterdayRevenueIdr > 0
+      ? Math.round(((todayRevenueIdr - yesterdayRevenueIdr) / yesterdayRevenueIdr) * 1000) / 10
+      : todayRevenueIdr > 0
+        ? 100
+        : 0;
 
   const onlineStaff = useMemo(() => {
     if (liveMode && liveOnlineStaff) return liveOnlineStaff;
@@ -350,25 +357,23 @@ export function DashboardPage() {
     safeTrackerPage * TRACKER_PAGE_SIZE
   );
 
-  const lowStockCount =
-    liveMode && liveOverview
-      ? liveOverview.lowStockVariantsCount
-      : products.reduce(
-          (s, p) =>
-            s +
-            p.variants.filter((v) => v.stockAvailable <= v.lowStockThreshold)
-              .length,
-          0
-        );
-  const unprocessedCount =
-    liveMode && liveOverview
-      ? liveOverview.unprocessedOrdersCount
-      : orders.filter((o) => o.status === "paid").length;
-  const unreadChatCount =
-    liveMode && liveOverview
-      ? liveOverview.unreadChatsCount
-      : chatThreads.reduce((s, t) => s + t.unreadCount, 0);
-  const topUnitsMax = ANALYTICS_TOP_PRODUCTS[0]?.units ?? 142;
+  const lowStockCount = liveMode
+    ? (liveOverview?.lowStockVariantsCount ?? 0)
+    : products.reduce(
+        (s, p) =>
+          s +
+          p.variants.filter((v) => v.stockAvailable > 0 && v.stockAvailable <= v.lowStockThreshold)
+            .length,
+        0
+      );
+  const unprocessedCount = liveMode
+    ? (liveOverview?.unprocessedOrdersCount ?? 0)
+    : orders.filter((o) => o.status === "paid").length;
+  const unreadChatCount = liveMode
+    ? (liveOverview?.unreadChatsCount ?? 0)
+    : chatThreads.reduce((s, t) => s + t.unreadCount, 0);
+  const topProducts = liveMode ? (liveOverview?.topProducts ?? []) : ANALYTICS_TOP_PRODUCTS;
+  const topUnitsMax = topProducts[0]?.units ?? 1;
 
   const setBucket = (nextBucket: string) => {
     const next = new URLSearchParams(searchParams);
@@ -664,36 +669,42 @@ export function DashboardPage() {
             />
           </h2>
           <div className="space-y-3.5 flex-1 overflow-y-auto">
-            {ANALYTICS_TOP_PRODUCTS.map((p, i) => (
-              <div key={p.name} className="flex items-center gap-3">
-                <img
-                  src={p.image}
-                  alt=""
-                  width={36}
-                  height={36}
-                  className="w-9 h-9 rounded-[var(--radius-sm)] shoe-mat object-contain p-0.5 border border-[var(--border-subtle)] shrink-0"
-                />
-                <div className="flex-1 min-w-0 space-y-1">
-                  <div className="flex items-center justify-between text-[12.5px] gap-2">
-                    <span className="font-medium truncate">
-                      {i + 1}. {p.name}
-                    </span>
-                    <span className="font-mono-num text-[11px] text-[var(--text-secondary)] shrink-0">
-                      {p.units} pairs
-                    </span>
-                  </div>
-                  <div className="h-2 rounded-full bg-[var(--bg-surface)] overflow-hidden">
-                    <div
-                      className="h-full rounded-full"
-                      style={{
-                        width: `${Math.round((p.units / topUnitsMax) * 100)}%`,
-                        backgroundColor: i === 0 ? "var(--chart-1)" : "var(--chart-2)",
-                      }}
-                    />
+            {topProducts.length === 0 ? (
+              <p className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
+                No paid footwear sales recorded yet.
+              </p>
+            ) : (
+              topProducts.map((p, i) => (
+                <div key={p.name} className="flex items-center gap-3">
+                  <img
+                    src={p.image}
+                    alt=""
+                    width={36}
+                    height={36}
+                    className="w-9 h-9 rounded-[var(--radius-sm)] shoe-mat object-contain p-0.5 border border-[var(--border-subtle)] shrink-0"
+                  />
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <div className="flex items-center justify-between text-[12.5px] gap-2">
+                      <span className="font-medium truncate">
+                        {i + 1}. {p.name}
+                      </span>
+                      <span className="font-mono-num text-[11px] text-[var(--text-secondary)] shrink-0">
+                        {p.units} pairs
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-[var(--bg-surface)] overflow-hidden">
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${Math.max(4, Math.round((p.units / topUnitsMax) * 100))}%`,
+                          backgroundColor: i === 0 ? "var(--chart-1)" : "var(--chart-2)",
+                        }}
+                      />
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         </div>
       </div>

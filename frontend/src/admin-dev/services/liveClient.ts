@@ -447,6 +447,14 @@ export const opsLiveApi = {
         activeStaffCount: number;
       };
       revenueSeries?: Array<{ date: string; label: string; netRevenueIdr: number }>;
+      topProducts?: Array<{
+        productId: string;
+        name: string;
+        brand: string;
+        image: string;
+        units: number;
+        revenueIdr: number;
+      }>;
       genderBreakdown?: Array<{ gender: string; label: string; units: number; netIdr: number }>;
       todaysOrdersCount?: number;
       unreadChatsCount?: number;
@@ -808,6 +816,7 @@ export const opsLiveApi = {
       returnRequest: {
         id: string;
         returnCode: string;
+        status?: string;
         evidenceVerdict: "valid" | "invalid" | null;
         evidenceVerdictNotes: string | null;
         evidenceVerifiedAt: string | null;
