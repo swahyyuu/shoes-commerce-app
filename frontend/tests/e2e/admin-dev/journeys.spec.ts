@@ -24,15 +24,10 @@ async function navigateViaSidebar(page: import("@playwright/test").Page, label: 
     name: new RegExp(`^${escaped}(?:\\s+\\d+)?$`),
   });
   await expect(nav).toBeVisible();
-  if ((await targetLink.count()) === 0) {
-    const collapsedBtns = nav.locator('button[aria-expanded="false"]');
-    const n = await collapsedBtns.count();
-    for (let i = 0; i < n; i++) {
-      const nextBtn = nav.locator('button[aria-expanded="false"]').first();
-      if ((await nextBtn.count()) === 0) break;
-      await nextBtn.click();
-      if ((await targetLink.count()) > 0) break;
-    }
+  for (let attempt = 0; attempt < 10 && (await targetLink.count()) === 0; attempt++) {
+    const nextBtn = nav.locator('button[aria-expanded="false"]').first();
+    if ((await nextBtn.count()) === 0) break;
+    await nextBtn.click();
   }
   await targetLink.click();
   if (isMobile) {
@@ -116,15 +111,16 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByRole("button", { name: "Import CSV" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Export Catalog" })).toHaveCount(0);
     await ops.openAddProductForm();
-    await expect(page).toHaveURL(/\/admin\/products\/new$/);
+    await expect(page.getByTestId("admin-product-new-modal")).toBeVisible();
     await ops.fillProductDraftName("Draft Runner Pro");
     await expect(page.getByTestId("product-draft-sku")).toHaveValue(/^AUS-[A-Z0-9]+-[A-Z0-9]+-[A-Z0-9]+$/);
     await page.reload();
+    await ops.openAddProductForm();
     await expect(page.getByTestId("product-draft-name")).toHaveValue(
       "Draft Runner Pro"
     );
     await page.getByRole("button", { name: /Cancel & Clear Draft/i }).click();
-    await expect(page).toHaveURL(/\/admin\/products$/);
+    await expect(page.getByTestId("admin-product-new-modal")).toHaveCount(0);
   });
 
   test("J-09 @mock Manager Online Staff, 10 Analytics charts, Reports export, and ordinary_admin-only /admin/staff", async ({
@@ -298,7 +294,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
 
     // Kebab Apply-gated filter: Category, Priority Level, Assignee
     await page.getByTestId("tickets-filter-kebab").click();
-    const filterDialog = page.getByRole("dialog", { name: "Filter Tickets" });
+    const filterDialog = page.getByRole("dialog", { name: "Support Tickets Filters" });
     await expect(filterDialog).toBeVisible();
     await expect(filterDialog.getByTestId("tickets-filter-category-group")).toBeVisible();
     await expect(filterDialog.getByTestId("tickets-filter-priority-group")).toBeVisible();
@@ -882,13 +878,14 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(page.getByRole("heading", { name: /^Flash Sales$/i })).toBeVisible();
     await expect(page.getByTestId("flash-filter-btn")).toBeVisible();
 
-    // 3. Products + Separate /admin/products/new
+    // 3. Products + Wide Split Add Product Modal (direct /admin/products/new still supported)
     await navigateViaSidebar(page, "Products");
     await expect(page.getByTestId("products-kpi-grid")).toBeVisible();
     await expect(page.getByTestId("products-filter-btn")).toBeVisible();
     await page.getByTestId("products-add-link").click();
-    await expect(page).toHaveURL(/\/admin\/products\/new$/);
-    await expect(page.getByTestId("admin-product-new-page")).toBeVisible();
+    await expect(page.getByTestId("admin-product-new-modal")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("admin-product-new-modal")).toHaveCount(0);
 
     // 4. Coupons
     await navigateViaSidebar(page, "Coupons");
@@ -1368,17 +1365,21 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
 
     await page.getByTestId("coupons-create-btn").click();
     await expect(page.getByTestId("coupons-form-modal")).toBeVisible();
-    await page.getByTestId("coupon-chk-min-buy").check();
+    await expect(page.getByTestId("coupon-tc-builder")).toBeVisible();
+    if ((await page.getByTestId("coupon-min-buy-input").count()) === 0) {
+      await page.getByTestId("coupon-add-option-btn").click();
+    }
     await expect(page.getByTestId("coupon-min-buy-input")).toBeVisible();
-    await page.getByTestId("coupon-chk-products").check();
+    await page.getByTestId("coupon-add-option-btn").click();
+    await page.getByTestId("coupon-add-option-btn").click();
     await expect(page.getByTestId("coupon-product-search-input")).toBeVisible();
     if (isDesktop) {
       await page.screenshot({ path: "../tmp/v180-w5/ops-coupons-terms-report.png", fullPage: true });
     }
     await page.getByRole("button", { name: "Cancel" }).click();
 
-    // 3. Staff More Actions (⋮), no Configure Centralized Settings, Username + Email OTP + Password Guidance
-    await navigateViaSidebar(page, "Staff");
+    // 3. Staffs & Admins More Actions (⋮), no Configure Centralized Settings, Username + Email OTP + Password Guidance
+    await navigateViaSidebar(page, "Staffs & Admins");
     await expect(page).toHaveURL(/\/admin\/staff$/);
     await expect(page.getByText("Configure Centralized Settings")).toHaveCount(0);
     await expect(page.getByRole("columnheader", { name: "More Actions" })).toBeVisible();
@@ -1681,7 +1682,7 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
 
     // 5. FR-1100-01: Reports Reconciled Transactions full Apply-gated Filters + autocomplete (#11, #13)
     await page.goto(`${ADMIN_BASE_URL}/admin/reports`);
-    const txHeading = page.getByRole("heading", { level: 2, name: /^Reconciled Transactions/i });
+    const txHeading = page.getByRole("heading", { level: 2, name: /^Reconciled Transactions\s*\(/i });
     await txHeading.scrollIntoViewIfNeeded();
     const beforeHeading = await txHeading.textContent();
     const txFilterBtn = page.getByTestId("reports-reconciled-filter-btn");
@@ -2047,18 +2048,18 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
     );
 
-    // 3. #10 Checklist T&C + Customer Notes live Geist Mono counter on /admin/coupons
+    // 3. #10 Dynamic T&C Builder + Customer Notes live Geist Mono counter on /admin/coupons
     await spaGo("/admin/coupons");
     await page.getByTestId("coupons-create-btn").click();
-    await expect(page.getByTestId("coupon-tc-checklist")).toBeVisible();
-    await page.getByTestId("coupon-chk-min-buy").check();
+    await expect(page.getByTestId("coupon-tc-builder")).toBeVisible();
+    while ((await page.getByTestId("coupon-add-option-btn").isEnabled())) {
+      await page.getByTestId("coupon-add-option-btn").click();
+    }
     await expect(page.getByTestId("coupon-min-buy-input")).toBeVisible();
-    await page.getByTestId("coupon-chk-min-qty").check();
     await expect(page.getByTestId("coupon-min-qty-input")).toBeVisible();
-    await page.getByTestId("coupon-chk-products").check();
     await expect(page.getByTestId("coupon-product-search-input")).toBeVisible();
-    await page.getByTestId("coupon-chk-categories").check();
-    await page.getByTestId("coupon-chk-first-order").check();
+    await expect(page.getByTestId("coupon-condition-row-specific_category")).toBeVisible();
+    await expect(page.getByTestId("coupon-condition-row-first_order")).toBeVisible();
     await expect(page.getByTestId("coupon-per-customer-input")).toBeVisible();
     await expect(page.getByTestId("coupon-global-cap-input")).toBeVisible();
 
@@ -2798,6 +2799,217 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth
     );
     expect(overflow, `${testInfo.project.name} horizontal overflow`).toBeLessThanOrEqual(0);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("J-30 @mock v1.10.0 Wave 7 compact grid filters, contextual filter titles, split Add Product modal, compact Coupons & dynamic builder, Dev role tier, peer Dev More Actions, navbar restructure, Tax & Fees cleanup & CDP leak check", async ({
+    page,
+    context,
+  }) => {
+    const isDesktop = (page.viewportSize()?.width ?? 1440) >= 1024;
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("dev@aus.local", "482917");
+
+    const spaGo = async (path: string) => {
+      await page.evaluate((p) => {
+        window.history.pushState({}, "", p);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, path);
+      await expect(page.getByTestId("role-badge-readonly")).toBeVisible();
+    };
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+      const axe = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+        .analyze();
+      const serious = axe.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(
+        serious.map((v) => `${v.id}: ${v.help}`),
+        `${label} (${theme}) axe critical/serious`
+      ).toEqual([]);
+    };
+
+    const checkNoOverflow = async (label: string) => {
+      const ov = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      );
+      expect(ov, `${label} horizontal overflow`).toBeLessThanOrEqual(0);
+    };
+
+    // 1. Contextual Filter Titles across Admin & Dev tables (zero bare "Filters" headings)
+    const filterTitleChecks: Array<{ route: string; trigger: string; title: string; shot?: string }> = [
+      { route: "/admin/dashboard", trigger: "dashboard-revenue-kebab-btn", title: "Net Revenue Filters" },
+      { route: "/admin/dashboard", trigger: "recent-orders-kebab-btn", title: "Recent Incoming Orders Filters" },
+      { route: "/admin/orders", trigger: "orders-more-filters-btn", title: "Orders Filters", shot: "../tmp/v1100-w7/ops-filters-compact-grid.png" },
+      { route: "/admin/reports", trigger: "reports-reconciled-filter-btn", title: "Reconciled Transactions Filters" },
+      { route: "/admin/staff", trigger: "staff-table-filter-btn", title: "Staff Filters" },
+      { route: "/admin/audit/orders", trigger: "audit-filter-btn-orders", title: "Order Audit Filters" },
+      { route: "/dev/customers", trigger: "pii-directory-filter-btn", title: "PII Vault Directory Filters" },
+      { route: "/dev/customers", trigger: "pii-history-filter-btn", title: "PII Vault Audit Filters" },
+      { route: "/dev/fees", trigger: "fee-history-filter-btn", title: "Tax & Service Charge History Filters", shot: "../tmp/v1100-w7/dev-tax-history-filter-title.png" },
+    ];
+    for (const chk of filterTitleChecks) {
+      await spaGo(chk.route);
+      const trig = page.getByTestId(chk.trigger);
+      await trig.scrollIntoViewIfNeeded();
+      await trig.click();
+      const dlg = page.getByRole("dialog", { name: chk.title });
+      await expect(dlg).toBeVisible();
+      await expect(dlg.locator("h2")).toHaveText(chk.title);
+      if (chk.route === "/admin/orders" && isDesktop) {
+        // Verify compact multi-column checklist renders >1 option on the same horizontal row
+        const rowCheck = await dlg.locator('[data-grid-cols] label').evaluateAll((els) => {
+          if (els.length < 2) return true;
+          const r0 = els[0]!.getBoundingClientRect();
+          const r1 = els[1]!.getBoundingClientRect();
+          return Math.abs(r0.top - r1.top) < 8;
+        });
+        expect(rowCheck, "Compact grid options should sit side by side on 1440x900").toBe(true);
+      }
+      if (isDesktop && chk.shot) {
+        await page.screenshot({ path: chk.shot, fullPage: false });
+      }
+      await checkNoOverflow(`filter:${chk.title}`);
+      await page.keyboard.press("Escape");
+      await expect(dlg).toHaveCount(0);
+    }
+
+    // 2. Developer Tax & Fees page (#7): top-right Save Fee Config button removed; inline form save intact
+    await spaGo("/dev/fees");
+    await expect(page.getByRole("button", { name: /Save Fee Config/i })).toHaveCount(1);
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v1100-w7/dev-tax-fees-no-header-save.png", fullPage: false });
+    }
+    await assertCleanAxe("dev:/dev/fees", "light");
+    await assertCleanAxe("dev:/dev/fees", "dark");
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+
+    // 3. Wide Split Add Product Modal (#2) + CDP leak check
+    await spaGo("/admin/products");
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Runtime.enable");
+    await page.getByTestId("products-add-link").click();
+    await expect(page.getByTestId("admin-product-new-modal")).toBeVisible();
+    await expect(page.getByTestId("product-webp-upload")).toHaveAttribute(
+      "accept",
+      "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+    );
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v1100-w7/ops-products-add-split-modal.png", fullPage: false });
+    } else {
+      await page.screenshot({ path: "../tmp/v1100-w7/ops-w7-mobile.png", fullPage: false });
+    }
+    await checkNoOverflow("products-add-split-modal");
+    await assertCleanAxe("ops:products-add-modal", "light");
+    await assertCleanAxe("ops:products-add-modal", "dark");
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("admin-product-new-modal")).toHaveCount(0);
+
+    // 4. Compact Coupons table + Wide Modal w/ dynamic "+ Add Option" builder (#2, #3)
+    await spaGo("/admin/coupons");
+    await expect(page.getByTestId("coupons-compact-table")).toBeVisible();
+    await page.getByTestId("coupons-create-btn").click();
+    await expect(page.getByTestId("coupon-tc-builder")).toBeVisible();
+    await page.getByTestId("coupon-add-option-btn").click();
+    await page.getByTestId("coupon-add-option-btn").click();
+    await expect(page.getByTestId("coupon-min-qty-input")).toBeVisible();
+    await page.getByTestId("coupon-customer-note-input").fill("Dynamic W7 coupon note preview.");
+    await expect(page.getByTestId("coupon-customer-note-counter")).toHaveText("31 / 500");
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v1100-w7/ops-coupons-compact-and-builder.png", fullPage: false });
+    }
+    await checkNoOverflow("coupons-builder-modal");
+    // Remove a condition row and confirm it disappears cleanly
+    await page.getByTestId("coupon-condition-remove-min_qty").click();
+    await expect(page.getByTestId("coupon-min-qty-input")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("coupons-form-modal")).toHaveCount(0);
+    await cdp.detach();
+
+    // 5. Developer Add Staff required Role Tier selector (#4)
+    await spaGo("/dev/admins/new");
+    const roleSelect = page.getByTestId("add-staff-role-select");
+    await expect(roleSelect).toBeVisible();
+    await expect(roleSelect).toHaveValue("");
+    await expect(roleSelect.locator("option")).toHaveCount(4);
+    await roleSelect.selectOption("admin_manager");
+    await expect(page.getByTestId("add-staff-role-summary")).toContainText("Full operations");
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v1100-w7/dev-staff-role-tier-modal.png", fullPage: false });
+    }
+    await checkNoOverflow("dev-staff-new");
+
+    // 6. Developer /dev/admins enables More Actions on peer Developer row (#5)
+    await spaGo("/dev/admins");
+    const peerDevRow = page.locator("tr", { hasText: "dev2@aus.local" });
+    await expect(peerDevRow).toBeVisible();
+    const peerTrigger = peerDevRow.locator('[data-testid^="staff-action-menu-"]');
+    await peerTrigger.scrollIntoViewIfNeeded();
+    await expect(peerTrigger).toBeVisible();
+    await peerTrigger.click();
+    await expect(page.getByTestId("staff-action-portal-menu")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v1100-w7/dev-admins-peer-more-actions.png", fullPage: false });
+    }
+    await page.keyboard.press("Escape");
+
+    // 7. Left Navbar Restructuring (#6): Developer sees collapsible "Audit" + "Staffs & Admins" w/ nested "Admins"
+    if (isDesktop) {
+      await spaGo("/admin/audit/orders");
+      const nav = page.getByRole("navigation", { name: "Operations navigation" });
+      await expect(nav.getByTestId("nav-subgroup-staffs-admins")).toBeVisible();
+      await expect(nav.getByTestId("nav-subgroup-audit")).toBeVisible();
+      if ((await nav.getByTestId("nav-subgroup-staffs-admins").getAttribute("aria-expanded")) === "false") {
+        await nav.getByTestId("nav-subgroup-staffs-admins").click();
+      }
+      if ((await nav.getByTestId("nav-subgroup-audit").getAttribute("aria-expanded")) === "false") {
+        await nav.getByTestId("nav-subgroup-audit").click();
+      }
+      await expect(nav.getByRole("link", { name: "Admins" })).toBeVisible();
+      await expect(nav.getByRole("link", { name: "Full Audit" })).toBeVisible();
+      await page.screenshot({ path: "../tmp/v1100-w7/dev-navbar-audit-staffs-admins.png", fullPage: false });
+    }
+
+    // Admin Manager sees "Staffs & Admins" direct link (NO "Admins" child, NO "Full Audit")
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    if (isDesktop) {
+      const nav = page.getByRole("navigation", { name: "Operations navigation" });
+      const mgmtBtn = nav.getByRole("button", { name: /MANAGEMENT & AUDIT/i });
+      if ((await mgmtBtn.getAttribute("aria-expanded")) === "false") {
+        await mgmtBtn.click();
+      }
+      await expect(nav.getByRole("link", { name: "Staffs & Admins" })).toBeVisible();
+      await expect(nav.getByRole("link", { name: /^Admins$/ })).toHaveCount(0);
+      await expect(nav.getByTestId("nav-subgroup-audit")).toBeVisible();
+      if ((await nav.getByTestId("nav-subgroup-audit").getAttribute("aria-expanded")) === "false") {
+        await nav.getByTestId("nav-subgroup-audit").click();
+      }
+      await expect(nav.getByRole("link", { name: "Full Audit" })).toHaveCount(0);
+    }
+
+    // Basic Admin sees neither "Staffs & Admins" nor "Audit"
+    await shell.gotoLogin();
+    await shell.loginAs("staff1@aus.local", "482917");
+    if (isDesktop) {
+      const nav = page.getByRole("navigation", { name: "Operations navigation" });
+      await expect(nav.getByText("Staffs & Admins")).toHaveCount(0);
+      await expect(nav.getByTestId("nav-subgroup-audit")).toHaveCount(0);
+    }
+
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });

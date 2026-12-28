@@ -395,7 +395,7 @@ export function AdminReturnsPage() {
         />
         <FilterPopover
           label="Filters"
-          title="Filter Returns"
+          title="Returns Filters"
           testId="returns-filter-btn"
           activeCount={activeFilterCount}
           hasDraftChanges={

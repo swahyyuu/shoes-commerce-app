@@ -251,7 +251,7 @@ export function FilterPopover({
               aria-modal="true"
               aria-labelledby={titleId}
               data-testid="filter-popover-portal"
-              className="flex flex-col w-[calc(100vw-16px)] sm:w-[min(780px,calc(100vw-32px))] max-h-[90vh] sm:max-h-[min(86vh,720px)] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] overflow-hidden transition-none"
+              className="flex flex-col w-[calc(100vw-16px)] sm:w-[min(820px,calc(100vw-32px))] max-h-[90vh] sm:max-h-[min(86vh,720px)] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] overflow-hidden transition-none"
               style={{ boxShadow: "var(--shadow-modal)" }}
             >
               {/* Sticky Top Header */}

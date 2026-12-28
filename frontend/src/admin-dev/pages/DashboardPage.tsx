@@ -556,7 +556,7 @@ export function DashboardPage() {
                 <FilterPopover
                   variant="kebab"
                   label="Net revenue date range options"
-                  title="Net Revenue Date Range"
+                  title="Net Revenue Filters"
                   testId="dashboard-revenue-kebab-btn"
                   activeCount={revenueActiveCount}
                   hasDraftChanges={
@@ -716,7 +716,7 @@ export function DashboardPage() {
               <FilterPopover
                 variant="kebab"
                 label="Filter recent incoming orders"
-                title="Filter Recent Orders"
+                title="Recent Incoming Orders Filters"
                 testId="recent-orders-kebab-btn"
                 activeCount={orderFilterActiveCount}
                 hasDraftChanges={

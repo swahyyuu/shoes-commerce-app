@@ -12,6 +12,7 @@ interface FilterChecklistGroupProps {
   onChange: (next: string[]) => void;
   testIdPrefix?: string;
   maxVisible?: number;
+  columns?: "auto" | 1 | 2 | 3;
 }
 
 export function toggleChecklistValue(selected: readonly string[], value: string): string[] {
@@ -39,6 +40,7 @@ export function serializeMultiParam(values: readonly string[]): string {
 
 /**
  * Reusable accessible multi-select checklist group for Apply-gated portaled FilterPopover dialogs.
+ * Renders options in compact responsive rows & columns (2–3 cols on desktop, 1 col on mobile).
  * Empty selection ([]) means "All" (OR within a dimension, AND across dimensions).
  */
 export function FilterChecklistGroup({
@@ -47,9 +49,21 @@ export function FilterChecklistGroup({
   selected,
   onChange,
   testIdPrefix,
-  maxVisible = 6,
+  maxVisible = 12,
+  columns = "auto",
 }: FilterChecklistGroupProps) {
   const scrollable = options.length > maxVisible;
+  const hasLongLabel = options.some((opt) => opt.label.length > 22);
+  const resolvedCols =
+    columns === 1
+      ? "grid-cols-1"
+      : columns === 2
+        ? "grid-cols-1 sm:grid-cols-2"
+        : columns === 3
+          ? "grid-cols-1 sm:grid-cols-2 md:grid-cols-3"
+          : hasLongLabel
+            ? "grid-cols-1 sm:grid-cols-2"
+            : "grid-cols-1 sm:grid-cols-2 md:grid-cols-3";
 
   return (
     <fieldset
@@ -57,7 +71,7 @@ export function FilterChecklistGroup({
       data-testid={testIdPrefix ? `${testIdPrefix}-group` : undefined}
     >
       <div className="flex items-center justify-between gap-2">
-        <legend className="font-medium text-[var(--text-primary)]">{label}</legend>
+        <legend className="font-semibold text-[12px] text-[var(--text-primary)]">{label}</legend>
         {selected.length > 0 && (
           <button
             type="button"
@@ -70,47 +84,55 @@ export function FilterChecklistGroup({
         )}
       </div>
       <div
-        className={`rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 space-y-1 transition-none ${
-          scrollable ? "max-h-[168px] overflow-y-auto" : ""
+        data-grid-cols={hasLongLabel || columns === 2 ? "2" : columns === 1 ? "1" : "3"}
+        className={`rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 transition-none ${
+          scrollable ? "max-h-[188px] overflow-y-auto" : ""
         }`}
       >
         {options.length === 0 ? (
           <p className="py-1.5 px-1 text-[11.5px] text-[var(--text-muted)]">No options available</p>
         ) : (
-          options.map((opt) => {
-            const checked = selected.includes(opt.value);
-            return (
-              <label
-                key={opt.value}
-                className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] px-1.5 py-1 hover:bg-[var(--bg-surface)] cursor-pointer select-none transition-none"
-              >
-                <span className="flex items-center gap-2 min-w-0">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    data-testid={testIdPrefix ? `${testIdPrefix}-${opt.value}` : undefined}
-                    onChange={() => onChange(toggleChecklistValue(selected, opt.value))}
-                    className="h-3.5 w-3.5 rounded accent-[var(--brand-primary-aa)] shrink-0 cursor-pointer"
-                  />
-                  {opt.swatch && (
-                    <span
-                      aria-hidden="true"
-                      className="w-2.5 h-2.5 rounded-full shrink-0 border border-[var(--border-strong)]"
-                      style={{ backgroundColor: opt.swatch }}
+          <div className={`grid ${resolvedCols} gap-1.5 transition-none`}>
+            {options.map((opt) => {
+              const checked = selected.includes(opt.value);
+              return (
+                <label
+                  key={opt.value}
+                  title={opt.label}
+                  className={`min-w-0 flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border px-2.5 py-1.5 cursor-pointer select-none transition-none ${
+                    checked
+                      ? "border-[var(--brand-primary-aa)]/70 bg-[var(--bg-peach-soft)]/70"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 hover:bg-[var(--bg-surface)]"
+                  }`}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      data-testid={testIdPrefix ? `${testIdPrefix}-${opt.value}` : undefined}
+                      onChange={() => onChange(toggleChecklistValue(selected, opt.value))}
+                      className="h-3.5 w-3.5 rounded accent-[var(--brand-primary-aa)] shrink-0 cursor-pointer"
                     />
+                    {opt.swatch && (
+                      <span
+                        aria-hidden="true"
+                        className="w-2.5 h-2.5 rounded-full shrink-0 border border-[var(--border-strong)]"
+                        style={{ backgroundColor: opt.swatch }}
+                      />
+                    )}
+                    <span className="text-[12px] text-[var(--text-primary)] truncate">
+                      {opt.label}
+                    </span>
+                  </span>
+                  {opt.count !== undefined && (
+                    <span className="text-[11px] font-mono-num text-[var(--text-muted)] shrink-0">
+                      {opt.count}
+                    </span>
                   )}
-                  <span className="text-[12px] text-[var(--text-primary)] truncate">
-                    {opt.label}
-                  </span>
-                </span>
-                {opt.count !== undefined && (
-                  <span className="text-[11px] font-mono-num text-[var(--text-muted)] shrink-0">
-                    {opt.count}
-                  </span>
-                )}
-              </label>
-            );
-          })
+                </label>
+              );
+            })}
+          </div>
         )}
       </div>
     </fieldset>

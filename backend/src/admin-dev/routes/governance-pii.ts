@@ -241,7 +241,7 @@ const CreateStaffSchema = z.object({
   fullName: z.string().trim().min(2).max(80),
   username: StaffUsernameSchema.optional(),
   email: z.string().trim().toLowerCase().email(),
-  role: StaffRoleSchema.default("ordinary_admin"),
+  role: StaffRoleSchema.optional(),
   password: StaffPasswordSchema.optional(),
   verificationCode: z.string().regex(/^\d{6}$/).optional(),
 });
@@ -656,13 +656,21 @@ export async function registerGovernanceAndPiiRoutes(
     const body = parseOrThrow(CreateStaffSchema, req.body);
 
     // Role-scope check BEFORE typed confirmation or DB write so privilege escalation always fails 403.
-    if (restrictToOrdinaryAdmin && actor.role === "admin_manager" && body.role !== "ordinary_admin") {
+    if (restrictToOrdinaryAdmin && actor.role === "admin_manager" && body.role !== undefined && body.role !== "ordinary_admin") {
       throw new AppError(
         403,
         "ROLE_SCOPE_DENIED",
         "Admin Manager may only create ordinary_admin accounts"
       );
     }
+    if (actor.role === "developer" && !body.role) {
+      throw new AppError(
+        422,
+        "ROLE_REQUIRED",
+        "Developer must explicitly select a role tier (ordinary_admin, admin_manager, or developer)."
+      );
+    }
+    const targetRole: StaffRole = body.role ?? "ordinary_admin";
 
     assertTypedConfirmation(extractTypedConfirmationToken(req), body.email);
 
@@ -675,7 +683,7 @@ export async function registerGovernanceAndPiiRoutes(
     }
 
     const prefix =
-      body.role === "developer" ? "dev" : body.role === "admin_manager" ? "mgr" : "adm";
+      targetRole === "developer" ? "dev" : targetRole === "admin_manager" ? "mgr" : "adm";
     const staffId = `stf_${prefix}_${generateNonSequentialId(16)}`;
     const normalizedUsername = body.username
       ? body.username.trim().toLowerCase()
@@ -730,7 +738,7 @@ export async function registerGovernanceAndPiiRoutes(
           normalizedUsername,
           body.email,
           passwordHash,
-          body.role,
+          targetRole,
           initialStatus,
           usesDirectOtpOnboarding,
           actor.id,
@@ -865,6 +873,25 @@ export async function registerGovernanceAndPiiRoutes(
     let updated: StaffAccountRow;
     try {
       await client.query("BEGIN");
+      if (
+        target.role === "developer" &&
+        target.status === "active" &&
+        (nextRole !== "developer" || nextStatus === "suspended")
+      ) {
+        const otherDevs = await client.query<{ count: number }>(
+          `SELECT COUNT(*)::int AS count
+           FROM auth_staff.staff_accounts
+           WHERE role = 'developer' AND status = 'active' AND id <> $1`,
+          [target.id]
+        );
+        if ((otherDevs.rows[0]?.count ?? 0) === 0) {
+          throw new AppError(
+            409,
+            "LAST_ACTIVE_DEVELOPER",
+            "Cannot suspend or demote the last remaining active Developer account."
+          );
+        }
+      }
       const upd = await client.query<StaffAccountRow>(
         `UPDATE auth_staff.staff_accounts
          SET full_name = $2,
@@ -876,7 +903,7 @@ export async function registerGovernanceAndPiiRoutes(
              last_totp_step = CASE WHEN $5::boolean THEN NULL ELSE last_totp_step END,
              updated_at = NOW()
          WHERE id = $1
-         RETURNING id, full_name, email, role, status, email_verified, totp_enabled,
+         RETURNING id, full_name, username, email, role, status, email_verified, totp_enabled,
                    presence_status, last_seen_at, created_at, updated_at`,
         [target.id, nextFullName, nextRole, nextStatus, Boolean(body.resetTotp)]
       );

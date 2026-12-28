@@ -803,7 +803,7 @@ export function AdminTicketsPage() {
           <FilterPopover
             variant="kebab"
             label="Filter tickets"
-            title="Filter Tickets"
+            title="Support Tickets Filters"
             testId="tickets-filter-kebab"
             activeCount={activeFilterCount}
             hasDraftChanges={

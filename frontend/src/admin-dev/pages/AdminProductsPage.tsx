@@ -4,8 +4,8 @@ import {
   MoreHorizontal,
   Plus,
 } from "lucide-react";
-import { useEffect, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   ACTIVITY_CATEGORIES,
   ACTIVITY_CATEGORY_LABELS,
@@ -26,12 +26,12 @@ import {
   serializeMultiParam,
 } from "../components/FilterChecklistGroup";
 import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
+import { ProductEditorModal } from "./AdminProductNewPage";
 import { getProductStockSummary } from "../utils/opsHelpers";
 
 type ProductTab = "all" | "low" | "out" | "drafts";
 
 export function AdminProductsPage() {
-  const navigate = useNavigate();
   const {
     role,
     staffUser,
@@ -41,6 +41,8 @@ export function AdminProductsPage() {
     liveMode,
     refreshProducts,
   } = useOps();
+  const [productModalOpen, setProductModalOpen] = useState(false);
+  const addTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const q = searchParams.get("q") || "";
   const originFilters = parseMultiParam(searchParams.get("origin"));
@@ -203,14 +205,19 @@ export function AdminProductsPage() {
             >
               Manage Attributes
             </Link>
-            <Link
-              to="/admin/products/new"
+            <button
+              ref={addTriggerRef}
+              type="button"
               data-testid="products-add-link"
-              className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5"
+              onClick={() => {
+                updateProductDraft({ editingProductId: undefined });
+                setProductModalOpen(true);
+              }}
+              className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-none"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
               Add Products
-            </Link>
+            </button>
           </div>
         )}
       </div>
@@ -296,6 +303,7 @@ export function AdminProductsPage() {
         />
         <FilterPopover
           label="Filters"
+          title="Products Filters"
           testId="products-filter-btn"
           activeCount={activeFilterCount}
           hasDraftChanges={
@@ -493,7 +501,7 @@ export function AdminProductsPage() {
                                     lowStockThreshold: String(v0?.lowStockThreshold ?? 5),
                                     isDraft: Boolean(p.isDraft),
                                   });
-                                  navigate("/admin/products/new");
+                                  setProductModalOpen(true);
                                 }}
                                 className="w-full text-left px-3 py-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] font-medium cursor-pointer"
                               >
@@ -626,6 +634,18 @@ export function AdminProductsPage() {
           }}
         />
       )}
+      <ProductEditorModal
+        open={productModalOpen}
+        onClose={() => {
+          setProductModalOpen(false);
+          addTriggerRef.current?.focus();
+        }}
+        onSaved={() => {
+          setProductModalOpen(false);
+          setToast("Product saved to catalog.");
+          addTriggerRef.current?.focus();
+        }}
+      />
     </div>
   );
 }

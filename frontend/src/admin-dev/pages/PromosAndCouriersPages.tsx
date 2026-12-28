@@ -7,7 +7,8 @@ import {
   Plus,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import {
   buildCouponTermsSummaryList,
@@ -90,6 +91,33 @@ function formatCouponDiscountLabel(c: OpsCoupon): string {
 // ============================================================================
 type CouponTab = "all" | "active" | "scheduled" | "expired" | "drafts";
 
+type CouponConditionType =
+  | "min_buy"
+  | "min_qty"
+  | "specific_product"
+  | "specific_category"
+  | "first_order"
+  | "max_per_customer"
+  | "usage_limit";
+
+const COUPON_CONDITION_META: ReadonlyArray<{
+  type: CouponConditionType;
+  label: string;
+}> = [
+  { type: "min_buy", label: "Minimum Purchase Amount (IDR)" },
+  { type: "min_qty", label: "Minimum Number of Items (qty)" },
+  { type: "specific_product", label: "Specific Product(s)" },
+  { type: "specific_category", label: "Specific Category / Categories" },
+  { type: "first_order", label: "First-Time Buyer / New Customer Only" },
+  { type: "max_per_customer", label: "Max Redemptions Per Customer" },
+  { type: "usage_limit", label: "Total Campaign Redemption Cap" },
+];
+
+interface CouponConditionRow {
+  rowId: string;
+  type: CouponConditionType;
+}
+
 interface CouponFormState {
   id?: string;
   code: string;
@@ -97,18 +125,13 @@ interface CouponFormState {
   discountType: DiscountType;
   discountValue: string;
   maxDiscountIdr: string;
-  enableMinBuy: boolean;
+  conditions: CouponConditionRow[];
   minOrderIdr: string;
-  enableMinQty: boolean;
   minQty: string;
-  enableSpecificProducts: boolean;
   applicableProductIds: string[];
-  enableSpecificCategories: boolean;
   applicableCategories: string[];
   firstOrderOnly: boolean;
-  enableMaxUsesPerCustomer: boolean;
   perUserLimit: string;
-  enableGlobalUsageLimit: boolean;
   globalUsageLimit: string;
   customerNote: string;
   customRules: string;
@@ -117,27 +140,30 @@ interface CouponFormState {
   isDraft: boolean;
 }
 
+function makeCondRowId(type: CouponConditionType): string {
+  return `cond_${type}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
 function emptyCouponForm(defaults: CouponSettings): CouponFormState {
   const now = new Date();
   const nextMonth = new Date(now.getTime() + 30 * 86_400_000);
+  const initialConditions: CouponConditionRow[] = [];
+  if (defaults.defaultMinOrderIdr > 0) {
+    initialConditions.push({ rowId: makeCondRowId("min_buy"), type: "min_buy" });
+  }
   return {
     code: "",
     termsSummary: "",
     discountType: "percentage",
     discountValue: "10",
     maxDiscountIdr: "150000",
-    enableMinBuy: defaults.defaultMinOrderIdr > 0,
-    minOrderIdr: String(defaults.defaultMinOrderIdr),
-    enableMinQty: false,
+    conditions: initialConditions,
+    minOrderIdr: String(defaults.defaultMinOrderIdr > 0 ? defaults.defaultMinOrderIdr : 500000),
     minQty: "2",
-    enableSpecificProducts: false,
     applicableProductIds: [],
-    enableSpecificCategories: false,
     applicableCategories: [],
     firstOrderOnly: false,
-    enableMaxUsesPerCustomer: true,
-    perUserLimit: String(defaults.defaultPerUserLimit),
-    enableGlobalUsageLimit: true,
+    perUserLimit: String(defaults.defaultPerUserLimit || 1),
     globalUsageLimit: "500",
     customerNote: "",
     customRules: "",
@@ -187,6 +213,8 @@ export function AdminCouponsPage() {
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
   const [formOpen, setFormOpen] = useState(false);
+  const couponModalTitleId = useId();
+  const createBtnRef = useRef<HTMLButtonElement | null>(null);
   const [productSearch, setProductSearch] = useState("");
   const [form, setForm] = useState<CouponFormState>(() => emptyCouponForm(couponSettings));
   const [pendingCoupon, setPendingCoupon] = useState<{
@@ -226,6 +254,25 @@ export function AdminCouponsPage() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [openMenuId]);
+
+  useEffect(() => {
+    if (!formOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (document.querySelector('[data-portal-popover-ignore="true"]')) return;
+        e.stopPropagation();
+        setFormOpen(false);
+        createBtnRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [formOpen]);
 
   const enriched = useMemo(
     () =>
@@ -429,6 +476,16 @@ export function AdminCouponsPage() {
     const cats = Array.isArray(c.applicableCategories) ? c.applicableCategories : [];
     const minQtyVal = c.minQty ?? null;
     const perCustVal = c.maxUsesPerCustomer ?? c.perUserLimit;
+    const capVal = c.usageLimit ?? c.globalUsageLimit;
+    const activeFirstOrder = Boolean(c.firstOrderOnly ?? c.termsJson?.firstOrderOnly);
+    const hydratedConditions: CouponConditionRow[] = [];
+    if (minBuyVal > 0) hydratedConditions.push({ rowId: makeCondRowId("min_buy"), type: "min_buy" });
+    if (minQtyVal !== null && minQtyVal >= 1) hydratedConditions.push({ rowId: makeCondRowId("min_qty"), type: "min_qty" });
+    if (prodIds.length > 0) hydratedConditions.push({ rowId: makeCondRowId("specific_product"), type: "specific_product" });
+    if (cats.length > 0) hydratedConditions.push({ rowId: makeCondRowId("specific_category"), type: "specific_category" });
+    if (activeFirstOrder) hydratedConditions.push({ rowId: makeCondRowId("first_order"), type: "first_order" });
+    if (perCustVal >= 1 && perCustVal < 1000) hydratedConditions.push({ rowId: makeCondRowId("max_per_customer"), type: "max_per_customer" });
+    if (capVal >= 1 && capVal < 100000) hydratedConditions.push({ rowId: makeCondRowId("usage_limit"), type: "usage_limit" });
     setForm({
       id: c.id,
       code: c.code,
@@ -436,19 +493,14 @@ export function AdminCouponsPage() {
       discountType: c.discountType,
       discountValue: String(c.discountValue),
       maxDiscountIdr: c.maxDiscountIdr !== null && c.maxDiscountIdr !== undefined ? String(c.maxDiscountIdr) : "",
-      enableMinBuy: minBuyVal > 0,
-      minOrderIdr: String(minBuyVal),
-      enableMinQty: minQtyVal !== null && minQtyVal >= 1,
+      conditions: hydratedConditions,
+      minOrderIdr: String(minBuyVal > 0 ? minBuyVal : 500000),
       minQty: String(minQtyVal ?? 2),
-      enableSpecificProducts: prodIds.length > 0,
       applicableProductIds: prodIds,
-      enableSpecificCategories: cats.length > 0,
       applicableCategories: cats,
-      firstOrderOnly: Boolean(c.firstOrderOnly ?? c.termsJson?.firstOrderOnly),
-      enableMaxUsesPerCustomer: perCustVal >= 1,
-      perUserLimit: String(perCustVal),
-      enableGlobalUsageLimit: true,
-      globalUsageLimit: String(c.usageLimit ?? c.globalUsageLimit),
+      firstOrderOnly: activeFirstOrder,
+      perUserLimit: String(perCustVal >= 1 && perCustVal < 1000 ? perCustVal : 1),
+      globalUsageLimit: String(capVal >= 1 && capVal < 100000 ? capVal : 500),
       customerNote: c.customerNote ?? "",
       customRules: typeof c.termsJson?.customRules === "string" ? c.termsJson.customRules : "",
       startsAtLocal: toDatetimeLocalValue(c.startsAt),
@@ -458,15 +510,67 @@ export function AdminCouponsPage() {
     setFormOpen(true);
   };
 
+  const hasCond = (type: CouponConditionType) => form.conditions.some((r) => r.type === type);
+
+  const addConditionRow = () => {
+    const used = new Set(form.conditions.map((r) => r.type));
+    const nextMeta = COUPON_CONDITION_META.find((m) => !used.has(m.type));
+    if (!nextMeta) return;
+    setForm((f) => ({
+      ...f,
+      conditions: [...f.conditions, { rowId: makeCondRowId(nextMeta.type), type: nextMeta.type }],
+      firstOrderOnly: nextMeta.type === "first_order" ? true : f.firstOrderOnly,
+    }));
+  };
+
+  const changeConditionType = (rowId: string, nextType: CouponConditionType) => {
+    setForm((f) => {
+      const old = f.conditions.find((r) => r.rowId === rowId);
+      if (!old || old.type === nextType) return f;
+      return {
+        ...f,
+        conditions: f.conditions.map((r) => (r.rowId === rowId ? { ...r, type: nextType } : r)),
+        firstOrderOnly:
+          nextType === "first_order" ? true : old.type === "first_order" ? false : f.firstOrderOnly,
+        applicableProductIds: old.type === "specific_product" ? [] : f.applicableProductIds,
+        applicableCategories: old.type === "specific_category" ? [] : f.applicableCategories,
+      };
+    });
+  };
+
+  const removeConditionRow = (rowId: string) => {
+    setForm((f) => {
+      const removed = f.conditions.find((r) => r.rowId === rowId);
+      if (!removed) return f;
+      return {
+        ...f,
+        conditions: f.conditions.filter((r) => r.rowId !== rowId),
+        minOrderIdr: removed.type === "min_buy" ? "0" : f.minOrderIdr,
+        minQty: removed.type === "min_qty" ? "2" : f.minQty,
+        applicableProductIds: removed.type === "specific_product" ? [] : f.applicableProductIds,
+        applicableCategories: removed.type === "specific_category" ? [] : f.applicableCategories,
+        firstOrderOnly: removed.type === "first_order" ? false : f.firstOrderOnly,
+      };
+    });
+  };
+
   const submitCouponForm = () => {
     const code = form.code.trim().toUpperCase();
     const discountValue = Number(form.discountValue);
-    const minOrderIdr = form.enableMinBuy ? Number(form.minOrderIdr || "0") : 0;
-    const minQty = form.enableMinQty ? Number(form.minQty || "0") : null;
-    const applicableProductIds = form.enableSpecificProducts ? form.applicableProductIds : [];
-    const applicableCategories = form.enableSpecificCategories ? form.applicableCategories : [];
-    const globalUsageLimit = form.enableGlobalUsageLimit ? Number(form.globalUsageLimit) : 10000;
-    const perUserLimit = form.enableMaxUsesPerCustomer ? Number(form.perUserLimit || "1") : 100;
+    const enableMinBuy = hasCond("min_buy");
+    const enableMinQty = hasCond("min_qty");
+    const enableProducts = hasCond("specific_product");
+    const enableCategories = hasCond("specific_category");
+    const firstOrderOnly = hasCond("first_order");
+    const enablePerCustomer = hasCond("max_per_customer");
+    const enableGlobalCap = hasCond("usage_limit");
+
+    const minOrderIdr = enableMinBuy ? Number(form.minOrderIdr || "0") : 0;
+    const minQty = enableMinQty ? Number(form.minQty || "0") : null;
+    const applicableProductIds = enableProducts ? form.applicableProductIds : [];
+    const applicableCategories = enableCategories ? form.applicableCategories : [];
+    const globalUsageLimit = enableGlobalCap ? Number(form.globalUsageLimit) : 100000;
+    const perUserLimit = enablePerCustomer ? Number(form.perUserLimit || "1") : 1000;
     const customerNote = form.customerNote.trim().slice(0, COUPON_CUSTOMER_NOTE_MAX_LENGTH);
     const maxDiscountIdr = form.maxDiscountIdr.trim() ? Number(form.maxDiscountIdr) : null;
     const startsAt = wibLocalToIso(form.startsAtLocal);
@@ -484,19 +588,27 @@ export function AdminCouponsPage() {
       setErrorMsg("Percentage discount cannot exceed 100%.");
       return;
     }
-    if (form.enableMinBuy && (!Number.isInteger(minOrderIdr) || minOrderIdr < 0)) {
-      setErrorMsg("Minimum purchase amount must be a non-negative integer IDR value.");
+    if (enableMinBuy && (!Number.isInteger(minOrderIdr) || minOrderIdr < 1)) {
+      setErrorMsg("Minimum purchase amount must be a positive integer IDR value.");
       return;
     }
-    if (form.enableMinQty && (minQty === null || !Number.isInteger(minQty) || minQty < 1)) {
+    if (enableMinQty && (minQty === null || !Number.isInteger(minQty) || minQty < 1)) {
       setErrorMsg("Minimum number of items must be an integer of at least 1.");
       return;
     }
-    if (form.enableGlobalUsageLimit && (!Number.isInteger(globalUsageLimit) || globalUsageLimit < 1)) {
+    if (enableProducts && applicableProductIds.length === 0) {
+      setErrorMsg("Select at least one product or remove the Specific Product(s) condition.");
+      return;
+    }
+    if (enableCategories && applicableCategories.length === 0) {
+      setErrorMsg("Select at least one category or remove the Specific Category condition.");
+      return;
+    }
+    if (enableGlobalCap && (!Number.isInteger(globalUsageLimit) || globalUsageLimit < 1)) {
       setErrorMsg("Total campaign redemption cap must be at least 1.");
       return;
     }
-    if (form.enableMaxUsesPerCustomer && (!Number.isInteger(perUserLimit) || perUserLimit < 1)) {
+    if (enablePerCustomer && (!Number.isInteger(perUserLimit) || perUserLimit < 1)) {
       setErrorMsg("Max redemptions per customer must be at least 1.");
       return;
     }
@@ -510,8 +622,8 @@ export function AdminCouponsPage() {
       minQty,
       applicableProductIds,
       applicableCategories,
-      firstOrderOnly: form.firstOrderOnly,
-      maxUsesPerCustomer: perUserLimit,
+      firstOrderOnly,
+      maxUsesPerCustomer: enablePerCustomer ? perUserLimit : null,
     });
     const termsSummary =
       form.termsSummary.trim().length >= 5
@@ -531,13 +643,13 @@ export function AdminCouponsPage() {
       minQty,
       applicableProductIds,
       applicableCategories,
-      firstOrderOnly: form.firstOrderOnly,
+      firstOrderOnly,
       maxUsesPerCustomer: perUserLimit,
       usageLimit: globalUsageLimit,
       customerNote: customerNote || null,
       termsSummaryList,
       termsJson: {
-        firstOrderOnly: form.firstOrderOnly,
+        firstOrderOnly,
         perCustomerLimit: perUserLimit,
         ...(form.customRules.trim() ? { customRules: form.customRules.trim() } : {}),
       },
@@ -583,10 +695,11 @@ export function AdminCouponsPage() {
                 onSelect={(fmt) => void handleGenerateReport(fmt)}
               />
               <button
+                ref={createBtnRef}
                 type="button"
                 data-testid="coupons-create-btn"
                 onClick={openCreateModal}
-                className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-none"
               >
                 <Plus className="w-4 h-4" aria-hidden="true" />
                 Create Coupon
@@ -702,6 +815,7 @@ export function AdminCouponsPage() {
           />
           <FilterPopover
             label="Filters"
+            title="Coupons Filters"
             testId="coupons-filter-btn"
             activeCount={
               typeFilters.length +
@@ -790,196 +904,221 @@ export function AdminCouponsPage() {
           </FilterPopover>
         </div>
 
-        {/* Redesign Split Layout: Promo Coupon Inventory + Active Coupon Inspection (redesign_coupon_page.jpeg) */}
+        {/* Compact Rows & Columns Coupons View + Inspection Rail */}
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 p-4">
-          <div className="xl:col-span-8 space-y-3" role="region" aria-label="Discount coupons inventory">
+          <div className="xl:col-span-9 min-w-0" role="region" aria-label="Discount coupons inventory">
             {pageRows.length === 0 ? (
               <p className="p-8 text-center text-[var(--text-muted)] border border-dashed border-[var(--border-subtle)] rounded-[var(--radius-md)]">
                 No coupons match your current filters.
               </p>
             ) : (
-              pageRows.map((c) => {
-                const isCopied = copiedCode === c.code;
-                const isSelected = (selectedCouponId ?? pageRows[0]?.id) === c.id;
-                const remaining = Math.max(0, c.globalUsageLimit - c.globalUsedCount);
-                return (
-                  <article
-                    key={c.id}
-                    onClick={() => setSelectedCouponId(c.id)}
-                    className={`rounded-[var(--radius-lg)] border p-4 flex flex-col sm:flex-row sm:items-center gap-4 transition-colors cursor-pointer ${
-                      isSelected
-                        ? "border-[var(--brand-primary-aa)] bg-[var(--bg-peach-soft)]/50"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)]"
-                    }`}
-                  >
-                    {/* Ticket Stub Code */}
-                    <div className="sm:w-[168px] shrink-0 rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 flex flex-col items-start gap-1">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleCopyCode(c.code);
-                        }}
-                        aria-label={`Copy coupon code ${c.code}`}
-                        data-testid={`copy-coupon-${c.code}`}
-                        className="w-full inline-flex items-center justify-between gap-1.5 font-mono font-bold text-[13px] text-[var(--text-primary)] hover:text-[var(--brand-link-aa)] cursor-pointer"
-                      >
-                        <span className="truncate">{c.code}</span>
-                        {isCopied ? (
-                          <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[var(--status-success-ink)] shrink-0">
-                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                            COPIED
-                          </span>
-                        ) : (
-                          <Copy className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
-                        )}
-                      </button>
-                      <span className="text-[11px] text-[var(--text-muted)]">
-                        {c.discountType === "percentage"
-                          ? `${c.discountValue}% OFF · Pct`
-                          : `Fixed · ${formatIdr(c.discountValue)}`}
-                      </span>
-                    </div>
-
-                    {/* Details + Progress */}
-                    <div className="flex-1 min-w-0 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="font-bold text-[14px] text-[var(--text-primary)]">
-                          {formatCouponDiscountLabel(c)}
-                        </p>
-                        <StatusBadge
-                          tone={
-                            c.derivedStatus === "active"
-                              ? "success"
-                              : c.derivedStatus === "scheduled"
-                                ? "info"
-                                : c.derivedStatus === "expired"
-                                  ? "danger"
-                                  : "warning"
-                          }
+              <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] overflow-x-auto bg-[var(--bg-canvas)]">
+                <table className="w-full text-[12px]" data-testid="coupons-compact-table">
+                  <thead className="bg-[var(--bg-peach-soft)] text-[var(--text-secondary)] text-left border-b border-[var(--border-subtle)]">
+                    <tr>
+                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Code</th>
+                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Discount</th>
+                      <th className="py-2.5 px-3 font-semibold">Terms &amp; Notes</th>
+                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Usage</th>
+                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Validity (WIB)</th>
+                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Status</th>
+                      <th className="py-2.5 px-3 font-semibold text-right whitespace-nowrap">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {pageRows.map((c) => {
+                      const isCopied = copiedCode === c.code;
+                      const isSelected = (selectedCouponId ?? pageRows[0]?.id) === c.id;
+                      const termTags = buildCouponTermsSummaryList({
+                        minBuyIdr: c.minBuyIdr ?? c.minOrderIdr,
+                        minQty: c.minQty,
+                        applicableProductIds: c.applicableProductIds,
+                        applicableCategories: c.applicableCategories,
+                        firstOrderOnly: c.firstOrderOnly ?? c.termsJson?.firstOrderOnly,
+                        maxUsesPerCustomer: c.maxUsesPerCustomer ?? c.perUserLimit,
+                        scopeOrigin: c.scopeOrigin,
+                        scopeGender: c.scopeGender,
+                        scopeBrand: c.scopeBrand,
+                      });
+                      return (
+                        <tr
+                          key={c.id}
+                          onClick={() => setSelectedCouponId(c.id)}
+                          className={`cursor-pointer transition-none ${
+                            isSelected
+                              ? "bg-[var(--bg-peach-soft)]/45"
+                              : "bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)]"
+                          }`}
                         >
-                          {c.derivedStatus === "active"
-                            ? "Active"
-                            : c.derivedStatus === "scheduled"
-                              ? "Scheduled"
-                              : c.derivedStatus === "expired"
-                                ? "Expired"
-                                : "Draft"}
-                        </StatusBadge>
-                      </div>
-                      <p className="text-[12px] text-[var(--text-secondary)] truncate">
-                        Min. spend {formatIdr(c.minOrderIdr)} · {c.termsSummary}
-                      </p>
-                      <div className="flex flex-wrap gap-1.5">
-                        {buildCouponTermsSummaryList({
-                          minBuyIdr: c.minBuyIdr ?? c.minOrderIdr,
-                          minQty: c.minQty,
-                          applicableProductIds: c.applicableProductIds,
-                          applicableCategories: c.applicableCategories,
-                          firstOrderOnly: c.firstOrderOnly ?? c.termsJson?.firstOrderOnly,
-                          maxUsesPerCustomer: c.maxUsesPerCustomer ?? c.perUserLimit,
-                          scopeOrigin: c.scopeOrigin,
-                          scopeGender: c.scopeGender,
-                          scopeBrand: c.scopeBrand,
-                        }).slice(0, 4).map((tag) => (
-                          <span
-                            key={tag}
-                            className="px-2 py-0.5 rounded-full text-[10.5px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
-                          >
-                            {tag}
-                          </span>
-                        ))}
-                      </div>
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between text-[11.5px] font-mono-num text-[var(--text-secondary)]">
-                          <span>
-                            {c.globalUsedCount} / {c.globalUsageLimit.toLocaleString("id-ID")} used ({c.usagePct.toFixed(1)}%)
-                          </span>
-                          <span>{remaining.toLocaleString("id-ID")} remaining</span>
-                        </div>
-                        <div
-                          role="progressbar"
-                          aria-label={`${c.code} redemption progress`}
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                          aria-valuenow={Math.round(c.usagePct)}
-                          className="h-2 rounded-full bg-[var(--bg-muted)] overflow-hidden"
-                        >
-                          <div
-                            className="h-full rounded-full bg-[var(--brand-primary-aa)]"
-                            style={{ width: `${c.usagePct}%` }}
-                          />
-                        </div>
-                      </div>
-                      <p className="text-[11px] font-mono-num text-[var(--text-muted)]">
-                        Expires {formatDateWib(c.expiresAt, false)} WIB ·{" "}
-                        {c.derivedStatus === "expired"
-                          ? "Ended"
-                          : `${c.daysLeft} day${c.daysLeft === 1 ? "" : "s"} left`}
-                        {" "}· Est. discount {formatIdr(c.estimatedDiscountGiven)}
-                      </p>
-                    </div>
-
-                    {/* Actions */}
-                    <div className="flex items-center gap-1.5 relative shrink-0" onClick={(e) => e.stopPropagation()}>
-                      {canWrite ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(c)}
-                            className="h-8 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold cursor-pointer"
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const nextDraft = !(c.isDraft || !c.isActive);
-                              setPendingCoupon({
-                                mode: "toggle_draft",
-                                coupon: { ...c, isDraft: nextDraft, isActive: !nextDraft },
-                                beforeSummary: c.derivedStatus,
-                              });
-                            }}
-                            className="h-8 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold cursor-pointer"
-                          >
-                            {c.derivedStatus === "draft" ? "Publish" : "Pause"}
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`More actions for ${c.code}`}
-                            aria-expanded={openMenuId === c.id}
-                            onClick={() => setOpenMenuId((cur) => (cur === c.id ? null : c.id))}
-                            className="w-8 h-8 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] inline-flex items-center justify-center cursor-pointer"
-                          >
-                            <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
-                          </button>
-                          {openMenuId === c.id && (
-                            <div className="absolute right-0 top-9 z-30 w-44 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 text-left shadow-lg">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setOpenMenuId(null);
-                                  setPendingCoupon({
-                                    mode: "deactivate",
-                                    coupon: { ...c, isActive: false, isDraft: false },
-                                    beforeSummary: c.derivedStatus,
-                                  });
-                                }}
-                                className="w-full px-3 py-2 text-[12px] font-medium rounded-[var(--radius-sm)] hover:bg-[var(--status-danger-bg)] text-[var(--status-danger-ink)] text-left cursor-pointer"
-                              >
-                                Deactivate
-                              </button>
+                          <td className="py-2 px-3 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleCopyCode(c.code);
+                              }}
+                              aria-label={`Copy coupon code ${c.code}`}
+                              data-testid={`copy-coupon-${c.code}`}
+                              className="inline-flex items-center gap-1.5 font-mono font-bold text-[12px] text-[var(--text-primary)] hover:text-[var(--brand-link-aa)] cursor-pointer px-2 py-1 rounded-[var(--radius-sm)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                            >
+                              <span>{c.code}</span>
+                              {isCopied ? (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[var(--status-success-ink)] shrink-0">
+                                  <Check className="w-3 h-3" aria-hidden="true" />
+                                  COPIED
+                                </span>
+                              ) : (
+                                <Copy className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+                              )}
+                            </button>
+                          </td>
+                          <td className="py-2 px-3 whitespace-nowrap">
+                            <span className="font-bold text-[12.5px] text-[var(--text-primary)] block">
+                              {formatCouponDiscountLabel(c)}
+                            </span>
+                            {c.maxDiscountIdr ? (
+                              <span className="text-[10.5px] font-mono-num text-[var(--text-muted)]">
+                                Cap {formatIdr(c.maxDiscountIdr)}
+                              </span>
+                            ) : null}
+                          </td>
+                          <td className="py-2 px-3 min-w-[200px] max-w-[280px]">
+                            <div className="flex flex-wrap gap-1 mb-0.5">
+                              {termTags.length === 0 ? (
+                                <span className="text-[11px] text-[var(--text-muted)]">All eligible items</span>
+                              ) : (
+                                termTags.slice(0, 3).map((tag) => (
+                                  <span
+                                    key={tag}
+                                    className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] font-medium text-[var(--text-secondary)] whitespace-nowrap"
+                                  >
+                                    {tag}
+                                  </span>
+                                ))
+                              )}
+                              {termTags.length > 3 && (
+                                <span className="px-1.5 py-0.5 rounded bg-[var(--bg-muted)] text-[10px] font-mono-num text-[var(--text-secondary)]">
+                                  +{termTags.length - 3}
+                                </span>
+                              )}
                             </div>
-                          )}
-                        </>
-                      ) : (
-                        <span className="text-[12px] text-[var(--text-muted)]">Read-only</span>
-                      )}
-                    </div>
-                  </article>
-                );
-              })
+                            {c.customerNote && (
+                              <p className="text-[10.5px] text-[var(--text-muted)] truncate" title={c.customerNote}>
+                                {c.customerNote}
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 whitespace-nowrap">
+                            <div className="w-[100px] space-y-1">
+                              <span className="block font-mono-num text-[11px] text-[var(--text-secondary)]">
+                                {c.globalUsedCount} / {c.globalUsageLimit.toLocaleString("id-ID")}
+                              </span>
+                              <div
+                                role="progressbar"
+                                aria-label={`${c.code} redemption progress`}
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                aria-valuenow={Math.round(c.usagePct)}
+                                className="h-1.5 rounded-full bg-[var(--bg-muted)] overflow-hidden"
+                              >
+                                <div
+                                  className="h-full rounded-full bg-[var(--brand-primary-aa)]"
+                                  style={{ width: `${c.usagePct}%` }}
+                                />
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-2 px-3 whitespace-nowrap font-mono-num text-[11px] text-[var(--text-secondary)]">
+                            <span className="block">{formatDateWib(c.expiresAt, false)}</span>
+                            <span className="text-[10.5px] text-[var(--text-muted)]">
+                              {c.derivedStatus === "expired"
+                                ? "Ended"
+                                : `${c.daysLeft}d left`}
+                            </span>
+                          </td>
+                          <td className="py-2 px-3 whitespace-nowrap">
+                            <StatusBadge
+                              tone={
+                                c.derivedStatus === "active"
+                                  ? "success"
+                                  : c.derivedStatus === "scheduled"
+                                    ? "info"
+                                    : c.derivedStatus === "expired"
+                                      ? "danger"
+                                      : "warning"
+                              }
+                            >
+                              {c.derivedStatus === "active"
+                                ? "Active"
+                                : c.derivedStatus === "scheduled"
+                                  ? "Scheduled"
+                                  : c.derivedStatus === "expired"
+                                    ? "Expired"
+                                    : "Draft"}
+                            </StatusBadge>
+                          </td>
+                          <td className="py-2 px-3 text-right whitespace-nowrap relative" onClick={(e) => e.stopPropagation()}>
+                            {canWrite ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(c)}
+                                  className="h-7 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[11.5px] font-semibold cursor-pointer"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextDraft = !(c.isDraft || !c.isActive);
+                                    setPendingCoupon({
+                                      mode: "toggle_draft",
+                                      coupon: { ...c, isDraft: nextDraft, isActive: !nextDraft },
+                                      beforeSummary: c.derivedStatus,
+                                    });
+                                  }}
+                                  className="h-7 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[11.5px] font-semibold cursor-pointer"
+                                >
+                                  {c.derivedStatus === "draft" ? "Publish" : "Pause"}
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`More actions for ${c.code}`}
+                                  aria-expanded={openMenuId === c.id}
+                                  onClick={() => setOpenMenuId((cur) => (cur === c.id ? null : c.id))}
+                                  className="w-7 h-7 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] inline-flex items-center justify-center cursor-pointer"
+                                >
+                                  <MoreHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                                {openMenuId === c.id && (
+                                  <div className="absolute right-3 top-10 z-30 w-36 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 text-left shadow-lg">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenMenuId(null);
+                                        setPendingCoupon({
+                                          mode: "deactivate",
+                                          coupon: { ...c, isActive: false, isDraft: false },
+                                          beforeSummary: c.derivedStatus,
+                                        });
+                                      }}
+                                      className="w-full px-2.5 py-1.5 text-[12px] font-medium rounded-[var(--radius-sm)] hover:bg-[var(--status-danger-bg)] text-[var(--status-danger-ink)] text-left cursor-pointer"
+                                    >
+                                      Deactivate
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-[11.5px] text-[var(--text-muted)]">Read-only</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             )}
           </div>
 
@@ -990,7 +1129,7 @@ export function AdminCouponsPage() {
             return (
               <aside
                 aria-label="Active Coupon Inspection"
-                className="xl:col-span-4 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 space-y-4 h-fit"
+                className="xl:col-span-3 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 space-y-3 h-fit"
               >
                 <div>
                   <h2 className="text-[15px] font-bold">Active Coupon Inspection</h2>
@@ -1113,426 +1252,444 @@ export function AdminCouponsPage() {
         </div>
       </section>
 
-      {/* Create / Edit Coupon Modal */}
-      {formOpen && canWrite && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#15110F]/55">
+      {/* Wide Independent Create / Edit Coupon Modal w/ Dynamic "+ Add Option" T&C Builder */}
+      {formOpen &&
+        canWrite &&
+        createPortal(
           <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={form.id ? "Edit Coupon" : "Create Coupon"}
-            data-testid="coupons-form-modal"
-            className="w-full max-w-[540px] max-h-[90vh] overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-6 space-y-4"
-            style={{ boxShadow: "var(--shadow-modal)" }}
+            data-testid="coupons-modal-backdrop"
+            className="fixed inset-0 z-[75] flex items-center justify-center p-2 sm:p-4 bg-[#15110F]/55 transition-none"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) {
+                setFormOpen(false);
+                createBtnRef.current?.focus();
+              }
+            }}
           >
-            <div className="flex items-start justify-between gap-2">
-              <h2 className="text-[18px] font-bold">
-                {form.id ? `Edit Coupon · ${form.code}` : "Create Coupon"}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setFormOpen(false)}
-                aria-label="Close coupon modal"
-                className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[13px]">
-              <label className="block">
-                <span className="font-medium block mb-1">Coupon Code</span>
-                <input
-                  type="text"
-                  disabled={Boolean(form.id)}
-                  value={form.code}
-                  onChange={(e) => setForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))}
-                  placeholder="e.g., WELCOME15"
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono disabled:opacity-60"
-                />
-              </label>
-              <label className="block">
-                <span className="font-medium block mb-1">Discount Type</span>
-                <select
-                  value={form.discountType}
-                  onChange={(e) =>
-                    setForm((f) => ({ ...f, discountType: e.target.value as DiscountType }))
-                  }
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-                >
-                  <option value="percentage">Percentage (%)</option>
-                  <option value="fixed_idr">Fixed IDR</option>
-                </select>
-              </label>
-              <label className="block">
-                <span className="font-medium block mb-1">
-                  {form.discountType === "percentage" ? "Discount %" : "Discount Amount (IDR)"}
-                </span>
-                <input
-                  type="number"
-                  min={1}
-                  value={form.discountValue}
-                  onChange={(e) => setForm((f) => ({ ...f, discountValue: e.target.value }))}
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-                />
-              </label>
-              <label className="block">
-                <span className="font-medium block mb-1">Max Discount Cap (IDR)</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={form.maxDiscountIdr}
-                  onChange={(e) => setForm((f) => ({ ...f, maxDiscountIdr: e.target.value }))}
-                  placeholder="Optional"
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-                />
-              </label>
-              <label className="block">
-                <span className="font-medium block mb-1">Starts (WIB)</span>
-                <input
-                  type="datetime-local"
-                  value={form.startsAtLocal}
-                  onChange={(e) => setForm((f) => ({ ...f, startsAtLocal: e.target.value }))}
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-                />
-              </label>
-              <label className="block">
-                <span className="font-medium block mb-1">Expires (WIB)</span>
-                <input
-                  type="datetime-local"
-                  value={form.expiresAtLocal}
-                  onChange={(e) => setForm((f) => ({ ...f, expiresAtLocal: e.target.value }))}
-                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-                />
-              </label>
-
-              {/* Checklist Terms & Conditions Card (v1.10.0 W3 #10) */}
-              <div
-                data-testid="coupon-tc-checklist"
-                className="sm:col-span-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 space-y-3"
-              >
-                <p className="font-semibold text-[13px] text-[var(--text-primary)]">
-                  Checklist Terms &amp; Conditions (System-Enforced)
-                </p>
-
-                {/* 1. Minimum purchase amount (IDR) */}
-                <div className="space-y-1.5">
-                  <label className="inline-flex items-center gap-2 text-[12.5px] font-medium cursor-pointer">
-                    <input
-                      type="checkbox"
-                      data-testid="coupon-chk-min-buy"
-                      checked={form.enableMinBuy}
-                      onChange={(e) => setForm((f) => ({ ...f, enableMinBuy: e.target.checked }))}
-                      className="w-4 h-4 accent-[var(--brand-primary-aa)]"
-                    />
-                    <span>Minimum purchase amount (IDR)</span>
-                  </label>
-                  {form.enableMinBuy && (
-                    <input
-                      type="number"
-                      min={0}
-                      data-testid="coupon-min-buy-input"
-                      aria-label="Minimum purchase amount in IDR"
-                      value={form.minOrderIdr}
-                      onChange={(e) => setForm((f) => ({ ...f, minOrderIdr: e.target.value }))}
-                      placeholder="e.g., 500000"
-                      className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12.5px]"
-                    />
-                  )}
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby={couponModalTitleId}
+              data-testid="coupons-form-modal"
+              className="flex flex-col w-[calc(100vw-16px)] sm:w-[min(1000px,calc(100vw-32px))] max-h-[92vh] sm:max-h-[min(90vh,820px)] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] overflow-hidden transition-none"
+              style={{ boxShadow: "var(--shadow-modal)" }}
+            >
+              {/* Sticky Header */}
+              <div className="px-4 sm:px-6 py-3.5 shrink-0 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 bg-[var(--bg-elevated)]">
+                <div className="min-w-0">
+                  <h2 id={couponModalTitleId} className="font-display text-[17px] sm:text-[19px] font-bold truncate">
+                    {form.id ? `Edit Coupon · ${form.code}` : "Create Coupon"}
+                  </h2>
+                  <p className="text-[11.5px] text-[var(--text-muted)] truncate">
+                    Configure discount rules, dynamic AND-enforced Terms &amp; Conditions, and customer notes.
+                  </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormOpen(false);
+                    createBtnRef.current?.focus();
+                  }}
+                  aria-label="Close coupon modal"
+                  className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] inline-flex items-center justify-center cursor-pointer shrink-0 transition-none"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
 
-                {/* 2. Minimum number of items (qty) */}
-                <div className="space-y-1.5">
-                  <label className="inline-flex items-center gap-2 text-[12.5px] font-medium cursor-pointer">
+              {/* Independently Scrollable Body */}
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4 text-[13px]">
+                {errorMsg && <ValidationSummary errors={[errorMsg]} />}
+
+                {/* Row 1: Code, Type, Value, Max Cap */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <label className="block">
+                    <span className="font-medium text-[12px] block mb-1">Coupon Code</span>
                     <input
-                      type="checkbox"
-                      data-testid="coupon-chk-min-qty"
-                      checked={form.enableMinQty}
-                      onChange={(e) => setForm((f) => ({ ...f, enableMinQty: e.target.checked }))}
-                      className="w-4 h-4 accent-[var(--brand-primary-aa)]"
+                      type="text"
+                      disabled={Boolean(form.id)}
+                      value={form.code}
+                      onChange={(e) => setForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))}
+                      placeholder="e.g., WELCOME15"
+                      className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono disabled:opacity-60"
                     />
-                    <span>Minimum number of items (qty)</span>
                   </label>
-                  {form.enableMinQty && (
+                  <label className="block">
+                    <span className="font-medium text-[12px] block mb-1">Discount Type</span>
+                    <select
+                      value={form.discountType}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, discountType: e.target.value as DiscountType }))
+                      }
+                      className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                    >
+                      <option value="percentage">Percentage (%)</option>
+                      <option value="fixed_idr">Fixed IDR</option>
+                    </select>
+                  </label>
+                  <label className="block">
+                    <span className="font-medium text-[12px] block mb-1">
+                      {form.discountType === "percentage" ? "Discount %" : "Discount Amount (IDR)"}
+                    </span>
                     <input
                       type="number"
                       min={1}
-                      data-testid="coupon-min-qty-input"
-                      aria-label="Minimum number of items"
-                      value={form.minQty}
-                      onChange={(e) => setForm((f) => ({ ...f, minQty: e.target.value }))}
-                      className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12.5px]"
+                      value={form.discountValue}
+                      onChange={(e) => setForm((f) => ({ ...f, discountValue: e.target.value }))}
+                      className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
                     />
-                  )}
+                  </label>
+                  <label className="block">
+                    <span className="font-medium text-[12px] block mb-1">Max Discount Cap (IDR)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={form.maxDiscountIdr}
+                      onChange={(e) => setForm((f) => ({ ...f, maxDiscountIdr: e.target.value }))}
+                      placeholder="Optional"
+                      className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+                    />
+                  </label>
                 </div>
 
-                {/* 3. Specific product(s) */}
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="inline-flex items-center gap-2 text-[12.5px] font-medium cursor-pointer">
-                      <input
-                        type="checkbox"
-                        data-testid="coupon-chk-products"
-                        checked={form.enableSpecificProducts}
-                        onChange={(e) =>
-                          setForm((f) => ({
-                            ...f,
-                            enableSpecificProducts: e.target.checked,
-                            applicableProductIds: e.target.checked ? f.applicableProductIds : [],
-                          }))
-                        }
-                        className="w-4 h-4 accent-[var(--brand-primary-aa)]"
-                      />
-                      <span>
-                        Specific product(s){" "}
-                        {form.enableSpecificProducts && form.applicableProductIds.length > 0
-                          ? `(${form.applicableProductIds.length} selected)`
-                          : ""}
-                      </span>
-                    </label>
-                    {form.enableSpecificProducts && form.applicableProductIds.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setForm((f) => ({ ...f, applicableProductIds: [] }))}
-                        className="text-[11.5px] font-semibold brand-link hover:underline cursor-pointer"
-                      >
-                        Clear selection
-                      </button>
-                    )}
-                  </div>
-                  {form.enableSpecificProducts && (
-                    <div className="space-y-1.5">
-                      <AdminSearchAutocomplete
-                        ariaLabel="Search catalog shoes for coupon"
-                        value={productSearch}
-                        onChange={setProductSearch}
-                        suggestions={products.map(
-                          (p): AutocompleteSuggestion => ({
-                            id: `cpn-pick-${p.id}`,
-                            value: p.name,
-                            label: p.name,
-                            meta: `${p.brand} · ${p.skuBaseCode}`,
-                            keywords: [p.brand, p.skuBaseCode],
-                          })
-                        )}
-                        placeholder="Search catalog shoes by name, brand, or SKU..."
-                        testId="coupon-product-search-input"
-                        className="relative w-full"
-                        inputClassName="w-full h-9 pl-9 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-                      />
-                      <div className="max-h-32 overflow-y-auto divide-y divide-[var(--border-subtle)] rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
-                        {filteredPickerProducts.slice(0, 25).map((p) => {
-                          const checked = form.applicableProductIds.includes(p.id);
-                          return (
-                            <label
-                              key={p.id}
-                              className="px-2.5 py-1.5 flex items-center gap-2 text-[12px] hover:bg-[var(--bg-surface)] cursor-pointer"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() =>
-                                  setForm((f) => ({
-                                    ...f,
-                                    applicableProductIds: checked
-                                      ? f.applicableProductIds.filter((id) => id !== p.id)
-                                      : [...f.applicableProductIds, p.id],
-                                  }))
-                                }
-                                className="w-3.5 h-3.5 accent-[var(--brand-primary-aa)]"
-                              />
-                              <span className="truncate flex-1">{p.name}</span>
-                              <span className="font-mono text-[11px] text-[var(--text-muted)] shrink-0">
-                                {p.skuBaseCode}
-                              </span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* 4. Specific category */}
-                <div className="space-y-1.5">
-                  <label className="inline-flex items-center gap-2 text-[12.5px] font-medium cursor-pointer">
+                {/* Row 2: Validity Window + Status */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+                  <label className="block">
+                    <span className="font-medium text-[12px] block mb-1">Valid From (WIB)</span>
+                    <input
+                      type="datetime-local"
+                      value={form.startsAtLocal}
+                      onChange={(e) => setForm((f) => ({ ...f, startsAtLocal: e.target.value }))}
+                      className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12px]"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="font-medium text-[12px] block mb-1">Valid Until (WIB)</span>
+                    <input
+                      type="datetime-local"
+                      value={form.expiresAtLocal}
+                      onChange={(e) => setForm((f) => ({ ...f, expiresAtLocal: e.target.value }))}
+                      className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12px]"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="font-medium text-[12px] block mb-1">Short Campaign Label</span>
+                    <input
+                      type="text"
+                      value={form.termsSummary}
+                      onChange={(e) => setForm((f) => ({ ...f, termsSummary: e.target.value }))}
+                      placeholder="Auto-generated if blank"
+                      className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12.5px]"
+                    />
+                  </label>
+                  <label className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] inline-flex items-center gap-2 text-[12px] font-medium cursor-pointer">
                     <input
                       type="checkbox"
-                      data-testid="coupon-chk-categories"
-                      checked={form.enableSpecificCategories}
-                      onChange={(e) =>
-                        setForm((f) => ({
-                          ...f,
-                          enableSpecificCategories: e.target.checked,
-                          applicableCategories: e.target.checked ? f.applicableCategories : [],
-                        }))
-                      }
-                      className="w-4 h-4 accent-[var(--brand-primary-aa)]"
+                      checked={form.isDraft}
+                      onChange={(e) => setForm((f) => ({ ...f, isDraft: e.target.checked }))}
+                      className="w-4 h-4 accent-[var(--brand-primary-aa)] shrink-0"
                     />
-                    <span>
-                      Specific category{" "}
-                      {form.enableSpecificCategories && form.applicableCategories.length > 0
-                        ? `(${form.applicableCategories.length} selected)`
-                        : ""}
-                    </span>
+                    <span>Save as Draft</span>
                   </label>
-                  {form.enableSpecificCategories && (
-                    <div className="flex flex-wrap gap-2">
-                      {categoryOptions.map((cat) => {
-                        const code = cat.code.toLowerCase();
-                        const checked = form.applicableCategories.includes(code);
+                </div>
+
+                {/* Row 3: Dynamic "+ Add Option" Terms & Conditions Builder */}
+                <div
+                  data-testid="coupon-tc-builder"
+                  className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-[13px] text-[var(--text-primary)]">
+                        Terms &amp; Conditions Builder (Strict AND · Server-Enforced)
+                      </p>
+                      <p className="text-[11.5px] text-[var(--text-muted)]">
+                        Customers must satisfy every added condition to apply this coupon. Non-stackable with Flash Sales.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="coupon-add-option-btn"
+                      disabled={form.conditions.length >= COUPON_CONDITION_META.length}
+                      onClick={addConditionRow}
+                      className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--brand-primary-aa)]/70 bg-[var(--bg-elevated)] hover:bg-[var(--bg-peach-soft)] text-[var(--brand-link-aa)] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 transition-none shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                      Add Option
+                    </button>
+                  </div>
+
+                  {form.conditions.length === 0 ? (
+                    <p
+                      data-testid="coupon-tc-empty"
+                      className="rounded-[var(--radius-md)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-3 text-[12px] text-[var(--text-muted)]"
+                    >
+                      No extra conditions — coupon applies to all eligible regular-priced items.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {form.conditions.map((row, idx) => {
+                        const usedByOthers = new Set(
+                          form.conditions.filter((r) => r.rowId !== row.rowId).map((r) => r.type)
+                        );
+                        const availableTypes = COUPON_CONDITION_META.filter(
+                          (m) => m.type === row.type || !usedByOthers.has(m.type)
+                        );
                         return (
-                          <label
-                            key={cat.id}
-                            className={`px-2.5 py-1 rounded-full border text-[12px] inline-flex items-center gap-1.5 cursor-pointer ${
-                              checked
-                                ? "border-[var(--brand-primary-aa)] bg-[var(--bg-peach-soft)] text-[var(--text-primary)] font-semibold"
-                                : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
-                            }`}
+                          <div
+                            key={row.rowId}
+                            data-testid={`coupon-condition-row-${row.type}`}
+                            className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 grid grid-cols-1 md:grid-cols-12 gap-2.5 items-start"
                           >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() =>
-                                setForm((f) => ({
-                                  ...f,
-                                  applicableCategories: checked
-                                    ? f.applicableCategories.filter((x) => x !== code)
-                                    : [...f.applicableCategories, code],
-                                }))
-                              }
-                              className="w-3.5 h-3.5 accent-[var(--brand-primary-aa)]"
-                            />
-                            {cat.label}
-                          </label>
+                            <div className="md:col-span-4">
+                              <label className="block text-[10.5px] font-semibold uppercase tracking-wide text-[var(--text-muted)] mb-1">
+                                Condition {idx + 1}
+                              </label>
+                              <select
+                                aria-label={`Condition ${idx + 1} type`}
+                                data-testid={`coupon-condition-select-${idx}`}
+                                value={row.type}
+                                onChange={(e) =>
+                                  changeConditionType(row.rowId, e.target.value as CouponConditionType)
+                                }
+                                className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px]"
+                              >
+                                {availableTypes.map((m) => (
+                                  <option key={m.type} value={m.type}>
+                                    {m.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div className="md:col-span-7">
+                              <span className="block text-[10.5px] font-semibold uppercase tracking-wide text-[var(--text-muted)] mb-1">
+                                Requirement Value
+                              </span>
+                              {row.type === "min_buy" && (
+                                <input
+                                  type="number"
+                                  min={1}
+                                  data-testid="coupon-min-buy-input"
+                                  aria-label="Minimum purchase amount in IDR"
+                                  value={form.minOrderIdr}
+                                  onChange={(e) => setForm((f) => ({ ...f, minOrderIdr: e.target.value }))}
+                                  placeholder="e.g., 500000"
+                                  className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12.5px]"
+                                />
+                              )}
+                              {row.type === "min_qty" && (
+                                <input
+                                  type="number"
+                                  min={1}
+                                  data-testid="coupon-min-qty-input"
+                                  aria-label="Minimum number of items"
+                                  value={form.minQty}
+                                  onChange={(e) => setForm((f) => ({ ...f, minQty: e.target.value }))}
+                                  className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12.5px]"
+                                />
+                              )}
+                              {row.type === "max_per_customer" && (
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={999}
+                                  data-testid="coupon-per-customer-input"
+                                  aria-label="Max redemptions per customer"
+                                  value={form.perUserLimit}
+                                  onChange={(e) => setForm((f) => ({ ...f, perUserLimit: e.target.value }))}
+                                  className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12.5px]"
+                                />
+                              )}
+                              {row.type === "usage_limit" && (
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={99999}
+                                  data-testid="coupon-global-cap-input"
+                                  aria-label="Total campaign redemption cap"
+                                  value={form.globalUsageLimit}
+                                  onChange={(e) => setForm((f) => ({ ...f, globalUsageLimit: e.target.value }))}
+                                  className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12.5px]"
+                                />
+                              )}
+                              {row.type === "first_order" && (
+                                <div className="h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--status-info-ink)]/30 bg-[var(--status-info-bg)] text-[var(--status-info-ink)] text-[12px] font-medium flex items-center">
+                                  Active — eligible only on a customer&apos;s first non-cancelled order.
+                                </div>
+                              )}
+                              {row.type === "specific_product" && (
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
+                                    <span>{form.applicableProductIds.length} product(s) selected</span>
+                                    {form.applicableProductIds.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setForm((f) => ({ ...f, applicableProductIds: [] }))}
+                                        className="font-semibold brand-link hover:underline cursor-pointer"
+                                      >
+                                        Clear
+                                      </button>
+                                    )}
+                                  </div>
+                                  <AdminSearchAutocomplete
+                                    ariaLabel="Search catalog shoes for coupon"
+                                    value={productSearch}
+                                    onChange={setProductSearch}
+                                    suggestions={products.map(
+                                      (p): AutocompleteSuggestion => ({
+                                        id: `cpn-pick-${p.id}`,
+                                        value: p.name,
+                                        label: p.name,
+                                        meta: `${p.brand} · ${p.skuBaseCode}`,
+                                        keywords: [p.brand, p.skuBaseCode],
+                                      })
+                                    )}
+                                    placeholder="Search catalog shoes by name, brand, or SKU..."
+                                    testId="coupon-product-search-input"
+                                    className="relative w-full"
+                                    inputClassName="w-full h-8 pl-8 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                                  />
+                                  <div className="max-h-28 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1 p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+                                    {filteredPickerProducts.slice(0, 24).map((p) => {
+                                      const checked = form.applicableProductIds.includes(p.id);
+                                      return (
+                                        <label
+                                          key={p.id}
+                                          title={`${p.name} (${p.skuBaseCode})`}
+                                          className="px-2 py-1 rounded-[var(--radius-sm)] flex items-center gap-1.5 text-[11.5px] hover:bg-[var(--bg-surface)] cursor-pointer min-w-0"
+                                        >
+                                          <input
+                                            type="checkbox"
+                                            checked={checked}
+                                            onChange={() =>
+                                              setForm((f) => ({
+                                                ...f,
+                                                applicableProductIds: checked
+                                                  ? f.applicableProductIds.filter((id) => id !== p.id)
+                                                  : [...f.applicableProductIds, p.id],
+                                              }))
+                                            }
+                                            className="w-3.5 h-3.5 accent-[var(--brand-primary-aa)] shrink-0"
+                                          />
+                                          <span className="truncate flex-1">{p.name}</span>
+                                        </label>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+                              {row.type === "specific_category" && (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {categoryOptions.map((cat) => {
+                                    const code = cat.code.toLowerCase();
+                                    const checked = form.applicableCategories.includes(code);
+                                    return (
+                                      <label
+                                        key={cat.id}
+                                        className={`px-2.5 py-1 rounded-full border text-[11.5px] inline-flex items-center gap-1.5 cursor-pointer ${
+                                          checked
+                                            ? "border-[var(--brand-primary-aa)] bg-[var(--bg-peach-soft)] text-[var(--text-primary)] font-semibold"
+                                            : "border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+                                        }`}
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={() =>
+                                            setForm((f) => ({
+                                              ...f,
+                                              applicableCategories: checked
+                                                ? f.applicableCategories.filter((x) => x !== code)
+                                                : [...f.applicableCategories, code],
+                                            }))
+                                          }
+                                          className="w-3.5 h-3.5 accent-[var(--brand-primary-aa)]"
+                                        />
+                                        {cat.label}
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="md:col-span-1 flex md:justify-end md:pt-5">
+                              <button
+                                type="button"
+                                data-testid={`coupon-condition-remove-${row.type}`}
+                                aria-label={`Remove ${COUPON_CONDITION_META.find((m) => m.type === row.type)?.label ?? "condition"}`}
+                                onClick={() => removeConditionRow(row.rowId)}
+                                className="h-9 w-9 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--status-danger-bg)] hover:text-[var(--status-danger-ink)] inline-flex items-center justify-center cursor-pointer transition-none"
+                              >
+                                <X className="w-4 h-4" aria-hidden="true" />
+                              </button>
+                            </div>
+                          </div>
                         );
                       })}
                     </div>
                   )}
                 </div>
 
-                {/* 5. First-time buyer / new customer only */}
-                <label className="inline-flex items-center gap-2 text-[12.5px] font-medium cursor-pointer">
-                  <input
-                    type="checkbox"
-                    data-testid="coupon-chk-first-order"
-                    checked={form.firstOrderOnly}
-                    onChange={(e) => setForm((f) => ({ ...f, firstOrderOnly: e.target.checked }))}
-                    className="w-4 h-4 accent-[var(--brand-primary-aa)]"
+                {/* Row 4: Customer Notes (How This Coupon Works) */}
+                <label className="block">
+                  <span className="flex items-center justify-between gap-2 font-medium text-[12.5px] mb-1">
+                    <span>Customer Notes (How This Coupon Works)</span>
+                    <span
+                      data-testid="coupon-customer-note-counter"
+                      className="font-mono text-[11.5px] text-[var(--text-muted)] tabular-nums whitespace-nowrap shrink-0"
+                    >
+                      {form.customerNote.length} / {COUPON_CUSTOMER_NOTE_MAX_LENGTH}
+                    </span>
+                  </span>
+                  <textarea
+                    rows={3}
+                    maxLength={COUPON_CUSTOMER_NOTE_MAX_LENGTH}
+                    data-testid="coupon-customer-note-input"
+                    value={form.customerNote}
+                    onChange={(e) =>
+                      setForm((f) => ({
+                        ...f,
+                        customerNote: e.target.value.slice(0, COUPON_CUSTOMER_NOTE_MAX_LENGTH),
+                      }))
+                    }
+                    placeholder="Write clear instructions for shoppers (e.g., valid on full-price running shoes, cannot combine with Flash Sale items)."
+                    className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12.5px]"
                   />
-                  <span>First-time buyer / new customer only</span>
                 </label>
-
-                {/* 6. Max redemptions per customer */}
-                <div className="space-y-1.5">
-                  <label className="inline-flex items-center gap-2 text-[12.5px] font-medium cursor-pointer">
-                    <input
-                      type="checkbox"
-                      data-testid="coupon-chk-per-customer"
-                      checked={form.enableMaxUsesPerCustomer}
-                      onChange={(e) =>
-                        setForm((f) => ({ ...f, enableMaxUsesPerCustomer: e.target.checked }))
-                      }
-                      className="w-4 h-4 accent-[var(--brand-primary-aa)]"
-                    />
-                    <span>Max redemptions per customer</span>
-                  </label>
-                  {form.enableMaxUsesPerCustomer && (
-                    <input
-                      type="number"
-                      min={1}
-                      max={1000}
-                      data-testid="coupon-per-customer-input"
-                      aria-label="Max redemptions per customer"
-                      value={form.perUserLimit}
-                      onChange={(e) => setForm((f) => ({ ...f, perUserLimit: e.target.value }))}
-                      className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12.5px]"
-                    />
-                  )}
-                </div>
-
-                {/* 7. Total campaign redemption cap */}
-                <div className="space-y-1.5">
-                  <label className="inline-flex items-center gap-2 text-[12.5px] font-medium cursor-pointer">
-                    <input
-                      type="checkbox"
-                      data-testid="coupon-chk-global-cap"
-                      checked={form.enableGlobalUsageLimit}
-                      onChange={(e) =>
-                        setForm((f) => ({ ...f, enableGlobalUsageLimit: e.target.checked }))
-                      }
-                      className="w-4 h-4 accent-[var(--brand-primary-aa)]"
-                    />
-                    <span>Total campaign redemption cap</span>
-                  </label>
-                  {form.enableGlobalUsageLimit && (
-                    <input
-                      type="number"
-                      min={1}
-                      data-testid="coupon-global-cap-input"
-                      aria-label="Total campaign redemption cap"
-                      value={form.globalUsageLimit}
-                      onChange={(e) => setForm((f) => ({ ...f, globalUsageLimit: e.target.value }))}
-                      className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12.5px]"
-                    />
-                  )}
-                </div>
               </div>
 
-              {/* Customer Notes (How This Coupon Works) */}
-              <label className="block sm:col-span-2">
-                <span className="flex items-center justify-between gap-2 font-medium mb-1">
-                  <span>Customer Notes (How This Coupon Works)</span>
-                  <span
-                    data-testid="coupon-customer-note-counter"
-                    className="font-mono text-[11.5px] text-[var(--text-muted)] tabular-nums whitespace-nowrap shrink-0"
-                  >
-                    {form.customerNote.length} / {COUPON_CUSTOMER_NOTE_MAX_LENGTH}
-                  </span>
+              {/* Sticky Footer */}
+              <div className="px-4 sm:px-6 py-3 shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2">
+                <span className="text-[11.5px] text-[var(--text-muted)] font-mono-num">
+                  {form.conditions.length} condition{form.conditions.length === 1 ? "" : "s"} active
                 </span>
-                <textarea
-                  rows={3}
-                  maxLength={COUPON_CUSTOMER_NOTE_MAX_LENGTH}
-                  data-testid="coupon-customer-note-input"
-                  value={form.customerNote}
-                  onChange={(e) =>
-                    setForm((f) => ({
-                      ...f,
-                      customerNote: e.target.value.slice(0, COUPON_CUSTOMER_NOTE_MAX_LENGTH),
-                    }))
-                  }
-                  placeholder="Write clear instructions for shoppers (e.g., valid on full-price running shoes, cannot combine with Flash Sale items)."
-                  className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12.5px]"
-                />
-              </label>
-
-              <label className="inline-flex items-center gap-2 sm:col-span-2">
-                <input
-                  type="checkbox"
-                  checked={form.isDraft}
-                  onChange={(e) => setForm((f) => ({ ...f, isDraft: e.target.checked }))}
-                  className="w-4 h-4 accent-[var(--brand-primary-aa)]"
-                />
-                <span>Save as Draft (hidden from storefront &amp; blocked at checkout)</span>
-              </label>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormOpen(false);
+                      createBtnRef.current?.focus();
+                    }}
+                    className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[13px] font-semibold cursor-pointer transition-none"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="coupon-submit-btn"
+                    onClick={submitCouponForm}
+                    className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer transition-none"
+                  >
+                    Continue to Confirm
+                  </button>
+                </div>
+              </div>
             </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setFormOpen(false)}
-                className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] text-[13px] font-semibold cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={submitCouponForm}
-                className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
-              >
-                Continue to Confirm
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
 
       {pendingCoupon && (
         <TypedConfirmCrudModal
@@ -1875,6 +2032,7 @@ export function AdminCouriersPage() {
           />
           <FilterPopover
             label="Filters"
+            title="Couriers Filters"
             testId="couriers-filter-btn"
             activeCount={
               regionFilters.length +

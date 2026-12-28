@@ -159,6 +159,7 @@ describe("RequireStaffRole 3-tier RBAC matrix & open-redirect protection", () =>
     expect(canManageStaffTarget("admin_manager", "developer")).toBe(false);
     expect(canManageStaffTarget("ordinary_admin", "ordinary_admin")).toBe(false);
     expect(canManageStaffTarget("developer", "admin_manager")).toBe(true);
+    expect(canManageStaffTarget("developer", "developer")).toBe(true);
 
     const blockedPeer = mutateStaffAccountMock({
       actor: manager,

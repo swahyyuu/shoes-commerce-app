@@ -558,6 +558,7 @@ export function AdminFlashSalesOverviewPage() {
           />
           <FilterPopover
             label="Filters"
+            title="Flash Sales Filters"
             testId="flash-filter-btn"
             activeCount={statusFilters.length + pricingFilters.length + homepageFilters.length}
             hasDraftChanges={

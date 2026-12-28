@@ -521,7 +521,7 @@ export function AdminOrdersPage() {
 
         <FilterPopover
           label="Filters"
-          title="Filters"
+          title="Orders Filters"
           testId="orders-more-filters-btn"
           activeCount={activeMoreFilterCount}
           hasDraftChanges={hasDraftChanges}

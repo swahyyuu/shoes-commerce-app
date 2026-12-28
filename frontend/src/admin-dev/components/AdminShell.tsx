@@ -52,6 +52,7 @@ interface NavItem {
   roles: StaffRole[];
   allowWithPiiGrant?: boolean;
   badgeKey?: "orders" | "returns" | "chats" | "products";
+  children?: NavItem[];
 }
 
 interface NavGroup {
@@ -160,16 +161,24 @@ const NAV_GROUPS: NavGroup[] = [
     label: "MANAGEMENT & AUDIT",
     items: [
       {
-        label: "Staff",
+        label: "Staffs & Admins",
         to: "/admin/staff",
         icon: Users,
         roles: ["admin_manager", "developer"],
-      },
-      {
-        label: "Admins",
-        to: "/dev/admins",
-        icon: Shield,
-        roles: ["developer"],
+        children: [
+          {
+            label: "Staff",
+            to: "/admin/staff",
+            icon: Users,
+            roles: ["admin_manager", "developer"],
+          },
+          {
+            label: "Admins",
+            to: "/dev/admins",
+            icon: Shield,
+            roles: ["developer"],
+          },
+        ],
       },
       {
         label: "Settings",
@@ -178,22 +187,36 @@ const NAV_GROUPS: NavGroup[] = [
         roles: ["admin_manager", "developer"],
       },
       {
-        label: "Order Audit",
+        label: "Audit",
         to: "/admin/audit/orders",
         icon: History,
         roles: ["admin_manager", "developer"],
-      },
-      {
-        label: "Product Audit",
-        to: "/admin/audit/products",
-        icon: History,
-        roles: ["admin_manager", "developer"],
-      },
-      {
-        label: "Chat Audit",
-        to: "/admin/audit/chats",
-        icon: MessageSquare,
-        roles: ["admin_manager", "developer"],
+        children: [
+          {
+            label: "Order Audit",
+            to: "/admin/audit/orders",
+            icon: History,
+            roles: ["admin_manager", "developer"],
+          },
+          {
+            label: "Product Audit",
+            to: "/admin/audit/products",
+            icon: History,
+            roles: ["admin_manager", "developer"],
+          },
+          {
+            label: "Chat Audit",
+            to: "/admin/audit/chats",
+            icon: MessageSquare,
+            roles: ["admin_manager", "developer"],
+          },
+          {
+            label: "Full Audit",
+            to: "/dev/audit",
+            icon: History,
+            roles: ["developer"],
+          },
+        ],
       },
       {
         label: "Tax & Fees",
@@ -213,12 +236,6 @@ const NAV_GROUPS: NavGroup[] = [
         icon: Lock,
         roles: ["developer"],
         allowWithPiiGrant: true,
-      },
-      {
-        label: "Full Audit",
-        to: "/dev/audit",
-        icon: History,
-        roles: ["developer"],
       },
     ],
   },
@@ -243,9 +260,16 @@ function isRouteActive(pathname: string, to: string): boolean {
   );
 }
 
+function isItemOrChildActive(pathname: string, item: NavItem): boolean {
+  if (item.children && item.children.length > 0) {
+    return item.children.some((c) => isRouteActive(pathname, c.to));
+  }
+  return isRouteActive(pathname, item.to);
+}
+
 function findActiveGroupId(pathname: string): string {
   for (const g of NAV_GROUPS) {
-    if (g.items.some((item) => isRouteActive(pathname, item.to))) {
+    if (g.items.some((item) => isItemOrChildActive(pathname, item))) {
       return g.id;
     }
   }
@@ -329,11 +353,36 @@ export function AdminShell({ children }: { children: ReactNode }) {
     [findActiveGroupId(location.pathname)]: true,
   }));
 
+  const [expandedSubgroups, setExpandedSubgroups] = useState<Record<string, boolean>>(() => {
+    const init: Record<string, boolean> = {};
+    for (const g of NAV_GROUPS) {
+      for (const item of g.items) {
+        if (item.children?.some((c) => isRouteActive(location.pathname, c.to))) {
+          init[item.label] = true;
+        }
+      }
+    }
+    return init;
+  });
+
   useEffect(() => {
     setExpandedGroups((prev) =>
       prev[activeGroupId] ? prev : { ...prev, [activeGroupId]: true }
     );
-  }, [activeGroupId]);
+    setExpandedSubgroups((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const g of NAV_GROUPS) {
+        for (const item of g.items) {
+          if (item.children?.some((c) => isRouteActive(location.pathname, c.to)) && !next[item.label]) {
+            next[item.label] = true;
+            changed = true;
+          }
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [activeGroupId, location.pathname]);
 
   // Escape closes mobile drawer, account menu, and notification bell popover
   useEffect(() => {
@@ -365,13 +414,24 @@ export function AdminShell({ children }: { children: ReactNode }) {
     () =>
       NAV_GROUPS.map((g) => ({
         ...g,
-        items: g.items.filter(
-          (item) =>
-            item.roles.includes(role) ||
-            (item.allowWithPiiGrant &&
-              role === "admin_manager" &&
-              Boolean(piiGrant?.active))
-        ),
+        items: g.items
+          .filter(
+            (item) =>
+              item.roles.includes(role) ||
+              (item.allowWithPiiGrant &&
+                role === "admin_manager" &&
+                Boolean(piiGrant?.active))
+          )
+          .map((item) => {
+            if (!item.children) return item;
+            const visibleChildren = item.children.filter((c) => c.roles.includes(role));
+            // Single-child parent (e.g. Admin Manager on "Staffs & Admins") links directly with no empty dropdown.
+            if (visibleChildren.length <= 1) {
+              const only = visibleChildren[0];
+              return { ...item, to: only?.to ?? item.to, children: undefined };
+            }
+            return { ...item, children: visibleChildren };
+          }),
       })).filter((g) => g.items.length > 0),
     [role, piiGrant?.active]
   );
@@ -478,8 +538,106 @@ export function AdminShell({ children }: { children: ReactNode }) {
               {isExpanded && (
                 <div id={panelId} className="space-y-0.5">
                   {group.items.map((item) => {
-                    const active = isRouteActive(location.pathname, item.to);
                     const Icon = item.icon;
+                    if (item.children && item.children.length > 1) {
+                      const subKey = item.label;
+                      const subExpanded =
+                        collapsed && !isMobile ? true : Boolean(expandedSubgroups[subKey]);
+                      const childActive = item.children.some((c) =>
+                        isRouteActive(location.pathname, c.to)
+                      );
+                      const subPanelId = `ops-nav-sub-${isMobile ? "mob-" : ""}${subKey
+                        .toLowerCase()
+                        .replace(/[^a-z0-9]+/g, "-")}`;
+                      return (
+                        <div key={subKey} className="space-y-0.5">
+                          <button
+                            type="button"
+                            aria-expanded={subExpanded}
+                            aria-controls={subPanelId}
+                            data-testid={`nav-subgroup-${subKey
+                              .toLowerCase()
+                              .replace(/[^a-z0-9]+/g, "-")}`}
+                            title={`${subExpanded ? "Collapse" : "Expand"} ${item.label}`}
+                            onClick={() =>
+                              setExpandedSubgroups((prev) => ({
+                                ...prev,
+                                [subKey]: !prev[subKey],
+                              }))
+                            }
+                            className={`w-full h-9 px-2.5 rounded-[var(--radius-md)] flex items-center gap-2.5 text-[13px] transition-colors cursor-pointer ${
+                              collapsed && !isMobile ? "justify-center px-0" : ""
+                            } ${
+                              childActive
+                                ? "bg-[var(--bg-peach-soft)]/70 text-[var(--brand-link-aa)] font-semibold"
+                                : "text-[var(--text-secondary)] font-medium hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            <Icon
+                              className={`w-4 h-4 shrink-0 ${
+                                childActive
+                                  ? "text-[var(--brand-link-aa)]"
+                                  : "text-[var(--text-muted)]"
+                              }`}
+                              aria-hidden="true"
+                            />
+                            {(!collapsed || isMobile) && (
+                              <>
+                                <span className="truncate flex-1 text-left">{item.label}</span>
+                                <ChevronDown
+                                  className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
+                                    subExpanded ? "rotate-0" : "-rotate-90"
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                              </>
+                            )}
+                          </button>
+                          {subExpanded && (
+                            <div
+                              id={subPanelId}
+                              className={`${
+                                collapsed && !isMobile
+                                  ? "space-y-0.5"
+                                  : "pl-4 ml-3 border-l border-[var(--border-subtle)] space-y-0.5"
+                              }`}
+                            >
+                              {item.children.map((child) => {
+                                const cActive = isRouteActive(location.pathname, child.to);
+                                const ChildIcon = child.icon;
+                                return (
+                                  <Link
+                                    key={child.to}
+                                    to={child.to}
+                                    onClick={() => setMobileOpen(false)}
+                                    title={`Open ${child.label}`}
+                                    className={`h-8 px-2.5 rounded-[var(--radius-md)] flex items-center gap-2 text-[12.5px] transition-colors ${
+                                      collapsed && !isMobile ? "justify-center px-0" : ""
+                                    } ${
+                                      cActive
+                                        ? "bg-[var(--brand-primary-aa)] text-[#FFFDF9] font-semibold"
+                                        : "text-[var(--text-secondary)] font-medium hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                  >
+                                    <ChildIcon
+                                      className={`w-3.5 h-3.5 shrink-0 ${
+                                        cActive ? "text-[#FFFDF9]" : "text-[var(--text-muted)]"
+                                      }`}
+                                      aria-hidden="true"
+                                    />
+                                    {(!collapsed || isMobile) && (
+                                      <span className="truncate flex-1">{child.label}</span>
+                                    )}
+                                  </Link>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+
+                    const active = isRouteActive(location.pathname, item.to);
                     const count = item.badgeKey ? badgeCounts[item.badgeKey] : 0;
                     return (
                       <Link

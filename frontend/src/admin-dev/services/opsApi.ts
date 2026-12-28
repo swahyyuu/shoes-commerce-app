@@ -913,12 +913,12 @@ export function saveFlashSaleMock(input: {
   };
 }
 
-/** Manager may govern strictly ordinary_admin; Developer governs ordinary_admin & admin_manager. */
+/** Manager may govern strictly ordinary_admin; Developer governs all roles (self/last-dev guarded separately). */
 export function canManageStaffTarget(
   actorRole: StaffRole,
   targetRole: StaffRole
 ): boolean {
-  if (actorRole === "developer") return targetRole !== "developer";
+  if (actorRole === "developer") return true;
   if (actorRole === "admin_manager") return targetRole === "ordinary_admin";
   return false;
 }

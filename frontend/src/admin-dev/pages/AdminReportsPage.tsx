@@ -524,6 +524,7 @@ export function AdminReportsPage() {
         <div className="flex flex-wrap items-center gap-2 xl:shrink-0">
           <FilterPopover
             label="Filters"
+            title="Reports Filters"
             testId="reports-filter-btn"
             activeCount={activeFilterCount}
             hasDraftChanges={
@@ -778,7 +779,7 @@ export function AdminReportsPage() {
             </h2>
             <FilterPopover
               label="Filters"
-              title="Filter Reconciled Transactions"
+              title="Reconciled Transactions Filters"
               testId="reports-reconciled-filter-btn"
               activeCount={txFilterActiveCount}
               hasDraftChanges={

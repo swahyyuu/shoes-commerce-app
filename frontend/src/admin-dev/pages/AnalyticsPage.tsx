@@ -436,6 +436,7 @@ export function AnalyticsPage() {
         <div className="flex flex-wrap items-center gap-2 xl:shrink-0 no-print">
           <FilterPopover
             label="Filters"
+            title="Analytics Filters"
             testId="analytics-filter-btn"
             activeCount={activeFilterCount}
             hasDraftChanges={

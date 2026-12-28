@@ -1,5 +1,6 @@
-import { ArrowLeft, RefreshCw, Upload } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { ArrowLeft, RefreshCw, Upload, X } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link, useNavigate } from "react-router-dom";
 import {
   type ActivityCategory,
@@ -12,6 +13,7 @@ import {
   StatusBadge,
   ValidationSummary,
 } from "@common/components/States";
+import { formatIdr } from "@common/format";
 import { useOps } from "../context/OpsContext";
 import { upsertProductMock } from "../services/opsApi";
 import { opsLiveApi } from "../services/liveClient";
@@ -24,10 +26,20 @@ const PRODUCT_IMAGE_PRESETS = [
   { label: "ASICS GEL-Kayano", url: "/shoes-catalog/asics-gel-kayano/01-hero.webp" },
 ];
 
-export function AdminProductNewPage() {
+interface ProductSplitFormProps {
+  mode: "page" | "modal";
+  onClose?: () => void;
+  onSaved?: () => void;
+}
+
+/**
+ * Shared 2-column split Add/Edit Product form used by both:
+ * - Wide portaled independent modal on /admin/products (FR-1100-22)
+ * - Direct route /admin/products/new
+ */
+export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormProps) {
   const navigate = useNavigate();
   const {
-    role,
     staffUser,
     products,
     catalogAttributes,
@@ -45,6 +57,8 @@ export function AdminProductNewPage() {
   const [skuSeed, setSkuSeed] = useState(() =>
     Math.random().toString(36).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4).padEnd(4, "2")
   );
+  const titleId = useId();
+  const panelRef = useRef<HTMLDivElement | null>(null);
 
   const brandOptions = useMemo(
     () => catalogAttributes.filter((a) => a.kind === "brand" && a.isActive),
@@ -71,7 +85,12 @@ export function AdminProductNewPage() {
     ? products.find((p) => p.id === productDraft.editingProductId)
     : undefined;
 
-  // Deterministic auto-generated SKU preview when creating a new product
+  useEffect(() => {
+    if (activeEditingProduct?.images[0]) {
+      setSelectedImageUrl(activeEditingProduct.images[0]);
+    }
+  }, [activeEditingProduct]);
+
   const autoSku = useMemo(
     () =>
       generateAutoSkuBaseCode({
@@ -96,16 +115,15 @@ export function AdminProductNewPage() {
     }
   }, [activeEditingProduct, productDraft.skuBaseCode, autoSku, updateProductDraft]);
 
-  if (role === "ordinary_admin") {
-    return (
-      <PermissionGuardCard
-        asPageHeading
-        code="403"
-        title="Product Creation Restricted"
-        message="Adding or editing products is restricted to Admin Manager and Developer."
-      />
-    );
-  }
+  const handleClose = () => {
+    if (onClose) onClose();
+    else navigate("/admin/products");
+  };
+
+  const handleCancelAndClear = () => {
+    resetProductDraft();
+    handleClose();
+  };
 
   const handleWebpFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -148,40 +166,175 @@ export function AdminProductNewPage() {
       }
       return;
     }
-    setUploadNotice(`Selected ${file.name} (${Math.round(file.size / 1024)} KB) — auto-converted to optimized WebP`);
+    setUploadNotice(
+      `Selected ${file.name} (${Math.round(file.size / 1024)} KB) — auto-converted to optimized WebP`
+    );
   };
 
-  return (
-    <div className="space-y-5" data-testid="admin-product-new-page">
-      <div className="space-y-2">
-        <Link
-          to="/admin/products"
-          className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--brand-link-aa)] hover:underline"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-          Back to Products &amp; Inventory
-        </Link>
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h1 className="font-display text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">
-              {activeEditingProduct
-                ? `Edit Product · ${activeEditingProduct.skuBaseCode}`
-                : "Add New Product"}
-            </h1>
-            <p className="text-[13px] text-[var(--text-secondary)]">
-              Create or edit master sneaker SKUs with WebP media validation and typed CAPSLOCK confirmation.
-            </p>
+  const pricePreview = Number(productDraft.priceIdr) || 0;
+  const stockPreview = Number(productDraft.stockAvailable) || 0;
+
+  const splitColumns = (
+    <div className="flex flex-col lg:flex-row gap-5 min-h-0 flex-1 overflow-hidden">
+      {/* Left Column: Media Upload (Option 1B), Quick Selectors, Visibility & Live Summary */}
+      <aside className="lg:w-[340px] shrink-0 space-y-4 lg:overflow-y-auto pr-0.5">
+        <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3">
+          <div className="flex items-center gap-3">
+            <img
+              src={selectedImageUrl}
+              alt="Product hero preview"
+              width={72}
+              height={72}
+              className="w-[72px] h-[72px] rounded-[var(--radius-md)] shoe-mat object-contain p-1 border border-[var(--border-subtle)] shrink-0"
+            />
+            <div className="min-w-0 space-y-0.5 text-[12px]">
+              <p className="font-semibold text-[var(--text-primary)]">Product Hero Image</p>
+              <p className="text-[var(--text-muted)] leading-snug">
+                JPG, PNG, or WebP — auto-converted to optimized WebP (max 5 MB).
+              </p>
+            </div>
           </div>
-          <StatusBadge tone="info">Draft auto-saved (non-sensitive)</StatusBadge>
+          <div className="flex flex-col gap-2">
+            <select
+              aria-label="Select WebP preset image"
+              value={selectedImageUrl}
+              onChange={(e) => setSelectedImageUrl(e.target.value)}
+              className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12.5px]"
+            >
+              {PRODUCT_IMAGE_PRESETS.map((p) => (
+                <option key={p.url} value={p.url}>{p.label}</option>
+              ))}
+            </select>
+            <label className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-canvas)] text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-none">
+              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+              Upload Image
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                data-testid="product-webp-upload"
+                onChange={(e) => void handleWebpFileChange(e)}
+                className="sr-only"
+              />
+            </label>
+          </div>
         </div>
-      </div>
 
-      {errorMsg && <ValidationSummary errors={[errorMsg]} />}
-      {uploadNotice && <StatusBadge tone="success">{uploadNotice}</StatusBadge>}
-
-      <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 sm:p-6 space-y-5">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-[13px]">
+        <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 grid grid-cols-2 gap-2.5 text-[12.5px]">
+          <div className="col-span-2">
+            <div className="flex items-center justify-between mb-1">
+              <label htmlFor="prod-brand" className="block text-[11.5px] font-medium">
+                Brand
+              </label>
+              <Link
+                to="/admin/products/attributes"
+                onClick={() => onClose?.()}
+                className="text-[11px] font-semibold text-[var(--brand-link-aa)] hover:underline"
+              >
+                Manage →
+              </Link>
+            </div>
+            <select
+              id="prod-brand"
+              data-testid="product-draft-brand"
+              value={productDraft.brand || brandOptions[0]?.label || ""}
+              onChange={(e) => updateProductDraft({ brand: e.target.value })}
+              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+            >
+              {brandOptions.map((b) => (
+                <option key={b.id} value={b.label}>{b.label}</option>
+              ))}
+            </select>
+          </div>
           <div>
+            <label htmlFor="prod-origin" className="block text-[11.5px] font-medium mb-1">
+              Brand Origin
+            </label>
+            <select
+              id="prod-origin"
+              data-testid="product-draft-origin"
+              value={productDraft.brandOrigin}
+              onChange={(e) => updateProductDraft({ brandOrigin: e.target.value as BrandOrigin })}
+              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+            >
+              {originOptions.map((o) => (
+                <option key={o.id} value={o.code}>{o.label}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="prod-gender" className="block text-[11.5px] font-medium mb-1">
+              Fit
+            </label>
+            <select
+              id="prod-gender"
+              data-testid="product-draft-fit"
+              value={productDraft.gender}
+              onChange={(e) => updateProductDraft({ gender: e.target.value as Gender })}
+              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+            >
+              {fitOptions.map((f) => (
+                <option key={f.id} value={f.code}>{f.label}</option>
+              ))}
+            </select>
+          </div>
+          <div className="col-span-2">
+            <label htmlFor="prod-activity" className="block text-[11.5px] font-medium mb-1">
+              Category
+            </label>
+            <select
+              id="prod-activity"
+              data-testid="product-draft-category"
+              value={productDraft.activityCategory}
+              onChange={(e) =>
+                updateProductDraft({ activityCategory: e.target.value as ActivityCategory })
+              }
+              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+            >
+              {categoryOptions.map((c) => (
+                <option key={c.id} value={c.code}>{c.label}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <label className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 flex items-center gap-2.5 text-[12.5px] font-medium cursor-pointer">
+          <input
+            type="checkbox"
+            checked={Boolean(productDraft.isDraft)}
+            onChange={(e) => updateProductDraft({ isDraft: e.target.checked })}
+            className="w-4 h-4 accent-[var(--brand-primary-aa)] shrink-0"
+          />
+          <span>Save as Draft (hidden until published)</span>
+        </label>
+
+        {/* Live Summary Card */}
+        <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-[12px] space-y-1.5">
+          <p className="font-semibold text-[var(--text-secondary)] uppercase tracking-wide text-[10.5px]">
+            Live Preview Summary
+          </p>
+          <p className="font-bold text-[13.5px] text-[var(--text-primary)] truncate">
+            {productDraft.name.trim() || "Untitled Sneaker Model"}
+          </p>
+          <div className="flex items-center justify-between gap-2 font-mono-num">
+            <span className="text-[var(--text-muted)]">{effectiveSku}</span>
+            <span className="font-bold text-[var(--brand-link-aa)]">
+              {pricePreview > 0 ? formatIdr(pricePreview) : "Rp 0"}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[var(--text-secondary)]">
+            <span>EU {productDraft.sizeEu || "42"} · {productDraft.colorway || "Colorway"}</span>
+            <span className="font-mono-num">{stockPreview} pairs</span>
+          </div>
+        </div>
+      </aside>
+
+      {/* Right Column: Compact Rows & Columns Form Fields */}
+      <div className="flex-1 min-w-0 lg:overflow-y-auto space-y-4 pr-0.5">
+        {errorMsg && <ValidationSummary errors={[errorMsg]} />}
+        {uploadNotice && <StatusBadge tone="success">{uploadNotice}</StatusBadge>}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 text-[13px]">
+          <div className="sm:col-span-2">
             <label htmlFor="prod-name" className="block text-[12px] font-medium mb-1">
               Product Name
             </label>
@@ -193,32 +346,6 @@ export function AdminProductNewPage() {
               placeholder="e.g., Compass Gazelle Low Black White"
               className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
             />
-          </div>
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label htmlFor="prod-brand" className="block text-[12px] font-medium">
-                Brand
-              </label>
-              <Link
-                to="/admin/products/attributes"
-                className="text-[11px] font-semibold text-[var(--brand-link-aa)] hover:underline"
-              >
-                Manage →
-              </Link>
-            </div>
-            <select
-              id="prod-brand"
-              data-testid="product-draft-brand"
-              value={productDraft.brand || brandOptions[0]?.label || ""}
-              onChange={(e) => updateProductDraft({ brand: e.target.value })}
-              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            >
-              {brandOptions.map((b) => (
-                <option key={b.id} value={b.label}>
-                  {b.label}
-                </option>
-              ))}
-            </select>
           </div>
           <div>
             <div className="flex items-center justify-between mb-1">
@@ -246,70 +373,21 @@ export function AdminProductNewPage() {
               data-testid="product-draft-sku"
               readOnly
               value={effectiveSku}
-              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] font-mono text-[var(--text-secondary)]"
+              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] font-mono text-[12px] text-[var(--text-secondary)]"
             />
           </div>
+
           <div>
-            <label htmlFor="prod-origin" className="block text-[12px] font-medium mb-1">
-              Brand Origin
+            <label htmlFor="prod-price" className="block text-[12px] font-medium mb-1">
+              Price (IDR)
             </label>
-            <select
-              id="prod-origin"
-              data-testid="product-draft-origin"
-              value={productDraft.brandOrigin}
-              onChange={(e) =>
-                updateProductDraft({ brandOrigin: e.target.value as BrandOrigin })
-              }
-              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            >
-              {originOptions.map((o) => (
-                <option key={o.id} value={o.code}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label htmlFor="prod-gender" className="block text-[12px] font-medium mb-1">
-              Fit
-            </label>
-            <select
-              id="prod-gender"
-              data-testid="product-draft-fit"
-              value={productDraft.gender}
-              onChange={(e) =>
-                updateProductDraft({ gender: e.target.value as Gender })
-              }
-              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            >
-              {fitOptions.map((f) => (
-                <option key={f.id} value={f.code}>
-                  {f.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label htmlFor="prod-activity" className="block text-[12px] font-medium mb-1">
-              Category
-            </label>
-            <select
-              id="prod-activity"
-              data-testid="product-draft-category"
-              value={productDraft.activityCategory}
-              onChange={(e) =>
-                updateProductDraft({
-                  activityCategory: e.target.value as ActivityCategory,
-                })
-              }
-              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            >
-              {categoryOptions.map((c) => (
-                <option key={c.id} value={c.code}>
-                  {c.label}
-                </option>
-              ))}
-            </select>
+            <input
+              id="prod-price"
+              value={productDraft.priceIdr}
+              onChange={(e) => updateProductDraft({ priceIdr: e.target.value })}
+              placeholder="e.g., 438000"
+              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+            />
           </div>
           <div>
             <label htmlFor="prod-weight" className="block text-[12px] font-medium mb-1">
@@ -324,54 +402,6 @@ export function AdminProductNewPage() {
             />
           </div>
           <div>
-            <label htmlFor="prod-colorway" className="block text-[12px] font-medium mb-1">
-              Variant Colorway
-            </label>
-            <input
-              id="prod-colorway"
-              value={productDraft.colorway}
-              onChange={(e) => updateProductDraft({ colorway: e.target.value })}
-              placeholder="e.g., Black/White"
-              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-            />
-          </div>
-          <div>
-            <label htmlFor="prod-size" className="block text-[12px] font-medium mb-1">
-              EU Size
-            </label>
-            <input
-              id="prod-size"
-              value={productDraft.sizeEu}
-              onChange={(e) => updateProductDraft({ sizeEu: e.target.value })}
-              placeholder="e.g., 42"
-              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-            />
-          </div>
-          <div>
-            <label htmlFor="prod-price" className="block text-[12px] font-medium mb-1">
-              Price (IDR)
-            </label>
-            <input
-              id="prod-price"
-              value={productDraft.priceIdr}
-              onChange={(e) => updateProductDraft({ priceIdr: e.target.value })}
-              placeholder="e.g., 438000"
-              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-            />
-          </div>
-          <div>
-            <label htmlFor="prod-stock" className="block text-[12px] font-medium mb-1">
-              Stock Available
-            </label>
-            <input
-              id="prod-stock"
-              value={productDraft.stockAvailable}
-              onChange={(e) => updateProductDraft({ stockAvailable: e.target.value })}
-              placeholder="e.g., 25"
-              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-            />
-          </div>
-          <div>
             <label htmlFor="prod-lowstock" className="block text-[12px] font-medium mb-1">
               Low-Stock Threshold
             </label>
@@ -379,9 +409,7 @@ export function AdminProductNewPage() {
               id="prod-lowstock"
               data-testid="product-draft-lowstock"
               value={productDraft.lowStockThreshold || "5"}
-              onChange={(e) =>
-                updateProductDraft({ lowStockThreshold: e.target.value })
-              }
+              onChange={(e) => updateProductDraft({ lowStockThreshold: e.target.value })}
               className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
             >
               {thresholdOptions.map((t) => (
@@ -391,6 +419,7 @@ export function AdminProductNewPage() {
               ))}
             </select>
           </div>
+
           <div className="sm:col-span-2 lg:col-span-3">
             <label htmlFor="prod-desc" className="block text-[12px] font-medium mb-1">
               Description
@@ -406,166 +435,301 @@ export function AdminProductNewPage() {
           </div>
         </div>
 
-        <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <img
-              src={selectedImageUrl}
-              alt="Product hero preview"
-              width={56}
-              height={56}
-              className="w-14 h-14 rounded-[var(--radius-md)] shoe-mat object-contain p-1 border border-[var(--border-subtle)] shrink-0"
-            />
-            <div className="min-w-0 space-y-1 text-[12.5px]">
-              <p className="font-semibold text-[var(--text-primary)]">Product Hero Image</p>
-              <p className="text-[var(--text-muted)]">
-                JPG, PNG, or WebP — auto-converted to optimized WebP (max 5 MB).
-              </p>
+        {/* Compact Variant Size / Stock Table */}
+        <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
+          <div className="px-3.5 py-2.5 border-b border-[var(--border-subtle)] flex items-center justify-between">
+            <p className="text-[12px] font-bold text-[var(--text-primary)]">Primary Variant &amp; Stock</p>
+            <span className="text-[11px] font-mono text-[var(--text-muted)]">EU Sizing</span>
+          </div>
+          <div className="p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-3 text-[12.5px]">
+            <div>
+              <label htmlFor="prod-colorway" className="block text-[11.5px] font-medium mb-1">
+                Variant Colorway
+              </label>
+              <input
+                id="prod-colorway"
+                value={productDraft.colorway}
+                onChange={(e) => updateProductDraft({ colorway: e.target.value })}
+                placeholder="e.g., Black/White"
+                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              />
+            </div>
+            <div>
+              <label htmlFor="prod-size" className="block text-[11.5px] font-medium mb-1">
+                EU Size
+              </label>
+              <input
+                id="prod-size"
+                value={productDraft.sizeEu}
+                onChange={(e) => updateProductDraft({ sizeEu: e.target.value })}
+                placeholder="e.g., 42"
+                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+              />
+            </div>
+            <div>
+              <label htmlFor="prod-stock" className="block text-[11.5px] font-medium mb-1">
+                Stock Available
+              </label>
+              <input
+                id="prod-stock"
+                value={productDraft.stockAvailable}
+                onChange={(e) => updateProductDraft({ stockAvailable: e.target.value })}
+                placeholder="e.g., 25"
+                className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+              />
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <select
-              aria-label="Select WebP preset image"
-              value={selectedImageUrl}
-              onChange={(e) => setSelectedImageUrl(e.target.value)}
-              className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12.5px]"
-            >
-              {PRODUCT_IMAGE_PRESETS.map((p) => (
-                <option key={p.url} value={p.url}>{p.label}</option>
-              ))}
-            </select>
-            <label className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-canvas)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer">
-              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-              Upload Image
-              <input
-                type="file"
-                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
-                data-testid="product-webp-upload"
-                onChange={(e) => void handleWebpFileChange(e)}
-                className="sr-only"
-              />
-            </label>
-          </div>
         </div>
-
-        <label className="inline-flex items-center gap-2 text-[13px] font-medium cursor-pointer">
-          <input
-            type="checkbox"
-            checked={Boolean(productDraft.isDraft)}
-            onChange={(e) => updateProductDraft({ isDraft: e.target.checked })}
-            className="w-4 h-4 accent-[var(--brand-primary-aa)]"
-          />
-          Save as Draft (hidden from customer storefront until published)
-        </label>
-
-        <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              resetProductDraft();
-              navigate("/admin/products");
-            }}
-            className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] text-[13px] font-semibold cursor-pointer"
-          >
-            Cancel &amp; Clear Draft
-          </button>
-          <button
-            type="button"
-            data-testid="product-new-save-btn"
-            onClick={() => {
-              if (!productDraft.name.trim()) {
-                setErrorMsg("Enter a Product Name before saving.");
-                return;
-              }
-              setErrorMsg(null);
-              setConfirmOpen(true);
-            }}
-            className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer"
-          >
-            Save Product
-          </button>
-        </div>
-      </section>
-
-      <TypedConfirmCrudModal
-        open={confirmOpen}
-        onClose={() => setConfirmOpen(false)}
-        title="Confirm Product Save"
-        description="Requires exact SKU Base Code before committing catalog mutation."
-        expectedToken={effectiveSku}
-        diffs={[
-          {
-            field: "skuBaseCode",
-            before: activeEditingProduct?.skuBaseCode ?? "—",
-            after: effectiveSku,
-          },
-          {
-            field: "name",
-            before: activeEditingProduct?.name ?? "—",
-            after: productDraft.name || "—",
-          },
-          {
-            field: "status",
-            before: activeEditingProduct?.isDraft ? "draft" : "active",
-            after: productDraft.isDraft ? "draft" : "active",
-          },
-        ]}
-        onConfirm={async (typedToken) => {
-          if (liveMode) {
-            try {
-              const payload = {
-                skuBaseCode: effectiveSku,
-                name: productDraft.name.trim(),
-                brand: productDraft.brand.trim(),
-                brandOrigin: productDraft.brandOrigin,
-                gender: productDraft.gender,
-                activityCategory: productDraft.activityCategory,
-                description: productDraft.description.trim(),
-                weightGrams: Number(productDraft.weightGrams) || 700,
-                lowStockThreshold: Number(productDraft.lowStockThreshold) || 5,
-                images: [selectedImageUrl],
-                isDraft: Boolean(productDraft.isDraft),
-                variants: [
-                  {
-                    colorway: productDraft.colorway.trim() || "Default",
-                    sizeEu: Number(productDraft.sizeEu) || 42,
-                    priceIdr: Number(productDraft.priceIdr) || 499000,
-                    stockAvailable: Number(productDraft.stockAvailable) || 10,
-                    lowStockThreshold: Number(productDraft.lowStockThreshold) || 5,
-                  },
-                ],
-              };
-              if (activeEditingProduct) {
-                await opsLiveApi.updateProduct(activeEditingProduct.id, payload, typedToken);
-              } else {
-                await opsLiveApi.createProduct(payload, typedToken);
-              }
-              await refreshProducts();
-              resetProductDraft();
-              navigate("/admin/products");
-            } catch (err) {
-              setErrorMsg(err instanceof Error ? err.message : "Product save failed.");
-            }
-            return;
-          }
-          if (!staffUser) return;
-          const res = upsertProductMock({
-            draft: { ...productDraft, skuBaseCode: effectiveSku },
-            existing: activeEditingProduct,
-            typedConfirmationToken: typedToken,
-            actor: staffUser,
-          });
-          if (!res.ok) {
-            setErrorMsg(res.error);
-            return;
-          }
-          upsertProduct(
-            { ...res.product, images: [selectedImageUrl], isDraft: Boolean(productDraft.isDraft) },
-            res.audit
-          );
-          resetProductDraft();
-          navigate("/admin/products");
-        }}
-      />
+      </div>
     </div>
   );
+
+  const footerBar = (
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      <button
+        type="button"
+        onClick={handleCancelAndClear}
+        className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[13px] font-semibold cursor-pointer transition-none"
+      >
+        Cancel &amp; Clear Draft
+      </button>
+      <button
+        type="button"
+        data-testid="product-new-save-btn"
+        onClick={() => {
+          if (!productDraft.name.trim()) {
+            setErrorMsg("Enter a Product Name before saving.");
+            return;
+          }
+          setErrorMsg(null);
+          setConfirmOpen(true);
+        }}
+        className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer transition-none"
+      >
+        Save Product
+      </button>
+    </div>
+  );
+
+  const confirmModal = (
+    <TypedConfirmCrudModal
+      open={confirmOpen}
+      onClose={() => setConfirmOpen(false)}
+      title="Confirm Product Save"
+      description="Requires exact SKU Base Code before committing catalog mutation."
+      expectedToken={effectiveSku}
+      diffs={[
+        {
+          field: "skuBaseCode",
+          before: activeEditingProduct?.skuBaseCode ?? "—",
+          after: effectiveSku,
+        },
+        {
+          field: "name",
+          before: activeEditingProduct?.name ?? "—",
+          after: productDraft.name || "—",
+        },
+        {
+          field: "status",
+          before: activeEditingProduct?.isDraft ? "draft" : "active",
+          after: productDraft.isDraft ? "draft" : "active",
+        },
+      ]}
+      onConfirm={async (typedToken) => {
+        if (liveMode) {
+          try {
+            const payload = {
+              skuBaseCode: effectiveSku,
+              name: productDraft.name.trim(),
+              brand: productDraft.brand.trim(),
+              brandOrigin: productDraft.brandOrigin,
+              gender: productDraft.gender,
+              activityCategory: productDraft.activityCategory,
+              description: productDraft.description.trim(),
+              weightGrams: Number(productDraft.weightGrams) || 700,
+              lowStockThreshold: Number(productDraft.lowStockThreshold) || 5,
+              images: [selectedImageUrl],
+              isDraft: Boolean(productDraft.isDraft),
+              variants: [
+                {
+                  colorway: productDraft.colorway.trim() || "Default",
+                  sizeEu: Number(productDraft.sizeEu) || 42,
+                  priceIdr: Number(productDraft.priceIdr) || 499000,
+                  stockAvailable: Number(productDraft.stockAvailable) || 10,
+                  lowStockThreshold: Number(productDraft.lowStockThreshold) || 5,
+                },
+              ],
+            };
+            if (activeEditingProduct) {
+              await opsLiveApi.updateProduct(activeEditingProduct.id, payload, typedToken);
+            } else {
+              await opsLiveApi.createProduct(payload, typedToken);
+            }
+            await refreshProducts();
+            resetProductDraft();
+            if (onSaved) onSaved();
+            else navigate("/admin/products");
+          } catch (err) {
+            setErrorMsg(err instanceof Error ? err.message : "Product save failed.");
+          }
+          return;
+        }
+        if (!staffUser) return;
+        const res = upsertProductMock({
+          draft: { ...productDraft, skuBaseCode: effectiveSku },
+          existing: activeEditingProduct,
+          typedConfirmationToken: typedToken,
+          actor: staffUser,
+        });
+        if (!res.ok) {
+          setErrorMsg(res.error);
+          return;
+        }
+        upsertProduct(
+          { ...res.product, images: [selectedImageUrl], isDraft: Boolean(productDraft.isDraft) },
+          res.audit
+        );
+        resetProductDraft();
+        if (onSaved) onSaved();
+        else navigate("/admin/products");
+      }}
+    />
+  );
+
+  if (mode === "modal") {
+    return (
+      <>
+        <div
+          ref={panelRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+          data-testid="admin-product-new-modal"
+          className="flex flex-col w-[calc(100vw-16px)] sm:w-[min(1080px,calc(100vw-32px))] max-h-[92vh] sm:max-h-[min(90vh,820px)] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] overflow-hidden transition-none"
+          style={{ boxShadow: "var(--shadow-modal)" }}
+        >
+          <div className="px-4 sm:px-6 py-3.5 shrink-0 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 bg-[var(--bg-elevated)]">
+            <div className="min-w-0">
+              <h2 id={titleId} className="font-display text-[17px] sm:text-[19px] font-bold truncate">
+                {activeEditingProduct
+                  ? `Edit Product · ${activeEditingProduct.skuBaseCode}`
+                  : "Add New Product"}
+              </h2>
+              <p className="text-[11.5px] text-[var(--text-muted)] truncate">
+                Split media &amp; catalog editor · Option 1B WebP upload · typed CAPSLOCK confirm.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <StatusBadge tone="info">Draft auto-saved</StatusBadge>
+              <button
+                type="button"
+                aria-label="Close product modal"
+                onClick={handleClose}
+                className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] inline-flex items-center justify-center cursor-pointer transition-none"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+          <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden p-4 sm:p-5 flex flex-col">
+            {splitColumns}
+          </div>
+          <div className="px-4 sm:px-6 py-3 shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+            {footerBar}
+          </div>
+        </div>
+        {confirmModal}
+      </>
+    );
+  }
+
+  return (
+    <div className="space-y-5" data-testid="admin-product-new-page">
+      <div className="space-y-2">
+        <Link
+          to="/admin/products"
+          className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--brand-link-aa)] hover:underline"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+          Back to Products &amp; Inventory
+        </Link>
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="font-display text-[26px] sm:text-[30px] font-bold tracking-[-0.02em]">
+              {activeEditingProduct
+                ? `Edit Product · ${activeEditingProduct.skuBaseCode}`
+                : "Add New Product"}
+            </h1>
+            <p className="text-[13px] text-[var(--text-secondary)]">
+              Create or edit master sneaker SKUs with WebP media validation and typed CAPSLOCK confirmation.
+            </p>
+          </div>
+          <StatusBadge tone="info">Draft auto-saved (non-sensitive)</StatusBadge>
+        </div>
+      </div>
+      <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 sm:p-6 space-y-5">
+        {splitColumns}
+        <div className="pt-3 border-t border-[var(--border-subtle)]">{footerBar}</div>
+      </section>
+      {confirmModal}
+    </div>
+  );
+}
+
+export function ProductEditorModal({
+  open,
+  onClose,
+  onSaved,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  useEffect(() => {
+    if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        // Ignore Escape if a nested typed-confirmation dialog is currently open
+        if (document.querySelectorAll('[role="dialog"]').length > 1) return;
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open, onClose]);
+
+  if (!open) return null;
+  return createPortal(
+    <div
+      data-testid="product-modal-backdrop"
+      className="fixed inset-0 z-[75] flex items-center justify-center p-2 sm:p-4 bg-[#15110F]/55 transition-none"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <ProductSplitForm mode="modal" onClose={onClose} onSaved={onSaved} />
+    </div>,
+    document.body
+  );
+}
+
+export function AdminProductNewPage() {
+  const { role } = useOps();
+  if (role === "ordinary_admin") {
+    return (
+      <PermissionGuardCard
+        asPageHeading
+        code="403"
+        title="Product Creation Restricted"
+        message="Adding or editing products is restricted to Admin Manager and Developer."
+      />
+    );
+  }
+  return <ProductSplitForm mode="page" />;
 }

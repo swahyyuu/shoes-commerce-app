@@ -860,6 +860,7 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
               />
               <FilterPopover
                 label="Filters"
+                title={devMode ? "Admins Filters" : "Staff Filters"}
                 testId="staff-table-filter-btn"
                 activeCount={roleFilters.length + statusFilters.length + totpFilters.length}
                 hasDraftChanges={
@@ -1091,6 +1092,7 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
             />
             <FilterPopover
               label="Filters"
+              title="Account Change History Filters"
               testId="staff-history-filter-btn"
               activeCount={histFilterCount}
               hasDraftChanges={
@@ -1308,7 +1310,7 @@ export function AdminStaffPage({ devMode = false }: { devMode?: boolean }) {
                   setRoleUpdateTarget({
                     staff: target,
                     nextRole:
-                      target.role === "ordinary_admin" ? "admin_manager" : "ordinary_admin",
+                      target.role === "ordinary_admin" ? "admin_manager" : target.role === "developer" ? "admin_manager" : "ordinary_admin",
                   });
                 }}
                 className="w-full text-left px-3 py-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
@@ -1631,11 +1633,12 @@ export function AdminStaffNewPage({ devMode = false }: { devMode?: boolean }) {
   const [otpBusy, setOtpBusy] = useState(false);
   const [otpMsg, setOtpMsg] = useState<string | null>(null);
   const [initialPassword, setInitialPassword] = useState("");
-  const [targetRole, setTargetRole] = useState<StaffRole>("ordinary_admin");
+  const isDeveloper = role === "developer";
+  const [targetRole, setTargetRole] = useState<StaffRole | "">(() => (isDeveloper ? "" : "ordinary_admin"));
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const allowed = devMode ? role === "developer" : role !== "ordinary_admin";
+  const allowed = devMode ? isDeveloper : role !== "ordinary_admin";
   if (!allowed) {
     return (
       <PermissionGuardCard
@@ -1647,9 +1650,14 @@ export function AdminStaffNewPage({ devMode = false }: { devMode?: boolean }) {
     );
   }
 
-  const effectiveRole: StaffRole = devMode ? targetRole : "ordinary_admin";
+  const effectiveRole: StaffRole | "" = isDeveloper ? targetRole : "ordinary_admin";
   const backPath = devMode ? "/dev/admins" : "/admin/staff";
-  const perms = rolePermissions(effectiveRole);
+  const perms = effectiveRole ? rolePermissions(effectiveRole) : [];
+  const roleTierSummary: Record<StaffRole, string> = {
+    ordinary_admin: "Orders, catalog viewing, chats, returns & support tickets (no Management or Audit).",
+    admin_manager: "Full operations, staff governance, analytics, reports & scoped audits (no /dev/* or PII Vault).",
+    developer: "Full platform governance including Admins, Tax & Fees, Full Audit & PII Vault.",
+  };
 
   const handleSendOtp = async () => {
     const normalizedEmail = email.trim().toLowerCase();
@@ -1701,7 +1709,11 @@ export function AdminStaffNewPage({ devMode = false }: { devMode?: boolean }) {
       setErrorMsg("Initial password must meet all live validation requirements.");
       return;
     }
-    if (!canManageStaffTarget(role, effectiveRole) && !(devMode && role === "developer")) {
+    if (!effectiveRole) {
+      setErrorMsg("Select a role tier before provisioning this staff account.");
+      return;
+    }
+    if (!canManageStaffTarget(role, effectiveRole)) {
       setErrorMsg(`HTTP 403: ${formatRoleLabel(role)} cannot create ${formatRoleLabel(effectiveRole)}.`);
       return;
     }
@@ -1812,18 +1824,37 @@ export function AdminStaffNewPage({ devMode = false }: { devMode?: boolean }) {
             />
           </div>
           <label className="block space-y-1.5 sm:col-span-2">
-            <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">Role Tier</span>
-            {devMode ? (
-              <select
-                data-testid="add-staff-role-select"
-                value={targetRole}
-                onChange={(e) => setTargetRole(e.target.value as StaffRole)}
-                className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
-              >
-                <option value="ordinary_admin">Basic Admin</option>
-                <option value="admin_manager">Admin Manager</option>
-                <option value="developer">Developer</option>
-              </select>
+            <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+              Role Tier {isDeveloper && <span className="text-[var(--status-danger-ink)]">*</span>}
+            </span>
+            {isDeveloper ? (
+              <>
+                <select
+                  required
+                  data-testid="add-staff-role-select"
+                  value={targetRole}
+                  onChange={(e) => {
+                    setTargetRole(e.target.value as StaffRole | "");
+                    if (e.target.value && errorMsg === "Select a role tier before provisioning this staff account.") {
+                      setErrorMsg(null);
+                    }
+                  }}
+                  className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
+                >
+                  <option value="">Select a role tier…</option>
+                  <option value="ordinary_admin">Basic Admin</option>
+                  <option value="admin_manager">Admin Manager</option>
+                  <option value="developer">Developer</option>
+                </select>
+                <p
+                  data-testid="add-staff-role-summary"
+                  className="text-[11.5px] text-[var(--text-muted)]"
+                >
+                  {targetRole
+                    ? roleTierSummary[targetRole]
+                    : "Choose Basic Admin, Admin Manager, or Developer before provisioning."}
+                </p>
+              </>
             ) : (
               <div className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[13px] font-medium flex items-center text-[var(--text-secondary)]">
                 Basic Admin (Staff tier)
@@ -1834,19 +1865,25 @@ export function AdminStaffNewPage({ devMode = false }: { devMode?: boolean }) {
 
         <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2">
           <h2 className="text-[12.5px] font-bold text-[var(--text-primary)]">
-            Permissions Preview · {formatRoleLabel(effectiveRole)}
+            Permissions Preview · {effectiveRole ? formatRoleLabel(effectiveRole) : "Select a role tier"}
           </h2>
-          <ul className="space-y-1.5 text-[12.5px]">
-            {perms.map((p) => (
-              <li
-                key={p.label}
-                className={p.allowed ? "text-[var(--status-success-ink)]" : "text-[var(--text-muted)]"}
-              >
-                {p.allowed ? "✓ " : "✕ "}
-                {p.label}
-              </li>
-            ))}
-          </ul>
+          {perms.length === 0 ? (
+            <p className="text-[12px] text-[var(--text-muted)]">
+              Select a role tier above to preview granted permissions.
+            </p>
+          ) : (
+            <ul className="space-y-1.5 text-[12.5px]">
+              {perms.map((p) => (
+                <li
+                  key={p.label}
+                  className={p.allowed ? "text-[var(--status-success-ink)]" : "text-[var(--text-muted)]"}
+                >
+                  {p.allowed ? "✓ " : "✕ "}
+                  {p.label}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
@@ -1876,9 +1913,13 @@ export function AdminStaffNewPage({ devMode = false }: { devMode?: boolean }) {
           { field: "fullName", before: "—", after: fullName.trim() },
           { field: "username", before: "—", after: username.trim().toLowerCase() },
           { field: "email", before: "—", after: email.trim().toLowerCase() },
-          { field: "roleTier", before: "—", after: formatRoleLabel(effectiveRole) },
+          { field: "roleTier", before: "—", after: effectiveRole ? formatRoleLabel(effectiveRole) : "—" },
         ]}
         onConfirm={async (typedToken) => {
+          if (!effectiveRole) {
+            setErrorMsg("Select a role tier before provisioning this staff account.");
+            return;
+          }
           const normalizedEmail = email.trim().toLowerCase();
           if (liveMode) {
             try {
@@ -3355,6 +3396,15 @@ export function AuditLogPage({ scope }: { scope: "orders" | "products" | "chats"
           />
           <FilterPopover
             label="Filters"
+            title={
+              scope === "orders"
+                ? "Order Audit Filters"
+                : scope === "products"
+                  ? "Product Audit Filters"
+                  : scope === "chats"
+                    ? "Chat Audit Filters"
+                    : "Full Audit Filters"
+            }
             testId={`audit-filter-btn-${scope}`}
             activeCount={activeFilterCount}
             hasDraftChanges={
@@ -3662,13 +3712,6 @@ export function DevFeesPage() {
           >
             View Tax Rules
           </button>
-          <button
-            type="button"
-            onClick={openConfirm}
-            className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold cursor-pointer"
-          >
-            Save Fee Config (Token: CONFIRM-FEES)
-          </button>
         </div>
       </div>
 
@@ -3782,6 +3825,8 @@ export function DevFeesPage() {
             />
             <FilterPopover
               label="Filters"
+              title="Tax & Service Charge History Filters"
+              testId="fee-history-filter-btn"
               activeCount={histCat !== "all" ? 1 : 0}
               hasDraftChanges={draftHistCat !== histCat}
               onOpen={() => setDraftHistCat(histCat)}
@@ -4175,6 +4220,7 @@ export function PiiRequestsPage() {
                     </span>
                     <FilterPopover
                       label="Filters"
+                      title="PII Customer Lookup Filters"
                       testId="pii-customer-search-filter-btn"
                       activeCount={
                         (custFilterStatus !== "all" ? 1 : 0) +
@@ -4378,7 +4424,7 @@ export function PiiRequestsPage() {
               <h2 className="text-[14.5px] font-bold">Your Request History ({displayedRequests.length})</h2>
               <FilterPopover
                 label="Filters"
-                title="Filter PII Requests"
+                title="PII Requests Filters"
                 testId="pii-requests-filter-btn"
                 activeCount={
                   reqStatusFilters.length + reqScopeFilters.length + reqCustomerFilters.length
