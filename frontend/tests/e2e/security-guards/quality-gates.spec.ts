@@ -52,10 +52,27 @@ async function readPerf(page: Page): Promise<{ lcp: number; cls: number }> {
 }
 
 async function setTheme(page: Page, theme: "light" | "dark"): Promise<void> {
-  await page.evaluate((t) => {
+  await page.evaluate(async (t) => {
     window.localStorage.setItem("aus-theme", t);
-    document.documentElement.setAttribute("data-theme", t);
-    document.documentElement.style.colorScheme = t;
+    const root = document.documentElement;
+    root.classList.add("theme-switching");
+    root.setAttribute("data-theme", t);
+    root.style.colorScheme = t;
+    void root.offsetHeight;
+    await Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => Number.isFinite(a.effect?.getComputedTiming().iterations))
+        .map((a) => a.finished.catch(() => undefined))
+    );
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          root.classList.remove("theme-switching");
+          resolve();
+        })
+      )
+    );
   }, theme);
 }
 

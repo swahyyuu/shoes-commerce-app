@@ -2154,8 +2154,26 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     };
 
     const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
-      await page.evaluate((t) => {
-        document.documentElement.setAttribute("data-theme", t);
+      await page.evaluate(async (t) => {
+        const root = document.documentElement;
+        root.classList.add("theme-switching");
+        root.setAttribute("data-theme", t);
+        root.style.colorScheme = t;
+        void root.offsetHeight;
+        await Promise.all(
+          document
+            .getAnimations()
+            .filter((a) => Number.isFinite(a.effect?.getComputedTiming().iterations))
+            .map((a) => a.finished.catch(() => undefined))
+        );
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              root.classList.remove("theme-switching");
+              resolve();
+            })
+          )
+        );
       }, theme);
       const results = await new AxeBuilder({ page })
         .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
@@ -2165,7 +2183,14 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       );
       expect(
         severe,
-        `${label} (${theme}): ${severe.map((v) => `${v.id}: ${v.help}`).join("; ")}`
+        `${label} (${theme}): ${severe
+          .map(
+            (v) =>
+              `${v.id}: ${v.help} [${v.nodes
+                .map((n) => `${n.target.join(" ")} => ${n.failureSummary ?? ""}`)
+                .join(" | ")}]`
+          )
+          .join("; ")}`
       ).toEqual([]);
     };
 
@@ -2854,7 +2879,27 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     };
 
     const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
-      await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+      await page.evaluate(async (t) => {
+        const root = document.documentElement;
+        root.classList.add("theme-switching");
+        root.setAttribute("data-theme", t);
+        root.style.colorScheme = t;
+        void root.offsetHeight;
+        await Promise.all(
+          document
+            .getAnimations()
+            .filter((a) => Number.isFinite(a.effect?.getComputedTiming().iterations))
+            .map((a) => a.finished.catch(() => undefined))
+        );
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              root.classList.remove("theme-switching");
+              resolve();
+            })
+          )
+        );
+      }, theme);
       const axe = await new AxeBuilder({ page })
         .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
         .analyze();
@@ -2862,7 +2907,12 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
         (v) => v.impact === "critical" || v.impact === "serious"
       );
       expect(
-        serious.map((v) => `${v.id}: ${v.help}`),
+        serious.map(
+          (v) =>
+            `${v.id}: ${v.help} [${v.nodes
+              .map((n) => `${n.target.join(" ")} => ${n.failureSummary ?? ""}`)
+              .join(" | ")}]`
+        ),
         `${label} (${theme}) axe critical/serious`
       ).toEqual([]);
     };

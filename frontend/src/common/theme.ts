@@ -20,8 +20,14 @@ export function getStoredThemePreference(): ThemePreference {
 
 export function applyThemePreference(pref: ThemePreference): void {
   const effective = resolveEffectiveTheme(pref);
-  document.documentElement.setAttribute("data-theme", effective);
-  document.documentElement.style.colorScheme = effective;
+  const root = document.documentElement;
+  root.classList.add("theme-switching");
+  root.setAttribute("data-theme", effective);
+  root.style.colorScheme = effective;
+  void root.offsetHeight;
+  window.requestAnimationFrame(() => {
+    root.classList.remove("theme-switching");
+  });
   window.localStorage.setItem(STORAGE_KEY, pref);
 }
 

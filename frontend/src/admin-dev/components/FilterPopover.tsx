@@ -190,7 +190,7 @@ export function FilterPopover({
           aria-expanded={open}
           aria-haspopup="dialog"
           onClick={toggleOpen}
-          className={`relative h-8 w-8 rounded-[var(--radius-md)] border inline-flex items-center justify-center cursor-pointer transition-colors ${
+          className={`relative h-8 w-8 rounded-[var(--radius-md)] border inline-flex items-center justify-center cursor-pointer transition-none ${
             activeCount > 0
               ? "border-[var(--brand-primary-aa)] bg-[var(--bg-peach-soft)] text-[var(--brand-link-aa)]"
               : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
@@ -212,7 +212,7 @@ export function FilterPopover({
           aria-expanded={open}
           aria-haspopup="dialog"
           onClick={toggleOpen}
-          className={`h-9 px-3.5 rounded-[var(--radius-md)] border text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+          className={`h-9 px-3.5 rounded-[var(--radius-md)] border text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-none whitespace-nowrap ${
             activeCount > 0
               ? "border-[var(--brand-primary-aa)] bg-[var(--bg-peach-soft)] text-[var(--brand-link-aa)]"
               : "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"

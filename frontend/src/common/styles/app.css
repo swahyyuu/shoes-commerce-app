@@ -53,6 +53,14 @@
   }
 }
 
+/* Suppress CSS transitions during instant theme swaps so elements never interpolate mid-grey */
+.theme-switching,
+.theme-switching *,
+.theme-switching *::before,
+.theme-switching *::after {
+  transition: none !important;
+}
+
 .font-display {
   font-family: var(--font-display);
 }
