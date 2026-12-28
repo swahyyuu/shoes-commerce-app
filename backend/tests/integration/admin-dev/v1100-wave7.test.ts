@@ -134,11 +134,22 @@ describe("v1.10.0 Wave 7: Dynamic Coupon T&C AND-Enforcement, Dev Role Tier Sele
         createdStaffIds,
       ]);
     }
+    // Restore Sari's dormant state (auth-privacy.test.ts expects >=30d inactive), dev2 active developer, and clear auth state
+    await migrator.query(
+      "UPDATE auth_customer.users SET last_active_at = NOW() - INTERVAL '45 days' WHERE id = $1",
+      [SARI_ID]
+    );
+    await migrator.query(
+      "DELETE FROM auth_customer.sessions WHERE user_id = ANY($1::text[])",
+      [[BUDI_ID, SARI_ID]]
+    );
     // Restore dev2 to active developer cleanly in case any test modified it
     await migrator.query(
       "UPDATE auth_staff.staff_accounts SET role = 'developer', status = 'active' WHERE id = $1",
       [dev2Id]
     );
+    await migrator.query("UPDATE auth_staff.staff_accounts SET last_totp_step = NULL");
+    await resetRedisAuthKeys(redis);
     if (freshUserId || custId) {
       await migrator.query("DELETE FROM commerce.cart_items WHERE user_id = ANY($1::text[])", [
         [custId, freshUserId].filter(Boolean),
@@ -170,7 +181,7 @@ describe("v1.10.0 Wave 7: Dynamic Coupon T&C AND-Enforcement, Dev Role Tier Sele
     });
     expect(invalidRes.statusCode).toBe(422);
 
-    // Find a seeded running product variant not in active flash sale
+    // Find a seeded active product variant NOT inside any active flash sale
     const prodRes = await migrator.query<{
       product_id: string;
       variant_id: string;
@@ -180,7 +191,28 @@ describe("v1.10.0 Wave 7: Dynamic Coupon T&C AND-Enforcement, Dev Role Tier Sele
       `SELECT p.id AS product_id, v.id AS variant_id, v.price_idr, p.activity_category
        FROM commerce.products p
        JOIN commerce.product_variants v ON v.product_id = p.id
-       WHERE p.is_draft = FALSE AND p.archived_at IS NULL AND v.stock_available >= 5
+       WHERE p.is_draft = FALSE
+         AND p.archived_at IS NULL
+         AND v.stock_available >= 5
+         AND NOT EXISTS (
+           SELECT 1 FROM commerce.flash_sale_items fsi
+           JOIN commerce.flash_sales fs ON fs.id = fsi.flash_sale_id
+           WHERE fsi.product_id = p.id
+             AND fs.status = 'active'
+             AND COALESCE(fs.is_draft, FALSE) = FALSE
+             AND fs.paused_at IS NULL
+             AND fs.starts_at <= NOW()
+             AND fs.ends_at >= NOW()
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM commerce.flash_sales fs
+           WHERE fs.status = 'active'
+             AND COALESCE(fs.is_draft, FALSE) = FALSE
+             AND fs.paused_at IS NULL
+             AND fs.starts_at <= NOW()
+             AND fs.ends_at >= NOW()
+             AND fs.target_product_ids_json ? p.id
+         )
        ORDER BY v.price_idr ASC LIMIT 1`
     );
     const sampleProd = prodRes.rows[0]!;
