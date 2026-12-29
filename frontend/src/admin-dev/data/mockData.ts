@@ -356,6 +356,19 @@ export const DEFAULT_RETURN_POLICY: ReturnPolicy = {
   restockingFeeIdr: 0,
 };
 
+export interface ReturnHistoryTimelineItem {
+  id: string;
+  source: "ticket" | "return";
+  eventType: string;
+  fromStatus: string | null;
+  toStatus: string | null;
+  actorName: string;
+  actorRole: string;
+  note: string | null;
+  at: string;
+  atWib: string;
+}
+
 export interface OpsReturn {
   id: string;
   code: string;
@@ -378,6 +391,16 @@ export interface OpsReturn {
     | "completed"
     | "refunded"
     | "delivered";
+  listedInReturnsQueue?: boolean;
+  reviewStartedAt?: string | null;
+  reviewStartedByName?: string | null;
+  evidenceChecklist?: Record<string, boolean>;
+  evidenceVerdict?: "valid" | "invalid" | null;
+  evidenceVerdictNotes?: string | null;
+  evidenceVerifiedAt?: string | null;
+  evidenceVerifiedByName?: string | null;
+  evidenceVerifiedByRole?: string | null;
+  historyTimeline?: ReturnHistoryTimelineItem[];
   customerReturnAwb?: string | null;
   replacementAwb?: string | null;
   createdAt: string;
@@ -421,6 +444,107 @@ export const OPS_RETURNS: OpsReturn[] = [
     image: "/shoes-catalog/vans-old-skool/01-hero.webp",
     reason: "Too tight around the instep.",
     status: "in_transit",
+    listedInReturnsQueue: true,
+    reviewStartedAt: "2026-12-18T10:00:00.000Z",
+    reviewStartedByName: "Dewi Kartika",
+    evidenceChecklist: {
+      box_intact: true,
+      tags_attached: true,
+      unworn_condition: true,
+      photos_verified: true,
+      sku_size_matched: true,
+    },
+    evidenceVerdict: "valid",
+    evidenceVerdictNotes: "All 5 checks passed; verified authentic unworn pair in original box.",
+    evidenceVerifiedAt: "2026-12-18T10:25:00.000Z",
+    evidenceVerifiedByName: "Dewi Kartika",
+    evidenceVerifiedByRole: "Admin Manager",
+    historyTimeline: [
+      {
+        id: "tkt_h_1",
+        source: "ticket",
+        eventType: "TICKET_OPENED",
+        fromStatus: null,
+        toStatus: "open",
+        actorName: "Customer",
+        actorRole: "Customer",
+        note: "Support ticket submitted requesting EU 43 exchange.",
+        at: "2026-12-18T08:30:00.000Z",
+        atWib: "18 Dec 2026, 15:30 WIB",
+      },
+      {
+        id: "tkt_h_2",
+        source: "ticket",
+        eventType: "TICKET_IN_PROGRESS",
+        fromStatus: "open",
+        toStatus: "in_progress",
+        actorName: "Dewi Kartika",
+        actorRole: "Admin Manager",
+        note: "Claimed ticket and reviewed unboxing photos.",
+        at: "2026-12-18T09:10:00.000Z",
+        atWib: "18 Dec 2026, 16:10 WIB",
+      },
+      {
+        id: "ret_h_1",
+        source: "return",
+        eventType: "created",
+        fromStatus: null,
+        toStatus: "pending_review",
+        actorName: "Dewi Kartika",
+        actorRole: "Admin Manager",
+        note: "Escalated from Support Ticket TKT-7P2M9K (Size Exchange)",
+        at: "2026-12-18T09:45:00.000Z",
+        atWib: "18 Dec 2026, 16:45 WIB",
+      },
+      {
+        id: "ret_h_2",
+        source: "return",
+        eventType: "review_started",
+        fromStatus: "pending_review",
+        toStatus: "reviewing",
+        actorName: "Dewi Kartika",
+        actorRole: "Admin Manager",
+        note: "Review started to unlock evidence verification checklist",
+        at: "2026-12-18T10:00:00.000Z",
+        atWib: "18 Dec 2026, 17:00 WIB",
+      },
+      {
+        id: "ret_h_3",
+        source: "return",
+        eventType: "evidence_valid_locked",
+        fromStatus: "reviewing",
+        toStatus: "done_review",
+        actorName: "Dewi Kartika",
+        actorRole: "Admin Manager",
+        note: "All 5 checks passed; verified authentic unworn pair in original box.",
+        at: "2026-12-18T10:25:00.000Z",
+        atWib: "18 Dec 2026, 17:25 WIB",
+      },
+      {
+        id: "ret_h_4",
+        source: "return",
+        eventType: "moved_to_packing",
+        fromStatus: "done_review",
+        toStatus: "packing",
+        actorName: "Dewi Kartika",
+        actorRole: "Admin Manager",
+        note: "Status advanced to packing",
+        at: "2026-12-18T11:05:00.000Z",
+        atWib: "18 Dec 2026, 18:05 WIB",
+      },
+      {
+        id: "ret_h_5",
+        source: "return",
+        eventType: "shipped",
+        fromStatus: "packing",
+        toStatus: "shipping",
+        actorName: "Dewi Kartika",
+        actorRole: "Admin Manager",
+        note: "Dispatched with AWB SCP8844120091",
+        at: "2026-12-18T12:15:00.000Z",
+        atWib: "18 Dec 2026, 19:15 WIB",
+      },
+    ],
     replacementAwb: "SCP8844120091",
     createdAt: "2026-12-18T09:45:00.000Z",
   },

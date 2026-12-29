@@ -3854,4 +3854,188 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("J-35 @mock v1.11.0 Wave 2 — Return From-Ticket direct link, invalid unlist & same-code re-list, post-valid lock [2A], verifier WIB stamp & scrollable Ticket-to-Return timeline", async ({
+    page,
+  }, testInfo) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+    const isDesktop = testInfo.project.name.includes("desktop");
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    const spaGo = async (route: string) => {
+      await page.evaluate((path) => {
+        window.history.pushState({}, "", path);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, route);
+      await page.waitForTimeout(150);
+    };
+
+    const setThemeSettled = async (theme: "light" | "dark") => {
+      await page.evaluate((t) => {
+        document.documentElement.classList.add("theme-switching");
+        document.documentElement.setAttribute("data-theme", t);
+        void document.documentElement.offsetHeight;
+        document.documentElement.classList.remove("theme-switching");
+      }, theme);
+      await page.waitForTimeout(60);
+    };
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await setThemeSettled(theme);
+      const scan = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze();
+      const blocking = scan.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(
+        blocking.map((v) => `${v.id}: ${v.help}`),
+        `${label} (${theme}) axe violations`
+      ).toEqual([]);
+    };
+
+    // 1. Pre-verified valid return RET-3N8X9K: locked checkboxes, no valid/invalid buttons, verifier stamp, fulfillment active, unified scrollable Ticket-to-Return timeline
+    await spaGo("/admin/returns/RET-3N8X9K");
+    await expect(page.getByTestId("ops-return-detail-page")).toBeVisible();
+    await expect(page.getByTestId("return-evidence-verified-stamp")).toContainText("Dewi Kartika");
+    await expect(page.getByTestId("return-evidence-verified-stamp")).toContainText("Admin Manager");
+    await expect(page.getByTestId("return-evidence-verified-stamp")).toContainText("WIB");
+    await expect(page.getByTestId("return-check-box_intact")).toBeDisabled();
+    await expect(page.getByTestId("return-verdict-valid-btn")).toHaveCount(0);
+    await expect(page.getByTestId("return-verdict-invalid-btn")).toHaveCount(0);
+    await expect(page.getByTestId("return-advance-btn")).toBeEnabled();
+
+    const tlCard = page.getByTestId("return-history-timeline-card");
+    const tlScroll = page.getByTestId("return-history-timeline-scroll");
+    await expect(tlCard).toBeVisible();
+    await expect(tlCard).toContainText("Ticket");
+    await expect(tlCard).toContainText("Return");
+    await expect(tlScroll).toHaveAttribute("tabindex", "0");
+    await expect(tlScroll).toHaveCSS("overflow-y", /auto|scroll/);
+
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1110-w2/ops-return-valid-locked-and-stamp.png",
+        fullPage: false,
+      });
+      await tlScroll.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: "../tmp/v1110-w2/ops-return-unified-timeline.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:return-valid-locked-w2", "light");
+      await assertCleanAxe("ops:return-valid-locked-w2", "dark");
+      await setThemeSettled("light");
+    }
+
+    // 2. BUG-1110-03 (#6): Clicking "From Ticket TKT-..." opens /admin/tickets/:ticketCode directly
+    await spaGo("/admin/returns/RET-5N9Q1X");
+    await expect(page.getByTestId("return-from-ticket-link")).toHaveAttribute("href", "/admin/tickets/TKT-7P2M9K");
+    await page.getByTestId("return-from-ticket-link").click();
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/tickets/TKT-7P2M9K`);
+    await expect(page.getByTestId("ops-ticket-detail-page")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1110-w2/ops-return-from-ticket-nav.png",
+        fullPage: false,
+      });
+    }
+
+    // 3. FR-1110-02 (#4): Invalid evidence unlists RET-5N9Q1X from active /admin/returns; re-escalating re-lists EXACT same code with blank checklist
+    await spaGo("/admin/returns/RET-5N9Q1X");
+    await page.getByTestId("return-start-review-btn").click();
+    const modal = page.getByTestId("typed-confirm-modal");
+    await modal.getByTestId("typed-confirm-input").fill("start review");
+    await modal.getByTestId("typed-confirm-submit").click();
+    await expect(modal).toBeHidden();
+
+    await page.getByTestId("return-review-notes").fill("Blurry sole photo — please upload clear angle.");
+    await page.getByTestId("return-verdict-invalid-btn").click();
+    await modal.getByTestId("typed-confirm-input").fill("verify invalid");
+    await modal.getByTestId("typed-confirm-submit").click();
+    await expect(modal).toBeHidden();
+    await expect(page.getByTestId("return-unlisted-banner")).toBeVisible();
+
+    // Active /admin/returns queue excludes RET-5N9Q1X
+    await spaGo("/admin/returns");
+    await expect(page.getByTestId("return-review-link-RET-5N9Q1X")).toHaveCount(0);
+
+    // Claim ticket and re-escalate -> re-lists exact same RET-5N9Q1X code
+    await spaGo("/admin/tickets/TKT-7P2M9K");
+    await expect(page.getByTestId("ticket-priority-locked-notice")).toBeVisible();
+    const takeBtn = page.getByTestId("ticket-detail-take-btn");
+    if (await takeBtn.isVisible().catch(() => false)) {
+      await takeBtn.click();
+      await modal.getByTestId("typed-confirm-input").fill("TKT-7P2M9K");
+      await modal.getByTestId("typed-confirm-submit").click();
+      await expect(modal).toBeHidden();
+    }
+    await page.getByTestId("ticket-escalate-return-btn").click();
+    await expect(page.getByTestId("ticket-escalate-confirm-btn")).toContainText("Re-list RET-5N9Q1X");
+    await page.getByTestId("ticket-escalate-confirm-btn").click();
+
+    await spaGo("/admin/returns");
+    await expect(page.getByTestId("return-review-link-RET-5N9Q1X")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1110-w2/ops-returns-unlisted-and-relisted.png",
+        fullPage: false,
+      });
+
+      // CDP node/listener hygiene + J-27 instant mount on Returns FilterPopover
+      const cdp = await page.context().newCDPSession(page);
+      const getCounts = async () => {
+        const metrics = await cdp.send("Performance.getMetrics");
+        const map = new Map(metrics.metrics.map((m) => [m.name, m.value]));
+        return {
+          nodes: map.get("Nodes") ?? 0,
+          listeners: map.get("JSEventListeners") ?? 0,
+        };
+      };
+      await page.getByTestId("returns-filter-btn").click();
+      await page.keyboard.press("Escape");
+      const before = await getCounts();
+      for (let i = 0; i < 5; i++) {
+        await page.getByTestId("returns-filter-btn").click();
+        await page.keyboard.press("Escape");
+      }
+      const after = await getCounts();
+      expect(after.nodes - before.nodes, "CDP DOM nodes delta").toBeLessThanOrEqual(0);
+      expect(after.listeners - before.listeners, "CDP event listeners delta").toBeLessThanOrEqual(0);
+      await cdp.detach();
+
+      await page.getByTestId("returns-filter-btn").click();
+      const dialog = page.getByRole("dialog").first();
+      await expect(dialog).toBeVisible();
+      const tp = await dialog.evaluate((el) => getComputedStyle(el).transitionProperty);
+      expect(tp).toBe("none");
+      await page.keyboard.press("Escape");
+    } else {
+      await page.screenshot({
+        path: "../tmp/v1110-w2/ops-w2-mobile.png",
+        fullPage: false,
+      });
+    }
+
+    // Re-listed RET-5N9Q1X starts with blank checklist again
+    await spaGo("/admin/returns/RET-5N9Q1X");
+    await expect(page.getByTestId("return-checklist-locked-notice")).toBeVisible();
+    await expect(page.getByTestId("return-check-box_intact")).not.toBeChecked();
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow, `${testInfo.project.name} horizontal overflow`).toBeLessThanOrEqual(0);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

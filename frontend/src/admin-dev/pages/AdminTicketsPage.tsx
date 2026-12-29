@@ -57,6 +57,7 @@ interface OpsTicketSummary {
   linkedReturnId?: string | null;
   linkedReturnCode?: string | null;
   linkedReturnStatus?: string | null;
+  linkedReturnListed?: boolean | null;
   subject: string;
   message: string;
   status: TicketStatus;
@@ -86,6 +87,7 @@ interface OpsTicketDetail {
   linkedReturnId?: string | null;
   linkedReturnCode?: string | null;
   linkedReturnStatus?: string | null;
+  linkedReturnListed?: boolean | null;
   canEscalateToReturn?: boolean;
   subject: string;
   message: string;
@@ -494,6 +496,10 @@ export function reopenMockTicketFromReturn(
     priority: "urgent",
     priorityLocked: true,
     reopenedFromReturnCode: returnCode,
+    linkedReturnCode: returnCode,
+    linkedReturnStatus: "reviewing",
+    linkedReturnListed: false,
+    canEscalateToReturn: true,
     resolvedAt: null,
     closedAt: null,
     updatedAt: nowIso,
@@ -1251,7 +1257,7 @@ export function AdminTicketsPage() {
 export function AdminTicketDetailPage() {
   const { ticketCode = "" } = useParams<{ ticketCode: string }>();
   const normalizedCode = ticketCode.trim().toUpperCase();
-  const { liveMode, role, staffUser } = useOps();
+  const { liveMode, role, staffUser, returns: mockReturns, updateReturn } = useOps();
   const canMutate = role !== "developer";
 
   const [detail, setDetail] = useState<OpsTicketDetail | null>(() =>
@@ -1357,7 +1363,7 @@ export function AdminTicketDetailPage() {
       !isClosedOrInactive &&
       (detail.canEscalateToReturn ??
         (isTicketCategoryEscalatable(detail.category) &&
-          !detail.linkedReturnId &&
+          (!detail.linkedReturnId || detail.linkedReturnListed === false) &&
           detail.linkedOrder?.status === "delivered"))
   );
 
@@ -1620,9 +1626,11 @@ export function AdminTicketDetailPage() {
           prev
             ? {
                 ...prev,
+                status: res.ticketStatus ?? prev.status,
                 linkedReturnId: r.id,
                 linkedReturnCode: r.returnCode,
                 linkedReturnStatus: r.status,
+                linkedReturnListed: true,
                 canEscalateToReturn: false,
                 statusHistory:
                   res.historyEntries && res.historyEntries.length > 0
@@ -1631,35 +1639,122 @@ export function AdminTicketDetailPage() {
               }
             : prev
         );
-        setToast(`Escalated to ${r.returnCode} in Returns & Size Product Exchange.`);
+        setToast(
+          res.relisted
+            ? `Re-listed ${r.returnCode} in Returns & Size Product Exchange (Ticket auto-closed).`
+            : `Escalated to ${r.returnCode} in Returns & Size Product Exchange.`
+        );
       } else {
-        const code = `RET-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
         const nowIso = new Date().toISOString();
-        const escalatedStatus: TicketStatus = detail.status === "open" ? "in_progress" : detail.status;
-        syncMock({
-          ...detail,
-          status: escalatedStatus,
-          linkedReturnId: `ret_${Date.now()}`,
-          linkedReturnCode: code,
-          linkedReturnStatus: "pending_review",
-          canEscalateToReturn: false,
-          statusHistory:
-            detail.status === "open"
-              ? [
-                  ...detail.statusHistory,
-                  {
-                    id: `sth_mock_esc_${Date.now()}`,
-                    fromStatus: "open",
-                    toStatus: "in_progress",
-                    actorDisplayName: staffUser?.fullName ?? "Staff",
-                    actorRole: formatActorRoleLabel(role),
-                    note: `Escalated to ${code}`,
-                    createdAt: nowIso,
-                  },
-                ]
-              : detail.statusHistory,
-        });
-        setToast(`Escalated to ${code} (Pending Review).`);
+        const existingUnlisted =
+          detail.linkedReturnCode && detail.linkedReturnListed === false
+            ? mockReturns.find((r) => r.code === detail.linkedReturnCode)
+            : undefined;
+        if (existingUnlisted) {
+          const prevTimeline = existingUnlisted.historyTimeline ?? [];
+          updateReturn(
+            {
+              ...existingUnlisted,
+              type: escalateType,
+              listedInReturnsQueue: true,
+              status: "pending_review",
+              reviewStartedAt: null,
+              reviewStartedByName: null,
+              evidenceChecklist: {},
+              evidenceVerdict: null,
+              evidenceVerdictNotes: null,
+              evidenceVerifiedAt: null,
+              evidenceVerifiedByName: null,
+              evidenceVerifiedByRole: null,
+              historyTimeline: [
+                ...prevTimeline,
+                {
+                  id: `rsh_mock_relist_${Date.now()}`,
+                  source: "return",
+                  eventType: "relisted_from_ticket",
+                  fromStatus: existingUnlisted.status,
+                  toStatus: "pending_review",
+                  actorName: staffUser?.fullName ?? "Staff",
+                  actorRole: formatActorRoleLabel(role),
+                  note: `Re-listed from Support Ticket ${detail.ticketCode} with refreshed evidence.`,
+                  at: nowIso,
+                  atWib: formatDateWib(nowIso, true),
+                },
+              ],
+            },
+            {
+              id: `aud_mock_relist_${Date.now()}`,
+              scope: "returns",
+              action: "RETURN_RELISTED_FROM_TICKET",
+              actor: `${staffUser?.fullName ?? "Staff"} (${role})`,
+              target: existingUnlisted.code,
+              before: "unlisted",
+              after: "pending_review",
+              at: nowIso,
+            }
+          );
+          syncMock({
+            ...detail,
+            status: "closed",
+            resolvedAt: nowIso,
+            closedAt: nowIso,
+            linkedReturnId: existingUnlisted.id,
+            linkedReturnCode: existingUnlisted.code,
+            linkedReturnStatus: "pending_review",
+            linkedReturnListed: true,
+            canEscalateToReturn: false,
+            statusHistory: [
+              ...detail.statusHistory,
+              {
+                id: `sth_mock_res_${Date.now()}`,
+                fromStatus: detail.status,
+                toStatus: "resolved",
+                actorDisplayName: staffUser?.fullName ?? "Staff",
+                actorRole: formatActorRoleLabel(role),
+                note: `Re-escalated to ${existingUnlisted.code}`,
+                createdAt: nowIso,
+              },
+              {
+                id: `sth_mock_cls_${Date.now() + 1}`,
+                fromStatus: "resolved",
+                toStatus: "closed",
+                actorDisplayName: staffUser?.fullName ?? "Staff",
+                actorRole: formatActorRoleLabel(role),
+                note: `Auto-closed upon re-listing ${existingUnlisted.code}`,
+                createdAt: new Date(Date.now() + 1).toISOString(),
+              },
+            ],
+          });
+          setToast(`Re-listed ${existingUnlisted.code} (Pending Review) — Ticket auto-closed.`);
+        } else {
+          const code = `RET-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+          const escalatedStatus: TicketStatus = detail.status === "open" ? "in_progress" : detail.status;
+          syncMock({
+            ...detail,
+            status: escalatedStatus,
+            linkedReturnId: `ret_${Date.now()}`,
+            linkedReturnCode: code,
+            linkedReturnStatus: "pending_review",
+            linkedReturnListed: true,
+            canEscalateToReturn: false,
+            statusHistory:
+              detail.status === "open"
+                ? [
+                    ...detail.statusHistory,
+                    {
+                      id: `sth_mock_esc_${Date.now()}`,
+                      fromStatus: "open",
+                      toStatus: "in_progress",
+                      actorDisplayName: staffUser?.fullName ?? "Staff",
+                      actorRole: formatActorRoleLabel(role),
+                      note: `Escalated to ${code}`,
+                      createdAt: nowIso,
+                    },
+                  ]
+                : detail.statusHistory,
+          });
+          setToast(`Escalated to ${code} (Pending Review).`);
+        }
       }
       setEscalateOpen(false);
       setEscalateReason("");
@@ -2355,7 +2450,7 @@ export function AdminTicketDetailPage() {
                     : ""}
                 </p>
 
-                {detail.linkedReturnCode ? (
+                {detail.linkedReturnCode && detail.linkedReturnListed !== false ? (
                   <Link
                     to={`/admin/returns/${detail.linkedReturnCode}`}
                     data-testid="ticket-linked-return-link"
@@ -2364,20 +2459,36 @@ export function AdminTicketDetailPage() {
                     <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                     Open {detail.linkedReturnCode} ({(detail.linkedReturnStatus ?? "pending").replace(/_/g, " ")})
                   </Link>
-                ) : canEscalate ? (
-                  <button
-                    type="button"
-                    data-testid="ticket-escalate-return-btn"
-                    onClick={() => {
-                      setEscalateType(detail.category === "product_quality" || detail.category === "product_defect" ? "refund" : "size_exchange");
-                      setEscalateOpen(true);
-                    }}
-                    className="w-full h-9 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                    Approve &amp; Escalate to Return
-                  </button>
-                ) : null}
+                ) : (
+                  <div className="space-y-2">
+                    {detail.linkedReturnCode && detail.linkedReturnListed === false && (
+                      <Link
+                        to={`/admin/returns/${detail.linkedReturnCode}`}
+                        data-testid="ticket-linked-return-link"
+                        className="w-full h-9 rounded-[var(--radius-md)] border border-[var(--status-warning-ink)]/30 bg-[var(--status-warning-bg)] text-[var(--status-warning-ink)] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                        Paused {detail.linkedReturnCode} (unlisted)
+                      </Link>
+                    )}
+                    {canEscalate && (
+                      <button
+                        type="button"
+                        data-testid="ticket-escalate-return-btn"
+                        onClick={() => {
+                          setEscalateType(detail.category === "product_quality" || detail.category === "product_defect" ? "refund" : "size_exchange");
+                          setEscalateOpen(true);
+                        }}
+                        className="w-full h-9 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                        {detail.linkedReturnCode && detail.linkedReturnListed === false
+                          ? `Re-escalate to ${detail.linkedReturnCode}`
+                          : "Approve & Escalate to Return"}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -2488,7 +2599,9 @@ export function AdminTicketDetailPage() {
                 onClick={() => void handleEscalateSubmit()}
                 className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer disabled:opacity-50"
               >
-                Create Return Request
+                {detail.linkedReturnCode && detail.linkedReturnListed === false
+                  ? `Re-list ${detail.linkedReturnCode}`
+                  : "Create Return Request"}
               </button>
             </div>
           </div>

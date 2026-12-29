@@ -280,6 +280,7 @@ export async function registerOpsTicketRoutes(
       linked_return_id: string | null;
       linked_return_code: string | null;
       linked_return_status: string | null;
+      linked_return_listed: boolean | null;
       customer_name: string;
       customer_email_masked: string;
       attachment_count: number;
@@ -296,6 +297,7 @@ export async function registerOpsTicketRoutes(
          st.in_progress_at, st.resolved_at, st.closed_at,
          st.rating_score, st.rated_at,
          st.linked_return_id, r.return_code AS linked_return_code, r.status AS linked_return_status,
+         r.listed_in_returns_queue AS linked_return_listed,
          u.full_name AS customer_name, u.email_masked AS customer_email_masked,
          (SELECT COUNT(*)::int FROM commerce.support_ticket_attachments a WHERE a.ticket_id = st.id) AS attachment_count,
          (SELECT COUNT(*)::int FROM commerce.support_ticket_messages m WHERE m.ticket_id = st.id) AS message_count,
@@ -358,6 +360,7 @@ export async function registerOpsTicketRoutes(
         linkedReturnId: r.linked_return_id ?? null,
         linkedReturnCode: r.linked_return_code ?? null,
         linkedReturnStatus: r.linked_return_status ?? null,
+        linkedReturnListed: r.linked_return_listed ?? null,
       })),
     };
   });
@@ -612,6 +615,7 @@ export async function registerOpsTicketRoutes(
       linked_return_id: string | null;
       linked_return_code: string | null;
       linked_return_status: string | null;
+      linked_return_listed: boolean | null;
       customer_name: string;
       customer_email_masked: string;
       customer_phone_masked: string;
@@ -632,6 +636,7 @@ export async function registerOpsTicketRoutes(
          st.subject, st.message, st.status, st.created_at, st.updated_at,
          st.in_progress_at, st.resolved_at, st.closed_at, st.rating_score, st.rated_at,
          st.linked_return_id, r.return_code AS linked_return_code, r.status AS linked_return_status,
+         r.listed_in_returns_queue AS linked_return_listed,
          u.full_name AS customer_name, u.email_masked AS customer_email_masked, u.phone_masked AS customer_phone_masked,
          o.order_token AS order_token, o.status AS order_status, o.total_payment_idr AS order_total_idr,
          o.delivered_at AS order_delivered_at, o.courier_name_snapshot AS order_courier_name,
@@ -742,9 +747,10 @@ export async function registerOpsTicketRoutes(
         linkedReturnId: row.linked_return_id ?? null,
         linkedReturnCode: row.linked_return_code ?? null,
         linkedReturnStatus: row.linked_return_status ?? null,
+        linkedReturnListed: row.linked_return_listed ?? null,
         canEscalateToReturn:
           isTicketCategoryEscalatable(row.category) &&
-          !row.linked_return_id &&
+          (!row.linked_return_id || row.linked_return_listed === false) &&
           row.order_status === "delivered",
         customer: {
           fullName: row.customer_name,
@@ -1241,11 +1247,12 @@ export async function registerOpsTicketRoutes(
           order_lookup_code: string | null;
           assignee_staff_id: string | null;
           linked_return_id: string | null;
+          reopened_from_return_id: string | null;
           subject: string;
           message: string;
         }>(
           `SELECT id, ticket_code, user_id, category, status, order_id, order_lookup_code,
-                  assignee_staff_id, linked_return_id, subject, message
+                  assignee_staff_id, linked_return_id, reopened_from_return_id, subject, message
            FROM commerce.support_tickets
            WHERE ticket_code = $1
            FOR UPDATE`,
@@ -1269,7 +1276,33 @@ export async function registerOpsTicketRoutes(
             "Only Product Defect and Size Exchange tickets can be escalated to Returns & Size Product Exchange."
           );
         }
-        if (ticket.linked_return_id) {
+
+        // Check for a preserved unlisted invalid-evidence return to re-list with exact same RET-... code
+        const relistCandidateRes = await client.query<{
+          id: string;
+          return_code: string | null;
+          request_code: string;
+          status: string;
+          order_id: string;
+          order_item_id: string;
+          requested_variant_id: string | null;
+        }>(
+          `SELECT id, return_code, request_code, status, order_id, order_item_id, requested_variant_id
+           FROM commerce.return_exchange_requests
+           WHERE COALESCE(listed_in_returns_queue, TRUE) = FALSE
+             AND (
+               ($1::text IS NOT NULL AND id = $1::text)
+               OR ($2::text IS NOT NULL AND id = $2::text)
+               OR source_ticket_id = $3::text
+             )
+           ORDER BY updated_at DESC
+           LIMIT 1
+           FOR UPDATE`,
+          [ticket.reopened_from_return_id ?? null, ticket.linked_return_id ?? null, ticket.id]
+        );
+        const relistCandidate = relistCandidateRes.rows[0] ?? null;
+
+        if (!relistCandidate && ticket.linked_return_id) {
           throw new AppError(
             409,
             "TICKET_ALREADY_ESCALATED",
@@ -1307,36 +1340,7 @@ export async function registerOpsTicketRoutes(
           );
         }
 
-        const itemRes = await client.query<{ id: string }>(
-          body.orderItemId
-            ? "SELECT id FROM commerce.order_items WHERE order_id = $1 AND id = $2 LIMIT 1"
-            : "SELECT id FROM commerce.order_items WHERE order_id = $1 ORDER BY id ASC LIMIT 1",
-          body.orderItemId ? [order.id, body.orderItemId] : [order.id]
-        );
-        const orderItem = itemRes.rows[0];
-        if (!orderItem) {
-          throw new AppError(404, "ORDER_ITEM_NOT_FOUND", "No order item found for this order.");
-        }
-
-        const dupRes = await client.query(
-          `SELECT id FROM commerce.return_exchange_requests
-           WHERE order_item_id = $1
-             AND status NOT IN ('rejected', 'completed', 'refunded', 'delivered', 'exchanged')
-           LIMIT 1`,
-          [orderItem.id]
-        );
-        if (dupRes.rows[0]) {
-          throw new AppError(
-            409,
-            "DUPLICATE_RETURN_REQUEST",
-            "An active return/exchange request already exists for this order item."
-          );
-        }
-
-        const returnId = `ret_${generateNonSequentialId(16)}`;
-        const returnCode = generateLookupCode("RET", 6);
         const reasonText = (body.reason?.trim() || `${ticket.subject}: ${ticket.message}`).slice(0, 500);
-
         const ticketAttRes = await client.query<{ id: string }>(
           "SELECT id FROM commerce.support_ticket_attachments WHERE ticket_id = $1 ORDER BY created_at ASC",
           [ticket.id]
@@ -1357,12 +1361,202 @@ export async function registerOpsTicketRoutes(
           claimedAttachmentIds = ticketAttRes.rows.map((a) => a.id);
         }
 
+        const ipSummary = summarizeIp(req.ip);
+        const actorRoleLabel = formatTicketActorRole(staff.role);
+
+        if (relistCandidate) {
+          const existingCode = relistCandidate.return_code ?? relistCandidate.request_code;
+          await client.query(
+            `UPDATE commerce.return_exchange_requests
+             SET listed_in_returns_queue = TRUE,
+                 status = 'pending_review',
+                 resolution_status = NULL,
+                 review_started_at = NULL,
+                 review_started_by_staff_id = NULL,
+                 evidence_checklist_json = '{}'::jsonb,
+                 evidence_verdict = NULL,
+                 evidence_verdict_notes = NULL,
+                 evidence_verified_at = NULL,
+                 evidence_verified_by_staff_id = NULL,
+                 claimed_evidence_attachment_ids = $2::jsonb,
+                 request_type = $3,
+                 requested_variant_id = COALESCE($4, requested_variant_id),
+                 reason = $5,
+                 source_ticket_id = COALESCE(source_ticket_id, $6),
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [
+              relistCandidate.id,
+              JSON.stringify(claimedAttachmentIds),
+              body.requestType,
+              body.requestedVariantId ?? null,
+              reasonText,
+              ticket.id,
+            ]
+          );
+
+          await client.query(
+            `INSERT INTO commerce.return_status_history (
+               id, return_request_id, from_status, to_status, event_type, note,
+               actor_staff_id, actor_name, actor_role, created_at
+             ) VALUES ($1,$2,$3,'pending_review','relisted_from_ticket',$4,$5,$6,$7,NOW())`,
+            [
+              `rsh_${generateNonSequentialId(16)}`,
+              relistCandidate.id,
+              relistCandidate.status,
+              `Re-listed from Support Ticket ${ticket.ticket_code} with ${claimedAttachmentIds.length} refreshed evidence attachment(s).`,
+              staff.id,
+              staff.full_name,
+              actorRoleLabel,
+            ]
+          );
+
+          await client.query(
+            `UPDATE commerce.support_tickets
+             SET linked_return_id = $2,
+                 assignee_staff_id = COALESCE(assignee_staff_id, $3),
+                 assignee_display_name = COALESCE(assignee_display_name, $4),
+                 status = 'closed',
+                 resolved_at = COALESCE(resolved_at, NOW()),
+                 closed_at = NOW(),
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [ticket.id, relistCandidate.id, staff.id, staff.full_name]
+          );
+
+          const historyEntries: TicketStatusHistoryItem[] = [];
+          if (ticket.status !== "resolved" && ticket.status !== "closed") {
+            historyEntries.push(
+              await appendTicketStatusHistory(client, {
+                ticketId: ticket.id,
+                fromStatus: ticket.status,
+                toStatus: "resolved",
+                actorStaffId: staff.id,
+                actorDisplayName: staff.full_name,
+                actorRole: staff.role,
+                note: `Re-escalated to ${existingCode} (${claimedAttachmentIds.length} evidence attachment(s))`,
+                createdAtOffsetMs: 0,
+              })
+            );
+          }
+          historyEntries.push(
+            await appendTicketStatusHistory(client, {
+              ticketId: ticket.id,
+              fromStatus: ticket.status === "closed" ? "closed" : "resolved",
+              toStatus: "closed",
+              actorStaffId: staff.id,
+              actorDisplayName: staff.full_name,
+              actorRole: staff.role,
+              note: `Auto-closed upon re-listing ${existingCode}`,
+              createdAtOffsetMs: 1,
+            })
+          );
+
+          await appendAuditLog(client, {
+            actorId: staff.id,
+            actorRole: staff.role,
+            eventType: "RETURN_RELISTED_FROM_TICKET",
+            targetType: "return_exchange",
+            targetId: existingCode,
+            beforeJson: {
+              listedInReturnsQueue: false,
+              status: relistCandidate.status,
+            },
+            afterJson: {
+              listedInReturnsQueue: true,
+              status: "pending_review",
+              ticketCode: ticket.ticket_code,
+              refreshedEvidenceCount: claimedAttachmentIds.length,
+            },
+            ipSummary,
+          });
+          await appendAuditLog(client, {
+            actorId: staff.id,
+            actorRole: staff.role,
+            eventType: "SUPPORT_TICKET_AUTO_CLOSED_RELIST",
+            targetType: "support_ticket",
+            targetId: ticket.ticket_code,
+            beforeJson: { status: ticket.status },
+            afterJson: { status: "closed", returnCode: existingCode },
+            ipSummary,
+          });
+
+          await emitOpsNotification(client, {
+            recipientScope: "role:ops_staff",
+            category: "returns",
+            eventType: "RETURN_RELISTED",
+            title: `Return Re-Listed · ${existingCode}`,
+            body: `Re-escalated from ticket ${ticket.ticket_code} with fresh evidence.`,
+            linkPath: `/admin/returns/${existingCode}`,
+            metadata: { returnCode: existingCode, ticketCode: ticket.ticket_code, relisted: true },
+          });
+
+          await client.query(
+            `INSERT INTO commerce.notifications (
+               id, recipient_type, recipient_id, event_type, title, body, link_path
+             ) VALUES ($1,'customer',$2,'RETURN_RELISTED',$3,$4,$5)`,
+            [
+              `ntf_${generateNonSequentialId(16)}`,
+              ticket.user_id,
+              `Return request ${existingCode} back under review`,
+              `Your updated evidence on ticket ${ticket.ticket_code} has been re-submitted for return review (${existingCode}).`,
+              `/orders`,
+            ]
+          );
+
+          await client.query("COMMIT");
+          return reply.status(200).send({
+            relisted: true,
+            ticketStatus: "closed",
+            historyEntries,
+            returnRequest: {
+              id: relistCandidate.id,
+              returnCode: existingCode,
+              orderLookupCode: order.lookup_code,
+              ticketCode: ticket.ticket_code,
+              requestType: body.requestType,
+              status: "pending_review",
+              listedInReturnsQueue: true,
+            },
+          });
+        }
+
+        const itemRes = await client.query<{ id: string }>(
+          body.orderItemId
+            ? "SELECT id FROM commerce.order_items WHERE order_id = $1 AND id = $2 LIMIT 1"
+            : "SELECT id FROM commerce.order_items WHERE order_id = $1 ORDER BY id ASC LIMIT 1",
+          body.orderItemId ? [order.id, body.orderItemId] : [order.id]
+        );
+        const orderItem = itemRes.rows[0];
+        if (!orderItem) {
+          throw new AppError(404, "ORDER_ITEM_NOT_FOUND", "No order item found for this order.");
+        }
+
+        const dupRes = await client.query(
+          `SELECT id FROM commerce.return_exchange_requests
+           WHERE order_item_id = $1
+             AND COALESCE(listed_in_returns_queue, TRUE) = TRUE
+             AND status NOT IN ('rejected', 'completed', 'refunded', 'delivered', 'exchanged')
+           LIMIT 1`,
+          [orderItem.id]
+        );
+        if (dupRes.rows[0]) {
+          throw new AppError(
+            409,
+            "DUPLICATE_RETURN_REQUEST",
+            "An active return/exchange request already exists for this order item."
+          );
+        }
+
+        const returnId = `ret_${generateNonSequentialId(16)}`;
+        const returnCode = generateLookupCode("RET", 6);
+
         await client.query(
           `INSERT INTO commerce.return_exchange_requests (
              id, request_code, return_code, source_ticket_id, order_id, order_item_id, user_id,
              request_type, requested_variant_id, reason, proof_photos_json, status,
-             evidence_checklist_json, claimed_evidence_attachment_ids
-           ) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,'[]'::jsonb,'pending_review','{}'::jsonb,$10::jsonb)`,
+             evidence_checklist_json, claimed_evidence_attachment_ids, listed_in_returns_queue
+           ) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,'[]'::jsonb,'pending_review','{}'::jsonb,$10::jsonb,TRUE)`,
           [
             returnId,
             returnCode,
@@ -1374,6 +1568,21 @@ export async function registerOpsTicketRoutes(
             body.requestedVariantId ?? null,
             reasonText,
             JSON.stringify(claimedAttachmentIds),
+          ]
+        );
+
+        await client.query(
+          `INSERT INTO commerce.return_status_history (
+             id, return_request_id, from_status, to_status, event_type, note,
+             actor_staff_id, actor_name, actor_role, created_at
+           ) VALUES ($1,$2,NULL,'pending_review','created',$3,$4,$5,$6,NOW())`,
+          [
+            `rsh_${generateNonSequentialId(16)}`,
+            returnId,
+            `Escalated from Support Ticket ${ticket.ticket_code} (${body.requestType === "size_exchange" ? "Size Exchange" : "Return"})`,
+            staff.id,
+            staff.full_name,
+            actorRoleLabel,
           ]
         );
 
@@ -1404,7 +1613,6 @@ export async function registerOpsTicketRoutes(
           );
         }
 
-        const ipSummary = summarizeIp(req.ip);
         await appendAuditLog(client, {
           actorId: staff.id,
           actorRole: staff.role,

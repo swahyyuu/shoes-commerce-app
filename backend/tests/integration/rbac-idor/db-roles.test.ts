@@ -63,6 +63,13 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
          id, ticket_id, from_status, to_status, actor_display_name, actor_role
        ) VALUES ('sth_deny_cust', 'tkt_sbx_01', NULL, 'open', 'Customer', 'Customer')`
     );
+    await expectPgDenied(customer, "SELECT * FROM commerce.return_status_history LIMIT 1");
+    await expectPgDenied(
+      customer,
+      `INSERT INTO commerce.return_status_history (
+         id, return_request_id, from_status, to_status, event_type, actor_name, actor_role
+       ) VALUES ('rsh_deny_cust', 'ret_deny', NULL, 'pending_review', 'created', 'Customer', 'Customer')`
+    );
   });
 
   it("keeps auth_customer.users strictly read-only for aus_ops_db_role", async () => {
@@ -136,6 +143,13 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
          id, ticket_id, from_status, to_status, actor_display_name, actor_role
        ) VALUES ('sth_deny_anl', 'tkt_sbx_01', NULL, 'open', 'Analytics', 'Analytics')`
     );
+    await expectPgDenied(analyticsRo, "SELECT * FROM commerce.return_status_history LIMIT 1");
+    await expectPgDenied(
+      analyticsRo,
+      `INSERT INTO commerce.return_status_history (
+         id, return_request_id, from_status, to_status, event_type, actor_name, actor_role
+       ) VALUES ('rsh_deny_anl', 'ret_deny', NULL, 'pending_review', 'created', 'Analytics', 'Analytics')`
+    );
   });
 
   it("enforces append-only ops.audit_logs against ALL app DB roles (UPDATE, DELETE, TRUNCATE)", async () => {
@@ -191,6 +205,32 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
       ops,
       "DELETE FROM commerce.support_ticket_status_history WHERE id = 'sth_role_check_01'"
     );
+    const retHistRead = await ops.query(
+      "SELECT COUNT(*)::int AS count FROM commerce.return_status_history"
+    );
+    expect(retHistRead.rows[0]?.count).toBeGreaterThanOrEqual(0);
+    await expectPgDenied(
+      ops,
+      "UPDATE commerce.return_status_history SET note = 'tampered' WHERE id = 'rsh_role_check_01'"
+    );
+    await expectPgDenied(
+      ops,
+      "DELETE FROM commerce.return_status_history WHERE id = 'rsh_role_check_01'"
+    );
+    const existingRet = await migrator.query<{ id: string }>(
+      "SELECT id FROM commerce.return_exchange_requests LIMIT 1"
+    );
+    if (existingRet.rows[0]) {
+      await ops.query("BEGIN");
+      const retHistIns = await ops.query(
+        `INSERT INTO commerce.return_status_history (
+           id, return_request_id, from_status, to_status, event_type, actor_name, actor_role, note
+         ) VALUES ('rsh_role_check_01', $1, 'pending_review', 'reviewing', 'review_started', 'Role Check', 'Basic Admin', 'role check')`,
+        [existingRet.rows[0].id]
+      );
+      expect(retHistIns.rowCount).toBe(1);
+      await ops.query("ROLLBACK");
+    }
     for (const [roleLabel, client] of [
       ["ops", ops],
       ["worker", worker],

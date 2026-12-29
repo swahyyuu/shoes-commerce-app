@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns3,
+  History,
   Lock,
   ShieldAlert,
   X,
@@ -25,6 +26,7 @@ import {
 import { StatusBadge } from "@common/components/States";
 import { formatDateWib, formatIdr } from "@common/format";
 import { useOps } from "../context/OpsContext";
+import type { ReturnHistoryTimelineItem } from "../data/mockData";
 import { opsLiveApi } from "../services/liveClient";
 import {
   getMockTicketSummary,
@@ -68,6 +70,7 @@ interface DisplayReturn {
 interface ReturnDetailState {
   id: string;
   returnCode: string;
+  listedInReturnsQueue: boolean;
   sourceTicketCode: string | null;
   sourceTicketStatus: string | null;
   sourceTicketPriority: string | null;
@@ -91,11 +94,57 @@ interface ReturnDetailState {
   evidenceVerdict: "valid" | "invalid" | null;
   evidenceVerdictNotes: string | null;
   evidenceVerifiedAt: string | null;
+  evidenceVerifiedByName: string | null;
+  evidenceVerifiedByRole: string | null;
   status: ReturnLifecycleStatus;
   replacementAwb: string | null;
   evidenceAttachments: Array<{ id: string; name: string; url: string }>;
-  timeline: Array<{ eventType: string; actor: string; atWib: string }>;
+  historyTimeline: ReturnHistoryTimelineItem[];
   createdAtWib: string;
+}
+
+function formatReturnEventLabel(item: ReturnHistoryTimelineItem): string {
+  switch (item.eventType) {
+    case "TICKET_OPENED":
+      return "Ticket Opened";
+    case "TICKET_IN_PROGRESS":
+      return "Ticket In Progress";
+    case "TICKET_RESOLVED":
+      return "Ticket Resolved";
+    case "TICKET_CLOSED":
+      return "Ticket Closed";
+    case "TICKET_OPEN":
+      return "Ticket Re-Opened";
+    case "created":
+      return "Return Created";
+    case "review_started":
+      return "Review Started";
+    case "evidence_invalid_reopened":
+      return "Evidence Invalid · Unlisted & Ticket Re-Opened";
+    case "relisted_from_ticket":
+      return "Re-Listed from Support Ticket";
+    case "evidence_valid_locked":
+      return "Evidence Verified Valid (Locked)";
+    case "moved_to_packing":
+      return "Moved to Packing";
+    case "shipped":
+      return "Dispatched (Shipping)";
+    case "delivered":
+      return "Delivered";
+    case "refunded":
+      return "Refunded";
+    case "rejected":
+      return "Rejected";
+    default:
+      return item.eventType.replace(/_/g, " ");
+  }
+}
+
+function roleLabelForMock(role: string): string {
+  if (role === "admin_manager") return "Admin Manager";
+  if (role === "ordinary_admin") return "Basic Admin";
+  if (role === "developer") return "Developer";
+  return role;
 }
 
 const BADGE_TONE: Record<ReturnLifecycleStatus, "warning" | "info" | "success" | "danger" | "neutral"> = {
@@ -234,22 +283,24 @@ export function AdminReturnsPage() {
 
   const mockNormalized: DisplayReturn[] = useMemo(
     () =>
-      mockReturns.map((r) => {
-        const linkedOrd = orders.find((o) => o.lookupCode === r.orderCode);
-        return {
-          id: r.id,
-          code: r.code,
-          orderCode: r.orderCode,
-          sourceTicketCode: linkedOrd?.linkedTicketCode ?? "TKT-7P2M9K",
-          type: r.type,
-          item: r.item,
-          image: r.image,
-          reason: r.reason,
-          province: r.province,
-          status: normalizeReturnStatus(r.status),
-          createdAt: r.createdAt,
-        };
-      }),
+      mockReturns
+        .filter((r) => r.listedInReturnsQueue !== false)
+        .map((r) => {
+          const linkedOrd = orders.find((o) => o.lookupCode === r.orderCode);
+          return {
+            id: r.id,
+            code: r.code,
+            orderCode: r.orderCode,
+            sourceTicketCode: linkedOrd?.linkedTicketCode ?? "TKT-7P2M9K",
+            type: r.type,
+            item: r.item,
+            image: r.image,
+            reason: r.reason,
+            province: r.province,
+            status: normalizeReturnStatus(r.status),
+            createdAt: r.createdAt,
+          };
+        }),
     [mockReturns, orders]
   );
 
@@ -647,9 +698,36 @@ function mapMockReturnToDetail(
   const mockTkt = getMockTicketSummary(ticketCode);
   const baseImg = m.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp";
   const angleImg = baseImg.replace("01-hero.webp", "02-angle.webp");
+  const defaultTimeline: ReturnHistoryTimelineItem[] = [
+    {
+      id: `tkt_init_${m.id}`,
+      source: "ticket",
+      eventType: "TICKET_OPENED",
+      fromStatus: null,
+      toStatus: "open",
+      actorName: "Customer",
+      actorRole: "Customer",
+      note: `Support ticket ${ticketCode} submitted`,
+      at: m.createdAt,
+      atWib: formatDateWib(m.createdAt, true),
+    },
+    {
+      id: `ret_init_${m.id}`,
+      source: "return",
+      eventType: "created",
+      fromStatus: null,
+      toStatus: "pending_review",
+      actorName: "Dewi Kartika",
+      actorRole: "Admin Manager",
+      note: `Escalated from Support Ticket ${ticketCode}`,
+      at: m.createdAt,
+      atWib: formatDateWib(m.createdAt, true),
+    },
+  ];
   return {
     id: m.id,
     returnCode: m.code,
+    listedInReturnsQueue: m.listedInReturnsQueue !== false,
     sourceTicketCode: ticketCode,
     sourceTicketStatus: mockTkt?.status ?? "open",
     sourceTicketPriority: mockTkt?.priority ?? "none",
@@ -666,26 +744,32 @@ function mapMockReturnToDetail(
     requestedSizeEu: m.type === "size_exchange" ? (linkedOrder?.sizeEu ?? 42) + 1 : null,
     requestType: m.type,
     reason: m.reason,
-    reviewNotes: "",
-    evidenceChecklist: {},
-    reviewStartedAt: normalizeReturnStatus(m.status) === "pending_review" ? null : m.createdAt,
-    reviewStartedByName: normalizeReturnStatus(m.status) === "pending_review" ? null : "Dewi Kartika",
-    evidenceVerdict: null,
-    evidenceVerdictNotes: null,
-    evidenceVerifiedAt: null,
+    reviewNotes: m.evidenceVerdictNotes ?? "",
+    evidenceChecklist: m.evidenceChecklist ?? {},
+    reviewStartedAt:
+      m.reviewStartedAt !== undefined
+        ? m.reviewStartedAt
+        : normalizeReturnStatus(m.status) === "pending_review"
+          ? null
+          : m.createdAt,
+    reviewStartedByName:
+      m.reviewStartedByName !== undefined
+        ? m.reviewStartedByName
+        : normalizeReturnStatus(m.status) === "pending_review"
+          ? null
+          : "Dewi Kartika",
+    evidenceVerdict: m.evidenceVerdict ?? null,
+    evidenceVerdictNotes: m.evidenceVerdictNotes ?? null,
+    evidenceVerifiedAt: m.evidenceVerifiedAt ?? null,
+    evidenceVerifiedByName: m.evidenceVerifiedByName ?? null,
+    evidenceVerifiedByRole: m.evidenceVerifiedByRole ?? null,
     status: normalizeReturnStatus(m.status),
     replacementAwb: m.replacementAwb ?? null,
     evidenceAttachments: [
       { id: "tka_mock_ev_1", name: "complaint-hero-proof.webp", url: baseImg },
       { id: "tka_mock_ev_2", name: "complaint-angle-proof.webp", url: angleImg },
     ],
-    timeline: [
-      {
-        eventType: "RETURN_ESCALATED_FROM_TICKET",
-        actor: "Dewi Kartika (admin_manager)",
-        atWib: formatDateWib(m.createdAt, true),
-      },
-    ],
+    historyTimeline: m.historyTimeline && m.historyTimeline.length > 0 ? m.historyTimeline : defaultTimeline,
     createdAtWib: formatDateWib(m.createdAt, true),
   };
 }
@@ -700,7 +784,7 @@ export function AdminReturnDetailPage() {
     }
   }, [rawReturnCode]);
 
-  const { liveMode, role, staffUser, returns: mockReturns, orders, refreshOrders } = useOps();
+  const { liveMode, role, staffUser, returns: mockReturns, orders, refreshOrders, updateReturn } = useOps();
   const canMutate = role !== "developer";
 
   // BUG-180-01 fix: resolve mock return synchronously so first paint never flashes "not found"
@@ -774,6 +858,7 @@ export function AdminReturnDetailPage() {
         const mapped: ReturnDetailState = {
           id: r.id,
           returnCode: r.returnCode,
+          listedInReturnsQueue: r.listedInReturnsQueue !== false,
           sourceTicketCode: r.sourceTicketCode,
           sourceTicketStatus: r.sourceTicketStatus ?? null,
           sourceTicketPriority: r.sourceTicketPriority ?? null,
@@ -797,10 +882,25 @@ export function AdminReturnDetailPage() {
           evidenceVerdict: r.evidenceVerdict ?? null,
           evidenceVerdictNotes: r.evidenceVerdictNotes ?? null,
           evidenceVerifiedAt: r.evidenceVerifiedAt ?? null,
+          evidenceVerifiedByName: r.evidenceVerifiedByName ?? null,
+          evidenceVerifiedByRole: r.evidenceVerifiedByRole ?? null,
           status: normalizeReturnStatus(r.status),
           replacementAwb: r.replacementAwb,
           evidenceAttachments: r.evidenceAttachments ?? [],
-          timeline: r.timeline.map((t) => ({ eventType: t.eventType, actor: t.actor, atWib: t.atWib })),
+          historyTimeline:
+            r.historyTimeline ??
+            r.timeline.map((t, idx) => ({
+              id: `legacy_${idx}`,
+              source: "return" as const,
+              eventType: t.eventType,
+              fromStatus: null,
+              toStatus: null,
+              actorName: t.actor,
+              actorRole: "",
+              note: null,
+              at: t.at,
+              atWib: t.atWib,
+            })),
           createdAtWib: r.createdAtWib,
         };
         setLiveDetail(mapped);
@@ -861,12 +961,13 @@ export function AdminReturnDetailPage() {
   const currentIdx = steps.indexOf(detail.status);
   const nextStep = NEXT_STEP[detail.status](detail.requestType);
   const reviewStarted = Boolean(detail.reviewStartedAt);
-  const checklistUnlocked = canMutate && reviewStarted;
+  const evidenceLocked = detail.evidenceVerdict === "valid";
+  const checklistUnlocked = canMutate && reviewStarted && !evidenceLocked;
   const allChecksChecked = RETURN_EVIDENCE_CHECKLIST_ITEMS.every((item) => Boolean(checklist[item.id]));
-  const canReject = canMutate && (detail.status === "pending_review" || detail.status === "reviewing");
+  const canReject = canMutate && !evidenceLocked && (detail.status === "pending_review" || detail.status === "reviewing");
 
   const handleSaveNotes = async () => {
-    if (!canMutate) return;
+    if (!canMutate || evidenceLocked) return;
     setErrorMsg(null);
     if (!reviewStarted) {
       setErrorMsg("Click Start Review to unlock evidence verification.");
@@ -920,7 +1021,8 @@ export function AdminReturnDetailPage() {
               <>
                 {" · "}From Ticket{" "}
                 <Link
-                  to={`/admin/tickets?ticket=${encodeURIComponent(detail.sourceTicketCode)}`}
+                  to={`/admin/tickets/${encodeURIComponent(detail.sourceTicketCode)}`}
+                  data-testid="return-from-ticket-link"
                   className="font-mono font-semibold brand-link underline"
                 >
                   {detail.sourceTicketCode}
@@ -943,7 +1045,7 @@ export function AdminReturnDetailPage() {
               Reject
             </button>
           )}
-          {canMutate && !reviewStarted && (
+          {canMutate && !reviewStarted && !evidenceLocked && (
             <button
               type="button"
               data-testid="return-start-review-btn"
@@ -954,7 +1056,7 @@ export function AdminReturnDetailPage() {
               <ArrowRight className="w-4 h-4" aria-hidden="true" />
             </button>
           )}
-          {canMutate && reviewStarted && nextStep && (
+          {canMutate && (reviewStarted || evidenceLocked) && nextStep && (
             <button
               type="button"
               data-testid="return-advance-btn"
@@ -967,6 +1069,28 @@ export function AdminReturnDetailPage() {
           )}
         </div>
       </div>
+
+      {!detail.listedInReturnsQueue && (
+        <div
+          role="status"
+          data-testid="return-unlisted-banner"
+          className="rounded-[var(--radius-md)] border border-[var(--status-warning-ink)]/40 bg-[var(--status-warning-bg)] px-4 py-3 text-[12.5px] text-[var(--status-warning-ink)] flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>
+            This return is paused and unlisted from the active Returns queue while awaiting valid re-proof on Support Ticket{" "}
+            <strong className="font-mono">{detail.sourceTicketCode ?? "—"}</strong>. Re-escalating that ticket will re-list{" "}
+            <strong className="font-mono">{detail.returnCode}</strong> with its original code.
+          </span>
+          {detail.sourceTicketCode && (
+            <Link
+              to={`/admin/tickets/${encodeURIComponent(detail.sourceTicketCode)}`}
+              className="font-semibold underline whitespace-nowrap"
+            >
+              Open Ticket →
+            </Link>
+          )}
+        </div>
+      )}
 
       {toast && <StatusBadge tone="success">{toast}</StatusBadge>}
       {errorMsg && (
@@ -1058,7 +1182,34 @@ export function AdminReturnDetailPage() {
               )}
             </div>
 
-            {!reviewStarted && (
+            {evidenceLocked && (
+              <div
+                role="status"
+                data-testid="return-evidence-verified-stamp"
+                className="rounded-[var(--radius-md)] border border-[var(--status-success-ink,#15803d)]/35 bg-[var(--status-success-bg)] px-3.5 py-2.5 text-[12.5px] text-[var(--status-success-ink,#15803d)] flex flex-wrap items-center justify-between gap-2"
+              >
+                <span className="inline-flex items-center gap-2 font-semibold">
+                  <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  {detail.evidenceVerifiedByName ? (
+                    <>
+                      Verified Valid by <span>{detail.evidenceVerifiedByName}</span>
+                      {detail.evidenceVerifiedByRole && (
+                        <StatusBadge tone="success">{detail.evidenceVerifiedByRole}</StatusBadge>
+                      )}
+                    </>
+                  ) : (
+                    <span>Verified (timestamp recorded)</span>
+                  )}
+                </span>
+                {detail.evidenceVerifiedAt && (
+                  <span className="font-mono text-[11.5px] font-medium">
+                    on {formatDateWib(detail.evidenceVerifiedAt, true)}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {!reviewStarted && !evidenceLocked && (
               <div
                 role="status"
                 data-testid="return-checklist-locked-notice"
@@ -1109,7 +1260,7 @@ export function AdminReturnDetailPage() {
               </p>
             )}
 
-            {canMutate && (
+            {canMutate && !evidenceLocked && (
               <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -1178,7 +1329,7 @@ export function AdminReturnDetailPage() {
                   className="h-8 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[12px]"
                 />
               </label>
-              {canMutate && (
+              {canMutate && !evidenceLocked && (
                 <button
                   type="button"
                   disabled={!checklistUnlocked}
@@ -1278,17 +1429,81 @@ export function AdminReturnDetailPage() {
             </p>
           </div>
 
-          <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3">
-            <h2 className="text-[15px] font-bold">Unified Order &amp; Return Timeline</h2>
-            <ol className="space-y-3 border-l-2 border-[var(--border-subtle)] pl-4">
-              {detail.timeline.map((ev, i) => (
-                <li key={i} className="relative text-[12px] space-y-0.5">
-                  <span className="absolute -left-[21px] top-1 w-2.5 h-2.5 rounded-full bg-[var(--brand-primary-aa)]" />
-                  <p className="font-semibold text-[var(--text-primary)]">{ev.eventType.replace(/_/g, " ")}</p>
-                  <p className="text-[var(--text-muted)]">{ev.actor} · <span className="font-mono">{ev.atWib}</span></p>
-                </li>
-              ))}
-            </ol>
+          <div
+            data-testid="return-history-timeline-card"
+            className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden flex flex-col"
+          >
+            <div
+              data-testid="return-history-timeline-header"
+              className="sticky top-0 z-10 flex items-center justify-between gap-2 px-4 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <History className="w-4 h-4 text-[var(--text-secondary)] shrink-0" aria-hidden="true" />
+                <h2 className="text-[14px] font-bold truncate">History Timeline (Ticket → Return)</h2>
+              </div>
+              <span
+                data-testid="return-history-timeline-count"
+                className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono-num text-[11px] font-semibold text-[var(--text-secondary)] shrink-0"
+              >
+                {detail.historyTimeline.length} {detail.historyTimeline.length === 1 ? "event" : "events"}
+              </span>
+            </div>
+            <div
+              data-testid="return-history-timeline-scroll"
+              tabIndex={0}
+              role="region"
+              aria-label="History timeline from support ticket to return"
+              className="max-h-[340px] sm:max-h-[400px] overflow-y-auto overscroll-contain px-4 py-3 pr-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand-primary-aa)]"
+            >
+              {detail.historyTimeline.length === 0 ? (
+                <p className="text-[12px] text-[var(--text-muted)] py-2">No timeline events recorded yet.</p>
+              ) : (
+                <ol
+                  aria-label="Unified support ticket and return history"
+                  className="relative space-y-3.5 pl-5 before:content-[''] before:absolute before:left-[6px] before:top-2 before:bottom-2 before:w-[2px] before:bg-[var(--border-subtle)]"
+                >
+                  {detail.historyTimeline.map((ev, i) => {
+                    const isLatest = i === detail.historyTimeline.length - 1;
+                    return (
+                      <li
+                        key={ev.id}
+                        data-testid="return-history-item"
+                        className="relative space-y-1 text-[12px]"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`absolute -left-5 top-1 w-3.5 h-3.5 rounded-full border-2 ${
+                            isLatest
+                              ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)]"
+                              : ev.source === "ticket"
+                                ? "border-[var(--status-info-ink)] bg-[var(--bg-elevated)]"
+                                : "border-[var(--border-strong)] bg-[var(--bg-elevated)]"
+                          }`}
+                        />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <StatusBadge tone={ev.source === "ticket" ? "info" : "warning"}>
+                            {ev.source === "ticket" ? "Ticket" : "Return"}
+                          </StatusBadge>
+                          <span className="font-semibold text-[var(--text-primary)]">
+                            {formatReturnEventLabel(ev)}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[var(--text-secondary)] font-medium">{ev.actorName}</span>
+                          {ev.actorRole && (
+                            <StatusBadge tone="neutral">{ev.actorRole}</StatusBadge>
+                          )}
+                        </div>
+                        {ev.note && (
+                          <p className="text-[11.5px] text-[var(--text-muted)] leading-snug">{ev.note}</p>
+                        )}
+                        <p className="font-mono text-[10.5px] text-[var(--text-muted)]">{ev.atWib}</p>
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -1313,15 +1528,17 @@ export function AdminReturnDetailPage() {
             setErrorMsg(null);
             if (liveMode) {
               try {
-                const res = await opsLiveApi.startReturnReview(detail.returnCode, token);
-                const r = res.returnRequest;
+                await opsLiveApi.startReturnReview(detail.returnCode, token);
+                const refreshed = await opsLiveApi.getReturnDetail(detail.returnCode);
+                const r = refreshed.returnRequest;
                 setLiveDetail((prev) =>
                   prev
                     ? {
                         ...prev,
                         status: normalizeReturnStatus(r.status),
-                        reviewStartedAt: r.reviewStartedAt,
-                        reviewStartedByName: r.reviewStartedByName,
+                        reviewStartedAt: r.reviewStartedAt ?? null,
+                        reviewStartedByName: r.reviewStartedByName ?? null,
+                        historyTimeline: r.historyTimeline ?? prev.historyTimeline,
                       }
                     : prev
                 );
@@ -1331,20 +1548,52 @@ export function AdminReturnDetailPage() {
               }
             } else {
               const nowIso = new Date().toISOString();
+              const nextStatus: ReturnLifecycleStatus =
+                detail.status === "pending_review" ? "reviewing" : detail.status;
+              const nextTimeline: ReturnHistoryTimelineItem[] = [
+                ...detail.historyTimeline,
+                {
+                  id: `rsh_mock_rev_${Date.now()}`,
+                  source: "return",
+                  eventType: "review_started",
+                  fromStatus: detail.status,
+                  toStatus: nextStatus,
+                  actorName: staffUser?.fullName ?? "Staff",
+                  actorRole: roleLabelForMock(role),
+                  note: "Review started to unlock evidence verification checklist",
+                  at: nowIso,
+                  atWib: formatDateWib(nowIso, true),
+                },
+              ];
               setMockOverrides((prev) => ({
                 ...prev,
-                status: detail.status === "pending_review" ? "reviewing" : detail.status,
+                status: nextStatus,
                 reviewStartedAt: nowIso,
                 reviewStartedByName: staffUser?.fullName ?? "Staff",
-                timeline: [
-                  ...detail.timeline,
-                  {
-                    eventType: "RETURN_REVIEW_STARTED",
-                    actor: staffUser?.fullName ?? "Staff",
-                    atWib: formatDateWib(nowIso, true),
-                  },
-                ],
+                historyTimeline: nextTimeline,
               }));
+              const found = mockReturns.find((r) => r.id === detail.id);
+              if (found) {
+                updateReturn(
+                  {
+                    ...found,
+                    status: nextStatus,
+                    reviewStartedAt: nowIso,
+                    reviewStartedByName: staffUser?.fullName ?? "Staff",
+                    historyTimeline: nextTimeline,
+                  },
+                  {
+                    id: `aud_mock_rev_${Date.now()}`,
+                    scope: "returns",
+                    action: "RETURN_REVIEW_STARTED",
+                    actor: `${staffUser?.fullName ?? "Staff"} (${role})`,
+                    target: detail.returnCode,
+                    before: detail.status,
+                    after: nextStatus,
+                    at: nowIso,
+                  }
+                );
+              }
               setToast(`Review started for ${detail.returnCode}. Evidence checklist unlocked.`);
             }
           }}
@@ -1390,41 +1639,31 @@ export function AdminReturnDetailPage() {
                   { checklist, verdict, notes: notesDraft.trim() },
                   token
                 );
-                const nextStatus = res.returnRequest.status
-                  ? normalizeReturnStatus(res.returnRequest.status)
-                  : verdict === "valid" && (detail.status === "pending_review" || detail.status === "reviewing")
-                    ? "done_review"
-                    : detail.status;
+                const refreshed = await opsLiveApi.getReturnDetail(detail.returnCode);
+                const r = refreshed.returnRequest;
                 setLiveDetail((prev) =>
                   prev
                     ? {
                         ...prev,
-                        status: nextStatus,
-                        evidenceVerdict: res.returnRequest.evidenceVerdict,
-                        evidenceVerdictNotes: res.returnRequest.evidenceVerdictNotes,
-                        evidenceVerifiedAt: res.returnRequest.evidenceVerifiedAt,
-                        evidenceChecklist: res.returnRequest.evidenceChecklist,
-                        sourceTicketStatus: res.reopenedTicket?.status ?? prev.sourceTicketStatus,
-                        sourceTicketPriority: res.reopenedTicket?.priority ?? prev.sourceTicketPriority,
-                        sourceTicketPriorityLocked: res.reopenedTicket?.priorityLocked ?? prev.sourceTicketPriorityLocked,
-                        timeline: [
-                          ...prev.timeline,
-                          {
-                            eventType:
-                              verdict === "valid"
-                                ? "RETURN_EVIDENCE_VERIFIED_VALID"
-                                : "RETURN_EVIDENCE_VERIFIED_INVALID",
-                            actor: staffUser?.fullName ?? "Staff",
-                            atWib: formatDateWib(new Date().toISOString(), true),
-                          },
-                        ],
+                        status: normalizeReturnStatus(r.status),
+                        listedInReturnsQueue: r.listedInReturnsQueue !== false,
+                        evidenceVerdict: r.evidenceVerdict ?? res.returnRequest.evidenceVerdict,
+                        evidenceVerdictNotes: r.evidenceVerdictNotes ?? res.returnRequest.evidenceVerdictNotes,
+                        evidenceVerifiedAt: r.evidenceVerifiedAt ?? res.returnRequest.evidenceVerifiedAt,
+                        evidenceVerifiedByName: r.evidenceVerifiedByName ?? res.returnRequest.evidenceVerifiedByName ?? null,
+                        evidenceVerifiedByRole: r.evidenceVerifiedByRole ?? res.returnRequest.evidenceVerifiedByRole ?? null,
+                        evidenceChecklist: r.evidenceChecklist ?? res.returnRequest.evidenceChecklist,
+                        sourceTicketStatus: r.sourceTicketStatus ?? res.reopenedTicket?.status ?? prev.sourceTicketStatus,
+                        sourceTicketPriority: r.sourceTicketPriority ?? res.reopenedTicket?.priority ?? prev.sourceTicketPriority,
+                        sourceTicketPriorityLocked: Boolean(r.sourceTicketPriorityLocked ?? res.reopenedTicket?.priorityLocked ?? prev.sourceTicketPriorityLocked),
+                        historyTimeline: r.historyTimeline ?? prev.historyTimeline,
                       }
                     : prev
                 );
                 setToast(
                   verdict === "valid"
-                    ? "Evidence marked Valid. Return advanced to Done Review — ready to Pack, Ship, and Deliver."
-                    : `Evidence marked Invalid. Ticket ${res.reopenedTicket?.ticketCode ?? detail.sourceTicketCode ?? ""} re-opened with permanently locked Urgent priority.`
+                    ? "Evidence marked Valid & permanently locked. Return advanced to Done Review — ready to Pack, Ship, and Deliver."
+                    : `Evidence marked Invalid & unlisted from active queue. Ticket ${res.reopenedTicket?.ticketCode ?? detail.sourceTicketCode ?? ""} re-opened with permanently locked Urgent priority.`
                 );
               } catch (err) {
                 const msg = err instanceof Error ? err.message : "Failed to verify evidence.";
@@ -1437,42 +1676,83 @@ export function AdminReturnDetailPage() {
                 verdict === "valid" && (detail.status === "pending_review" || detail.status === "reviewing")
                   ? "done_review"
                   : detail.status;
+              const nextListed = verdict === "valid";
+              const actorName = staffUser?.fullName ?? "Staff";
+              const actorRole = roleLabelForMock(role);
               const reopened =
                 verdict === "invalid" && detail.sourceTicketCode
                   ? reopenMockTicketFromReturn(
                       detail.sourceTicketCode,
                       detail.returnCode,
                       notesDraft.trim(),
-                      staffUser?.fullName ?? "Staff",
+                      actorName,
                       role
                     )
                   : null;
+              const nextTimeline: ReturnHistoryTimelineItem[] = [
+                ...detail.historyTimeline,
+                {
+                  id: `rsh_mock_ver_${Date.now()}`,
+                  source: "return",
+                  eventType: verdict === "valid" ? "evidence_valid_locked" : "evidence_invalid_reopened",
+                  fromStatus: detail.status,
+                  toStatus: nextStatus,
+                  actorName,
+                  actorRole,
+                  note:
+                    verdict === "valid"
+                      ? notesDraft.trim() || "Evidence verified valid and permanently locked"
+                      : `Unlisted from active queue & linked ticket re-opened (Urgent): ${notesDraft.trim()}`,
+                  at: nowIso,
+                  atWib: formatDateWib(nowIso, true),
+                },
+              ];
               setMockOverrides((prev) => ({
                 ...prev,
                 status: nextStatus,
+                listedInReturnsQueue: nextListed,
                 evidenceVerdict: verdict,
                 evidenceVerdictNotes: notesDraft.trim(),
                 evidenceVerifiedAt: nowIso,
+                evidenceVerifiedByName: actorName,
+                evidenceVerifiedByRole: actorRole,
                 evidenceChecklist: checklist,
                 sourceTicketStatus: reopened?.status ?? detail.sourceTicketStatus,
                 sourceTicketPriority: reopened?.priority ?? detail.sourceTicketPriority,
                 sourceTicketPriorityLocked: reopened?.priorityLocked ?? detail.sourceTicketPriorityLocked,
-                timeline: [
-                  ...detail.timeline,
-                  {
-                    eventType:
-                      verdict === "valid"
-                        ? "RETURN_EVIDENCE_VERIFIED_VALID"
-                        : "RETURN_EVIDENCE_VERIFIED_INVALID",
-                    actor: staffUser?.fullName ?? "Staff",
-                    atWib: formatDateWib(nowIso, true),
-                  },
-                ],
+                historyTimeline: nextTimeline,
               }));
+              const found = mockReturns.find((r) => r.id === detail.id);
+              if (found) {
+                updateReturn(
+                  {
+                    ...found,
+                    status: nextStatus,
+                    listedInReturnsQueue: nextListed,
+                    evidenceChecklist: checklist,
+                    evidenceVerdict: verdict,
+                    evidenceVerdictNotes: notesDraft.trim(),
+                    evidenceVerifiedAt: nowIso,
+                    evidenceVerifiedByName: actorName,
+                    evidenceVerifiedByRole: actorRole,
+                    historyTimeline: nextTimeline,
+                  },
+                  {
+                    id: `aud_mock_ver_${Date.now()}`,
+                    scope: "returns",
+                    action: verdict === "valid" ? "RETURN_EVIDENCE_VERIFIED_VALID" : "RETURN_EVIDENCE_VERIFIED_INVALID",
+                    actor: `${actorName} (${role})`,
+                    target: detail.returnCode,
+                    before: detail.evidenceVerdict ?? "pending",
+                    after: verdict,
+                    at: nowIso,
+                  }
+                );
+              }
               setToast(
                 verdict === "valid"
-                  ? "Evidence marked Valid. Return advanced to Done Review — ready to Pack, Ship, and Deliver."
-                  : `Evidence marked Invalid. Ticket ${detail.sourceTicketCode ?? ""} re-opened with permanently locked Urgent priority.`
+                  ? "Evidence marked Valid & permanently locked. Return advanced to Done Review — ready to Pack, Ship, and Deliver."
+                  : `Evidence marked Invalid & unlisted from active queue. Ticket ${detail.sourceTicketCode ?? ""} re-opened with permanently locked Urgent priority.`
               );
             }
           }}
@@ -1561,8 +1841,7 @@ export function AdminReturnDetailPage() {
                   detail.returnCode,
                   {
                     status: target,
-                    reviewNotes: notesDraft,
-                    evidenceChecklist: checklist,
+                    ...(evidenceLocked ? {} : { reviewNotes: notesDraft, evidenceChecklist: checklist }),
                     replacementAwb: awbDraft.trim() || undefined,
                   },
                   token
@@ -1574,7 +1853,7 @@ export function AdminReturnDetailPage() {
                     ? {
                         ...prev,
                         status: normalizeReturnStatus(r.status),
-                        timeline: r.timeline.map((t) => ({ eventType: t.eventType, actor: t.actor, atWib: t.atWib })),
+                        historyTimeline: r.historyTimeline ?? prev.historyTimeline,
                       }
                     : prev
                 );
@@ -1586,18 +1865,63 @@ export function AdminReturnDetailPage() {
                 setErrorMsg(err instanceof Error ? err.message : "Failed to update return status.");
               }
             } else {
+              const nowIso = new Date().toISOString();
+              const eventType =
+                target === "packing"
+                  ? "moved_to_packing"
+                  : target === "shipping"
+                    ? "shipped"
+                    : target === "delivered"
+                      ? "delivered"
+                      : target === "refunded"
+                        ? "refunded"
+                        : target === "rejected"
+                          ? "rejected"
+                          : target;
+              const nextTimeline: ReturnHistoryTimelineItem[] = [
+                ...detail.historyTimeline,
+                {
+                  id: `rsh_mock_st_${Date.now()}`,
+                  source: "return",
+                  eventType,
+                  fromStatus: detail.status,
+                  toStatus: target,
+                  actorName: staffUser?.fullName ?? "Staff",
+                  actorRole: roleLabelForMock(role),
+                  note:
+                    target === "shipping" && awbDraft.trim()
+                      ? `Dispatched with AWB ${awbDraft.trim()}`
+                      : `Status advanced to ${formatReturnStatusLabel(target)}`,
+                  at: nowIso,
+                  atWib: formatDateWib(nowIso, true),
+                },
+              ];
               setMockOverrides((prev) => ({
                 ...prev,
                 status: target,
-                timeline: [
-                  ...detail.timeline,
-                  {
-                    eventType: `RETURN_${target.toUpperCase()}`,
-                    actor: "Staff",
-                    atWib: formatDateWib(new Date().toISOString(), true),
-                  },
-                ],
+                historyTimeline: nextTimeline,
               }));
+              const found = mockReturns.find((r) => r.id === detail.id);
+              if (found) {
+                updateReturn(
+                  {
+                    ...found,
+                    status: target,
+                    replacementAwb: awbDraft.trim() || found.replacementAwb,
+                    historyTimeline: nextTimeline,
+                  },
+                  {
+                    id: `aud_mock_st_${Date.now()}`,
+                    scope: "returns",
+                    action: `RETURN_${target.toUpperCase()}`,
+                    actor: `${staffUser?.fullName ?? "Staff"} (${role})`,
+                    target: detail.returnCode,
+                    before: detail.status,
+                    after: target,
+                    at: nowIso,
+                  }
+                );
+              }
               setToast(`${detail.returnCode} updated to ${formatReturnStatusLabel(target)}.`);
             }
           }}

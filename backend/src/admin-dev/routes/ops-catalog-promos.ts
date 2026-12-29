@@ -412,6 +412,8 @@ interface ReturnRequestRow {
   evidence_verdict?: "valid" | "invalid" | null;
   evidence_verdict_notes?: string | null;
   evidence_verified_at?: Date | null;
+  evidence_verified_by_staff_id?: string | null;
+  listed_in_returns_queue?: boolean | null;
   claimed_evidence_attachment_ids?: string[] | null;
   resolution_status?: string | null;
   order_id: string;
@@ -427,6 +429,53 @@ interface ReturnRequestRow {
   restocked_original: boolean;
   created_at: Date;
   updated_at: Date;
+}
+
+function formatStaffRoleLabel(role: string | null | undefined): string {
+  switch (role) {
+    case "admin_manager":
+      return "Admin Manager";
+    case "ordinary_admin":
+      return "Basic Admin";
+    case "developer":
+      return "Developer";
+    case "customer":
+      return "Customer";
+    default:
+      return role ?? "Staff";
+  }
+}
+
+function areChecklistsEqual(
+  a: Record<string, boolean> | null | undefined,
+  b: Record<string, boolean> | null | undefined
+): boolean {
+  const lhs = a && typeof a === "object" ? a : {};
+  const rhs = b && typeof b === "object" ? b : {};
+  const keys = new Set([...Object.keys(lhs), ...Object.keys(rhs)]);
+  for (const k of keys) {
+    if (Boolean(lhs[k]) !== Boolean(rhs[k])) return false;
+  }
+  return true;
+}
+
+function mapReturnEventType(status: ReturnLifecycleStatus): string {
+  switch (status) {
+    case "reviewing":
+      return "review_started";
+    case "packing":
+      return "moved_to_packing";
+    case "shipping":
+      return "shipped";
+    case "delivered":
+      return "delivered";
+    case "refunded":
+      return "refunded";
+    case "rejected":
+      return "rejected";
+    default:
+      return status;
+  }
 }
 
 interface FlashSaleRow {
@@ -1758,16 +1807,22 @@ export async function registerOpsCatalogPromosRoutes(
         colorway_snapshot: string | null;
         size_eu_snapshot: string | number | null;
         source_ticket_code: string | null;
+        evidence_verified_by_name: string | null;
+        evidence_verified_by_role: string | null;
       }
     >(
       `SELECT r.*, o.lookup_code, o.order_token, o.shipping_province, o.total_payment_idr::text AS order_total_idr,
               oi.product_name_snapshot, oi.colorway_snapshot, oi.size_eu_snapshot,
               (SELECT p.images_json->>0 FROM commerce.products p WHERE p.id = oi.product_id LIMIT 1) AS product_image,
-              st.ticket_code AS source_ticket_code
+              st.ticket_code AS source_ticket_code,
+              ev_sa.full_name AS evidence_verified_by_name,
+              ev_sa.role AS evidence_verified_by_role
        FROM commerce.return_exchange_requests r
        JOIN commerce.orders o ON o.id = r.order_id
        LEFT JOIN commerce.order_items oi ON oi.id = r.order_item_id
        LEFT JOIN commerce.support_tickets st ON st.id = r.source_ticket_id
+       LEFT JOIN auth_staff.staff_accounts ev_sa ON ev_sa.id = r.evidence_verified_by_staff_id
+       WHERE COALESCE(r.listed_in_returns_queue, TRUE) = TRUE
        ORDER BY r.created_at ${sortDir}
        LIMIT 200`
     );
@@ -1778,6 +1833,7 @@ export async function registerOpsCatalogPromosRoutes(
         id: r.id,
         requestCode: r.return_code ?? r.request_code,
         returnCode: r.return_code ?? r.request_code,
+        listedInReturnsQueue: r.listed_in_returns_queue !== false,
         sourceTicketId: r.source_ticket_id ?? null,
         sourceTicketCode: r.source_ticket_code ?? null,
         orderId: r.order_id,
@@ -1795,6 +1851,12 @@ export async function registerOpsCatalogPromosRoutes(
         reason: r.reason,
         reviewNotes: r.review_notes ?? null,
         evidenceChecklist: r.evidence_checklist_json ?? {},
+        evidenceVerdict: r.evidence_verdict ?? null,
+        evidenceVerifiedAt: r.evidence_verified_at ? new Date(r.evidence_verified_at).toISOString() : null,
+        evidenceVerifiedByName: r.evidence_verified_by_name ?? null,
+        evidenceVerifiedByRole: r.evidence_verified_by_role
+          ? formatStaffRoleLabel(r.evidence_verified_by_role)
+          : null,
         proofPhotos: Array.isArray(r.proof_photos_json) ? r.proof_photos_json : [],
         status: normalized,
         rawStatus: r.status,
@@ -1879,6 +1941,8 @@ export async function registerOpsCatalogPromosRoutes(
           source_ticket_priority_locked: boolean | null;
           source_ticket_assignee_name: string | null;
           review_started_by_name: string | null;
+          evidence_verified_by_name: string | null;
+          evidence_verified_by_role: string | null;
           customer_name: string;
           customer_email_masked: string;
           requested_size_eu: string | null;
@@ -1895,15 +1959,21 @@ export async function registerOpsCatalogPromosRoutes(
                 COALESCE(st.priority_locked, FALSE) AS source_ticket_priority_locked,
                 st_sa.full_name AS source_ticket_assignee_name,
                 rev_sa.full_name AS review_started_by_name,
+                ev_sa.full_name AS evidence_verified_by_name,
+                ev_sa.role AS evidence_verified_by_role,
                 u.full_name AS customer_name, u.email_masked AS customer_email_masked,
                 rv.size_eu::text AS requested_size_eu
          FROM commerce.return_exchange_requests r
          JOIN commerce.orders o ON o.id = r.order_id
          JOIN auth_customer.users u ON u.id = r.user_id
          LEFT JOIN commerce.order_items oi ON oi.id = r.order_item_id
-         LEFT JOIN commerce.support_tickets st ON st.id = r.source_ticket_id
+         LEFT JOIN commerce.support_tickets st ON st.id = COALESCE(
+           r.source_ticket_id,
+           (SELECT st2.id FROM commerce.support_tickets st2 WHERE st2.linked_return_id = r.id ORDER BY st2.updated_at DESC LIMIT 1)
+         )
          LEFT JOIN auth_staff.staff_accounts st_sa ON st_sa.id = st.assignee_staff_id
          LEFT JOIN auth_staff.staff_accounts rev_sa ON rev_sa.id = r.review_started_by_staff_id
+         LEFT JOIN auth_staff.staff_accounts ev_sa ON ev_sa.id = r.evidence_verified_by_staff_id
          LEFT JOIN commerce.product_variants rv ON rv.id = r.requested_variant_id
          WHERE r.id = $1 OR UPPER(COALESCE(r.return_code, r.request_code)) = UPPER($1)
          LIMIT 1`,
@@ -1918,27 +1988,63 @@ export async function registerOpsCatalogPromosRoutes(
       const claimedIds = Array.isArray(r.claimed_evidence_attachment_ids)
         ? r.claimed_evidence_attachment_ids.filter((id): id is string => typeof id === "string")
         : [];
-      const [attRes, auditRes] = await Promise.all([
-        r.source_ticket_id
+      const linkedTicketId = r.source_ticket_id ?? null;
+      const [attRes, ticketHistRes, returnHistRes] = await Promise.all([
+        r.source_ticket_id || r.source_ticket_code
           ? deps.pool.query<{ id: string; original_name_sanitized: string }>(
-              "SELECT id, original_name_sanitized FROM commerce.support_ticket_attachments WHERE ticket_id = $1 ORDER BY created_at ASC",
-              [r.source_ticket_id]
+              `SELECT a.id, a.original_name_sanitized
+               FROM commerce.support_ticket_attachments a
+               JOIN commerce.support_tickets t ON t.id = a.ticket_id
+               WHERE ($1::text IS NOT NULL AND t.id = $1::text)
+                  OR ($2::text IS NOT NULL AND t.ticket_code = $2::text)
+               ORDER BY a.created_at ASC`,
+              [linkedTicketId, r.source_ticket_code ?? null]
             )
           : Promise.resolve({ rows: [] as Array<{ id: string; original_name_sanitized: string }> }),
+        r.source_ticket_id || r.source_ticket_code
+          ? deps.pool.query<{
+              id: string;
+              from_status: string | null;
+              to_status: string;
+              actor_display_name: string;
+              actor_role: string;
+              note: string | null;
+              created_at: Date;
+            }>(
+              `SELECT h.id, h.from_status, h.to_status, h.actor_display_name, h.actor_role, h.note, h.created_at
+               FROM commerce.support_ticket_status_history h
+               JOIN commerce.support_tickets t ON t.id = h.ticket_id
+               WHERE ($1::text IS NOT NULL AND t.id = $1::text)
+                  OR ($2::text IS NOT NULL AND t.ticket_code = $2::text)
+               ORDER BY h.created_at ASC, h.id ASC`,
+              [linkedTicketId, r.source_ticket_code ?? null]
+            )
+          : Promise.resolve({
+              rows: [] as Array<{
+                id: string;
+                from_status: string | null;
+                to_status: string;
+                actor_display_name: string;
+                actor_role: string;
+                note: string | null;
+                created_at: Date;
+              }>,
+            }),
         deps.pool.query<{
-          occurred_at: Date;
+          id: string;
+          from_status: string | null;
+          to_status: string;
           event_type: string;
-          actor_id: string;
-          actor_role: string;
+          note: string | null;
           actor_name: string | null;
-          after_json: Record<string, unknown> | null;
+          actor_role: string | null;
+          created_at: Date;
         }>(
-          `SELECT a.occurred_at, a.event_type, a.actor_id, a.actor_role, sa.full_name AS actor_name, a.after_json
-           FROM ops.audit_logs a
-           LEFT JOIN auth_staff.staff_accounts sa ON sa.id = a.actor_id
-           WHERE a.target_id = ANY($1::text[])
-           ORDER BY a.occurred_at ASC`,
-          [[code, r.lookup_code]]
+          `SELECT h.id, h.from_status, h.to_status, h.event_type, h.note, h.actor_name, h.actor_role, h.created_at
+           FROM commerce.return_status_history h
+           WHERE h.return_request_id = $1
+           ORDER BY h.created_at ASC, h.id ASC`,
+          [r.id]
         ),
       ]);
 
@@ -1947,11 +2053,47 @@ export async function registerOpsCatalogPromosRoutes(
           ? attRes.rows.filter((a) => claimedIds.includes(a.id))
           : attRes.rows;
 
+      // Operational timeline merges Ticket + Return history tables directly (never ops.audit_logs)
+      const historyTimeline = [
+        ...ticketHistRes.rows.map((h) => ({
+          id: h.id,
+          source: "ticket" as const,
+          eventType: h.from_status
+            ? `TICKET_${h.to_status.toUpperCase()}`
+            : "TICKET_OPENED",
+          fromStatus: h.from_status,
+          toStatus: h.to_status,
+          actorName: h.actor_display_name,
+          actorRole: formatStaffRoleLabel(h.actor_role),
+          note: h.note ?? null,
+          at: new Date(h.created_at).toISOString(),
+          atWib: formatDateWib(h.created_at, true),
+        })),
+        ...returnHistRes.rows.map((h) => ({
+          id: h.id,
+          source: "return" as const,
+          eventType: h.event_type,
+          fromStatus: h.from_status,
+          toStatus: h.to_status,
+          actorName: h.actor_name ?? "Alpha Operations",
+          actorRole: formatStaffRoleLabel(h.actor_role),
+          note: h.note ?? null,
+          at: new Date(h.created_at).toISOString(),
+          atWib: formatDateWib(h.created_at, true),
+        })),
+      ].sort((a, b) => {
+        const dt = Date.parse(a.at) - Date.parse(b.at);
+        if (dt !== 0) return dt;
+        if (a.source !== b.source) return a.source === "ticket" ? -1 : 1;
+        return a.id.localeCompare(b.id);
+      });
+
       return {
         returnRequest: {
           id: r.id,
           returnCode: code,
           requestCode: code,
+          listedInReturnsQueue: r.listed_in_returns_queue !== false,
           sourceTicketId: r.source_ticket_id ?? null,
           sourceTicketCode: r.source_ticket_code ?? null,
           sourceTicketSubject: r.source_ticket_subject ?? null,
@@ -1987,6 +2129,11 @@ export async function registerOpsCatalogPromosRoutes(
           evidenceVerdict: r.evidence_verdict ?? null,
           evidenceVerdictNotes: r.evidence_verdict_notes ?? null,
           evidenceVerifiedAt: r.evidence_verified_at ? new Date(r.evidence_verified_at).toISOString() : null,
+          evidenceVerifiedByStaffId: r.evidence_verified_by_staff_id ?? null,
+          evidenceVerifiedByName: r.evidence_verified_by_name ?? null,
+          evidenceVerifiedByRole: r.evidence_verified_by_role
+            ? formatStaffRoleLabel(r.evidence_verified_by_role)
+            : null,
           claimedEvidenceAttachmentIds: claimedIds,
           status: normalizeReturnStatus(r.status),
           rawStatus: r.status,
@@ -2001,12 +2148,13 @@ export async function registerOpsCatalogPromosRoutes(
                   url: `/api/ops/tickets/${encodeURIComponent(r.source_ticket_code!)}/attachments/${encodeURIComponent(a.id)}`,
                 }))
               : [],
-          timeline: auditRes.rows.map((a) => ({
-            eventType: a.event_type,
-            actor: `${a.actor_name ?? a.actor_id} (${a.actor_role})`,
-            after: a.after_json,
-            at: new Date(a.occurred_at).toISOString(),
-            atWib: formatDateWib(a.occurred_at, true),
+          historyTimeline,
+          timeline: historyTimeline.map((h) => ({
+            eventType: h.eventType,
+            actor: `${h.actorName} (${h.actorRole})`,
+            after: h.note ? { note: h.note, source: h.source } : { source: h.source },
+            at: h.at,
+            atWib: h.atWib,
           })),
           createdAt: new Date(r.created_at).toISOString(),
           createdAtWib: formatDateWib(r.created_at, true),
@@ -2037,6 +2185,13 @@ export async function registerOpsCatalogPromosRoutes(
         if (!locked) {
           throw new AppError(404, "RETURN_NOT_FOUND", "Return/exchange request not found");
         }
+        if (locked.evidence_verdict === "valid") {
+          throw new AppError(
+            409,
+            "RETURN_EVIDENCE_LOCKED",
+            "Evidence has already been verified valid and is permanently locked."
+          );
+        }
         const code = locked.return_code ?? locked.request_code;
         const currentNorm = normalizeReturnStatus(locked.status);
         const nextNorm: ReturnLifecycleStatus =
@@ -2053,6 +2208,23 @@ export async function registerOpsCatalogPromosRoutes(
           [locked.id, staff.id, nextNorm]
         );
         const updated = upd.rows[0]!;
+
+        await client.query(
+          `INSERT INTO commerce.return_status_history (
+             id, return_request_id, from_status, to_status, event_type, note,
+             actor_staff_id, actor_name, actor_role, created_at
+           ) VALUES ($1,$2,$3,$4,'review_started',$5,$6,$7,$8,NOW())`,
+          [
+            `rsh_${generateNonSequentialId(16)}`,
+            locked.id,
+            currentNorm,
+            nextNorm,
+            "Review started to unlock evidence verification checklist",
+            staff.id,
+            staff.full_name,
+            formatStaffRoleLabel(staff.role),
+          ]
+        );
 
         await appendAuditLog(client, {
           actorId: staff.id,
@@ -2144,6 +2316,13 @@ export async function registerOpsCatalogPromosRoutes(
         if (!locked) {
           throw new AppError(404, "RETURN_NOT_FOUND", "Return/exchange request not found");
         }
+        if (locked.evidence_verdict === "valid") {
+          throw new AppError(
+            409,
+            "RETURN_EVIDENCE_LOCKED",
+            "Evidence has already been verified valid and is permanently locked."
+          );
+        }
         if (!locked.review_started_at) {
           throw new AppError(
             409,
@@ -2158,6 +2337,7 @@ export async function registerOpsCatalogPromosRoutes(
           body.verdict === "valid" && (currentNorm === "pending_review" || currentNorm === "reviewing")
             ? "done_review"
             : currentNorm;
+        const nextListed = body.verdict === "valid";
 
         const updRet = await client.query<ReturnRequestRow>(
           `UPDATE commerce.return_exchange_requests
@@ -2165,16 +2345,36 @@ export async function registerOpsCatalogPromosRoutes(
                evidence_verdict = $3,
                evidence_verdict_notes = $4,
                evidence_verified_at = NOW(),
-               status = $5,
+               evidence_verified_by_staff_id = $5,
+               listed_in_returns_queue = $6,
+               status = $7,
                review_notes = CASE WHEN $4 <> '' THEN $4 ELSE review_notes END,
                updated_at = NOW()
            WHERE id = $1
            RETURNING *`,
-          [locked.id, JSON.stringify(body.checklist), body.verdict, notesClean, nextNorm]
+          [locked.id, JSON.stringify(body.checklist), body.verdict, notesClean, staff.id, nextListed, nextNorm]
         );
         const updated = updRet.rows[0]!;
+        const actorRoleLabel = formatStaffRoleLabel(staff.role);
 
         if (body.verdict === "valid") {
+          await client.query(
+            `INSERT INTO commerce.return_status_history (
+               id, return_request_id, from_status, to_status, event_type, note,
+               actor_staff_id, actor_name, actor_role, created_at
+             ) VALUES ($1,$2,$3,$4,'evidence_valid_locked',$5,$6,$7,$8,NOW())`,
+            [
+              `rsh_${generateNonSequentialId(16)}`,
+              locked.id,
+              currentNorm,
+              nextNorm,
+              notesClean || "Evidence verified valid and permanently locked",
+              staff.id,
+              staff.full_name,
+              actorRoleLabel,
+            ]
+          );
+
           await appendAuditLog(client, {
             actorId: staff.id,
             actorRole: staff.role,
@@ -2185,12 +2385,30 @@ export async function registerOpsCatalogPromosRoutes(
             afterJson: {
               status: nextNorm,
               evidenceVerdict: "valid",
+              listedInReturnsQueue: true,
               checklist: body.checklist,
               notes: notesClean || null,
             },
             ipSummary,
           });
         } else {
+          await client.query(
+            `INSERT INTO commerce.return_status_history (
+               id, return_request_id, from_status, to_status, event_type, note,
+               actor_staff_id, actor_name, actor_role, created_at
+             ) VALUES ($1,$2,$3,$4,'evidence_invalid_reopened',$5,$6,$7,$8,NOW())`,
+            [
+              `rsh_${generateNonSequentialId(16)}`,
+              locked.id,
+              currentNorm,
+              nextNorm,
+              `Unlisted from active queue & linked ticket re-opened (Urgent): ${notesClean.slice(0, 240)}`,
+              staff.id,
+              staff.full_name,
+              actorRoleLabel,
+            ]
+          );
+
           await appendAuditLog(client, {
             actorId: staff.id,
             actorRole: staff.role,
@@ -2201,6 +2419,7 @@ export async function registerOpsCatalogPromosRoutes(
             afterJson: {
               status: nextNorm,
               evidenceVerdict: "invalid",
+              listedInReturnsQueue: false,
               checklist: body.checklist,
               notes: notesClean,
             },
@@ -2351,11 +2570,15 @@ export async function registerOpsCatalogPromosRoutes(
             id: updated.id,
             returnCode: code,
             status: normalizeReturnStatus(updated.status),
+            listedInReturnsQueue: updated.listed_in_returns_queue !== false,
             evidenceVerdict: updated.evidence_verdict,
             evidenceVerdictNotes: updated.evidence_verdict_notes,
             evidenceVerifiedAt: updated.evidence_verified_at
               ? new Date(updated.evidence_verified_at).toISOString()
               : null,
+            evidenceVerifiedByStaffId: updated.evidence_verified_by_staff_id ?? staff.id,
+            evidenceVerifiedByName: staff.full_name,
+            evidenceVerifiedByRole: actorRoleLabel,
             evidenceChecklist: updated.evidence_checklist_json ?? {},
           },
           reopenedTicket: reopenedTicketPayload,
@@ -2418,6 +2641,29 @@ export async function registerOpsCatalogPromosRoutes(
               `Cannot transition ${locked.request_type} request ${code} from ${currentNorm} to ${nextNorm}`
             );
           }
+        }
+        if (
+          locked.evidence_verdict === "valid" &&
+          body.evidenceChecklist !== undefined &&
+          !areChecklistsEqual(body.evidenceChecklist, locked.evidence_checklist_json)
+        ) {
+          throw new AppError(
+            409,
+            "RETURN_EVIDENCE_LOCKED",
+            "Evidence verification checklist is permanently locked after being marked valid."
+          );
+        }
+        if (
+          locked.evidence_verdict === "valid" &&
+          body.reviewNotes !== undefined &&
+          (body.reviewNotes ?? "") !== (locked.review_notes ?? "") &&
+          !isStatusChanging
+        ) {
+          throw new AppError(
+            409,
+            "RETURN_EVIDENCE_LOCKED",
+            "Evidence verification notes are permanently locked after being marked valid."
+          );
         }
         if (
           body.evidenceChecklist !== undefined &&
@@ -2554,6 +2800,28 @@ export async function registerOpsCatalogPromosRoutes(
         }
 
         if (isStatusChanging) {
+          await client.query(
+            `INSERT INTO commerce.return_status_history (
+               id, return_request_id, from_status, to_status, event_type, note,
+               actor_staff_id, actor_name, actor_role, created_at
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW())`,
+            [
+              `rsh_${generateNonSequentialId(16)}`,
+              locked.id,
+              currentNorm,
+              nextNorm,
+              mapReturnEventType(nextNorm),
+              nextNorm === "shipping" && updated.replacement_awb
+                ? `Dispatched with AWB ${updated.replacement_awb}`
+                : nextNorm === "rejected" && body.reviewNotes
+                  ? body.reviewNotes.slice(0, 240)
+                  : `Status advanced to ${nextNorm.replace(/_/g, " ")}`,
+              staff.id,
+              staff.full_name,
+              formatStaffRoleLabel(staff.role),
+            ]
+          );
+
           await client.query(
             `INSERT INTO commerce.notifications (
                id, recipient_type, recipient_id, event_type, title, body, link_path

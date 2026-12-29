@@ -725,6 +725,7 @@ export const opsLiveApi = {
         id: string;
         returnCode: string;
         requestCode: string;
+        listedInReturnsQueue?: boolean;
         sourceTicketId: string | null;
         sourceTicketCode: string | null;
         sourceTicketSubject: string | null;
@@ -760,6 +761,9 @@ export const opsLiveApi = {
         evidenceVerdict?: "valid" | "invalid" | null;
         evidenceVerdictNotes?: string | null;
         evidenceVerifiedAt?: string | null;
+        evidenceVerifiedByStaffId?: string | null;
+        evidenceVerifiedByName?: string | null;
+        evidenceVerifiedByRole?: string | null;
         claimedEvidenceAttachmentIds?: string[];
         status: string;
         rawStatus: string;
@@ -767,6 +771,18 @@ export const opsLiveApi = {
         replacementAwb: string | null;
         restockedOriginal: boolean;
         evidenceAttachments: Array<{ id: string; name: string; url: string }>;
+        historyTimeline?: Array<{
+          id: string;
+          source: "ticket" | "return";
+          eventType: string;
+          fromStatus: string | null;
+          toStatus: string | null;
+          actorName: string;
+          actorRole: string;
+          note: string | null;
+          at: string;
+          atWib: string;
+        }>;
         timeline: Array<{ eventType: string; actor: string; after: Record<string, unknown> | null; at: string; atWib: string }>;
         createdAt: string;
         createdAtWib: string;
@@ -818,9 +834,13 @@ export const opsLiveApi = {
         id: string;
         returnCode: string;
         status?: string;
+        listedInReturnsQueue?: boolean;
         evidenceVerdict: "valid" | "invalid" | null;
         evidenceVerdictNotes: string | null;
         evidenceVerifiedAt: string | null;
+        evidenceVerifiedByStaffId?: string | null;
+        evidenceVerifiedByName?: string | null;
+        evidenceVerifiedByRole?: string | null;
         evidenceChecklist: Record<string, boolean>;
       };
       reopenedTicket: {
@@ -1902,6 +1922,7 @@ export const opsLiveApi = {
         linkedReturnId?: string | null;
         linkedReturnCode?: string | null;
         linkedReturnStatus?: string | null;
+        linkedReturnListed?: boolean | null;
         subject: string;
         message: string;
         status: "open" | "in_progress" | "resolved" | "closed";
@@ -2020,6 +2041,7 @@ export const opsLiveApi = {
         linkedReturnId?: string | null;
         linkedReturnCode?: string | null;
         linkedReturnStatus?: string | null;
+        linkedReturnListed?: boolean | null;
         canEscalateToReturn?: boolean;
         subject: string;
         message: string;
@@ -2105,6 +2127,8 @@ export const opsLiveApi = {
     }
   ) =>
     opsJson<{
+      relisted?: boolean;
+      ticketStatus?: "open" | "in_progress" | "resolved" | "closed";
       historyEntries?: LiveTicketStatusHistoryItem[];
       returnRequest: {
         id: string;
@@ -2113,6 +2137,7 @@ export const opsLiveApi = {
         ticketCode: string;
         requestType: "refund" | "size_exchange";
         status: string;
+        listedInReturnsQueue?: boolean;
       };
     }>(`/tickets/${encodeURIComponent(ticketCode)}/escalate-return`, {
       method: "POST",

@@ -913,15 +913,22 @@ export async function runDemoSeed(): Promise<{
            id, request_code, return_code, source_ticket_id, order_id, order_item_id, user_id,
            request_type, reason, status, resolution_status, review_started_at, review_started_by_staff_id,
            evidence_checklist_json, evidence_verdict, evidence_verdict_notes,
-           evidence_verified_at, claimed_evidence_attachment_ids, replacement_awb
+           evidence_verified_at, evidence_verified_by_staff_id, claimed_evidence_attachment_ids, replacement_awb
          ) VALUES (
            $1,$2,$2,$3,$4,$5,$6,$7,$8,$9::text,
            CASE WHEN $9::text IN ('delivered','refunded') THEN $9::text ELSE NULL END,
            $10,$11,$12::jsonb,$13::text,$14,
            CASE WHEN $13::text IS NOT NULL THEN NOW() - INTERVAL '1 hour' ELSE NULL END,
+           CASE WHEN $13::text = 'valid' THEN $11 ELSE NULL END,
            $15::jsonb,$16
          )
-         ON CONFLICT (id) DO NOTHING`,
+         ON CONFLICT (id) DO UPDATE
+           SET evidence_verified_by_staff_id = COALESCE(
+             commerce.return_exchange_requests.evidence_verified_by_staff_id,
+             EXCLUDED.evidence_verified_by_staff_id
+           )
+         WHERE commerce.return_exchange_requests.evidence_verdict = 'valid'
+           AND commerce.return_exchange_requests.evidence_verified_by_staff_id IS NULL`,
         [
           r.id,
           r.code,
