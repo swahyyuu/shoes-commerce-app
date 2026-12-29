@@ -72,14 +72,15 @@ export function getProductStockSummary(
   defaultThreshold = 5
 ): ProductStockSummary {
   const totalStock = variants.reduce((sum, v) => sum + v.stockAvailable, 0);
+  // Canonical low-stock predicate: strictly 1..lowStockThreshold (0-stock belongs in Out of Stock)
   const lowVariantCount = variants.filter(
-    (v) => v.stockAvailable <= (v.lowStockThreshold ?? defaultThreshold)
+    (v) => v.stockAvailable > 0 && v.stockAvailable <= (v.lowStockThreshold ?? defaultThreshold)
   ).length;
 
   if (totalStock === 0) {
     return {
       totalStock: 0,
-      lowVariantCount,
+      lowVariantCount: 0,
       status: "out",
       label: "0 pairs · Out of Stock",
       tone: "danger",

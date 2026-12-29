@@ -108,10 +108,19 @@ export function AdminProductsPage() {
     all: visibleProducts.length,
     active: visibleProducts.filter((p) => !p.isDraft && !p.archivedAt).length,
     low: visibleProducts.filter(
-      (p) => !p.isDraft && getProductStockSummary(p.variants).status === "low"
+      (p) => !p.isDraft && !p.archivedAt && getProductStockSummary(p.variants).status === "low"
     ).length,
+    lowVariants: visibleProducts
+      .filter((p) => !p.isDraft && !p.archivedAt)
+      .reduce(
+        (sum, p) =>
+          sum +
+          p.variants.filter((v) => v.stockAvailable > 0 && v.stockAvailable <= v.lowStockThreshold)
+            .length,
+        0
+      ),
     out: visibleProducts.filter(
-      (p) => !p.isDraft && getProductStockSummary(p.variants).status === "out"
+      (p) => !p.isDraft && !p.archivedAt && getProductStockSummary(p.variants).status === "out"
     ).length,
     drafts: visibleProducts.filter((p) => Boolean(p.isDraft)).length,
   };
@@ -227,7 +236,7 @@ export function AdminProductsPage() {
         {[
           { label: "Total Products", value: counts.all, sub: "Non-deleted SKUs", desc: "All active, draft, and archived footwear models in the catalog." },
           { label: "Active Products", value: counts.active, sub: "Live on storefront", desc: "Published models currently visible to shoppers." },
-          { label: "Low Stock", value: counts.low, sub: "≤ 5 pairs left", desc: "Active models with at least one size at or below the low-stock threshold.", tone: "text-[var(--status-warning-ink)]" },
+          { label: "Low Stock", value: counts.low, sub: `${counts.lowVariants} low variant SKUs`, desc: "Active models with at least one variant SKU at 1 to threshold pairs (0-stock SKUs are in Out of Stock).", tone: "text-[var(--status-warning-ink)]" },
           { label: "Out of Stock", value: counts.out, sub: "0 pairs left", desc: "Active models with no available stock needing restock.", tone: "text-[var(--status-danger-ink)]" },
           { label: "Drafts", value: counts.drafts, sub: "Hidden from buyers", desc: "Unpublished products awaiting completion or review." },
         ].map((k) => (
@@ -393,7 +402,7 @@ export function AdminProductsPage() {
             onChange={(stockStatuses) => setDraftFilters((d) => ({ ...d, stockStatuses }))}
             options={[
               { value: "in_stock", label: "In Stock" },
-              { value: "low", label: "Low Stock (≤ 5)" },
+              { value: "low", label: "Low Stock (1..threshold)" },
               { value: "out", label: "Out of Stock" },
               { value: "drafts", label: "Drafts" },
               { value: "archived", label: "Archived" },

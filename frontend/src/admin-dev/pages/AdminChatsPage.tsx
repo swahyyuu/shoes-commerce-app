@@ -9,7 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { StatusBadge } from "@common/components/States";
 import { formatDateWib, formatIdr } from "@common/format";
 import { useOps } from "../context/OpsContext";
@@ -88,8 +88,22 @@ export function AdminChatsPage({ section = "general" }: { section?: "general" | 
   const isManager = role === "admin_manager";
   const storefrontOrigin = getStorefrontOrigin();
 
-  const [generalStatus, setGeneralStatus] = useState<GeneralStatusTab>("all");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialGeneralTab = ((): GeneralStatusTab => {
+    const raw = searchParams.get("tab");
+    if (raw === "open" || raw === "unanswered" || raw === "resolved" || raw === "all") return raw;
+    return "all";
+  })();
+  const [generalStatus, setGeneralStatus] = useState<GeneralStatusTab>(initialGeneralTab);
   const [focusTab, setFocusTab] = useState<FocusFilterTab>("assigned_focus");
+
+  useEffect(() => {
+    if (section !== "general") return;
+    const raw = searchParams.get("tab");
+    if (raw === "open" || raw === "unanswered" || raw === "resolved" || raw === "all") {
+      setGeneralStatus(raw);
+    }
+  }, [section, searchParams]);
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState(liveMode ? "" : (chatThreads[0]?.id ?? ""));
   const [mockFocusMap, setMockFocusMap] = useState<
@@ -619,7 +633,13 @@ export function AdminChatsPage({ section = "general" }: { section?: "general" | 
                         type="button"
                         aria-pressed={active}
                         data-testid={`chats-filter-${t.id}`}
-                        onClick={() => setGeneralStatus(t.id)}
+                        onClick={() => {
+                          setGeneralStatus(t.id);
+                          const next = new URLSearchParams(searchParams);
+                          if (t.id === "all") next.delete("tab");
+                          else next.set("tab", t.id);
+                          setSearchParams(next, { replace: true });
+                        }}
                         className={`h-7 px-2.5 rounded-full text-[11px] font-semibold cursor-pointer transition-colors ${
                           active
                             ? "bg-[var(--brand-soft)] text-[var(--brand-link-aa)] border border-[var(--brand-primary-aa)]/40"

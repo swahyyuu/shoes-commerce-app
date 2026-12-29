@@ -8,8 +8,8 @@ import {
   YAxis,
 } from "recharts";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { formatOrderStatusLabel } from "@aus/shared/contracts/common";
 import { InfoTooltip } from "@common/components/InfoTooltip";
 import { StatusBadge } from "@common/components/States";
@@ -70,6 +70,7 @@ export function DashboardPage() {
     chatThreads,
     staffList,
   } = useOps();
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const bucket = searchParams.get("bucket") || "active_all";
   const [trackerPage, setTrackerPage] = useState(1);
@@ -98,8 +99,10 @@ export function DashboardPage() {
     revenueDeltaPercent: number | null;
     activeStaffCount: number;
     lowStockVariantsCount: number;
+    lowStockProductsCount: number;
     unreadChatsCount: number;
     unprocessedOrdersCount: number;
+    bucketCounts?: Record<string, number>;
     revenueSeries: Array<{ date: string; label: string; netRevenueIdr: number }>;
     topProducts: Array<{
       productId: string;
@@ -172,11 +175,10 @@ export function DashboardPage() {
     setTrackerPage(1);
   }, [bucket, orderFilter.status, orderFilter.q, orderFilter.dateFrom, orderFilter.dateTo]);
 
-  useEffect(() => {
+  const fetchDashboard = useCallback(async () => {
     if (!liveMode) return;
-    let active = true;
-    opsLiveApi
-      .getDashboard({
+    try {
+      const res = await opsLiveApi.getDashboard({
         bucket,
         dateFrom: revenueFilter.dateFrom || undefined,
         dateTo: revenueFilter.dateTo || undefined,
@@ -186,29 +188,40 @@ export function DashboardPage() {
         orderDateTo: orderFilter.dateTo || undefined,
         page: trackerPage,
         pageSize: TRACKER_PAGE_SIZE,
-      })
-      .then((res) => {
-        if (!active) return;
-        setLiveOverview({
-          asOfDateWib: res.asOfDateWib,
-          todayNetRevenueIdr: res.summary?.todayNetRevenueIdr ?? 0,
-          yesterdayNetRevenueIdr: res.summary?.yesterdayNetRevenueIdr ?? 0,
-          revenueDeltaPercent: res.summary?.revenueDeltaPercent ?? null,
-          activeStaffCount: res.summary?.activeStaffCount ?? 0,
-          lowStockVariantsCount: res.summary?.lowStockVariantsCount ?? 0,
-          unreadChatsCount: res.summary?.unreadChatsCount ?? 0,
-          unprocessedOrdersCount: res.summary?.unprocessedOrdersCount ?? 0,
-          revenueSeries: res.revenueSeries ?? [],
-          topProducts: res.topProducts ?? [],
-          orders: res.orders ?? [],
-          pagination: res.pagination,
-        });
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
+      });
+      setLiveOverview({
+        asOfDateWib: res.asOfDateWib,
+        todayNetRevenueIdr: res.summary?.todayNetRevenueIdr ?? 0,
+        yesterdayNetRevenueIdr: res.summary?.yesterdayNetRevenueIdr ?? 0,
+        revenueDeltaPercent: res.summary?.revenueDeltaPercent ?? null,
+        activeStaffCount: res.summary?.activeStaffCount ?? 0,
+        lowStockVariantsCount: res.summary?.lowStockVariantsCount ?? 0,
+        lowStockProductsCount: res.summary?.lowStockProductsCount ?? 0,
+        unreadChatsCount: res.summary?.unreadChatsCount ?? 0,
+        unprocessedOrdersCount: res.summary?.unprocessedOrdersCount ?? 0,
+        bucketCounts: res.bucketCounts,
+        revenueSeries: res.revenueSeries ?? [],
+        topProducts: res.topProducts ?? [],
+        orders: res.orders ?? [],
+        pagination: res.pagination,
+      });
+    } catch {
+      // Keep last verified live snapshot on transient network hiccup
+    }
   }, [liveMode, bucket, revenueFilter, orderFilter, trackerPage]);
+
+  // Refetch on mount, filter/bucket changes, navigation back, and relevant context mutations
+  useEffect(() => {
+    if (!liveMode) return;
+    void fetchDashboard();
+  }, [liveMode, fetchDashboard, location.key, orders, products, chatThreads]);
+
+  useEffect(() => {
+    if (!liveMode) return;
+    const onFocus = () => void fetchDashboard();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [liveMode, fetchDashboard]);
 
   useEffect(() => {
     if (!liveMode || !isManagerOrDev) return;
@@ -253,13 +266,9 @@ export function DashboardPage() {
 
   const defaultRevenueDays = 14;
 
-  const revenueData = useMemo(() => {
+  const rawRevenueSeries = useMemo(() => {
     if (liveMode) {
-      if (!liveOverview) return [];
-      return liveOverview.revenueSeries.map((d) => ({
-        label: d.label,
-        netM: Number((d.netRevenueIdr / 1_000_000).toFixed(2)),
-      }));
+      return liveOverview?.revenueSeries ?? [];
     }
     const base =
       revenueFilter.dateFrom && revenueFilter.dateTo
@@ -270,14 +279,25 @@ export function DashboardPage() {
           )
         : SEED_ANALYTICS_30_DAYS.slice(-defaultRevenueDays);
     return base.map((d) => ({
+      date: d.dateIso.slice(0, 10),
       label: formatDateWib(d.dateIso).slice(0, 6),
-      netM: Number((d.netRevenueIdr / 1_000_000).toFixed(2)),
+      netRevenueIdr: d.netRevenueIdr,
     }));
   }, [liveMode, liveOverview, revenueFilter]);
 
+  const revenueData = useMemo(
+    () =>
+      rawRevenueSeries.map((d) => ({
+        label: d.label,
+        netRevenueIdr: d.netRevenueIdr,
+        netM: Number((d.netRevenueIdr / 1_000_000).toFixed(2)),
+      })),
+    [rawRevenueSeries]
+  );
+
   const totalRangeM = useMemo(
-    () => revenueData.reduce((sum, d) => sum + d.netM, 0),
-    [revenueData]
+    () => rawRevenueSeries.reduce((sum, d) => sum + d.netRevenueIdr, 0) / 1_000_000,
+    [rawRevenueSeries]
   );
 
   const todayRevenueIdr = liveMode
@@ -311,8 +331,19 @@ export function DashboardPage() {
   const activeStaffCount =
     liveMode && liveOverview ? liveOverview.activeStaffCount : onlineStaff.length;
 
-  const countForBucket = (id: string) =>
-    orders.filter((o) =>
+  const countForBucket = (id: string) => {
+    if (liveMode && liveOverview?.bucketCounts) {
+      if (id === "all") {
+        return (
+          liveOverview.bucketCounts.all ??
+          (liveOverview.bucketCounts.active_all ?? 0) +
+            (liveOverview.bucketCounts.delivered ?? 0) +
+            (liveOverview.bucketCounts.cancelled ?? 0)
+        );
+      }
+      return liveOverview.bucketCounts[id] ?? 0;
+    }
+    return orders.filter((o) =>
       id === "all"
         ? true
         : id === "active_all"
@@ -321,8 +352,25 @@ export function DashboardPage() {
             ? o.status === "shipped"
             : o.bucket === id
     ).length;
+  };
+
+  const liveQueueRows = useMemo(() => {
+    if (!liveMode) return [];
+    return (liveOverview?.orders ?? []).map((o) => ({
+      orderToken: String(o.orderToken ?? ""),
+      lookupCode: String(o.lookupCode ?? ""),
+      productName: String(
+        o.productName ?? o.courierName ?? "Sneaker Order"
+      ),
+      image: String(o.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp"),
+      createdAt: String(o.createdAt ?? ""),
+      totalIdr: Number(o.totalPaymentIdr ?? 0),
+      status: String(o.status ?? "pending_payment"),
+    }));
+  }, [liveMode, liveOverview?.orders]);
 
   const filteredQueueOrders = useMemo(() => {
+    if (liveMode) return liveQueueRows;
     const qLower = orderFilter.q.trim().toLowerCase();
     return orders.filter((o) => {
       if (orderFilter.status) {
@@ -345,35 +393,60 @@ export function DashboardPage() {
       if (orderFilter.dateTo && o.createdAt.slice(0, 10) > orderFilter.dateTo) return false;
       return true;
     });
-  }, [orders, bucket, orderFilter]);
+  }, [liveMode, liveQueueRows, orders, bucket, orderFilter]);
 
-  const trackerTotalPages = Math.max(
-    1,
-    Math.ceil(filteredQueueOrders.length / TRACKER_PAGE_SIZE)
-  );
+  const trackerTotalCount = liveMode
+    ? (liveOverview?.pagination?.total ?? filteredQueueOrders.length)
+    : filteredQueueOrders.length;
+  const trackerTotalPages = liveMode
+    ? Math.max(1, liveOverview?.pagination?.totalPages ?? 1)
+    : Math.max(1, Math.ceil(filteredQueueOrders.length / TRACKER_PAGE_SIZE));
   const safeTrackerPage = Math.min(trackerPage, trackerTotalPages);
-  const queueOrders = filteredQueueOrders.slice(
-    (safeTrackerPage - 1) * TRACKER_PAGE_SIZE,
-    safeTrackerPage * TRACKER_PAGE_SIZE
-  );
+  const queueOrders = liveMode
+    ? liveQueueRows
+    : filteredQueueOrders.slice(
+        (safeTrackerPage - 1) * TRACKER_PAGE_SIZE,
+        safeTrackerPage * TRACKER_PAGE_SIZE
+      );
 
+  // Canonical mock predicates matching backend/src/admin-dev/kpi-predicates.ts
+  const activeMockProducts = useMemo(
+    () => products.filter((p) => !p.archivedAt && !p.deletedAt && !p.isDraft),
+    [products]
+  );
   const lowStockCount = liveMode
     ? (liveOverview?.lowStockVariantsCount ?? 0)
-    : products.reduce(
+    : activeMockProducts.reduce(
         (s, p) =>
           s +
           p.variants.filter((v) => v.stockAvailable > 0 && v.stockAvailable <= v.lowStockThreshold)
             .length,
         0
       );
+  const lowStockProductsCount = liveMode
+    ? (liveOverview?.lowStockProductsCount ?? 0)
+    : activeMockProducts.filter((p) =>
+        p.variants.some((v) => v.stockAvailable > 0 && v.stockAvailable <= v.lowStockThreshold)
+      ).length;
   const unprocessedCount = liveMode
     ? (liveOverview?.unprocessedOrdersCount ?? 0)
-    : orders.filter((o) => o.status === "paid").length;
+    : orders.filter(
+        (o) =>
+          o.status === "paid" &&
+          (o.paymentStatus ? o.paymentStatus === "paid" : true)
+      ).length;
   const unreadChatCount = liveMode
     ? (liveOverview?.unreadChatsCount ?? 0)
-    : chatThreads.reduce((s, t) => s + t.unreadCount, 0);
+    : chatThreads.filter((t) => {
+        if (t.focusStaffId) return false;
+        const st = t.status as string;
+        if (st === "resolved" || st === "closed") return false;
+        const last = t.messages.at(-1);
+        return last ? last.senderRole === "customer" : t.unreadCount > 0 || st === "open";
+      }).length;
   const topProducts = liveMode ? (liveOverview?.topProducts ?? []) : ANALYTICS_TOP_PRODUCTS;
   const topUnitsMax = topProducts[0]?.units ?? 1;
+  const revenueCardHref = isManagerOrDev ? "/admin/analytics" : "/admin/orders";
 
   const setBucket = (nextBucket: string) => {
     const next = new URLSearchParams(searchParams);
@@ -417,24 +490,29 @@ export function DashboardPage() {
         </div>
       </div>
 
-      {/* 4 KPI Cards */}
+      {/* 4 KPI Cards — each wired to its matching canonical filtered Admin route */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div
           data-testid="kpi-today-revenue"
-          className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4 flex flex-col justify-between min-h-[120px]"
+          className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4 flex flex-col justify-between min-h-[120px] hover:border-[var(--border-strong)] transition-colors"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[12.5px] font-semibold text-[var(--text-secondary)]">
+            <Link
+              to={revenueCardHref}
+              className="text-[12.5px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline"
+            >
               Today&apos;s Net Revenue
-            </span>
+            </Link>
             <InfoTooltip
               title="Today's Net Revenue"
-              description="Total paid merchandise and order fees minus coupon discounts for today."
+              description="Net paid merchandise + service fee + tax settled on today's WIB calendar date (excludes shipping, cancelled, and refunded orders)."
             />
           </div>
-          <p className="font-mono-num text-[22px] font-extrabold text-[var(--text-primary)] mt-1">
-            {formatIdr(todayRevenueIdr)}
-          </p>
+          <Link to={revenueCardHref} className="block focus:outline-none">
+            <p className="font-mono-num text-[22px] font-extrabold text-[var(--text-primary)] mt-1">
+              {formatIdr(todayRevenueIdr)}
+            </p>
+          </Link>
           <div className="flex items-center justify-between gap-2 mt-2">
             <span
               data-testid="kpi-revenue-delta"
@@ -452,20 +530,25 @@ export function DashboardPage() {
 
         <div
           data-testid="kpi-unprocessed-orders"
-          className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4 flex flex-col justify-between min-h-[120px] min-w-0"
+          className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4 flex flex-col justify-between min-h-[120px] min-w-0 hover:border-[var(--border-strong)] transition-colors"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[12.5px] font-semibold text-[var(--text-secondary)]">
+            <Link
+              to="/admin/orders?status=paid"
+              className="text-[12.5px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline"
+            >
               Unprocessed Paid Orders
-            </span>
+            </Link>
             <InfoTooltip
               title="Unprocessed Paid Orders"
-              description="Paid orders awaiting packing station assignment."
+              description="Orders with status='paid' and payment_status='paid' awaiting packing assignment (excludes unpaid, cancelled, refunded, shipping, and delivered)."
             />
           </div>
-          <p className="font-mono-num text-[24px] font-extrabold text-[var(--text-primary)] mt-1">
-            {unprocessedCount}
-          </p>
+          <Link to="/admin/orders?status=paid" className="block focus:outline-none">
+            <p className="font-mono-num text-[24px] font-extrabold text-[var(--text-primary)] mt-1">
+              {unprocessedCount}
+            </p>
+          </Link>
           <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 mt-2 min-w-0">
             <StatusBadge tone={unprocessedCount > 0 ? "warning" : "success"}>
               {unprocessedCount > 0 ? "Needs packing" : "All clear"}
@@ -479,22 +562,30 @@ export function DashboardPage() {
           </div>
         </div>
 
-        <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4 flex flex-col justify-between min-h-[120px] min-w-0">
+        <div
+          data-testid="kpi-low-stock-skus"
+          className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4 flex flex-col justify-between min-h-[120px] min-w-0 hover:border-[var(--border-strong)] transition-colors"
+        >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[12.5px] font-semibold text-[var(--text-secondary)]">
-              Low-Stock SKUs (≤ 5)
-            </span>
+            <Link
+              to="/admin/products?stockStatus=low"
+              className="text-[12.5px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline"
+            >
+              Low-Stock SKUs
+            </Link>
             <InfoTooltip
-              title="Low-Stock SKUs (≤ 5)"
-              description="Active variants at or below the default low-stock threshold of 5 pairs."
+              title="Low-Stock SKUs"
+              description="Active, non-archived, non-draft variant SKUs with 1 to low-stock threshold pairs left (0-stock SKUs belong in Out of Stock)."
             />
           </div>
-          <p className="font-mono-num text-[24px] font-extrabold text-[var(--text-primary)] mt-1">
-            {lowStockCount}
-          </p>
+          <Link to="/admin/products?stockStatus=low" className="block focus:outline-none">
+            <p className="font-mono-num text-[24px] font-extrabold text-[var(--text-primary)] mt-1">
+              {lowStockCount}
+            </p>
+          </Link>
           <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 mt-2">
             <StatusBadge tone={lowStockCount > 0 ? "warning" : "success"}>
-              {lowStockCount > 0 ? "Alert active" : "Healthy"}
+              {lowStockCount > 0 ? `${lowStockProductsCount} products` : "Healthy"}
             </StatusBadge>
             <Link
               to="/admin/products?stockStatus=low"
@@ -505,25 +596,33 @@ export function DashboardPage() {
           </div>
         </div>
 
-        <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4 flex flex-col justify-between min-h-[120px] min-w-0">
+        <div
+          data-testid="kpi-unread-chats"
+          className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-kpi)] p-4 flex flex-col justify-between min-h-[120px] min-w-0 hover:border-[var(--border-strong)] transition-colors"
+        >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[12.5px] font-semibold text-[var(--text-secondary)]">
+            <Link
+              to="/admin/chats/general?tab=unanswered"
+              className="text-[12.5px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline"
+            >
               Unread Customer Chats
-            </span>
+            </Link>
             <InfoTooltip
               title="Unread Customer Chats"
-              description="Open shopper threads awaiting a reply, alongside currently active staff."
+              description="Unanswered customer threads in the General Inbox (excludes Focus Mode and resolved/closed threads), matching /admin/chats/general Unanswered tab."
             />
           </div>
-          <p className="font-mono-num text-[24px] font-extrabold text-[var(--text-primary)] mt-1">
-            {unreadChatCount}
-          </p>
+          <Link to="/admin/chats/general?tab=unanswered" className="block focus:outline-none">
+            <p className="font-mono-num text-[24px] font-extrabold text-[var(--text-primary)] mt-1">
+              {unreadChatCount}
+            </p>
+          </Link>
           <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 mt-2">
             <StatusBadge tone="success">
-              {activeStaffCount} active staff
+              General · {activeStaffCount} active
             </StatusBadge>
             <Link
-              to="/admin/chats"
+              to="/admin/chats/general?tab=unanswered"
               className="text-[12px] font-semibold text-[var(--brand-link-aa)] hover:underline whitespace-nowrap shrink-0"
             >
               Open Inbox
@@ -924,7 +1023,7 @@ export function DashboardPage() {
                   className="px-5 py-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[12px]"
                 >
                   <span className="font-mono text-[var(--text-muted)]">
-                    Page {safeTrackerPage} of {trackerTotalPages} ({filteredQueueOrders.length} orders)
+                    Page {safeTrackerPage} of {trackerTotalPages} ({trackerTotalCount} orders)
                   </span>
                   <div className="flex items-center gap-1.5">
                     <button

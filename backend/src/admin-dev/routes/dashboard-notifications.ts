@@ -14,6 +14,16 @@ import {
   deriveNotificationCategory,
   emitNearExpiryPromoNotifications,
 } from "../notifications.js";
+import {
+  activeProductSql,
+  lowStockVariantSql,
+  netRevenueExprSql,
+  netRevenueOrderSql,
+  orderSettledWibDateSql,
+  TODAY_WIB_DATE_SQL,
+  unprocessedPaidOrderSql,
+  unreadGeneralChatSql,
+} from "../kpi-predicates.js";
 
 export interface DashboardNotificationsDeps {
   pool: Pool;
@@ -71,6 +81,9 @@ export async function registerDashboardAndNotificationRoutes(
 
     const rangeDays = Number(query.range.replace("d", "")) || 14;
     const hasCustomRevenueRange = Boolean(query.dateFrom && query.dateTo && query.dateFrom <= query.dateTo);
+    const settledWibDate = orderSettledWibDateSql("o");
+    const revenueExpr = netRevenueExprSql("o");
+    const paidOrderClause = netRevenueOrderSql("o");
     const revenueSeriesQuery = hasCustomRevenueRange
       ? deps.pool.query<{ day_ymd: string; net_idr: string }>(
           `WITH days AS (
@@ -78,12 +91,11 @@ export async function registerDashboardAndNotificationRoutes(
            )
            SELECT
              TO_CHAR(days.d, 'YYYY-MM-DD') AS day_ymd,
-             COALESCE(SUM(o.net_merchandise_idr + o.service_charge_amount_idr + o.tax_amount_idr), 0)::bigint::text AS net_idr
+             COALESCE(SUM(${revenueExpr}), 0)::bigint::text AS net_idr
            FROM days
            LEFT JOIN commerce.orders o
-             ON (o.created_at AT TIME ZONE 'Asia/Jakarta')::date = days.d
-            AND o.status IN ('paid','packing','shipped','delivered')
-            AND o.payment_status <> 'refunded'
+             ON ${settledWibDate} = days.d
+            AND ${paidOrderClause}
            GROUP BY days.d
            ORDER BY days.d ASC`,
           [query.dateFrom, query.dateTo]
@@ -91,25 +103,25 @@ export async function registerDashboardAndNotificationRoutes(
       : deps.pool.query<{ day_ymd: string; net_idr: string }>(
           `WITH days AS (
              SELECT generate_series(
-               (NOW() AT TIME ZONE 'Asia/Jakarta')::date - ($1::int - 1),
-               (NOW() AT TIME ZONE 'Asia/Jakarta')::date,
+               ${TODAY_WIB_DATE_SQL} - ($1::int - 1),
+               ${TODAY_WIB_DATE_SQL},
                INTERVAL '1 day'
              )::date AS d
            )
            SELECT
              TO_CHAR(days.d, 'YYYY-MM-DD') AS day_ymd,
-             COALESCE(SUM(o.net_merchandise_idr + o.service_charge_amount_idr + o.tax_amount_idr), 0)::bigint::text AS net_idr
+             COALESCE(SUM(${revenueExpr}), 0)::bigint::text AS net_idr
            FROM days
            LEFT JOIN commerce.orders o
-             ON (o.created_at AT TIME ZONE 'Asia/Jakarta')::date = days.d
-            AND o.status IN ('paid','packing','shipped','delivered')
-            AND o.payment_status <> 'refunded'
+             ON ${settledWibDate} = days.d
+            AND ${paidOrderClause}
            GROUP BY days.d
            ORDER BY days.d ASC`,
           [rangeDays]
         );
     const [
       statusCountsRes,
+      unprocessedPaidRes,
       activeReturnOrdersRes,
       todaysOrdersRes,
       revenueDeltaRes,
@@ -124,23 +136,25 @@ export async function registerDashboardAndNotificationRoutes(
       deps.pool.query<{ status: string; count: number }>(
         "SELECT status, COUNT(*)::int AS count FROM commerce.orders GROUP BY status"
       ),
+      deps.pool.query<{ count: number }>(
+        `SELECT COUNT(*)::int AS count FROM commerce.orders o WHERE ${unprocessedPaidOrderSql("o")}`
+      ),
       deps.pool.query<{ order_id: string }>(
         `SELECT DISTINCT order_id FROM commerce.return_exchange_requests
          WHERE status NOT IN ('rejected','completed','refunded','delivered','exchanged')`
       ),
       deps.pool.query<{ count: number }>(
-        `SELECT COUNT(*)::int AS count FROM commerce.orders
-         WHERE (created_at AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date`
+        `SELECT COUNT(*)::int AS count FROM commerce.orders o
+         WHERE ${orderSettledWibDateSql("o")} = ${TODAY_WIB_DATE_SQL}`
       ),
       deps.pool.query<{ today_net: string; yesterday_net: string }>(
         `SELECT
-           COALESCE(SUM(net_merchandise_idr + service_charge_amount_idr + tax_amount_idr)
-             FILTER (WHERE (created_at AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date), 0)::bigint::text AS today_net,
-           COALESCE(SUM(net_merchandise_idr + service_charge_amount_idr + tax_amount_idr)
-             FILTER (WHERE (created_at AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date - 1), 0)::bigint::text AS yesterday_net
-         FROM commerce.orders
-         WHERE status IN ('paid','packing','shipped','delivered')
-           AND payment_status <> 'refunded'`
+           COALESCE(SUM(${revenueExpr})
+             FILTER (WHERE ${settledWibDate} = ${TODAY_WIB_DATE_SQL}), 0)::bigint::text AS today_net,
+           COALESCE(SUM(${revenueExpr})
+             FILTER (WHERE ${settledWibDate} = ${TODAY_WIB_DATE_SQL} - 1), 0)::bigint::text AS yesterday_net
+         FROM commerce.orders o
+         WHERE ${paidOrderClause}`
       ),
       revenueSeriesQuery,
       deps.pool.query<{ bucket: string; units: number; net_idr: string }>(
@@ -154,8 +168,7 @@ export async function registerDashboardAndNotificationRoutes(
            COALESCE(SUM(oi.unit_price_idr * oi.quantity), 0)::bigint::text AS net_idr
          FROM commerce.order_items oi
          JOIN commerce.orders o ON o.id = oi.order_id
-         WHERE o.status IN ('paid','packing','shipped','delivered')
-           AND o.payment_status <> 'refunded'
+         WHERE ${paidOrderClause}
          GROUP BY bucket`
       ),
       deps.pool.query<{
@@ -176,8 +189,8 @@ export async function registerDashboardAndNotificationRoutes(
          FROM commerce.order_items oi
          JOIN commerce.orders o ON o.id = oi.order_id
          JOIN commerce.products p ON p.id = oi.product_id
-         WHERE o.status IN ('paid','packing','shipped','delivered')
-           AND o.payment_status <> 'refunded'
+         WHERE ${paidOrderClause}
+           AND ${activeProductSql("p")}
          GROUP BY p.id, p.name, p.brand, p.images_json
          ORDER BY units DESC, revenue_idr DESC, p.name ASC
          LIMIT 5`
@@ -199,16 +212,15 @@ export async function registerDashboardAndNotificationRoutes(
            ORDER BY created_at DESC
            LIMIT 1
          ) lm ON TRUE
-         WHERE ct.status NOT IN ('resolved', 'closed')
-           AND (ct.unanswered_since IS NOT NULL OR lm.sender_type = 'customer' OR (lm.id IS NULL AND ct.status = 'open'))`
+         WHERE ${unreadGeneralChatSql("ct", "lm")}`
       ),
-      deps.pool.query<{ count: number }>(
-        `SELECT COUNT(*)::int AS count
+      deps.pool.query<{ variants_count: number; products_count: number }>(
+        `SELECT
+           COUNT(*)::int AS variants_count,
+           COUNT(DISTINCT p.id)::int AS products_count
          FROM commerce.product_variants pv
          JOIN commerce.products p ON p.id = pv.product_id
-         WHERE p.archived_at IS NULL AND p.deleted_at IS NULL AND p.is_draft = FALSE
-           AND pv.stock_available > 0
-           AND pv.stock_available <= pv.low_stock_threshold`
+         WHERE ${lowStockVariantSql("p", "pv")}`
       ),
       deps.pool.query<{
         variant_id: string;
@@ -233,9 +245,7 @@ export async function registerDashboardAndNotificationRoutes(
            pv.low_stock_threshold
          FROM commerce.product_variants pv
          JOIN commerce.products p ON p.id = pv.product_id
-         WHERE p.archived_at IS NULL AND p.deleted_at IS NULL AND p.is_draft = FALSE
-           AND pv.stock_available > 0
-           AND pv.stock_available <= pv.low_stock_threshold
+         WHERE ${lowStockVariantSql("p", "pv")}
          ORDER BY pv.stock_available ASC, p.name ASC
          LIMIT 50`
       ),
@@ -248,10 +258,12 @@ export async function registerDashboardAndNotificationRoutes(
     const countOf = (...statuses: string[]) =>
       statuses.reduce((acc, s) => acc + (byStatus.get(s) ?? 0), 0);
 
+    const unprocessedPaidCount = unprocessedPaidRes.rows[0]?.count ?? 0;
     const activeReturnOrderIds = activeReturnOrdersRes.rows.map((r) => r.order_id);
     const bucketCounts = {
+      all: Array.from(byStatus.values()).reduce((acc, n) => acc + n, 0),
       active_all: countOf("pending_payment", "paid", "packing", "shipped"),
-      not_processed: countOf("paid"),
+      not_processed: unprocessedPaidCount,
       pending_payment: countOf("pending_payment"),
       packing: countOf("packing"),
       shipping: countOf("shipped"),
@@ -269,7 +281,7 @@ export async function registerDashboardAndNotificationRoutes(
     } else if (query.bucket === "active_all") {
       where.push("o.status IN ('pending_payment','paid','packing','shipped')");
     } else if (query.bucket === "not_processed") {
-      where.push("o.status = 'paid'");
+      where.push(unprocessedPaidOrderSql("o"));
     } else if (query.bucket === "pending_payment") {
       where.push("o.status = 'pending_payment'");
     } else if (query.bucket === "packing") {
@@ -328,12 +340,24 @@ export async function registerDashboardAndNotificationRoutes(
       awb_tracking_number: string | null;
       shipping_province: string;
       created_at: Date;
+      product_name: string | null;
+      product_image: string | null;
     }>(
       `SELECT
          o.id, o.order_token, o.lookup_code, o.status, o.payment_channel, o.payment_status,
          o.total_payment_idr, o.courier_name_snapshot, o.courier_tier_snapshot,
-         o.awb_tracking_number, o.shipping_province, o.created_at
+         o.awb_tracking_number, o.shipping_province, o.created_at,
+         pi.product_name_snapshot AS product_name,
+         pi.image_url AS product_image
        FROM commerce.orders o
+       LEFT JOIN LATERAL (
+         SELECT oi.product_name_snapshot, p.images_json->>0 AS image_url
+         FROM commerce.order_items oi
+         LEFT JOIN commerce.products p ON p.id = oi.product_id
+         WHERE oi.order_id = o.id
+         ORDER BY oi.id ASC
+         LIMIT 1
+       ) pi ON TRUE
        ${whereSql}
        ORDER BY o.created_at DESC, o.id ASC
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
@@ -374,9 +398,10 @@ export async function registerDashboardAndNotificationRoutes(
         todayNetRevenueIdr: todayNet,
         yesterdayNetRevenueIdr: yesterdayNet,
         revenueDeltaPercent,
-        unprocessedOrdersCount: bucketCounts.not_processed,
+        unprocessedOrdersCount: unprocessedPaidCount,
         activeReturnsCount: activeReturnOrderIds.length,
-        lowStockVariantsCount: lowStockCountRes.rows[0]?.count ?? 0,
+        lowStockVariantsCount: lowStockCountRes.rows[0]?.variants_count ?? 0,
+        lowStockProductsCount: lowStockCountRes.rows[0]?.products_count ?? 0,
         unreadChatsCount: unreadChatsRes.rows[0]?.count ?? 0,
         activeStaffCount: activeStaffRes.rows[0]?.count ?? 0,
       },
@@ -406,6 +431,8 @@ export async function registerDashboardAndNotificationRoutes(
         courierTier: o.courier_tier_snapshot,
         awb: o.awb_tracking_number,
         shippingProvince: o.shipping_province,
+        productName: o.product_name ?? undefined,
+        image: o.product_image ?? undefined,
         createdAt: new Date(o.created_at).toISOString(),
         createdAtWib: formatDateWib(o.created_at, false),
       })),

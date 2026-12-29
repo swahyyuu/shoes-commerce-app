@@ -25,6 +25,7 @@ import { appendAuditLog } from "../audit.js";
 import { emitOpsNotification } from "../notifications.js";
 import { buildCsv } from "../csv.js";
 import type { StaffAuthRealm } from "../auth-realm.js";
+import { lowStockVariantSql, outOfStockVariantSql } from "../kpi-predicates.js";
 import {
   assertTypedConfirmation,
   extractTypedConfirmationToken,
@@ -544,20 +545,35 @@ export async function registerProductsRoutes(
         allVarsByProd.set(v.product_id, list);
       }
     }
+    const [lowStockKpiRes, outOfStockVarRes] = await Promise.all([
+      deps.pool.query<{ variants_count: number; products_count: number }>(
+        `SELECT
+           COUNT(*)::int AS variants_count,
+           COUNT(DISTINCT p.id)::int AS products_count
+         FROM commerce.product_variants pv
+         JOIN commerce.products p ON p.id = pv.product_id
+         WHERE ${lowStockVariantSql("p", "pv")}`
+      ),
+      deps.pool.query<{ variants_count: number }>(
+        `SELECT COUNT(*)::int AS variants_count
+         FROM commerce.product_variants pv
+         JOIN commerce.products p ON p.id = pv.product_id
+         WHERE ${outOfStockVariantSql("p", "pv")}`
+      ),
+    ]);
+
     const kpis = {
       total: allProdRes.rows.length,
       active: allProdRes.rows.filter((p) => !p.is_draft).length,
       drafts: allProdRes.rows.filter((p) => Boolean(p.is_draft)).length,
-      lowStock: allProdRes.rows.filter((p) => {
-        if (p.is_draft) return false;
-        const vs = allVarsByProd.get(p.id) ?? [];
-        return vs.some((v) => v.stock_available > 0 && v.stock_available <= v.low_stock_threshold);
-      }).length,
+      lowStock: lowStockKpiRes.rows[0]?.products_count ?? 0,
+      lowStockVariants: lowStockKpiRes.rows[0]?.variants_count ?? 0,
       outOfStock: allProdRes.rows.filter((p) => {
         if (p.is_draft) return false;
         const vs = allVarsByProd.get(p.id) ?? [];
         return vs.reduce((sum, v) => sum + v.stock_available, 0) === 0;
       }).length,
+      outOfStockVariants: outOfStockVarRes.rows[0]?.variants_count ?? 0,
     };
 
     if (prodRes.rows.length === 0) {

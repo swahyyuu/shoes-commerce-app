@@ -33,7 +33,7 @@ describe("v1.6.0 Wave 1 Ops frontend utilities", () => {
     ]);
     expect(outOfStock).toEqual({
       totalStock: 0,
-      lowVariantCount: 2,
+      lowVariantCount: 0,
       status: "out",
       label: "0 pairs · Out of Stock",
       tone: "danger",

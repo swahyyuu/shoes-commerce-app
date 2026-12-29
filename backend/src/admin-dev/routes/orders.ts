@@ -26,6 +26,7 @@ import {
 } from "../../common/index.js";
 import { appendAuditLog } from "../audit.js";
 import type { StaffAuthRealm } from "../auth-realm.js";
+import { unprocessedPaidOrderSql } from "../kpi-predicates.js";
 import {
   assertTypedConfirmation,
   extractTypedConfirmationToken,
@@ -185,10 +186,13 @@ export async function registerOrdersRoutes(
     const where: string[] = [];
 
     if (query.status && query.status.length > 0) {
-      params.push(query.status);
       if (query.status.includes("refunded")) {
+        params.push(query.status);
         where.push(`(o.status = ANY($${params.length}::text[]) OR o.payment_status = 'refunded')`);
+      } else if (query.status.length === 1 && query.status[0] === "paid") {
+        where.push(unprocessedPaidOrderSql("o"));
       } else {
+        params.push(query.status);
         where.push(`o.status = ANY($${params.length}::text[])`);
       }
     }
@@ -284,13 +288,16 @@ export async function registerOrdersRoutes(
     const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
     const orderDir = query.sort === "oldest" ? "ASC" : "DESC";
 
-    const [countRes, kpiRes, tabCountsRes] = await Promise.all([
+    const [countRes, kpiRes, awaitingPackingRes, tabCountsRes] = await Promise.all([
       deps.pool.query<{ total: number }>(
         `SELECT COUNT(*)::int AS total FROM commerce.orders o ${whereSql}`,
         params
       ),
       deps.pool.query<{ status: string; count: number }>(
         "SELECT status, COUNT(*)::int AS count FROM commerce.orders GROUP BY status"
+      ),
+      deps.pool.query<{ count: number }>(
+        `SELECT COUNT(*)::int AS count FROM commerce.orders o WHERE ${unprocessedPaidOrderSql("o")}`
       ),
       deps.pool.query<{ ticket_review: number; storefront: number }>(
         `SELECT
@@ -347,7 +354,7 @@ export async function registerOrdersRoutes(
       [...params, query.pageSize, offset]
     );
 
-    const awaitingPacking = statusCounts.get("paid") ?? 0;
+    const awaitingPacking = awaitingPackingRes.rows[0]?.count ?? 0;
 
     return {
       page: safePage,

@@ -2204,60 +2204,79 @@ export function AdminTicketDetailPage() {
           {/* Status Change History Timeline (Visible to Basic Admin, Admin Manager & Developer) */}
           <div
             data-testid="ticket-status-history-card"
-            className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 space-y-3"
+            className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden flex flex-col"
           >
-            <div className="flex items-center gap-2">
-              <History className="w-4 h-4 text-[var(--text-secondary)] shrink-0" aria-hidden="true" />
-              <h2 className="text-[14px] font-bold">Status Change History</h2>
-            </div>
-            <ol
-              aria-label="Status change history"
-              className="relative space-y-3.5 pl-5 before:content-[''] before:absolute before:left-[6px] before:top-2 before:bottom-2 before:w-[2px] before:bg-[var(--border-subtle)]"
+            <div
+              data-testid="ticket-status-history-header"
+              className="sticky top-0 z-10 flex items-center justify-between gap-2 px-4 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
             >
-              {statusHistory.map((entry, idx) => {
-                const isLatest = idx === statusHistory.length - 1;
-                const roleLabel = formatActorRoleLabel(entry.actorRole);
-                return (
-                  <li
-                    key={entry.id}
-                    data-testid="status-history-item"
-                    className="relative space-y-1 text-[12px]"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`absolute -left-5 top-1 w-3.5 h-3.5 rounded-full border-2 ${
-                        isLatest
-                          ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)]"
-                          : "border-[var(--border-strong)] bg-[var(--bg-elevated)]"
-                      }`}
-                    />
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-semibold text-[var(--text-primary)]">
-                        {entry.fromStatus
-                          ? `${formatHistoryStatusLabel(entry.fromStatus)} → ${formatHistoryStatusLabel(entry.toStatus)}`
-                          : `Opened (${formatHistoryStatusLabel(entry.toStatus)})`}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[var(--text-secondary)] font-medium">
-                        {entry.actorDisplayName}
-                      </span>
-                      <StatusBadge tone={actorRoleBadgeTone(roleLabel)}>
-                        {roleLabel}
-                      </StatusBadge>
-                    </div>
-                    {entry.note && (
-                      <p className="text-[11.5px] text-[var(--text-muted)] leading-snug">
-                        {entry.note}
+              <div className="flex items-center gap-2 min-w-0">
+                <History className="w-4 h-4 text-[var(--text-secondary)] shrink-0" aria-hidden="true" />
+                <h2 className="text-[14px] font-bold truncate">Status Change History</h2>
+              </div>
+              <span
+                data-testid="ticket-status-history-count"
+                className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono-num text-[11px] font-semibold text-[var(--text-secondary)] shrink-0"
+              >
+                {statusHistory.length} {statusHistory.length === 1 ? "event" : "events"}
+              </span>
+            </div>
+            <div
+              data-testid="ticket-status-history-scroll"
+              tabIndex={0}
+              role="region"
+              aria-label="Status change history timeline"
+              className="max-h-[320px] sm:max-h-[380px] overflow-y-auto overscroll-contain px-4 py-3 pr-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand-primary-aa)]"
+            >
+              <ol
+                aria-label="Status change history"
+                className="relative space-y-3.5 pl-5 before:content-[''] before:absolute before:left-[6px] before:top-2 before:bottom-2 before:w-[2px] before:bg-[var(--border-subtle)]"
+              >
+                {statusHistory.map((entry, idx) => {
+                  const isLatest = idx === statusHistory.length - 1;
+                  const roleLabel = formatActorRoleLabel(entry.actorRole);
+                  return (
+                    <li
+                      key={entry.id}
+                      data-testid="status-history-item"
+                      className="relative space-y-1 text-[12px]"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`absolute -left-5 top-1 w-3.5 h-3.5 rounded-full border-2 ${
+                          isLatest
+                            ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)]"
+                            : "border-[var(--border-strong)] bg-[var(--bg-elevated)]"
+                        }`}
+                      />
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          {entry.fromStatus
+                            ? `${formatHistoryStatusLabel(entry.fromStatus)} → ${formatHistoryStatusLabel(entry.toStatus)}`
+                            : `Opened (${formatHistoryStatusLabel(entry.toStatus)})`}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[var(--text-secondary)] font-medium">
+                          {entry.actorDisplayName}
+                        </span>
+                        <StatusBadge tone={actorRoleBadgeTone(roleLabel)}>
+                          {roleLabel}
+                        </StatusBadge>
+                      </div>
+                      {entry.note && (
+                        <p className="text-[11.5px] text-[var(--text-muted)] leading-snug">
+                          {entry.note}
+                        </p>
+                      )}
+                      <p className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                        {formatDateWib(entry.createdAt, true)}
                       </p>
-                    )}
-                    <p className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                      {formatDateWib(entry.createdAt, true)}
-                    </p>
-                  </li>
-                );
-              })}
-            </ol>
+                    </li>
+                  );
+                })}
+              </ol>
+            </div>
           </div>
 
           <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 space-y-3">

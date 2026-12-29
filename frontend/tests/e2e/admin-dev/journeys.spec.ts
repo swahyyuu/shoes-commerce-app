@@ -3672,4 +3672,186 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("J-34 @mock v1.11.0 Wave 1 — Scrollable ticket Status Change History, AUS-7R5K3B absent, Dashboard 4 KPI click-throughs & parity", async ({
+    page,
+  }, testInfo) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+    const isDesktop = testInfo.project.name.includes("desktop");
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    const spaGo = async (route: string) => {
+      await page.evaluate((path) => {
+        window.history.pushState({}, "", path);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, route);
+      await page.waitForTimeout(150);
+    };
+
+    const setThemeSettled = async (theme: "light" | "dark") => {
+      await page.evaluate((t) => {
+        document.documentElement.classList.add("theme-switching");
+        document.documentElement.setAttribute("data-theme", t);
+        void document.documentElement.offsetHeight;
+        document.documentElement.classList.remove("theme-switching");
+      }, theme);
+      await page.waitForTimeout(60);
+    };
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await setThemeSettled(theme);
+      const scan = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze();
+      const blocking = scan.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(
+        blocking.map((v) => `${v.id}: ${v.help}`),
+        `${label} (${theme}) axe violations`
+      ).toEqual([]);
+    };
+
+    // 1. Dashboard top 4 KPI cards + Top Footwear Models + Net Revenue chart + click-throughs
+    await expect(page.getByTestId("kpi-today-revenue")).toBeVisible();
+    await expect(page.getByTestId("kpi-unprocessed-orders")).toBeVisible();
+    await expect(page.getByTestId("kpi-low-stock-skus")).toBeVisible();
+    await expect(page.getByTestId("kpi-unread-chats")).toBeVisible();
+    await expect(page.getByTestId("dashboard-net-revenue-chart")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Top Footwear Models" })).toBeVisible();
+    await expect(page.getByTestId("kpi-low-stock-skus")).not.toContainText("≤ 5");
+
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1110-w1/ops-dashboard-reset-kpis.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:dashboard-w1", "light");
+      await assertCleanAxe("ops:dashboard-w1", "dark");
+      await setThemeSettled("light");
+    }
+
+    // Click-through: Unprocessed Paid Orders -> /admin/orders?status=paid (and confirm AUS-7R5K3B absent)
+    await page.getByTestId("kpi-unprocessed-orders").getByRole("link", { name: "Pack Now" }).click();
+    await expect(page).toHaveURL(/\/admin\/orders\?status=paid$/);
+    await expect(page.getByText("AUS-7R5K3B")).toHaveCount(0);
+    await spaGo("/admin/orders");
+    await expect(page.getByText("AUS-7R5K3B")).toHaveCount(0);
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1110-w1/ops-orders-no-stray-codes.png",
+        fullPage: false,
+      });
+    }
+
+    // Click-through: Low-Stock SKUs -> /admin/products?stockStatus=low
+    await spaGo("/admin/dashboard");
+    await page.getByTestId("kpi-low-stock-skus").getByRole("link", { name: "Review SKUs" }).click();
+    await expect(page).toHaveURL(/\/admin\/products\?stockStatus=low$/);
+
+    // Click-through: Unread Customer Chats -> /admin/chats/general?tab=unanswered
+    await spaGo("/admin/dashboard");
+    await page.getByTestId("kpi-unread-chats").getByRole("link", { name: "Open Inbox" }).click();
+    await expect(page).toHaveURL(/\/admin\/chats\/general\?tab=unanswered$/);
+    await expect(page.getByTestId("chats-filter-unanswered")).toHaveAttribute("aria-pressed", "true");
+
+    // 2. Scrollable Ticket Status Change History card (sticky header, overflow-y auto, keyboard scrollable, 0px horizontal overflow)
+    await spaGo("/admin/tickets/TKT-4M9K2P");
+    const historyCard = page.getByTestId("ticket-status-history-card");
+    const historyHeader = page.getByTestId("ticket-status-history-header");
+    const historyScroll = page.getByTestId("ticket-status-history-scroll");
+    await expect(historyCard).toBeVisible();
+    await expect(historyHeader).toContainText("Status Change History");
+    await expect(page.getByTestId("ticket-status-history-count")).toContainText(/events?/i);
+    await expect(historyScroll).toHaveAttribute("tabindex", "0");
+    await expect(historyScroll).toHaveCSS("overflow-y", /auto|scroll/);
+
+    // Verify keyboard focus & scrollability even with many entries (inject extra clones purely in DOM to verify bounded max-height)
+    const scrollMetrics = await historyScroll.evaluate((el) => {
+      const ol = el.querySelector("ol");
+      if (ol && ol.children.length > 0) {
+        const first = ol.children[0]!;
+        for (let i = 0; i < 8; i++) {
+          ol.appendChild(first.cloneNode(true));
+        }
+      }
+      el.focus();
+      const cs = getComputedStyle(el);
+      return {
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        maxHeight: cs.maxHeight,
+        horizOverflow: el.scrollWidth - el.clientWidth,
+        overflowY: cs.overflowY,
+      };
+    });
+    expect(scrollMetrics.overflowY).toMatch(/auto|scroll/);
+    expect(scrollMetrics.scrollHeight).toBeGreaterThan(scrollMetrics.clientHeight);
+    expect(scrollMetrics.horizOverflow).toBeLessThanOrEqual(0);
+    await page.keyboard.press("PageDown");
+    const afterKeyScrollTop = await historyScroll.evaluate((el) => el.scrollTop);
+    expect(afterKeyScrollTop).toBeGreaterThan(0);
+
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1110-w1/ops-ticket-history-scrollable.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:ticket-history-w1", "light");
+      await assertCleanAxe("ops:ticket-history-w1", "dark");
+      await setThemeSettled("light");
+
+      // CDP node/listener hygiene on dashboard filter popover
+      await spaGo("/admin/dashboard");
+      const cdp = await page.context().newCDPSession(page);
+      const getCounts = async () => {
+        const metrics = await cdp.send("Performance.getMetrics");
+        const map = new Map(metrics.metrics.map((m) => [m.name, m.value]));
+        return {
+          nodes: map.get("Nodes") ?? 0,
+          listeners: map.get("JSEventListeners") ?? 0,
+        };
+      };
+      await page.getByTestId("dashboard-revenue-kebab-btn").click();
+      await page.keyboard.press("Escape");
+      const before = await getCounts();
+      for (let i = 0; i < 5; i++) {
+        await page.getByTestId("dashboard-revenue-kebab-btn").click();
+        await page.keyboard.press("Escape");
+      }
+      const after = await getCounts();
+      expect(after.nodes - before.nodes, "CDP DOM nodes delta").toBeLessThanOrEqual(0);
+      expect(after.listeners - before.listeners, "CDP event listeners delta").toBeLessThanOrEqual(0);
+      await cdp.detach();
+
+      // J-27 instant modal mount check (transition-none, d=0px, tp=none)
+      await page.getByTestId("dashboard-revenue-kebab-btn").click();
+      const dialog = page.getByRole("dialog").first();
+      await expect(dialog).toBeVisible();
+      const tp = await dialog.evaluate((el) => getComputedStyle(el).transitionProperty);
+      expect(tp).toBe("none");
+      await page.keyboard.press("Escape");
+    } else {
+      await page.screenshot({
+        path: "../tmp/v1110-w1/ops-w1-mobile.png",
+        fullPage: false,
+      });
+    }
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow, `${testInfo.project.name} horizontal overflow`).toBeLessThanOrEqual(0);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

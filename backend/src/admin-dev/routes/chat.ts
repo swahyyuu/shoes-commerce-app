@@ -15,6 +15,7 @@ import {
 } from "../../common/index.js";
 import { appendAuditLog } from "../audit.js";
 import { buildCsv } from "../csv.js";
+import { unreadGeneralChatSql } from "../kpi-predicates.js";
 import {
   assertTypedConfirmation,
   extractTypedConfirmationToken,
@@ -93,9 +94,7 @@ export async function registerOpsChatRoutes(
     if (query.generalStatus === "open") {
       where.push("ct.status = 'open'");
     } else if (query.generalStatus === "unanswered") {
-      where.push(
-        "ct.status NOT IN ('resolved', 'closed') AND (ct.unanswered_since IS NOT NULL OR lm.sender_type = 'customer' OR (lm.id IS NULL AND ct.status = 'open'))"
-      );
+      where.push(unreadGeneralChatSql("ct", "lm"));
     } else if (query.generalStatus === "resolved") {
       where.push("ct.status IN ('resolved', 'closed')");
     }
@@ -106,9 +105,7 @@ export async function registerOpsChatRoutes(
     if (query.tab === "open") {
       where.push("ct.status = 'open'");
     } else if (query.tab === "unanswered") {
-      where.push(
-        "ct.status NOT IN ('resolved', 'closed') AND (ct.unanswered_since IS NOT NULL OR lm.sender_type = 'customer' OR (lm.id IS NULL AND ct.status = 'open'))"
-      );
+      where.push(unreadGeneralChatSql("ct", "lm"));
     } else if (query.tab === "assigned_focus") {
       where.push("ct.focus_staff_id IS NOT NULL");
     } else if (query.tab === "focus" || query.tab === "my_focus") {
@@ -173,7 +170,7 @@ export async function registerOpsChatRoutes(
          lm.body AS last_body,
          lm.sender_display_name AS last_sender_name,
          lm.sender_type AS last_sender_type,
-         CASE WHEN ct.status NOT IN ('resolved', 'closed') AND (ct.unanswered_since IS NOT NULL OR lm.sender_type = 'customer' OR (lm.id IS NULL AND ct.status = 'open')) THEN 1 ELSE 0 END::int AS unread_count
+         CASE WHEN ${unreadGeneralChatSql("ct", "lm")} THEN 1 ELSE 0 END::int AS unread_count
        FROM commerce.chat_threads ct
        JOIN auth_customer.users u ON u.id = ct.user_id
        LEFT JOIN commerce.products p ON p.id = ct.product_id

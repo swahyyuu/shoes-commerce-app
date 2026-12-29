@@ -443,6 +443,7 @@ export const opsLiveApi = {
         unprocessedOrdersCount: number;
         activeReturnsCount: number;
         lowStockVariantsCount: number;
+        lowStockProductsCount?: number;
         unreadChatsCount: number;
         activeStaffCount: number;
       };

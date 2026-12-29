@@ -441,7 +441,6 @@ async function runSeed() {
       { id: "ord_sbx_paid_02", tok: "tok_ord_paid_3N7Q5R", code: "AUS-3N7Q5R", status: "paid", payStatus: "paid", ch: "qris", prodIdx: 1, awb: null, dayOff: 1 },
       { id: "ord_sbx_pack_03", tok: "tok_ord_pack_6W2T9V", code: "AUS-6W2T9V", status: "packing", payStatus: "paid", ch: "gopay", prodIdx: 3, awb: null, dayOff: 2 },
       { id: "ord_sbx_ship_04", tok: "tok_ord_ship_4M9X1Z", code: "AUS-4M9X1Z", status: "shipped", payStatus: "paid", ch: "ovo", prodIdx: 7, awb: "JNE1092837465", dayOff: 4 },
-      { id: "ord_sbx_dlvd_05", tok: "tok_ord_dlvd_7R5K3B", code: "AUS-7R5K3B", status: "delivered", payStatus: "paid", ch: "va_mandiri", prodIdx: 8, awb: "SCP9988776655", dayOff: 6 },
       { id: "ord_sbx_canc_06", tok: "tok_ord_canc_2P8H6J", code: "AUS-2P8H6J", status: "cancelled", payStatus: "expired", ch: "alfamart", prodIdx: 2, awb: null, dayOff: 9 },
     ] as const;
 
@@ -455,7 +454,7 @@ async function runSeed() {
       const total = unitPrice + shipFee + svcFee + taxAmt;
       const createdAt = new Date(Date.UTC(2026, 11, 20 - o.dayOff, 5, 0, 0)).toISOString();
       const paidAt = o.payStatus === "paid" ? createdAt : null;
-      const deliveredAt = o.status === "delivered" ? new Date(Date.UTC(2026, 11, 18, 8, 0, 0)).toISOString() : null;
+      const deliveredAt: string | null = null;
 
       await client.query(
         `INSERT INTO commerce.orders (
@@ -490,41 +489,12 @@ async function runSeed() {
       );
     }
 
-    // Verified reviews, return request, support ticket, named-admin chat thread, notification
-    await client.query(
-      `INSERT INTO commerce.reviews (id, order_id, product_id, user_id, rating, comment, photos_json, media_urls, topics)
-       VALUES (
-         'rev_sbx_01','ord_sbx_dlvd_05',$1,$2,5,
-         'Super clean leather and true to EU size. Fast double-boxed delivery!',
-         $3::jsonb,$4::text[],$5::text[]
-       )
-       ON CONFLICT (id) DO UPDATE SET
-         product_id = EXCLUDED.product_id,
-         comment = EXCLUDED.comment,
-         photos_json = EXCLUDED.photos_json,
-         media_urls = EXCLUDED.media_urls,
-         topics = EXCLUDED.topics`,
-      [
-        SEED_PRODUCTS[0]!.id,
-        budi.id,
-        JSON.stringify(["/shoes-catalog/nike-air-force-1-low/01-hero.webp"]),
-        ["/shoes-catalog/nike-air-force-1-low/01-hero.webp"],
-        ["sizing_fit", "quality", "delivery"],
-      ]
-    );
-
-    await client.query(
-      `INSERT INTO commerce.return_exchange_requests (
-         id, request_code, order_id, order_item_id, user_id, request_type, reason, status
-       ) VALUES ('ret_sbx_01','RET-5N9Q1X','ord_sbx_dlvd_05','oit_ord_sbx_dlvd_05',$1,'size_exchange','Prefer half size up for thick socks','requested')
-       ON CONFLICT (id) DO NOTHING`,
-      [budi.id]
-    );
-
+    // Support ticket (no stray order code), named-admin chat thread, notification
+    // (rev_sbx_01 is inserted after ord_anl_01..30 exist so its FK always resolves on a fresh DB)
     await client.query(
       `INSERT INTO commerce.support_tickets (
          id, ticket_code, user_id, category, order_lookup_code, subject, message, status
-       ) VALUES ('tkt_sbx_01','TKT-4M2P9L',$1,'sizing','AUS-7R5K3B','Size chart confirmation','Could you confirm EU 42 insole length in cm for Compass Gazelle?','open')
+       ) VALUES ('tkt_sbx_01','TKT-4M2P9L',$1,'sizing',NULL,'Size chart confirmation','Could you confirm EU 42 insole length in cm for Compass Gazelle?','open')
        ON CONFLICT (id) DO NOTHING`,
       [budi.id]
     );
@@ -626,6 +596,30 @@ async function runSeed() {
         ]
       );
     }
+
+    // Verified review bound to delivered analytics order ord_anl_16 (placed after ord_anl_01..30 exist)
+    await client.query(
+      `INSERT INTO commerce.reviews (id, order_id, product_id, user_id, rating, comment, photos_json, media_urls, topics)
+       VALUES (
+         'rev_sbx_01','ord_anl_16',$1,$2,5,
+         'Super clean leather and true to EU size. Fast double-boxed delivery!',
+         $3::jsonb,$4::text[],$5::text[]
+       )
+       ON CONFLICT (id) DO UPDATE SET
+         order_id = EXCLUDED.order_id,
+         product_id = EXCLUDED.product_id,
+         comment = EXCLUDED.comment,
+         photos_json = EXCLUDED.photos_json,
+         media_urls = EXCLUDED.media_urls,
+         topics = EXCLUDED.topics`,
+      [
+        SEED_PRODUCTS[0]!.id,
+        budi.id,
+        JSON.stringify(["/shoes-catalog/nike-air-force-1-low/01-hero.webp"]),
+        ["/shoes-catalog/nike-air-force-1-low/01-hero.webp"],
+        ["sizing_fit", "quality", "delivery"],
+      ]
+    );
 
     // Additional verified reviews bound to distinct delivered analytics orders so live fanned review deck shows 5 real rows
     // plus 11 more idempotent flagship reviews (12 total on Air Force 1 Low spanning 1–5 stars, topics & WebP photos)

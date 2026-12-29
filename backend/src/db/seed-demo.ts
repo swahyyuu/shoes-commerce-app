@@ -43,6 +43,75 @@ async function createSampleWebpBuffer(label: string, accentHex: string): Promise
   return sharp(Buffer.from(svg)).webp({ quality: 82 }).toBuffer();
 }
 
+/** Known legacy stray demo records removed in v1.11.0 (BUG-1110-01). */
+const LEGACY_STRAY_ORDER_CODES = ["AUS-7R5K3B"] as const;
+const LEGACY_STRAY_ORDER_IDS = ["ord_sbx_dlvd_05"] as const;
+const LEGACY_STRAY_RETURN_IDS = ["ret_sbx_01"] as const;
+
+async function cleanupLegacyStrayDemoRows(client: import("pg").PoolClient): Promise<void> {
+  // Re-parent rev_sbx_01 to delivered analytics order ord_anl_16 so Air Force 1 keeps all 12 reviews
+  await client.query(
+    `UPDATE commerce.reviews
+     SET order_id = 'ord_anl_16'
+     WHERE order_id = ANY($1::text[])
+       AND EXISTS (SELECT 1 FROM commerce.orders WHERE id = 'ord_anl_16')`,
+    [LEGACY_STRAY_ORDER_IDS]
+  );
+
+  // Unlink legacy tickets referencing stray order codes (keeps tkt_sbx_01 intact for DB-role checks)
+  await client.query(
+    `UPDATE commerce.support_tickets
+     SET order_lookup_code = NULL,
+         order_id = CASE WHEN order_id = ANY($2::text[]) THEN NULL ELSE order_id END
+     WHERE order_lookup_code = ANY($1::text[]) OR order_id = ANY($2::text[])`,
+    [LEGACY_STRAY_ORDER_CODES, LEGACY_STRAY_ORDER_IDS]
+  );
+
+  await client.query(
+    `UPDATE commerce.support_tickets
+     SET linked_return_id = NULL
+     WHERE linked_return_id = ANY($1::text[])`,
+    [LEGACY_STRAY_RETURN_IDS]
+  );
+  await client.query(
+    `UPDATE commerce.support_tickets
+     SET reopened_from_return_id = NULL
+     WHERE reopened_from_return_id = ANY($1::text[])`,
+    [LEGACY_STRAY_RETURN_IDS]
+  );
+
+  await client.query(
+    `UPDATE commerce.orders
+     SET source_return_request_id = NULL
+     WHERE id = ANY($1::text[]) OR source_return_request_id = ANY($2::text[])`,
+    [LEGACY_STRAY_ORDER_IDS, LEGACY_STRAY_RETURN_IDS]
+  );
+
+  await client.query(
+    `DELETE FROM commerce.return_exchange_requests
+     WHERE id = ANY($1::text[]) OR order_id = ANY($2::text[])`,
+    [LEGACY_STRAY_RETURN_IDS, LEGACY_STRAY_ORDER_IDS]
+  );
+
+  await client.query(
+    `DELETE FROM commerce.notifications
+     WHERE body LIKE ANY($1::text[]) OR title LIKE ANY($1::text[])`,
+    [LEGACY_STRAY_ORDER_CODES.map((c) => `%${c}%`)]
+  );
+
+  await client.query(
+    `DELETE FROM commerce.order_items
+     WHERE order_id = ANY($1::text[])`,
+    [LEGACY_STRAY_ORDER_IDS]
+  );
+
+  await client.query(
+    `DELETE FROM commerce.orders
+     WHERE id = ANY($1::text[]) OR lookup_code = ANY($2::text[])`,
+    [LEGACY_STRAY_ORDER_IDS, LEGACY_STRAY_ORDER_CODES]
+  );
+}
+
 /**
  * Idempotent realistic showcase demo data seed (FR-1100-40).
  * Safe to re-run 2x: zero duplicate rows, never alters sari@aus.local dormant state,
@@ -188,6 +257,9 @@ export async function runDemoSeed(): Promise<{
     }
 
     await client.query("BEGIN");
+
+    // 2b. Remove known legacy stray demo rows (e.g. AUS-7R5K3B, orphan ret_sbx_01) idempotently
+    await cleanupLegacyStrayDemoRows(client);
 
     // 3. Ensure at least 2 real active product variant SKUs sit at/below low_stock_threshold (> 0)
     const lowStockTargets = [products[0]!.variant_id, products[1]!.variant_id];
