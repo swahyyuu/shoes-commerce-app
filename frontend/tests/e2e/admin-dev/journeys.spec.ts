@@ -3784,7 +3784,6 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
           ol.appendChild(first.cloneNode(true));
         }
       }
-      el.focus();
       const cs = getComputedStyle(el);
       return {
         scrollHeight: el.scrollHeight,
@@ -3797,9 +3796,15 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     expect(scrollMetrics.overflowY).toMatch(/auto|scroll/);
     expect(scrollMetrics.scrollHeight).toBeGreaterThan(scrollMetrics.clientHeight);
     expect(scrollMetrics.horizOverflow).toBeLessThanOrEqual(0);
+    await historyScroll.scrollIntoViewIfNeeded();
+    await historyScroll.focus();
+    await expect(historyScroll).toBeFocused();
     await page.keyboard.press("PageDown");
-    const afterKeyScrollTop = await historyScroll.evaluate((el) => el.scrollTop);
-    expect(afterKeyScrollTop).toBeGreaterThan(0);
+    await expect
+      .poll(async () => historyScroll.evaluate((el) => el.scrollTop), {
+        timeout: 5_000,
+      })
+      .toBeGreaterThan(0);
 
     if (isDesktop) {
       await page.screenshot({
