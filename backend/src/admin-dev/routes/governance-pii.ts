@@ -11,6 +11,7 @@ import {
   PiiBreakGlassRequestSchema,
 } from "@aus/shared/contracts/governance";
 import { formatDateWib } from "@aus/shared/utils/format";
+import { ALPHA_NAME_REGEX } from "@aus/shared/utils/inputGuards";
 import {
   AppError,
   decryptPii,
@@ -227,7 +228,12 @@ const StaffListQuerySchema = z.object({
 
 const StaffVerificationCodeRequestSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
-  fullName: z.string().trim().max(80).optional(),
+  fullName: z
+    .string()
+    .trim()
+    .max(80)
+    .regex(ALPHA_NAME_REGEX, "Full name may only contain letters, spaces, apostrophes, hyphens, and periods")
+    .optional(),
 });
 
 const StaffUsernameSchema = z
@@ -238,7 +244,12 @@ const StaffUsernameSchema = z
   .regex(/^[a-z0-9._-]+$/i, "Username may only contain letters, numbers, dot, underscore, or hyphen");
 
 const CreateStaffSchema = z.object({
-  fullName: z.string().trim().min(2).max(80),
+  fullName: z
+    .string()
+    .trim()
+    .min(2)
+    .max(80)
+    .regex(ALPHA_NAME_REGEX, "Full name may only contain letters, spaces, apostrophes, hyphens, and periods"),
   username: StaffUsernameSchema.optional(),
   email: z.string().trim().toLowerCase().email(),
   role: StaffRoleSchema.optional(),
@@ -256,7 +267,13 @@ const PiiCustomerSearchQuerySchema = z.object({
 
 const UpdateStaffSchema = z
   .object({
-    fullName: z.string().trim().min(2).max(80).optional(),
+    fullName: z
+      .string()
+      .trim()
+      .min(2)
+      .max(80)
+      .regex(ALPHA_NAME_REGEX, "Full name may only contain letters, spaces, apostrophes, hyphens, and periods")
+      .optional(),
     role: StaffRoleSchema.optional(),
     status: z.enum(["active", "suspended"]).optional(),
     resetTotp: z.boolean().optional(),

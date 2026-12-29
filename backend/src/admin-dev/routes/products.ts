@@ -8,6 +8,7 @@ import {
   type ActivityCategory,
 } from "@aus/shared/contracts/common";
 import { slugify } from "@aus/shared/utils/format";
+import { strictNumberSchema } from "@aus/shared/utils/inputGuards";
 import {
   AppError,
   escapeLike,
@@ -90,14 +91,14 @@ const ProductsListQuerySchema = z.object({
 const VariantInputSchema = z.object({
   id: z.string().min(8).max(40).optional(),
   colorway: z.string().trim().min(1).max(60),
-  sizeEu: z.number().min(35).max(48),
+  sizeEu: strictNumberSchema("EU Size", { allowDecimal: true, int: false, min: 35, max: 48 }),
   sizeUs: z.string().trim().min(1).max(10).optional(),
   sizeUk: z.string().trim().min(1).max(10).optional(),
   sizeCm: z.string().trim().min(1).max(10).optional(),
-  priceIdr: z.number().int().positive(),
-  salePriceIdr: z.number().int().positive().nullable().optional(),
-  stockAvailable: z.number().int().nonnegative(),
-  lowStockThreshold: z.number().int().nonnegative().default(5),
+  priceIdr: strictNumberSchema("Price (IDR)", { int: true, min: 1 }),
+  salePriceIdr: strictNumberSchema("Sale Price (IDR)", { int: true, min: 1 }).nullable().optional(),
+  stockAvailable: strictNumberSchema("Stock Available", { int: true, min: 0 }),
+  lowStockThreshold: strictNumberSchema("Low-Stock Threshold", { int: true, min: 0 }).default(5),
 });
 
 const CreateProductSchema = z.object({
@@ -115,8 +116,8 @@ const CreateProductSchema = z.object({
   gender: GenderSchema,
   activityCategory: ActivityCategorySchema.default("casual_lifestyle"),
   description: z.string().trim().min(10).max(2000),
-  weightGrams: z.number().int().min(100).max(5000).default(950),
-  lowStockThreshold: z.number().int().min(0).max(500).nullable().optional(),
+  weightGrams: strictNumberSchema("Weight (grams)", { int: true, min: 100, max: 5000 }).default(950),
+  lowStockThreshold: strictNumberSchema("Low-Stock Threshold", { int: true, min: 0, max: 500 }).nullable().optional(),
   images: z.array(z.string().min(1)).max(6).default(["/shoes-catalog/nike-air-force-1-low/01-hero.webp"]),
   isDraft: z.boolean().default(false),
   variants: z.array(VariantInputSchema).min(1),
@@ -129,8 +130,8 @@ const UpdateProductSchema = z.object({
   gender: GenderSchema.optional(),
   activityCategory: ActivityCategorySchema.optional(),
   description: z.string().trim().min(10).max(2000).optional(),
-  weightGrams: z.number().int().min(100).max(5000).optional(),
-  lowStockThreshold: z.number().int().min(0).max(500).nullable().optional(),
+  weightGrams: strictNumberSchema("Weight (grams)", { int: true, min: 100, max: 5000 }).optional(),
+  lowStockThreshold: strictNumberSchema("Low-Stock Threshold", { int: true, min: 0, max: 500 }).nullable().optional(),
   images: z.array(z.string().min(1)).max(6).optional(),
   isDraft: z.boolean().optional(),
   restore: z.boolean().optional(),
@@ -661,6 +662,19 @@ export async function registerProductsRoutes(
       throw new AppError(409, "DUPLICATE_SKU", `SKU Base Code "${resolvedSku}" already exists`);
     }
 
+    const createVariantKeys = new Set<string>();
+    for (const v of body.variants) {
+      const key = `${v.colorway.trim().toLowerCase()}::${v.sizeEu}`;
+      if (createVariantKeys.has(key)) {
+        throw new AppError(
+          409,
+          "DUPLICATE_VARIANT",
+          `Duplicate variant option for "${v.colorway}" EU ${v.sizeEu}`
+        );
+      }
+      createVariantKeys.add(key);
+    }
+
     const productId = `prd_${generateNonSequentialId(18)}`;
     const publicIds = generatePublicProductIdPair();
     const seoSlug = slugify(body.name);
@@ -837,51 +851,82 @@ export async function registerProductsRoutes(
         );
 
         if (body.variants) {
+          const seenKeys = new Set<string>();
+          for (const v of body.variants) {
+            const key = `${v.colorway.trim().toLowerCase()}::${v.sizeEu}`;
+            if (seenKeys.has(key)) {
+              throw new AppError(
+                409,
+                "DUPLICATE_VARIANT",
+                `Duplicate variant option for "${v.colorway}" EU ${v.sizeEu}`
+              );
+            }
+            seenKeys.add(key);
+          }
+
           for (const v of body.variants) {
             const sizes = deriveSizes(v.sizeEu, v);
             if (v.id) {
-              const updVar = await client.query(
-                `UPDATE commerce.product_variants
-                 SET colorway = $3,
-                     size_eu = $4,
-                     size_us = $5,
-                     size_uk = $6,
-                     size_cm = $7,
-                     price_idr = $8,
-                     sale_price_idr = $9,
-                     stock_available = $10,
-                     low_stock_threshold = $11,
-                     updated_at = NOW()
-                 WHERE id = $1 AND product_id = $2`,
-                [
-                  v.id,
-                  existing.id,
-                  v.colorway,
-                  v.sizeEu,
-                  sizes.sizeUs,
-                  sizes.sizeUk,
-                  sizes.sizeCm,
-                  v.priceIdr,
-                  v.salePriceIdr ?? null,
-                  v.stockAvailable,
-                  v.lowStockThreshold,
-                ]
-              );
-              if ((updVar.rowCount ?? 0) === 0) {
-                throw new AppError(404, "VARIANT_NOT_FOUND", `Variant ${v.id} does not belong to product`);
+              try {
+                const updVar = await client.query(
+                  `UPDATE commerce.product_variants
+                   SET colorway = $3,
+                       size_eu = $4,
+                       size_us = $5,
+                       size_uk = $6,
+                       size_cm = $7,
+                       price_idr = $8,
+                       sale_price_idr = $9,
+                       stock_available = $10,
+                       low_stock_threshold = $11,
+                       updated_at = NOW()
+                   WHERE id = $1 AND product_id = $2`,
+                  [
+                    v.id,
+                    existing.id,
+                    v.colorway,
+                    v.sizeEu,
+                    sizes.sizeUs,
+                    sizes.sizeUk,
+                    sizes.sizeCm,
+                    v.priceIdr,
+                    v.salePriceIdr ?? null,
+                    v.stockAvailable,
+                    v.lowStockThreshold,
+                  ]
+                );
+                if ((updVar.rowCount ?? 0) === 0) {
+                  throw new AppError(404, "VARIANT_NOT_FOUND", `Variant ${v.id} does not belong to product`);
+                }
+              } catch (err) {
+                if ((err as { code?: string }).code === "23505") {
+                  throw new AppError(
+                    409,
+                    "DUPLICATE_VARIANT",
+                    `Variant "${v.colorway}" EU ${v.sizeEu} already exists on this product`
+                  );
+                }
+                throw err;
               }
             } else {
+              const dupVar = await client.query<{ id: string }>(
+                `SELECT id FROM commerce.product_variants
+                 WHERE product_id = $1 AND LOWER(colorway) = LOWER($2) AND size_eu = $3
+                 LIMIT 1`,
+                [existing.id, v.colorway, v.sizeEu]
+              );
+              if (dupVar.rows[0]) {
+                throw new AppError(
+                  409,
+                  "DUPLICATE_VARIANT",
+                  `Variant "${v.colorway}" EU ${v.sizeEu} already exists on this product`
+                );
+              }
               await client.query(
                 `INSERT INTO commerce.product_variants (
                    id, product_id, colorway, size_eu, size_us, size_uk, size_cm,
                    price_idr, sale_price_idr, stock_available, stock_reserved, low_stock_threshold
-                 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$11)
-                 ON CONFLICT (product_id, colorway, size_eu) DO UPDATE SET
-                   price_idr = EXCLUDED.price_idr,
-                   sale_price_idr = EXCLUDED.sale_price_idr,
-                   stock_available = EXCLUDED.stock_available,
-                   low_stock_threshold = EXCLUDED.low_stock_threshold,
-                   updated_at = NOW()`,
+                 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$11)`,
                 [
                   `var_${generateNonSequentialId(18)}`,
                   existing.id,

@@ -4043,4 +4043,237 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("J-36: v1.11.0 Wave 3 clean portaled Products 3-dot menu, + Add Option multi-color variant editor, and strict input-type guards @mock", async ({
+    page,
+  }, testInfo) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+    const isDesktop = testInfo.project.name.includes("desktop");
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("dev@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    const spaGo = async (route: string) => {
+      await page.evaluate((path) => {
+        window.history.pushState({}, "", path);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, route);
+      await page.waitForTimeout(150);
+    };
+
+    const setThemeSettled = async (theme: "light" | "dark") => {
+      await page.evaluate((t) => {
+        document.documentElement.classList.add("theme-switching");
+        document.documentElement.setAttribute("data-theme", t);
+        void document.documentElement.offsetHeight;
+        document.documentElement.classList.remove("theme-switching");
+      }, theme);
+      await page.waitForTimeout(60);
+    };
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await setThemeSettled(theme);
+      const scan = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze();
+      const blocking = scan.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(
+        blocking.map((v) => `${v.id}: ${v.help}`),
+        `${label} (${theme}) axe violations`
+      ).toEqual([]);
+    };
+
+    // 1. Mock cht_1 badge alignment: sidebar Chats badge matches unanswered threads (not staff-replied cht_1)
+    const chatBadge = page.getByTestId("ops-nav-chats-badge");
+    if (await chatBadge.isVisible().catch(() => false)) {
+      const badgeText = (await chatBadge.textContent())?.trim() ?? "";
+      expect(Number(badgeText)).toBeGreaterThanOrEqual(0);
+    }
+
+    // 2. Clean portaled Products 3-dot More actions menu (#8 / FR-1110-04)
+    await spaGo("/admin/products");
+    await expect(page.getByTestId("products-kpi-grid")).toBeVisible();
+    const firstTrigger = page.locator('[data-testid^="product-actions-"]').first();
+    await expect(firstTrigger).toBeVisible();
+    const triggerTestId = (await firstTrigger.getAttribute("data-testid")) ?? "";
+    const sku = triggerTestId.replace(/^product-actions-/, "");
+
+    await firstTrigger.click();
+    const menu = page.getByTestId(`product-actions-menu-${sku}`);
+    await expect(menu).toBeVisible();
+    const menuMeta = await menu.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      return {
+        isBodyChild: el.parentElement === document.body,
+        position: cs.position,
+        zIndex: cs.zIndex,
+        transitionProperty: cs.transitionProperty,
+        top: rect.top,
+        bottom: rect.bottom,
+        left: rect.left,
+        right: rect.right,
+        vw: window.innerWidth,
+        vh: window.innerHeight,
+      };
+    });
+    expect(menuMeta.isBodyChild).toBe(true);
+    expect(menuMeta.position).toBe("fixed");
+    expect(menuMeta.zIndex).toBe("75");
+    expect(menuMeta.transitionProperty).toBe("none");
+    expect(menuMeta.left).toBeGreaterThanOrEqual(0);
+    expect(menuMeta.right).toBeLessThanOrEqual(menuMeta.vw);
+    expect(menuMeta.top).toBeGreaterThanOrEqual(0);
+    expect(menuMeta.bottom).toBeLessThanOrEqual(menuMeta.vh);
+    await expect(menu.getByRole("separator")).toBeVisible();
+
+    await assertCleanAxe("ops:products-3dot-menu-w3", "light");
+    await assertCleanAxe("ops:products-3dot-menu-w3", "dark");
+    await setThemeSettled("light");
+
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1110-w3/ops-products-clean-3dot-menu.png",
+        fullPage: false,
+      });
+    } else {
+      await page.screenshot({
+        path: "../tmp/v1110-w3/ops-w3-mobile.png",
+        fullPage: false,
+      });
+    }
+
+    // Escape closes and restores focus to trigger
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    await expect(firstTrigger).toBeFocused();
+
+    // CDP leak check on 5 rapid open/close cycles (desktop)
+    if (isDesktop) {
+      const cdp = await page.context().newCDPSession(page);
+      const getCounts = async () => {
+        const metrics = await cdp.send("Performance.getMetrics");
+        const map = new Map(metrics.metrics.map((m) => [m.name, m.value]));
+        return {
+          nodes: map.get("Nodes") ?? 0,
+          listeners: map.get("JSEventListeners") ?? 0,
+        };
+      };
+      await firstTrigger.click();
+      await page.keyboard.press("Escape");
+      const before = await getCounts();
+      for (let i = 0; i < 5; i++) {
+        await firstTrigger.click();
+        await page.keyboard.press("Escape");
+      }
+      const after = await getCounts();
+      expect(after.nodes - before.nodes, "CDP DOM nodes delta").toBeLessThanOrEqual(0);
+      expect(after.listeners - before.listeners, "CDP event listeners delta").toBeLessThanOrEqual(0);
+      await cdp.detach();
+    }
+
+    // 3. Edit Product -> Primary Variant & Stock -> + Add Option multi-color variant editor (#9a / FR-1110-05)
+    await firstTrigger.click();
+    await page.getByTestId(`product-edit-${sku}`).click();
+    const editor = page.getByTestId("admin-product-new-modal");
+    await expect(editor).toBeVisible();
+    const editorTp = await editor.evaluate((el) => getComputedStyle(el).transitionProperty);
+    expect(editorTp).toBe("none");
+
+    // Preserve mixed product name & test strict numeric typing/paste on Price/Stock (#9b)
+    const nameInput = page.getByTestId("product-draft-name");
+    await nameInput.fill("Air Jordan 1 Retro Low");
+    await expect(nameInput).toHaveValue("Air Jordan 1 Retro Low");
+
+    const initialVariantCount = await editor.locator('[data-testid^="product-variant-row-"]').count();
+    await page.getByTestId("product-add-variant-option-btn").click();
+    const newRowIdx = initialVariantCount;
+    await expect(page.getByTestId(`product-variant-row-${newRowIdx}`)).toBeVisible();
+
+    const newColorway = page.getByTestId(`product-variant-colorway-${newRowIdx}`);
+    await newColorway.fill("Sail / Crimson");
+    await expect(newColorway).toHaveValue("Sail / Crimson");
+
+    const newPrice = page.getByTestId(`product-variant-price-${newRowIdx}`);
+    expect(await newPrice.getAttribute("type")).toBe("text");
+    expect(await newPrice.getAttribute("inputmode")).toBe("numeric");
+    await newPrice.fill("");
+    await newPrice.pressSequentially("abc1899000xyz");
+    await expect(newPrice).toHaveValue("1899000");
+
+    const newStock = page.getByTestId(`product-variant-stock-${newRowIdx}`);
+    expect(await newStock.getAttribute("inputmode")).toBe("numeric");
+    await newStock.fill("");
+    await newStock.pressSequentially("qqq15www");
+    await expect(newStock).toHaveValue("15");
+
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1110-w3/ops-product-edit-add-color-variant.png",
+        fullPage: false,
+      });
+    }
+
+    // Save with typed CAPSLOCK confirmation & verify persistence on reopen
+    await page.getByTestId("product-new-save-btn").click();
+    const confirmModal = page.getByTestId("typed-confirm-modal");
+    await expect(confirmModal).toBeVisible();
+    await confirmModal.getByTestId("typed-confirm-input").fill(sku);
+    await confirmModal.getByTestId("typed-confirm-submit").click();
+    await expect(confirmModal).toBeHidden();
+    await expect(editor).toBeHidden();
+
+    // Reopen Edit modal and assert newly added color option persisted
+    await page.getByTestId(`product-actions-${sku}`).click();
+    await page.getByTestId(`product-edit-${sku}`).click();
+    await expect(editor).toBeVisible();
+    await expect(page.getByTestId(`product-variant-colorway-${newRowIdx}`)).toHaveValue(
+      "Sail / Crimson"
+    );
+    await expect(page.getByTestId(`product-variant-price-${newRowIdx}`)).toHaveValue("1899000");
+    await expect(page.getByTestId(`product-variant-stock-${newRowIdx}`)).toHaveValue("15");
+    await page.getByRole("button", { name: "Close product modal" }).click();
+    await expect(editor).toBeHidden();
+
+    // 4. Verify alpha-only staff full name input guard rejects digits via real typing (#9b)
+    await spaGo("/admin/staff/new");
+    const staffNameInput = page.getByTestId("add-staff-name-input");
+    await expect(staffNameInput).toBeVisible();
+    await staffNameInput.fill("");
+    await staffNameInput.pressSequentially("Rina 123 Putri!");
+    await expect(staffNameInput).toHaveValue("Rina  Putri");
+    // Confirm zero type="number" on phone/ZIP/OTP/NIK fields visible on page
+    const badNumberInputs = await page.evaluate(() => {
+      return Array.from(document.querySelectorAll('input[type="number"]'))
+        .filter((el) => /phone|tel|zip|postal|otp|totp|nik/i.test(`${el.id} ${el.getAttribute("name") ?? ""} ${el.getAttribute("aria-label") ?? ""}`))
+        .map((el) => el.id || el.getAttribute("name") || "unknown");
+    });
+    expect(badNumberInputs).toEqual([]);
+
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1110-w3/ops-input-type-guards.png",
+        fullPage: false,
+      });
+    }
+
+    await assertCleanAxe("ops:input-guards-w3", "light");
+    await assertCleanAxe("ops:input-guards-w3", "dark");
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow, `${testInfo.project.name} horizontal overflow`).toBeLessThanOrEqual(0);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

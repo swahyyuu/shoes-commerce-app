@@ -22,6 +22,14 @@ import {
 } from "@common/components/States";
 import { formatDateWib, formatIdr } from "@common/format";
 import {
+  alphaInputProps,
+  decimalInputProps,
+  numericInputProps,
+  sanitizeAlphaInput,
+  sanitizeDecimalInput,
+  sanitizeNumericInput,
+} from "@common/utils/inputGuards";
+import {
   DEFAULT_COUPON_SETTINGS,
   DEFAULT_PROMO_RULES,
   DEFAULT_RETURN_POLICY,
@@ -1838,8 +1846,9 @@ export function AdminStaffNewPage({ devMode = false }: { devMode?: boolean }) {
             <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">Full Name</span>
             <input
               data-testid="add-staff-name-input"
+              {...alphaInputProps((next) => setFullName(next), 80)}
               value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
+              onChange={(e) => setFullName(sanitizeAlphaInput(e.target.value).slice(0, 80))}
               placeholder="e.g., Eka Putra"
               className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
             />
@@ -3929,7 +3938,21 @@ export function DevFeesPage() {
           </label>
           <div>
             <label htmlFor="dev-ppn-rate" className="block text-[12px] font-medium mb-1">Tax (PPN) Rate %</label>
-            <input id="dev-ppn-rate" type="number" min={0} max={50} value={draft.taxRatePercent} onChange={(e) => setDraft({ ...draft, taxRatePercent: Number(e.target.value) })} className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num" />
+            <input
+              id="dev-ppn-rate"
+              {...decimalInputProps(
+                (next) => setDraft({ ...draft, taxRatePercent: Number(next) || 0 }),
+                2
+              )}
+              value={draft.taxRatePercent}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  taxRatePercent: Number(sanitizeDecimalInput(e.target.value, 2)) || 0,
+                })
+              }
+              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+            />
           </div>
           <div>
             <label htmlFor="dev-tax-mode" className="block text-[12px] font-medium mb-1">Tax Mode</label>
@@ -3940,7 +3963,20 @@ export function DevFeesPage() {
           </div>
           <div>
             <label htmlFor="dev-service-fee" className="block text-[12px] font-medium mb-1">Service Charge Value</label>
-            <input id="dev-service-fee" type="number" min={0} value={draft.serviceChargeValue} onChange={(e) => setDraft({ ...draft, serviceChargeValue: Number(e.target.value) })} className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num" />
+            <input
+              id="dev-service-fee"
+              {...numericInputProps((next) =>
+                setDraft({ ...draft, serviceChargeValue: Number(next) || 0 })
+              )}
+              value={draft.serviceChargeValue}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  serviceChargeValue: Number(sanitizeNumericInput(e.target.value)) || 0,
+                })
+              }
+              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+            />
           </div>
           <div>
             <label htmlFor="dev-fee-reason" className="block text-[12px] font-medium mb-1">Change Reason</label>

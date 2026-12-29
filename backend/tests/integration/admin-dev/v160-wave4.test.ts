@@ -253,14 +253,28 @@ describe("v1.6.0 Wave 4: Staff/Admin Governance, Self-Action Guard, Tax (CONFIRM
       expect(r.statusCode).toBe(403);
     }
 
-    // Provision pending ordinary admin with formula-like name to test CSV formula neutralization
+    // Reject formula-like characters in strict alpha-only fullName (v1.11.0 Decision 3A)
     const inviteEmail = `w4-${generateNonSequentialId(16).slice(0, 6).toLowerCase()}@aus.local`;
-    const createdRes = await ctx.app.inject({
+    const formulaRejected = await ctx.app.inject({
       method: "POST",
       url: "/api/ops/staff",
       headers: { cookie: managerCookie },
       payload: {
         fullName: "=CMD('whoami')",
+        email: inviteEmail,
+        role: "ordinary_admin",
+        typedConfirmationToken: inviteEmail,
+      },
+    });
+    expect(formulaRejected.statusCode).toBe(422);
+
+    // Provision pending ordinary admin with clean alpha name to verify resend-invite & secret-free CSV export
+    const createdRes = await ctx.app.inject({
+      method: "POST",
+      url: "/api/ops/staff",
+      headers: { cookie: managerCookie },
+      payload: {
+        fullName: "Formula Check Staff",
         email: inviteEmail,
         role: "ordinary_admin",
         typedConfirmationToken: inviteEmail,

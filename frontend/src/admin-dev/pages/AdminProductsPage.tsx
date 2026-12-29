@@ -1,10 +1,16 @@
 import {
   ChevronLeft,
   ChevronRight,
+  Eye,
+  EyeOff,
   MoreHorizontal,
+  Pencil,
   Plus,
+  RotateCcw,
+  Trash2,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   ACTIVITY_CATEGORIES,
@@ -58,6 +64,9 @@ export function AdminProductsPage() {
       : "all";
 
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const menuTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const menuPortalRef = useRef<HTMLDivElement | null>(null);
   const [draftFilters, setDraftFilters] = useState<{
     origins: string[];
     genders: string[];
@@ -87,14 +96,79 @@ export function AdminProductsPage() {
     setPage(1);
   }, [q, originKey, genderKey, brandKey, categoryKey, stockKey, rowsPerPage]);
 
+  const closeMenu = useCallback((restoreFocus = false) => {
+    const prevId = openMenuId;
+    setOpenMenuId(null);
+    setMenuPos(null);
+    if (restoreFocus && prevId) {
+      menuTriggerRefs.current.get(prevId)?.focus();
+    }
+  }, [openMenuId]);
+
+  const computeMenuPosition = useCallback((productId: string) => {
+    const trigger = menuTriggerRefs.current.get(productId);
+    if (!trigger) return null;
+    const rect = trigger.getBoundingClientRect();
+    const menuWidth = 224;
+    const estimatedHeight = 196;
+    const margin = 8;
+    const left = Math.max(
+      margin,
+      Math.min(window.innerWidth - menuWidth - margin, rect.right - menuWidth)
+    );
+    const fitsBelow = rect.bottom + 6 + estimatedHeight <= window.innerHeight - margin;
+    const top = fitsBelow
+      ? rect.bottom + 6
+      : Math.max(margin, rect.top - estimatedHeight - 6);
+    return { top, left };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!openMenuId) return;
+    setMenuPos(computeMenuPosition(openMenuId));
+  }, [openMenuId, computeMenuPosition]);
+
   useEffect(() => {
     if (!openMenuId) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpenMenuId(null);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeMenu(true);
+      }
     };
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (menuPortalRef.current?.contains(target)) return;
+      const trigger = menuTriggerRefs.current.get(openMenuId);
+      if (trigger?.contains(target)) return;
+      closeMenu(false);
+    };
+    const onScroll = () => {
+      const trigger = menuTriggerRefs.current.get(openMenuId);
+      if (!trigger) {
+        closeMenu(false);
+        return;
+      }
+      const rect = trigger.getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) {
+        closeMenu(false);
+        return;
+      }
+      setMenuPos(computeMenuPosition(openMenuId));
+    };
+    const onResize = () => closeMenu(false);
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [openMenuId]);
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [openMenuId, closeMenu, computeMenuPosition]);
 
   const setParam = (key: string, val: string) => {
     const next = new URLSearchParams(searchParams);
@@ -166,8 +240,43 @@ export function AdminProductsPage() {
     categoryFilters.length +
     stockFilters.length;
 
+  const openEditModal = (p: OpsProduct) => {
+    closeMenu(false);
+    const v0 = p.variants[0];
+    updateProductDraft({
+      editingProductId: p.id,
+      name: p.name,
+      brand: p.brand,
+      brandOrigin: p.brandOrigin,
+      gender: p.gender,
+      activityCategory: p.activityCategory,
+      skuBaseCode: p.skuBaseCode,
+      description: p.description,
+      weightGrams: String(p.weightGrams),
+      colorway: v0?.colorway ?? "",
+      sizeEu: String(v0?.sizeEu ?? 42),
+      priceIdr: String(v0?.priceIdr ?? ""),
+      stockAvailable: String(v0?.stockAvailable ?? 0),
+      lowStockThreshold: String(v0?.lowStockThreshold ?? 5),
+      isDraft: Boolean(p.isDraft),
+      variants: p.variants.map((v) => ({
+        id: v.id,
+        colorway: v.colorway,
+        sizeEu: String(v.sizeEu),
+        priceIdr: String(v.priceIdr),
+        stockAvailable: String(v.stockAvailable),
+        lowStockThreshold: String(v.lowStockThreshold ?? 5),
+      })),
+    });
+    setProductModalOpen(true);
+  };
+
+  const activeMenuProduct = openMenuId
+    ? pageRows.find((p) => p.id === openMenuId) ?? null
+    : null;
+
   const handleToggleDraft = async (p: OpsProduct) => {
-    setOpenMenuId(null);
+    closeMenu(false);
     const nextDraft = !p.isDraft;
     if (liveMode) {
       try {
@@ -219,7 +328,7 @@ export function AdminProductsPage() {
               type="button"
               data-testid="products-add-link"
               onClick={() => {
-                updateProductDraft({ editingProductId: undefined });
+                updateProductDraft({ editingProductId: null, variants: undefined });
                 setProductModalOpen(true);
               }}
               className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-none"
@@ -470,74 +579,25 @@ export function AdminProductsPage() {
                         <StatusBadge tone={stockSum.tone}>{stockSum.label}</StatusBadge>
                       </td>
                       {canWrite && (
-                        <td className="px-4 text-right whitespace-nowrap relative">
+                        <td className="px-4 text-right whitespace-nowrap">
                           <button
+                            ref={(el) => {
+                              if (el) menuTriggerRefs.current.set(p.id, el);
+                              else menuTriggerRefs.current.delete(p.id);
+                            }}
                             type="button"
                             aria-label={`Actions for ${p.skuBaseCode}`}
+                            aria-haspopup="menu"
                             aria-expanded={menuOpen}
                             data-testid={`product-actions-${p.skuBaseCode}`}
-                            onClick={() => setOpenMenuId(menuOpen ? null : p.id)}
-                            className="w-8 h-8 rounded-[var(--radius-md)] hover:bg-[var(--bg-muted)] inline-flex items-center justify-center cursor-pointer"
+                            onClick={() => {
+                              if (menuOpen) closeMenu(false);
+                              else setOpenMenuId(p.id);
+                            }}
+                            className="w-8 h-8 rounded-[var(--radius-md)] hover:bg-[var(--bg-muted)] inline-flex items-center justify-center cursor-pointer transition-none"
                           >
                             <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
                           </button>
-                          {menuOpen && (
-                            <div
-                              role="menu"
-                              className="absolute right-4 top-12 w-44 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 z-30 text-left text-[12.5px]"
-                              style={{ boxShadow: "var(--shadow-float)" }}
-                            >
-                              <button
-                                type="button"
-                                role="menuitem"
-                                onClick={() => {
-                                  setOpenMenuId(null);
-                                  const v0 = p.variants[0];
-                                  updateProductDraft({
-                                    editingProductId: p.id,
-                                    name: p.name,
-                                    brand: p.brand,
-                                    brandOrigin: p.brandOrigin,
-                                    gender: p.gender,
-                                    activityCategory: p.activityCategory,
-                                    skuBaseCode: p.skuBaseCode,
-                                    description: p.description,
-                                    weightGrams: String(p.weightGrams),
-                                    colorway: v0?.colorway ?? "",
-                                    sizeEu: String(v0?.sizeEu ?? 42),
-                                    priceIdr: String(v0?.priceIdr ?? ""),
-                                    stockAvailable: String(v0?.stockAvailable ?? 0),
-                                    lowStockThreshold: String(v0?.lowStockThreshold ?? 5),
-                                    isDraft: Boolean(p.isDraft),
-                                  });
-                                  setProductModalOpen(true);
-                                }}
-                                className="w-full text-left px-3 py-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] font-medium cursor-pointer"
-                              >
-                                Edit
-                              </button>
-                              <button
-                                type="button"
-                                role="menuitem"
-                                onClick={() => void handleToggleDraft(p)}
-                                className="w-full text-left px-3 py-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] font-medium cursor-pointer"
-                              >
-                                {p.isDraft ? "Publish Product" : "Move to Draft"}
-                              </button>
-                              <button
-                                type="button"
-                                role="menuitem"
-                                data-testid={`product-delete-${p.skuBaseCode}`}
-                                onClick={() => {
-                                  setOpenMenuId(null);
-                                  setConfirmMode({ kind: "archive", product: p });
-                                }}
-                                className="w-full text-left px-3 py-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)] font-semibold text-[var(--status-danger-ink)] cursor-pointer"
-                              >
-                                {p.archivedAt ? "Restore" : "Delete"}
-                              </button>
-                            </div>
-                          )}
                         </td>
                       )}
                     </tr>
@@ -643,6 +703,75 @@ export function AdminProductsPage() {
           }}
         />
       )}
+      {activeMenuProduct && menuPos &&
+        createPortal(
+          <div
+            ref={menuPortalRef}
+            role="menu"
+            aria-label={`More actions for ${activeMenuProduct.skuBaseCode}`}
+            data-testid={`product-actions-menu-${activeMenuProduct.skuBaseCode}`}
+            className="fixed z-[75] w-56 rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] p-1.5 text-left text-[13px] transition-none"
+            style={{
+              top: menuPos.top,
+              left: menuPos.left,
+              boxShadow: "var(--shadow-float)",
+            }}
+          >
+            <div className="px-2.5 py-1.5 mb-1 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+              <span className="font-mono text-[11px] font-semibold text-[var(--text-muted)] truncate">
+                {activeMenuProduct.skuBaseCode}
+              </span>
+              <span className="text-[11px] text-[var(--text-muted)] shrink-0">
+                {activeMenuProduct.variants.length}{" "}
+                {activeMenuProduct.variants.length === 1 ? "variant" : "variants"}
+              </span>
+            </div>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid={`product-edit-${activeMenuProduct.skuBaseCode}`}
+              onClick={() => openEditModal(activeMenuProduct)}
+              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[var(--radius-md)] hover:bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] cursor-pointer transition-none"
+            >
+              <Pencil className="w-4 h-4 text-[var(--text-secondary)] shrink-0" aria-hidden="true" />
+              <span>Edit Product</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid={`product-toggle-draft-${activeMenuProduct.skuBaseCode}`}
+              onClick={() => void handleToggleDraft(activeMenuProduct)}
+              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[var(--radius-md)] hover:bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] cursor-pointer transition-none"
+            >
+              {activeMenuProduct.isDraft ? (
+                <Eye className="w-4 h-4 text-[var(--text-secondary)] shrink-0" aria-hidden="true" />
+              ) : (
+                <EyeOff className="w-4 h-4 text-[var(--text-secondary)] shrink-0" aria-hidden="true" />
+              )}
+              <span>{activeMenuProduct.isDraft ? "Publish Product" : "Move to Draft"}</span>
+            </button>
+            <div className="my-1.5 border-t border-[var(--border-subtle)]" role="separator" />
+            <button
+              type="button"
+              role="menuitem"
+              data-testid={`product-delete-${activeMenuProduct.skuBaseCode}`}
+              onClick={() => {
+                const target = activeMenuProduct;
+                closeMenu(false);
+                setConfirmMode({ kind: "archive", product: target });
+              }}
+              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[var(--radius-md)] hover:bg-[var(--status-danger-bg)] font-semibold text-[var(--status-danger-ink)] cursor-pointer transition-none"
+            >
+              {activeMenuProduct.archivedAt ? (
+                <RotateCcw className="w-4 h-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              )}
+              <span>{activeMenuProduct.archivedAt ? "Restore Product" : "Archive / Delete"}</span>
+            </button>
+          </div>,
+          document.body
+        )}
       <ProductEditorModal
         open={productModalOpen}
         onClose={() => {

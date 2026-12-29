@@ -299,7 +299,7 @@ describe("v1.8.0 Wave 5: Coupons T&C & Reports, Staff Username + Email OTP, PII 
       method: "POST",
       url: "/api/ops/staff/verification-code",
       headers: { cookie: managerCookie },
-      payload: { email: newEmail, fullName: "Wave 5 Staff" },
+      payload: { email: newEmail, fullName: "Wave Five Staff" },
     });
     expect(otpReq.statusCode).toBe(200);
     expect(otpReq.body).not.toMatch(/\b\d{6}\b/);
@@ -312,7 +312,7 @@ describe("v1.8.0 Wave 5: Coupons T&C & Reports, Staff Username + Email OTP, PII 
       url: "/api/ops/staff",
       headers: { cookie: managerCookie },
       payload: {
-        fullName: "Wave 5 Staff",
+        fullName: "Wave Five Staff",
         username: newUsername,
         email: newEmail,
         role: "ordinary_admin",
@@ -329,7 +329,7 @@ describe("v1.8.0 Wave 5: Coupons T&C & Reports, Staff Username + Email OTP, PII 
       url: "/api/ops/staff",
       headers: { cookie: managerCookie },
       payload: {
-        fullName: "Wave 5 Staff",
+        fullName: "Wave Five Staff",
         username: newUsername,
         email: newEmail,
         role: "ordinary_admin",

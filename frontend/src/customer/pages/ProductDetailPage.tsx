@@ -85,6 +85,7 @@ export function ProductDetailPage({
   const navigate = useNavigate();
   const { liveMode, authStatus, stockAlerts, toggleStockAlert, reviews } = useCustomer();
   const [angleIdx, setAngleIdx] = useState(0);
+  const [selectedColorway, setSelectedColorway] = useState<string | null>(null);
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
   const [sizeGuideOpen, setSizeGuideOpen] = useState(false);
   const [sizeError, setSizeError] = useState<string | null>(null);
@@ -112,6 +113,7 @@ export function ProductDetailPage({
   useLayoutEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: "instant" as ScrollBehavior });
     setAngleIdx(0);
+    setSelectedColorway(null);
     setSelectedVariantId(null);
     setSizeError(null);
     setActiveTab("details");
@@ -381,8 +383,19 @@ export function ProductDetailPage({
     setReviewPage(1);
   };
 
+  const uniqueColorways = Array.from(
+    new Set(product.variants.map((v) => v.colorway).filter((c) => Boolean(c && c.trim())))
+  );
+  const activeColorway =
+    selectedColorway && uniqueColorways.includes(selectedColorway)
+      ? selectedColorway
+      : uniqueColorways[0] ?? null;
+  const visibleVariants =
+    uniqueColorways.length > 1 && activeColorway
+      ? product.variants.filter((v) => v.colorway === activeColorway)
+      : product.variants;
   const activeVariant =
-    product.variants.find((v) => v.id === selectedVariantId) ?? null;
+    visibleVariants.find((v) => v.id === selectedVariantId) ?? null;
   const alertSaved = activeVariant ? stockAlerts.includes(activeVariant.id) : false;
   const priceDisplay = getPriceDisplay({
     priceIdr: activeVariant?.priceIdr ?? product.variants[0]?.priceIdr ?? 0,
@@ -619,8 +632,39 @@ export function ProductDetailPage({
                 )}
               </div>
 
-              {/* EU Size Grid + Size Guide Modal Trigger */}
+              {/* Multi-Color Selector (shown when product has 2+ colorways) + EU Size Grid */}
               <div className="space-y-3">
+                {uniqueColorways.length > 1 && (
+                  <div className="space-y-2" data-testid="pdp-colorway-selector">
+                    <span className="text-[13px] font-semibold text-[var(--text-primary)] block">
+                      Colorway: <span className="font-normal text-[var(--text-secondary)]">{activeColorway}</span>
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {uniqueColorways.map((cw) => {
+                        const isActive = cw === activeColorway;
+                        return (
+                          <button
+                            key={cw}
+                            type="button"
+                            aria-pressed={isActive}
+                            onClick={() => {
+                              setSelectedColorway(cw);
+                              setSelectedVariantId(null);
+                              setSizeError(null);
+                            }}
+                            className={`h-8 px-3 rounded-full border text-[12px] font-medium transition-colors cursor-pointer ${
+                              isActive
+                                ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold"
+                                : "border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-peach)]"
+                            }`}
+                          >
+                            {cw}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 <div className="flex items-center justify-between">
                   <span className="text-[13px] font-semibold text-[var(--text-primary)]">
                     Select Size (EU)
@@ -636,7 +680,7 @@ export function ProductDetailPage({
                 </div>
 
                 <div className="grid grid-cols-4 gap-2">
-                  {product.variants.map((v) => {
+                  {visibleVariants.map((v) => {
                     const selected = v.id === selectedVariantId;
                     const oos = v.stockAvailable === 0;
                     return (

@@ -16,6 +16,7 @@ import {
 } from "@aus/shared/contracts/checkout";
 import type { DiscountType } from "@aus/shared/contracts/common";
 import { formatDateWib, formatIdr } from "@aus/shared/utils/format";
+import { numericInputProps, sanitizeNumericInput } from "@common/utils/inputGuards";
 import { generateNonSequentialId } from "@aus/shared/utils/ids";
 import {
   StatusBadge,
@@ -1332,20 +1333,22 @@ export function AdminCouponsPage() {
                       {form.discountType === "percentage" ? "Discount %" : "Discount Amount (IDR)"}
                     </span>
                     <input
-                      type="number"
-                      min={1}
+                      {...numericInputProps((next) => setForm((f) => ({ ...f, discountValue: next })))}
                       value={form.discountValue}
-                      onChange={(e) => setForm((f) => ({ ...f, discountValue: e.target.value }))}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, discountValue: sanitizeNumericInput(e.target.value) }))
+                      }
                       className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
                     />
                   </label>
                   <label className="block">
                     <span className="font-medium text-[12px] block mb-1">Max Discount Cap (IDR)</span>
                     <input
-                      type="number"
-                      min={0}
+                      {...numericInputProps((next) => setForm((f) => ({ ...f, maxDiscountIdr: next })))}
                       value={form.maxDiscountIdr}
-                      onChange={(e) => setForm((f) => ({ ...f, maxDiscountIdr: e.target.value }))}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, maxDiscountIdr: sanitizeNumericInput(e.target.value) }))
+                      }
                       placeholder="Optional"
                       className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
                     />
@@ -1468,48 +1471,72 @@ export function AdminCouponsPage() {
                               </span>
                               {row.type === "min_buy" && (
                                 <input
-                                  type="number"
-                                  min={1}
+                                  {...numericInputProps((next) =>
+                                    setForm((f) => ({ ...f, minOrderIdr: next }))
+                                  )}
                                   data-testid="coupon-min-buy-input"
                                   aria-label="Minimum purchase amount in IDR"
                                   value={form.minOrderIdr}
-                                  onChange={(e) => setForm((f) => ({ ...f, minOrderIdr: e.target.value }))}
+                                  onChange={(e) =>
+                                    setForm((f) => ({
+                                      ...f,
+                                      minOrderIdr: sanitizeNumericInput(e.target.value),
+                                    }))
+                                  }
                                   placeholder="e.g., 500000"
                                   className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12.5px]"
                                 />
                               )}
                               {row.type === "min_qty" && (
                                 <input
-                                  type="number"
-                                  min={1}
+                                  {...numericInputProps((next) =>
+                                    setForm((f) => ({ ...f, minQty: next }))
+                                  )}
                                   data-testid="coupon-min-qty-input"
                                   aria-label="Minimum number of items"
                                   value={form.minQty}
-                                  onChange={(e) => setForm((f) => ({ ...f, minQty: e.target.value }))}
+                                  onChange={(e) =>
+                                    setForm((f) => ({
+                                      ...f,
+                                      minQty: sanitizeNumericInput(e.target.value),
+                                    }))
+                                  }
                                   className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12.5px]"
                                 />
                               )}
                               {row.type === "max_per_customer" && (
                                 <input
-                                  type="number"
-                                  min={1}
-                                  max={999}
+                                  {...numericInputProps(
+                                    (next) => setForm((f) => ({ ...f, perUserLimit: next })),
+                                    3
+                                  )}
                                   data-testid="coupon-per-customer-input"
                                   aria-label="Max redemptions per customer"
                                   value={form.perUserLimit}
-                                  onChange={(e) => setForm((f) => ({ ...f, perUserLimit: e.target.value }))}
+                                  onChange={(e) =>
+                                    setForm((f) => ({
+                                      ...f,
+                                      perUserLimit: sanitizeNumericInput(e.target.value).slice(0, 3),
+                                    }))
+                                  }
                                   className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12.5px]"
                                 />
                               )}
                               {row.type === "usage_limit" && (
                                 <input
-                                  type="number"
-                                  min={1}
-                                  max={99999}
+                                  {...numericInputProps(
+                                    (next) => setForm((f) => ({ ...f, globalUsageLimit: next })),
+                                    5
+                                  )}
                                   data-testid="coupon-global-cap-input"
                                   aria-label="Total campaign redemption cap"
                                   value={form.globalUsageLimit}
-                                  onChange={(e) => setForm((f) => ({ ...f, globalUsageLimit: e.target.value }))}
+                                  onChange={(e) =>
+                                    setForm((f) => ({
+                                      ...f,
+                                      globalUsageLimit: sanitizeNumericInput(e.target.value).slice(0, 5),
+                                    }))
+                                  }
                                   className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num text-[12.5px]"
                                 />
                               )}

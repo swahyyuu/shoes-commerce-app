@@ -59,7 +59,7 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
       method: "POST",
       url: "/api/store/auth/register",
       payload: {
-        fullName: `OrderUser ${tag}`,
+        fullName: `OrderUser ${tag.replace(/[^A-Za-z]/g, "") || "Buyer"}`,
         email,
         phone,
         otpChannel: "email",
@@ -85,7 +85,7 @@ describe("customer-api orders, verified reviews, 7-day returns/exchanges & help 
       headers: { cookie },
       payload: {
         label: "Home",
-        recipientName: `OrderUser ${tag}`,
+        recipientName: `OrderUser ${tag.replace(/[^A-Za-z]/g, "") || "Buyer"}`,
         recipientPhone: phone,
         province: "Jawa Barat",
         city: "Kota Bandung",

@@ -388,7 +388,7 @@ describe("v1.10.0 Wave 7: Dynamic Coupon T&C AND-Enforcement, Dev Role Tier Sele
         url: "/api/ops/dev/admins",
         headers: { cookie: devCookie, "x-typed-confirmation-token": em },
         payload: {
-          fullName: `W7 ${tier}`,
+          fullName: `Staff ${tier.replace(/_/g, " ")}`,
           email: em,
           role: tier,
         },

@@ -15,6 +15,7 @@ import {
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { buildProductPath, formatIdr } from "@common/format";
+import { numericInputProps, sanitizeNumericInput } from "@common/utils/inputGuards";
 import { filterCatalogProducts } from "../data/catalogHelpers";
 import { SEED_PRODUCTS } from "../data/mockData";
 import { useCustomer } from "../context/CustomerContext";
@@ -487,23 +488,21 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
         </div>
         <div className="grid grid-cols-2 gap-1.5">
           <input
-            type="number"
-            min={0}
-            max={PRICE_SLIDER_MAX}
-            step={PRICE_SLIDER_STEP}
+            {...numericInputProps((next) => setDraft((prev) => ({ ...prev, priceMin: next })))}
             value={draft.priceMin}
-            onChange={(e) => setDraft((prev) => ({ ...prev, priceMin: e.target.value }))}
+            onChange={(e) =>
+              setDraft((prev) => ({ ...prev, priceMin: sanitizeNumericInput(e.target.value) }))
+            }
             placeholder="Min Rp"
             aria-label="Minimum price IDR"
             className="w-full h-8 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono-num text-[11.5px]"
           />
           <input
-            type="number"
-            min={0}
-            max={PRICE_SLIDER_MAX}
-            step={PRICE_SLIDER_STEP}
+            {...numericInputProps((next) => setDraft((prev) => ({ ...prev, priceMax: next })))}
             value={draft.priceMax}
-            onChange={(e) => setDraft((prev) => ({ ...prev, priceMax: e.target.value }))}
+            onChange={(e) =>
+              setDraft((prev) => ({ ...prev, priceMax: sanitizeNumericInput(e.target.value) }))
+            }
             placeholder="Max Rp"
             aria-label="Maximum price IDR"
             className="w-full h-8 px-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono-num text-[11.5px]"

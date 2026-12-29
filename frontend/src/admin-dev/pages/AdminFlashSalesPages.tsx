@@ -18,6 +18,7 @@ import {
   useParams,
 } from "react-router-dom";
 import { formatDateWib, formatIdr, slugify } from "@aus/shared/utils/format";
+import { numericInputProps, sanitizeNumericInput } from "@common/utils/inputGuards";
 import { generateNonSequentialId } from "@aus/shared/utils/ids";
 import {
   PermissionGuardCard,
@@ -1516,12 +1517,17 @@ function FlashSaleBuilderCore({
               <label className="inline-flex items-center gap-2 text-[12.5px]">
                 <span className="font-medium text-[var(--text-secondary)]">Flat Discount %:</span>
                 <input
-                  type="number"
-                  min={1}
-                  max={80}
+                  {...numericInputProps(
+                    (next) => setUniformPercent(Math.max(1, Math.min(80, Number(next) || 1))),
+                    2
+                  )}
                   data-testid="flash-uniform-percent-input"
                   value={uniformPercent}
-                  onChange={(e) => setUniformPercent(Math.max(1, Math.min(80, Number(e.target.value) || 1)))}
+                  onChange={(e) =>
+                    setUniformPercent(
+                      Math.max(1, Math.min(80, Number(sanitizeNumericInput(e.target.value)) || 1))
+                    )
+                  }
                   className="w-20 h-8 px-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num font-semibold"
                 />
                 <span className="text-[11.5px] text-[var(--text-muted)]">
@@ -1644,13 +1650,21 @@ function FlashSaleBuilderCore({
                             <div className="flex items-center gap-2">
                               {pricingMode === "per_shoe_price" && !isEndedReadOnly ? (
                                 <input
-                                  type="number"
-                                  min={1}
-                                  max={it.regularPriceIdr - 1}
+                                  {...numericInputProps((next) => {
+                                    const nextVal = Math.max(1, Number(next) || 1);
+                                    setSelectedItems((prev) =>
+                                      prev.map((row) =>
+                                        row.productId === it.productId ? { ...row, promoPriceIdr: nextVal } : row
+                                      )
+                                    );
+                                  })}
                                   aria-label={`Flash price IDR for ${it.name}`}
                                   value={it.promoPriceIdr}
                                   onChange={(e) => {
-                                    const nextVal = Math.max(1, Math.round(Number(e.target.value) || 1));
+                                    const nextVal = Math.max(
+                                      1,
+                                      Math.round(Number(sanitizeNumericInput(e.target.value)) || 1)
+                                    );
                                     setSelectedItems((prev) =>
                                       prev.map((row) =>
                                         row.productId === it.productId ? { ...row, promoPriceIdr: nextVal } : row

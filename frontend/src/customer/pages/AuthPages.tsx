@@ -3,6 +3,12 @@ import { useEffect, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { AusLogo } from "../components/AusLogo";
 import { FloatingInput } from "@common/components/FloatingInput";
+import {
+  alphaInputProps,
+  numericInputProps,
+  sanitizeAlphaInput,
+  sanitizeNumericInput,
+} from "@common/utils/inputGuards";
 import { StatusBadge, ValidationSummary } from "@common/components/States";
 import { useCustomer } from "../context/CustomerContext";
 import { sanitizeNextPath } from "../components/RequireCustomerAuth";
@@ -505,12 +511,10 @@ export function RegisterPage() {
           <FloatingInput
             id="reg-otp-code"
             label="6-Digit Email Verification Code"
-            type="text"
-            inputMode="numeric"
             autoComplete="one-time-code"
-            maxLength={6}
+            {...numericInputProps((next) => setOtpCode(next), 6)}
             value={otpCode}
-            onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ""))}
+            onChange={(e) => setOtpCode(sanitizeNumericInput(e.target.value).slice(0, 6))}
             inputClassName="text-[18px] tracking-[0.4em] font-mono-num"
             helperText="Example: 482917 · Code expires in 5 minutes"
           />
@@ -557,10 +561,10 @@ export function RegisterPage() {
           <FloatingInput
             id="reg-name"
             label="Full Name"
-            type="text"
             autoComplete="name"
+            {...alphaInputProps((next) => setFullName(next), 80)}
             value={fullName}
-            onChange={(e) => setFullName(e.target.value)}
+            onChange={(e) => setFullName(sanitizeAlphaInput(e.target.value).slice(0, 80))}
             helperText="Example: Budi Hartono"
           />
           <FloatingInput

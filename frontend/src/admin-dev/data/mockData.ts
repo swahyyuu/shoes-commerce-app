@@ -1028,7 +1028,7 @@ export const INITIAL_OPS_CHAT_THREADS: OpsChatThread[] = [
     topic: "product_inquiry",
     subject: "Air Force 1 Low sizing & exchange policy",
     status: "open",
-    unreadCount: 1,
+    unreadCount: 0,
     productContext: SEED_PRODUCTS[0]!.name,
     productBrand: SEED_PRODUCTS[0]!.brand,
     productImage: SEED_PRODUCTS[0]!.images[0] ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp",
@@ -1326,6 +1326,15 @@ export const OPS_CUSTOMER_PII_DETAILS: OpsCustomerPiiDetail[] =
     ordersCount: idx === 0 ? 4 : 2,
   }));
 
+export interface ProductVariantDraft {
+  id?: string;
+  colorway: string;
+  sizeEu: string;
+  priceIdr: string;
+  stockAvailable: string;
+  lowStockThreshold: string;
+}
+
 export interface ProductFormDraft {
   editingProductId: string | null;
   name: string;
@@ -1342,6 +1351,7 @@ export interface ProductFormDraft {
   stockAvailable: string;
   lowStockThreshold: string;
   isDraft?: boolean;
+  variants?: ProductVariantDraft[];
 }
 
 export const EMPTY_PRODUCT_DRAFT: ProductFormDraft = {
@@ -1360,6 +1370,7 @@ export const EMPTY_PRODUCT_DRAFT: ProductFormDraft = {
   stockAvailable: "",
   lowStockThreshold: "5",
   isDraft: false,
+  variants: undefined,
 };
 
 export const ANALYTICS_PROV_ORIGINS = [

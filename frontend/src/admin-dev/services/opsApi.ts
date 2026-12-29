@@ -443,6 +443,78 @@ export function upsertProductMock(input: {
   const lowStockThreshold = Number(input.draft.lowStockThreshold || "5");
   const weightGrams = Number(input.draft.weightGrams || "950");
 
+  const draftVariants =
+    input.draft.variants && input.draft.variants.length > 0 ? input.draft.variants : null;
+
+  const buildVariant = (
+    v: { id?: string; colorway: string; sizeEu: string; priceIdr: string; stockAvailable: string; lowStockThreshold: string },
+    existingVar?: Product["variants"][number]
+  ) => {
+    const vSizeEu = Number(v.sizeEu) || 42;
+    const vPrice = Number(v.priceIdr);
+    const vStock = Number(v.stockAvailable);
+    const vLow = Number(v.lowStockThreshold || input.draft.lowStockThreshold || "5");
+    return {
+      id: existingVar?.id ?? v.id ?? `var_${generateNonSequentialId(18)}`,
+      colorway: v.colorway.trim() || existingVar?.colorway || "Core/White",
+      sizeEu: vSizeEu,
+      sizeUs: existingVar?.sizeUs ?? String(Math.max(4, vSizeEu - 33)),
+      sizeUk: existingVar?.sizeUk ?? String(Math.max(3, vSizeEu - 34)),
+      sizeCm: existingVar?.sizeCm ?? `${(vSizeEu * 0.65).toFixed(1)}`,
+      priceIdr: vPrice,
+      salePriceIdr: existingVar?.salePriceIdr ?? undefined,
+      stockAvailable: vStock,
+      stockReserved: existingVar?.stockReserved ?? 0,
+      lowStockThreshold: vLow,
+    };
+  };
+
+  let nextVariants: Product["variants"];
+  if (draftVariants) {
+    const seen = new Set<string>();
+    for (const v of draftVariants) {
+      const key = `${(v.colorway.trim() || "core/white").toLowerCase()}::${Number(v.sizeEu) || 42}`;
+      if (seen.has(key)) {
+        return {
+          ok: false,
+          status: 422,
+          error: `Duplicate variant option for "${v.colorway.trim()}" EU ${v.sizeEu}.`,
+        };
+      }
+      seen.add(key);
+    }
+    const existingById = new Map((input.existing?.variants ?? []).map((ev) => [ev.id, ev]));
+    nextVariants = draftVariants.map((v) => buildVariant(v, v.id ? existingById.get(v.id) : undefined));
+  } else if (input.existing) {
+    nextVariants = input.existing.variants.map((v, idx) =>
+      idx === 0
+        ? {
+            ...v,
+            colorway: input.draft.colorway.trim() || v.colorway,
+            sizeEu,
+            priceIdr,
+            stockAvailable,
+            lowStockThreshold,
+          }
+        : v
+    );
+  } else {
+    nextVariants = [
+      {
+        id: `var_${generateNonSequentialId(18)}`,
+        colorway: input.draft.colorway.trim() || "Core/White",
+        sizeEu,
+        sizeUs: String(Math.max(4, sizeEu - 33)),
+        sizeUk: String(Math.max(3, sizeEu - 34)),
+        sizeCm: `${(sizeEu * 0.65).toFixed(1)}`,
+        priceIdr,
+        stockAvailable,
+        stockReserved: 0,
+        lowStockThreshold,
+      },
+    ];
+  }
+
   const candidate: Product = input.existing
     ? {
         ...input.existing,
@@ -454,18 +526,7 @@ export function upsertProductMock(input: {
         activityCategory: input.draft.activityCategory,
         description: input.draft.description.trim(),
         weightGrams,
-        variants: input.existing.variants.map((v, idx) =>
-          idx === 0
-            ? {
-                ...v,
-                colorway: input.draft.colorway.trim() || v.colorway,
-                sizeEu,
-                priceIdr,
-                stockAvailable,
-                lowStockThreshold,
-              }
-            : v
-        ),
+        variants: nextVariants,
       }
     : {
         id: `prd_${generateNonSequentialId(18)}`,
@@ -482,20 +543,7 @@ export function upsertProductMock(input: {
         images: ["/shoes-catalog/nike-air-force-1-low/01-hero.webp"],
         ratingAvg: 0,
         ratingCount: 0,
-        variants: [
-          {
-            id: `var_${generateNonSequentialId(18)}`,
-            colorway: input.draft.colorway.trim() || "Core/White",
-            sizeEu,
-            sizeUs: String(Math.max(4, sizeEu - 33)),
-            sizeUk: String(Math.max(3, sizeEu - 34)),
-            sizeCm: `${(sizeEu * 0.65).toFixed(1)}`,
-            priceIdr,
-            stockAvailable,
-            stockReserved: 0,
-            lowStockThreshold,
-          },
-        ],
+        variants: nextVariants,
       };
 
   const parsed = ProductSchema.safeParse(candidate);

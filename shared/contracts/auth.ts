@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ALPHA_NAME_REGEX } from "../utils/inputGuards.js";
 import { OtpChannelSchema } from "./common.js";
 
 const TRIVIAL_PINS = new Set(["000000", "123456", "654321"]);
@@ -17,7 +18,12 @@ export const CustomerPasswordSchema = z
   .regex(/\d/, "Password must include a number");
 
 export const CustomerRegisterSchema = z.object({
-  fullName: z.string().trim().min(2).max(80),
+  fullName: z
+    .string()
+    .trim()
+    .min(2)
+    .max(80)
+    .regex(ALPHA_NAME_REGEX, "Full name may only contain letters, spaces, apostrophes, hyphens, and periods"),
   email: z.string().trim().toLowerCase().email(),
   phone: IndonesianPhoneSchema.optional(),
   password: CustomerPasswordSchema.optional(),
@@ -39,7 +45,12 @@ export const CustomerRegisterVerifyOtpSchema = z.object({
 export const CustomerRegisterCompleteSchema = z
   .object({
     registrationToken: z.string().min(20).max(128),
-    fullName: z.string().trim().min(2, "Full name must be at least 2 characters").max(80),
+    fullName: z
+      .string()
+      .trim()
+      .min(2, "Full name must be at least 2 characters")
+      .max(80)
+      .regex(ALPHA_NAME_REGEX, "Full name may only contain letters, spaces, apostrophes, hyphens, and periods"),
     password: CustomerPasswordSchema,
     confirmPassword: z.string().min(1, "Please confirm your password"),
     acceptedTerms: z.literal(true, {
@@ -77,7 +88,13 @@ export const CustomerPinSchema = z
 export const OtpCodeSchema = z.string().regex(/^\d{6}$/, "OTP must be 6 digits");
 
 export const CustomerProfileUpdateSchema = z.object({
-  fullName: z.string().trim().min(2, "Full name must be at least 2 characters").max(80).optional(),
+  fullName: z
+    .string()
+    .trim()
+    .min(2, "Full name must be at least 2 characters")
+    .max(80)
+    .regex(ALPHA_NAME_REGEX, "Full name may only contain letters, spaces, apostrophes, hyphens, and periods")
+    .optional(),
   phone: IndonesianPhoneSchema.optional(),
   themePreference: z.enum(["light", "dark", "system"]).optional(),
 });

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ALPHA_NAME_REGEX } from "../utils/inputGuards.js";
 import {
   BrandOriginSchema,
   CART_ITEM_NOTE_MAX_LENGTH,
@@ -14,10 +15,30 @@ import {
 export const AddressSchema = z.object({
   id: NonSequentialIdSchema.optional(),
   label: z.string().trim().min(1).max(40),
-  recipientName: z.string().trim().min(2).max(80),
-  recipientPhone: z.string().trim().min(10).max(16),
-  province: z.string().trim().min(2).max(60),
-  city: z.string().trim().min(2).max(60),
+  recipientName: z
+    .string()
+    .trim()
+    .min(2)
+    .max(80)
+    .regex(ALPHA_NAME_REGEX, "Recipient name may only contain letters, spaces, apostrophes, hyphens, and periods"),
+  recipientPhone: z
+    .string()
+    .trim()
+    .min(10)
+    .max(16)
+    .regex(/^\+?\d{10,15}$/, "Phone number must contain digits only"),
+  province: z
+    .string()
+    .trim()
+    .min(2)
+    .max(60)
+    .regex(ALPHA_NAME_REGEX, "Province may only contain letters, spaces, apostrophes, hyphens, and periods"),
+  city: z
+    .string()
+    .trim()
+    .min(2)
+    .max(60)
+    .regex(ALPHA_NAME_REGEX, "City may only contain letters, spaces, apostrophes, hyphens, and periods"),
   district: z.string().trim().min(2).max(60),
   postalCode: z.string().regex(/^\d{5}$/, "Postal code must be 5 digits"),
   streetAddress: z.string().trim().min(5).max(300),

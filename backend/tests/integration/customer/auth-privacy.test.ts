@@ -115,7 +115,7 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
       method: "POST",
       url: "/api/store/auth/register",
       payload: {
-        fullName: `Test ${tag}`,
+        fullName: `Test ${tag.replace(/[^A-Za-z]/g, "") || "Buyer"}`,
         email,
         phone,
         otpChannel: "email",
@@ -954,13 +954,13 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
       url: "/api/store/profile",
       headers: { cookie: u1.cookie },
       payload: {
-        fullName: "W2 Renamed User",
+        fullName: "Wave Renamed User",
         phone: newPhone,
         email: "hijack@evil.invalid",
       },
     });
     expect(patchRes.statusCode).toBe(200);
-    expect(patchRes.json().fullName).toBe("W2 Renamed User");
+    expect(patchRes.json().fullName).toBe("Wave Renamed User");
     expect(patchRes.json().phone).toContain(newPhone.slice(-8));
     expect(patchRes.json().phoneMasked).toContain(newPhone.slice(-4));
     expect(patchRes.json().emailMasked).not.toContain("evil.invalid");
@@ -1024,7 +1024,7 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
       headers: { cookie: u1.cookie },
       payload: {
         label: "Home",
-        recipientName: "W2 User",
+        recipientName: "Wave User",
         recipientPhone: "081200001111",
         province: "DKI Jakarta",
         city: "Jakarta Selatan",
@@ -1047,7 +1047,7 @@ describe("customer-api identity, Better Auth, OTP, PIN, dormant gate & privacy (
       headers: { cookie: u1.cookie },
       payload: {
         label: "Studio",
-        recipientName: "W2 User",
+        recipientName: "Wave User",
         recipientPhone: "081200002222",
         province: "Jawa Timur",
         city: "Surabaya",

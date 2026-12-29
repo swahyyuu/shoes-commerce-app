@@ -7,6 +7,7 @@ import {
   ValidationSummary,
 } from "@common/components/States";
 import { generateAttributeCode, generateNonSequentialId } from "@aus/shared/utils/ids";
+import { numericInputProps, sanitizeNumericInput } from "@common/utils/inputGuards";
 import { useOps } from "../context/OpsContext";
 import type { CatalogAttribute, CatalogAttributeKind } from "../data/mockData";
 import { createAuditEntry } from "../services/opsApi";
@@ -276,12 +277,10 @@ export function AdminProductAttributesPage() {
               <label className="block sm:col-span-2">
                 <span className="text-[12px] font-medium block mb-1">Pairs</span>
                 <input
-                  type="number"
-                  min={0}
-                  max={1000}
+                  {...numericInputProps((next) => setNewNumeric(next), 4)}
                   data-testid="taxonomy-add-numeric"
                   value={newNumeric}
-                  onChange={(e) => setNewNumeric(e.target.value)}
+                  onChange={(e) => setNewNumeric(sanitizeNumericInput(e.target.value).slice(0, 4))}
                   className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
                 />
               </label>

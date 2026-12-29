@@ -72,7 +72,7 @@ describe("v1.9.0 Wave 2: Customer Order History & Tracking redesign backend", ()
       method: "POST",
       url: "/api/store/auth/register",
       payload: {
-        fullName: `W2 Customer ${tag}`,
+        fullName: `Buyer ${tag.replace(/[^A-Za-z]/g, "") || "Test"}`,
         email,
         phone,
         otpChannel: "email",
@@ -98,7 +98,7 @@ describe("v1.9.0 Wave 2: Customer Order History & Tracking redesign backend", ()
       headers: { cookie },
       payload: {
         label: "Home",
-        recipientName: `W2 Recipient ${tag}`,
+        recipientName: `Recipient ${tag.replace(/[^A-Za-z]/g, "") || "Test"}`,
         recipientPhone: phone,
         province: "DKI Jakarta",
         city: "Jakarta Selatan",

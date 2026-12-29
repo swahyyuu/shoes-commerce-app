@@ -9,6 +9,12 @@ import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { ThemeToggle } from "@common/components/ThemeToggle";
 import { formatDateWib } from "@common/format";
 import {
+  alphaInputProps,
+  numericInputProps,
+  sanitizeAlphaInput,
+  sanitizeNumericInput,
+} from "@common/utils/inputGuards";
+import {
   INDONESIA_CITY_PRESETS,
   INDONESIAN_PROVINCES,
   validateIndonesiaAddress,
@@ -673,9 +679,10 @@ export function SettingsPage() {
     e.preventDefault();
     setSavingProfile(true);
     setProfileMsg(null);
+    const normalizedPhone = phoneInput.trim().replace(/^628/, "08") || undefined;
     const res = await updateProfile({
       fullName: nameInput,
-      phone: phoneInput.trim() || undefined,
+      phone: normalizedPhone,
     });
     setSavingProfile(false);
     if (!res.ok) {
@@ -1086,8 +1093,9 @@ export function SettingsPage() {
                         <span className="font-medium block">Recipient Name *</span>
                         <input
                           required
+                          {...alphaInputProps((next) => setAddrRecipient(next), 80)}
                           value={addrRecipient}
-                          onChange={(e) => setAddrRecipient(e.target.value)}
+                          onChange={(e) => setAddrRecipient(sanitizeAlphaInput(e.target.value).slice(0, 80))}
                           placeholder="Recipient full name"
                           aria-label="Recipient Name"
                           data-testid="addr-input-recipient"
@@ -1098,9 +1106,10 @@ export function SettingsPage() {
                         <span className="font-medium block">Phone Number *</span>
                         <input
                           required
+                          {...numericInputProps((next) => setAddrPhone(next), 15)}
                           value={addrPhone}
-                          onChange={(e) => setAddrPhone(e.target.value)}
-                          placeholder="+6281234567890"
+                          onChange={(e) => setAddrPhone(sanitizeNumericInput(e.target.value).slice(0, 15))}
+                          placeholder="081234567890"
                           aria-label="Phone Number"
                           data-testid="addr-input-phone"
                           className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
@@ -1110,8 +1119,9 @@ export function SettingsPage() {
                         <span className="font-medium block">Postal Code *</span>
                         <input
                           required
+                          {...numericInputProps((next) => setAddrPostal(next), 5)}
                           value={addrPostal}
-                          onChange={(e) => setAddrPostal(e.target.value.replace(/\D/g, "").slice(0, 5))}
+                          onChange={(e) => setAddrPostal(sanitizeNumericInput(e.target.value).slice(0, 5))}
                           placeholder="5 digits"
                           aria-label="Postal Code"
                           className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
@@ -1259,7 +1269,9 @@ export function SettingsPage() {
                 onClick={() => {
                   setEditingProfile((v) => !v);
                   setNameInput(user.fullName);
-                  setPhoneInput(user.phone ?? "");
+                  setPhoneInput(
+                    user.phone ? sanitizeNumericInput(user.phone.replace(/^\+62/, "0")) : ""
+                  );
                   setProfileMsg(null);
                   setEmailStatus(null);
                 }}
@@ -1318,8 +1330,9 @@ export function SettingsPage() {
                       <span className="font-medium block">Full Name</span>
                       <input
                         required
+                        {...alphaInputProps((next) => setNameInput(next), 80)}
                         value={nameInput}
-                        onChange={(e) => setNameInput(e.target.value)}
+                        onChange={(e) => setNameInput(sanitizeAlphaInput(e.target.value).slice(0, 80))}
                         aria-label="Edit Full Name"
                         data-testid="edit-profile-name"
                         className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
@@ -1328,9 +1341,10 @@ export function SettingsPage() {
                     <label className="space-y-1">
                       <span className="font-medium block">Phone Number (required to order)</span>
                       <input
+                        {...numericInputProps((next) => setPhoneInput(next), 15)}
                         value={phoneInput}
-                        onChange={(e) => setPhoneInput(e.target.value)}
-                        placeholder="+6281234567890"
+                        onChange={(e) => setPhoneInput(sanitizeNumericInput(e.target.value).slice(0, 15))}
+                        placeholder="081234567890"
                         aria-label="Edit Phone Number"
                         data-testid="edit-profile-phone"
                         className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
@@ -1400,10 +1414,9 @@ export function SettingsPage() {
                       <label className="w-[180px] space-y-1">
                         <span className="font-medium block">6-Digit Email OTP</span>
                         <input
-                          inputMode="numeric"
-                          maxLength={6}
+                          {...numericInputProps((next) => setEmailOtpInput(next), 6)}
                           value={emailOtpInput}
-                          onChange={(e) => setEmailOtpInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                          onChange={(e) => setEmailOtpInput(sanitizeNumericInput(e.target.value).slice(0, 6))}
                           placeholder="000000"
                           aria-label="Email change OTP code"
                           data-testid="edit-email-otp-input"
