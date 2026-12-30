@@ -263,6 +263,8 @@ interface CustomerContextValue {
   cart: CartItem[];
   cartNotes: string;
   cartCount: number;
+  cartError: string | null;
+  clearCartError: () => void;
   addToCart: (productId: string, variantId: string) => void;
   updateCartQty: (variantId: string, delta: number) => void;
   removeFromCart: (variantId: string) => void;
@@ -364,6 +366,8 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   const [cart, setCart] = useState<CartItem[]>(() =>
     liveMode ? [] : readDraft<CartItem[]>("cart", DEFAULT_CART)
   );
+  const [cartError, setCartError] = useState<string | null>(null);
+  const clearCartError = useCallback(() => setCartError(null), []);
   const [cartNotes, setCartNotes] = useState<string>(() =>
     liveMode ? "" : readDraft<string>("cartNotes", "")
   );
@@ -932,11 +936,19 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
 
   const addToCart = useCallback(
     (productId: string, variantId: string) => {
+      setCartError(null);
       if (liveMode) {
         void customerLiveApi
           .addCartItem(variantId, 1, "")
           .then(() => refreshCart())
-          .catch(() => undefined);
+          .catch((err) => {
+            setCartError(
+              err instanceof CustomerApiError
+                ? err.message
+                : "Could not add this item to your cart."
+            );
+            void refreshCart();
+          });
         return;
       }
       const product = SEED_PRODUCTS.find((p) => p.id === productId);
@@ -959,6 +971,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
 
   const updateCartQty = useCallback(
     (variantId: string, delta: number) => {
+      setCartError(null);
       if (liveMode) {
         const current = liveCartItems.find((i) => i.variantId === variantId);
         if (!current) return;
@@ -967,7 +980,16 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
           nextQty <= 0
             ? customerLiveApi.deleteCartItem(variantId)
             : customerLiveApi.patchCartItem(variantId, { quantity: Math.min(nextQty, 10) });
-        void req.then(() => refreshCart()).catch(() => undefined);
+        void req
+          .then(() => refreshCart())
+          .catch((err) => {
+            setCartError(
+              err instanceof CustomerApiError
+                ? err.message
+                : "Could not update item quantity."
+            );
+            void refreshCart();
+          });
         return;
       }
       setCart((prev) =>
@@ -1538,6 +1560,8 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     cart,
     cartNotes,
     cartCount,
+    cartError,
+    clearCartError,
     addToCart,
     updateCartQty,
     removeFromCart,

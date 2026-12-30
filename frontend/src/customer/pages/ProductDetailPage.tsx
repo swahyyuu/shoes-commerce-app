@@ -83,7 +83,7 @@ export function ProductDetailPage({
   const { origin, slugWithIds } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const { liveMode, authStatus, stockAlerts, toggleStockAlert, reviews } = useCustomer();
+  const { liveMode, authStatus, stockAlerts, toggleStockAlert, reviews, cartError, clearCartError } = useCustomer();
   const [angleIdx, setAngleIdx] = useState(0);
   const [selectedColorway, setSelectedColorway] = useState<string | null>(null);
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
@@ -385,15 +385,32 @@ export function ProductDetailPage({
   };
 
   // Case-insensitive deduplicated active colorways preserving backend primary-first order
-  const uniqueColorways: Array<{ key: string; label: string }> = [];
-  const seenColorwayKeys = new Set<string>();
+  const uniqueColorways: Array<{
+    key: string;
+    label: string;
+    totalStock: number;
+    hasLowStock: boolean;
+  }> = [];
+  const seenColorwayKeys = new Map<string, number>();
   for (const v of product.variants) {
     const label = (v.colorway ?? "").trim();
     if (!label) continue;
     const key = label.toLowerCase();
-    if (!seenColorwayKeys.has(key)) {
-      seenColorwayKeys.add(key);
-      uniqueColorways.push({ key, label });
+    const existingIdx = seenColorwayKeys.get(key);
+    if (existingIdx === undefined) {
+      seenColorwayKeys.set(key, uniqueColorways.length);
+      uniqueColorways.push({
+        key,
+        label,
+        totalStock: v.stockAvailable,
+        hasLowStock: v.stockAvailable > 0 && v.stockAvailable <= v.lowStockThreshold,
+      });
+    } else {
+      const entry = uniqueColorways[existingIdx]!;
+      entry.totalStock += v.stockAvailable;
+      if (v.stockAvailable > 0 && v.stockAvailable <= v.lowStockThreshold) {
+        entry.hasLowStock = true;
+      }
     }
   }
   const selectedColorKey = selectedColorway?.trim().toLowerCase() ?? null;
@@ -413,10 +430,34 @@ export function ProductDetailPage({
     .sort((a, b) => a.sizeEu - b.sizeEu);
   const activeVariant =
     visibleVariants.find((v) => v.id === selectedVariantId) ?? null;
-  const colorTotalStock = visibleVariants.reduce((sum, v) => sum + v.stockAvailable, 0);
-  const colorHasLowStock = visibleVariants.some(
+  const colorTotalStock = activeColorObj?.totalStock ?? visibleVariants.reduce((sum, v) => sum + v.stockAvailable, 0);
+  const colorHasLowStock = activeColorObj?.hasLowStock ?? visibleVariants.some(
     (v) => v.stockAvailable > 0 && v.stockAvailable <= v.lowStockThreshold
   );
+  const colorIsOutOfStock = colorTotalStock === 0;
+  const handleSelectColorway = (nextLabel: string) => {
+    const prevEu = activeVariant?.sizeEu ?? null;
+    const nextKey = nextLabel.trim().toLowerCase();
+    const matchingVariant =
+      prevEu !== null
+        ? product.variants.find(
+            (v) =>
+              (v.colorway ?? "").trim().toLowerCase() === nextKey &&
+              v.sizeEu === prevEu &&
+              v.stockAvailable > 0
+          ) ?? null
+        : null;
+    setSelectedColorway(nextLabel);
+    setSelectedVariantId(matchingVariant ? matchingVariant.id : null);
+    setSizeError(null);
+    clearCartError();
+    const nextParams = new URLSearchParams(location.search);
+    nextParams.set("colorway", nextLabel);
+    navigate(
+      { pathname: location.pathname, search: `?${nextParams.toString()}` },
+      { replace: true }
+    );
+  };
   const alertSaved = activeVariant ? stockAlerts.includes(activeVariant.id) : false;
   const priceFallbackVariant = visibleVariants[0] ?? product.variants[0];
   const priceDisplay = getPriceDisplay({
@@ -448,6 +489,7 @@ export function ProductDetailPage({
       navigate(buildLoginRedirectPath(location.pathname, location.search, "cart"));
       return;
     }
+    if (colorIsOutOfStock) return;
     if (!activeVariant) {
       setSizeError("Select an EU shoe size before adding to your cart.");
       return;
@@ -458,6 +500,7 @@ export function ProductDetailPage({
     setCartPopup({
       title: product.name,
       image: galleryImages[0]!,
+      colorway: activeVariant.colorway,
       sizeEu: activeVariant.sizeEu,
       priceIdr: activeVariant.salePriceIdr ?? activeVariant.priceIdr,
       qty: 1,
@@ -522,6 +565,7 @@ export function ProductDetailPage({
 
       <>
           {sizeError && <ValidationSummary errors={[sizeError]} />}
+          {cartError && <ValidationSummary errors={[cartError]} />}
 
           {/* Editorial Studio Sneaker Stage + Sticky Buy Rail */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
@@ -654,13 +698,13 @@ export function ProductDetailPage({
                 )}
               </div>
 
-              {/* Multi-Color Selector (all active colorways aligned) + EU Size Grid */}
+              {/* Multi-Color Selector (1A: always shown even for 1-color products; 3A: OOS colorways muted & selectable) + EU Size Grid */}
               <div className="space-y-3">
                 {activeColorway && (
                   <div className="space-y-2" data-testid="pdp-colorway-selector">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[13px] font-semibold text-[var(--text-primary)]">
-                        Colorway:{" "}
+                        Color:{" "}
                         <span
                           data-testid="pdp-active-colorway-label"
                           className="font-normal text-[var(--text-secondary)]"
@@ -680,41 +724,49 @@ export function ProductDetailPage({
                           }`}
                         >
                           {colorTotalStock === 0
-                            ? "Out of stock"
+                            ? "Out of Stock"
                             : colorHasLowStock
                               ? `${colorTotalStock} pairs · Low stock`
                               : `${colorTotalStock} pairs in stock`}
                         </span>
                       )}
                     </div>
-                    {uniqueColorways.length > 1 && (
-                      <div className="flex flex-wrap gap-2">
-                        {uniqueColorways.map((cw) => {
-                          const isActive = cw.key === activeColorObj?.key;
-                          const slug = cw.key.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "color";
-                          return (
-                            <button
-                              key={cw.key}
-                              type="button"
-                              data-testid={`pdp-colorway-option-${slug}`}
-                              aria-pressed={isActive}
-                              onClick={() => {
-                                setSelectedColorway(cw.label);
-                                setSelectedVariantId(null);
-                                setSizeError(null);
-                              }}
-                              className={`h-8 px-3 rounded-full border text-[12px] font-medium transition-colors cursor-pointer ${
-                                isActive
-                                  ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold"
+                    <div
+                      role="group"
+                      aria-label="Color"
+                      className="flex flex-wrap gap-2"
+                    >
+                      {uniqueColorways.map((cw) => {
+                        const isActive = cw.key === activeColorObj?.key;
+                        const cwOos = cw.totalStock === 0;
+                        const slug = cw.key.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "color";
+                        return (
+                          <button
+                            key={cw.key}
+                            type="button"
+                            data-testid={`pdp-colorway-option-${slug}`}
+                            aria-pressed={isActive}
+                            onClick={() => handleSelectColorway(cw.label)}
+                            className={`min-h-[34px] px-3 py-1 rounded-full border text-[12px] font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                              isActive
+                                ? cwOos
+                                  ? "border-[var(--status-danger-ink)] bg-[var(--bg-muted)] text-[var(--text-primary)] font-semibold"
+                                  : "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold"
+                                : cwOos
+                                  ? "border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
                                   : "border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-peach)]"
-                              }`}
-                            >
-                              {cw.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
+                            }`}
+                          >
+                            <span>{cw.label}</span>
+                            {cwOos && (
+                              <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[var(--status-danger-ink)]">
+                                Out of Stock
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
                 <div className="flex items-center justify-between">
@@ -792,10 +844,12 @@ export function ProductDetailPage({
                 ) : (
                   <button
                     type="button"
+                    disabled={colorIsOutOfStock}
+                    data-testid="pdp-add-to-cart-btn"
                     onClick={handleAdd}
-                    className="w-full h-12 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-bold transition-colors cursor-pointer"
+                    className="w-full h-12 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-bold transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
                   >
-                    Add to Cart
+                    {colorIsOutOfStock ? "Out of Stock" : "Add to Cart"}
                   </button>
                 )}
 

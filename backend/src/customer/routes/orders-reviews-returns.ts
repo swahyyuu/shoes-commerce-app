@@ -963,10 +963,11 @@ export async function registerOrdersReviewsReturnsRoutes(
           { label: `Tax (${Number(order.tax_rate_percent_snapshot)}%)`, value: formatIdr(Number(order.tax_amount_idr)) },
           { label: "Total Paid", value: formatIdr(Number(order.total_payment_idr)) },
         ],
-        headers: ["Product", "Brand", "EU Size", "Qty", "Unit Price", "Line Total"],
+        headers: ["Product", "Brand", "Color", "EU Size", "Qty", "Unit Price", "Line Total"],
         rows: itemsRes.rows.map((i) => [
           i.product_name_snapshot,
           i.brand_snapshot,
+          i.colorway_snapshot,
           `EU ${Number(i.size_eu_snapshot)}`,
           i.quantity,
           formatIdr(Number(i.unit_price_idr)),

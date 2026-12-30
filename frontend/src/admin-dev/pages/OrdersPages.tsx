@@ -1146,6 +1146,17 @@ export function AdminOrderDetailPage() {
     Array<{ label: string; actor: string; at: string }> | null
   >(null);
   const [liveCustomerNotes, setLiveCustomerNotes] = useState<string | null>(null);
+  const [liveItems, setLiveItems] = useState<
+    Array<{
+      id: string;
+      productName: string;
+      colorway: string;
+      sizeEu: number;
+      quantity: number;
+      unitPriceIdr: number;
+      itemNote: string;
+    }> | null
+  >(null);
   const [liveTicketMeta, setLiveTicketMeta] = useState<{
     linkedReturnCode?: string | null;
     linkedReturnType?: "return" | "size_exchange" | null;
@@ -1174,12 +1185,23 @@ export function AdminOrderDetailPage() {
     setAwb(order.awb ?? "");
     setRevealedContact(null);
     setLiveTicketMeta(null);
+    setLiveCustomerNotes(null);
+    setLiveItems(null);
     if (liveMode) {
       opsLiveApi
         .getOrderDetail(order.orderToken, false)
         .then((res) => {
           const detail = res.order as {
             customerNotes?: string | null;
+            items?: Array<{
+              id: string;
+              productName: string;
+              colorway: string;
+              sizeEu: number;
+              quantity: number;
+              unitPriceIdr: number;
+              itemNote: string;
+            }>;
             timeline?: Array<{ label: string; actor: string; at: string }>;
             linkedReturnCode?: string | null;
             linkedReturnType?: "return" | "size_exchange" | null;
@@ -1199,6 +1221,7 @@ export function AdminOrderDetailPage() {
             totalPaymentIdr?: number;
           };
           setLiveCustomerNotes(detail.customerNotes ?? null);
+          if (Array.isArray(detail.items)) setLiveItems(detail.items);
           if (Array.isArray(detail.timeline)) setLiveTimeline(detail.timeline);
           setLiveTicketMeta({
             linkedReturnCode: detail.linkedReturnCode ?? null,
@@ -1389,26 +1412,76 @@ export function AdminOrderDetailPage() {
         <div className="lg:col-span-8 space-y-5">
           <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-4">
             <h2 className="text-[16px] font-bold">Order Items (Immutable Snapshot)</h2>
-            <div className="flex items-center gap-4 pt-1">
-              <img
-                src={order.image}
-                alt=""
-                width={80}
-                height={80}
-                className="w-20 h-20 rounded-[var(--radius-md)] shoe-mat object-contain p-2 border border-[var(--border-subtle)]"
-              />
-              <div className="flex-1 min-w-0">
-                <p className="font-semibold text-[15px]">{order.productName}</p>
-                <p className="text-[12px] font-mono text-[var(--text-muted)]">
-                  SKU {order.skuBaseCode} · {order.colorway} · EU {order.sizeEu}
-                </p>
-                <p className="text-[13px] mt-1">
-                  Qty: <strong className="font-mono-num">{order.qty}</strong>
-                </p>
-              </div>
-              <span className="font-mono-num text-[16px] font-semibold">
-                {formatIdr(order.subtotalIdr)}
-              </span>
+            <div className="divide-y divide-[var(--border-subtle)]">
+              {(liveMode && liveItems && liveItems.length > 0
+                ? liveItems.map((it) => ({
+                    key: it.id,
+                    productName: it.productName,
+                    skuBaseCode: order.skuBaseCode,
+                    colorway: it.colorway,
+                    sizeEu: it.sizeEu,
+                    qty: it.quantity,
+                    lineTotalIdr: it.unitPriceIdr * it.quantity,
+                    itemNote: it.itemNote,
+                    image: order.image,
+                  }))
+                : order.items && order.items.length > 0
+                  ? order.items.map((it, idx) => ({
+                      key: it.id ?? `${order.orderToken}-${idx}`,
+                      productName: it.productName,
+                      skuBaseCode: it.skuBaseCode ?? order.skuBaseCode,
+                      colorway: it.colorway,
+                      sizeEu: it.sizeEu,
+                      qty: it.qty,
+                      lineTotalIdr: it.unitPriceIdr * it.qty,
+                      itemNote: it.itemNote ?? "",
+                      image: it.image ?? order.image,
+                    }))
+                  : [
+                      {
+                        key: order.orderToken,
+                        productName: order.productName,
+                        skuBaseCode: order.skuBaseCode,
+                        colorway: order.colorway,
+                        sizeEu: order.sizeEu,
+                        qty: order.qty,
+                        lineTotalIdr: effectiveSubtotalIdr,
+                        itemNote: "",
+                        image: order.image,
+                      },
+                    ]
+              ).map((item) => (
+                <div
+                  key={item.key}
+                  data-testid="ops-order-detail-item"
+                  className="py-3 first:pt-0 last:pb-0 flex items-center gap-4"
+                >
+                  <img
+                    src={item.image}
+                    alt=""
+                    width={80}
+                    height={80}
+                    className="w-20 h-20 rounded-[var(--radius-md)] shoe-mat object-contain p-2 border border-[var(--border-subtle)] shrink-0"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <p className="font-semibold text-[15px]">{item.productName}</p>
+                    <p className="text-[12px] font-mono text-[var(--text-muted)]">
+                      SKU {item.skuBaseCode} · {item.colorway || "—"} · EU {item.sizeEu}
+                    </p>
+                    <p className="text-[13px] mt-1">
+                      Qty: <strong className="font-mono-num">{item.qty}</strong>
+                    </p>
+                    {item.itemNote && (
+                      <p className="text-[12px] text-[var(--text-muted)] italic mt-0.5">
+                        Note: {item.itemNote}
+                      </p>
+                    )}
+                  </div>
+                  <span className="font-mono-num text-[16px] font-semibold whitespace-nowrap">
+                    {formatIdr(item.lineTotalIdr)}
+                  </span>
+                </div>
+              ))}
             </div>
 
             <div

@@ -1025,6 +1025,7 @@ export async function registerCartCheckoutRoutes(
             : null,
         effectiveUnitPriceIdr: lines[i]!.unitPriceIdr,
         stockAvailable: r.stock_available,
+        isActive: r.is_active,
         archived: r.archived_at !== null || !r.is_active,
         image: Array.isArray(r.images_json) ? (r.images_json[0] ?? null) : null,
         productPath: buildProductPath(r.brand_origin, r.seo_slug, r.public_id_a, r.public_id_b),

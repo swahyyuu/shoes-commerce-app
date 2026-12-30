@@ -36,6 +36,18 @@ export {
   SEED_STAFF_PERSONAS,
 };
 
+export interface OpsOrderLineItem {
+  id?: string;
+  productName: string;
+  skuBaseCode?: string;
+  colorway: string;
+  sizeEu: number;
+  qty: number;
+  unitPriceIdr: number;
+  itemNote?: string;
+  image?: string;
+}
+
 export interface OpsOrder {
   orderToken: string;
   lookupCode: string;
@@ -51,6 +63,7 @@ export interface OpsOrder {
   sizeEu: number;
   qty: number;
   image: string;
+  items?: OpsOrderLineItem[];
   status: OrderStatus;
   bucket:
     | "not_processed"
@@ -508,6 +521,7 @@ export interface OpsReturn {
   province?: string;
   type: "size_exchange" | "refund";
   item: string;
+  colorway?: string;
   image?: string;
   reason: string;
   status:

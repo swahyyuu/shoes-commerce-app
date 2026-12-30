@@ -83,6 +83,7 @@ interface ReturnDetailState {
   customerEmailMasked: string;
   productName: string;
   productImage: string | null;
+  colorway: string;
   sizeEu: number | null;
   requestedSizeEu: number | null;
   requestType: "refund" | "size_exchange";
@@ -270,7 +271,7 @@ export function AdminReturnsPage() {
             sourceTicketCode: typeof r.sourceTicketCode === "string" ? r.sourceTicketCode : null,
             type: r.requestType === "refund" ? "refund" : "size_exchange",
             item: r.sizeEu
-              ? `${String(r.productName ?? "Order Item")} (EU ${String(r.sizeEu)})`
+              ? `${String(r.productName ?? "Order Item")} (${r.colorway ? `${String(r.colorway)} · ` : ""}EU ${String(r.sizeEu)})`
               : String(r.productName ?? "Order Item"),
             image:
               typeof r.productImage === "string"
@@ -301,7 +302,10 @@ export function AdminReturnsPage() {
             orderCode: r.orderCode,
             sourceTicketCode: linkedOrd?.linkedTicketCode ?? "TKT-7P2M9K",
             type: r.type,
-            item: r.item,
+            item:
+              r.colorway || linkedOrd?.colorway
+                ? `${r.item} (${r.colorway ?? linkedOrd?.colorway})`
+                : r.item,
             image: r.image,
             reason: r.reason,
             province: r.province,
@@ -748,6 +752,7 @@ function mapMockReturnToDetail(
     customerEmailMasked: "b***@aus.local",
     productName: m.item,
     productImage: baseImg,
+    colorway: m.colorway ?? linkedOrder?.colorway ?? "",
     sizeEu: linkedOrder?.sizeEu ?? 42,
     requestedSizeEu: m.type === "size_exchange" ? (linkedOrder?.sizeEu ?? 42) + 1 : null,
     requestType: m.type,
@@ -879,6 +884,7 @@ export function AdminReturnDetailPage() {
           customerEmailMasked: r.customerEmailMasked,
           productName: r.productName,
           productImage: r.productImage,
+          colorway: r.colorway ?? "",
           sizeEu: r.sizeEu,
           requestedSizeEu: r.requestedSizeEu,
           requestType: r.requestType,
@@ -1459,8 +1465,8 @@ export function AdminReturnDetailPage() {
               />
               <div className="min-w-0 text-[12.5px]">
                 <p className="font-bold truncate">{detail.productName}</p>
-                <p className="text-[var(--text-muted)]">
-                  Size EU {detail.sizeEu ?? "—"}
+                <p className="text-[var(--text-muted)]" data-testid="return-detail-variant">
+                  {detail.colorway ? `${detail.colorway} · ` : ""}Size EU {detail.sizeEu ?? "—"}
                   {detail.requestedSizeEu ? ` → EU ${detail.requestedSizeEu}` : ""}
                 </p>
                 <p className="font-mono-num font-bold mt-0.5">{formatIdr(detail.orderTotalIdr)}</p>

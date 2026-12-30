@@ -175,6 +175,8 @@ export function CartPage() {
   const {
     liveMode,
     cart,
+    cartError,
+    clearCartError,
     liveCartItems,
     liveCartPricing,
     couriers,
@@ -548,6 +550,24 @@ export function CartPage() {
         </div>
       </div>
 
+      {cartError && (
+        <div
+          role="alert"
+          data-testid="cart-error-banner"
+          className="rounded-[var(--radius-md)] border border-[var(--status-danger-ink)]/30 bg-[var(--status-danger-bg)] px-4 py-2.5 flex items-center justify-between gap-3 text-[13px] text-[var(--status-danger-ink)]"
+        >
+          <span>{cartError}</span>
+          <button
+            type="button"
+            onClick={clearCartError}
+            aria-label="Dismiss cart error"
+            className="p-1 cursor-pointer"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
       {(liveMode ? liveCartItems.length === 0 : cart.length === 0) ? (
         <SneakerEmptyState
           title="Your cart is empty"
@@ -621,6 +641,18 @@ export function CartPage() {
                             <p className="text-[12px] text-[var(--text-secondary)]">
                               {it.colorway} · EU {it.sizeEu} · {it.stockAvailable} available
                             </p>
+                            {it.archived && (
+                              <p
+                                role="alert"
+                                data-testid={`cart-item-inactive-${it.variantId}`}
+                                className="mt-1 inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--status-danger-bg)] px-2 py-0.5 text-[11.5px] font-semibold text-[var(--status-danger-ink)]"
+                              >
+                                <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                {it.isActive === false
+                                  ? "Color option no longer available — remove to check out"
+                                  : "Product no longer available — remove to check out"}
+                              </p>
+                            )}
                           </div>
                           <div className="text-right shrink-0">
                             <span className="font-mono-num text-[15px] font-semibold tabular-nums block">
@@ -657,9 +689,10 @@ export function CartPage() {
                             </span>
                             <button
                               type="button"
+                              disabled={it.archived || it.quantity >= it.stockAvailable}
                               onClick={() => updateCartQty(it.variantId, 1)}
                               aria-label="Increase quantity"
-                              className="w-8 h-8 flex items-center justify-center cursor-pointer"
+                              className="w-8 h-8 flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                             >
                               <Plus className="w-3.5 h-3.5" />
                             </button>
@@ -974,13 +1007,19 @@ export function CartPage() {
             <button
               ref={proceedTriggerRef}
               type="button"
+              disabled={liveMode && liveCartItems.some((it) => it.archived)}
               data-testid="proceed-to-checkout-btn"
               onClick={() => setProceedModalOpen(true)}
-              className="w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full h-11 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
             >
               Proceed to Checkout
               <ArrowRight className="w-4 h-4" aria-hidden="true" />
             </button>
+            {liveMode && liveCartItems.some((it) => it.archived) && (
+              <p className="text-[11.5px] font-medium text-[var(--status-danger-ink)] text-center">
+                Remove unavailable items above before proceeding to checkout.
+              </p>
+            )}
           </aside>
         </div>
       )}

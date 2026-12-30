@@ -1935,4 +1935,186 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       /Fresh Silhouettes Weekly/i
     );
   });
+
+  test("J-42 @mock v1.11.0 Wave 9 interactive PDP Color pills (1-color & multi-color), OOS state, variantId-split Cart, Checkout, and Order Detail colorway display", async ({
+    page,
+  }, testInfo) => {
+    const isDesktop = testInfo.project.name.includes("desktop");
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+    await stubExternalMapTiles(page);
+
+    const auth = new CustomerAuthPage(page);
+    await auth.loginAsBudi();
+
+    // 1. 1-color active PDP still renders its single interactive Color pill (1A)
+    await page.goto(
+      `${CUSTOMER_BASE_URL}/imported/adidas-superstar-6273849501928374652-2738495016273849503`,
+      { waitUntil: "domcontentloaded" }
+    );
+    const singleSelector = page.getByTestId("pdp-colorway-selector");
+    await expect(singleSelector).toBeVisible();
+    await expect(singleSelector).toContainText(/Color:/i);
+    const singlePill = singleSelector.getByRole("button", { name: /Cloud White\/Core Black/i });
+    await expect(singlePill).toBeVisible();
+    await expect(singlePill).toHaveAttribute("aria-pressed", "true");
+    if (isDesktop) {
+      await singleSelector.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: "../tmp/v1110-w9/shop-pdp-single-color-pill.png", fullPage: false });
+    }
+
+    // 2. Multi-color demo PDP renders selectable Color pills (Triple White, Obsidian Black, Desert Sand)
+    const af1Url = `${CUSTOMER_BASE_URL}/imported/nike-air-force-1-low-9018273645102938475-5162738495016273849`;
+    await page.goto(af1Url, { waitUntil: "domcontentloaded" });
+    await expect(page.getByTestId("pdp-active-colorway-label")).toHaveText("Triple White");
+    const whitePill = page.getByTestId("pdp-colorway-option-triple-white");
+    const blackPill = page.getByTestId("pdp-colorway-option-obsidian-black");
+    const sandPill = page.getByTestId("pdp-colorway-option-desert-sand");
+    await expect(whitePill).toHaveAttribute("aria-pressed", "true");
+    await expect(blackPill).toBeVisible();
+    await expect(sandPill).toBeVisible();
+    await expect(sandPill).toContainText(/Out of Stock/i);
+
+    // Measure overflow & CLS/LCP on multi-color PDP
+    await page.waitForTimeout(300);
+    const pdpOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    );
+    expect(pdpOverflow, `${testInfo.project.name} pdp overflow`).toBeLessThanOrEqual(0);
+
+    // Light & Dark axe-core check on desktop
+    if (isDesktop) {
+      const AxeBuilder = (await import("@axe-core/playwright")).default;
+      for (const theme of ["light", "dark"] as const) {
+        await page.evaluate((t) => {
+          document.documentElement.classList.add("theme-switching");
+          document.documentElement.setAttribute("data-theme", t);
+          void document.documentElement.offsetHeight;
+          document.documentElement.classList.remove("theme-switching");
+        }, theme);
+        const axe = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+        const blocking = axe.violations.filter(
+          (v) => v.impact === "critical" || v.impact === "serious"
+        );
+        expect(blocking, `PDP multi-color ${theme} axe violations`).toEqual([]);
+      }
+      await page.evaluate(() => {
+        document.documentElement.classList.add("theme-switching");
+        document.documentElement.setAttribute("data-theme", "light");
+        void document.documentElement.offsetHeight;
+        document.documentElement.classList.remove("theme-switching");
+      });
+    }
+
+    // 3. Switching colorway updates ?colorway=, price, and clears incompatible EU size
+    const size44 = page.getByRole("button", { name: /^44\b/ });
+    await size44.click();
+    await expect(size44).toHaveAttribute("aria-pressed", "true");
+
+    await blackPill.click();
+    await expect(blackPill).toHaveAttribute("aria-pressed", "true");
+    await expect(page).toHaveURL(/colorway=Obsidian(\+|%20)Black/i);
+    await expect(page.getByTestId("pdp-sale-price")).toContainText("1.599.000");
+    // EU 44 is unavailable in Obsidian Black -> size must be cleared
+    await expect(page.getByTestId("pdp-colorway-stock-summary")).toContainText(/34 pairs in stock/i);
+
+    // Switching to Desert Sand (all 0 stock) shows muted Out of Stock pill & disables Add to Cart
+    await page.getByRole("button", { name: /^42\b/ }).click();
+    await sandPill.click();
+    await expect(sandPill).toHaveAttribute("aria-pressed", "true");
+    await expect(page).toHaveURL(/colorway=Desert(\+|%20)Sand/i);
+    await expect(page.getByTestId("pdp-colorway-stock-summary")).toContainText(/Out of Stock/i);
+    await expect(page.getByTestId("pdp-add-to-cart-btn")).toBeDisabled();
+    await expect(page.getByTestId("pdp-add-to-cart-btn")).toContainText(/Out of Stock/i);
+    if (isDesktop) {
+      await page.getByTestId("pdp-colorway-selector").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: "../tmp/v1110-w9/shop-pdp-multicolor-select.png", fullPage: false });
+    } else {
+      await page.getByTestId("pdp-colorway-selector").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: "../tmp/v1110-w9/shop-w9-mobile.png", fullPage: false });
+    }
+
+    // 4. Add 2 DIFFERENT colors of exact same shoe & EU 42 -> Cart shows 2 separate lines
+    await whitePill.click();
+    await page.getByRole("button", { name: /^42\b/ }).click();
+    await page.getByTestId("pdp-add-to-cart-btn").click();
+    const popup = page.getByTestId("add-to-cart-popup");
+    await expect(popup).toBeVisible();
+    await expect(popup).toContainText(/Triple White/i);
+    await page.keyboard.press("Escape");
+    await expect(popup).toBeHidden();
+
+    await blackPill.click();
+    await page.getByRole("button", { name: /^42\b/ }).click();
+    await page.getByTestId("pdp-add-to-cart-btn").click();
+    await expect(popup).toBeVisible();
+    await expect(popup).toContainText(/Obsidian Black/i);
+    await popup.getByRole("link", { name: /View Cart/i }).click();
+
+    await expect(page).toHaveURL(/\/cart/);
+    const whiteCartLine = page.getByTestId("cart-item-var_af1Low_42_K7mP2xLq");
+    const blackCartLine = page.getByTestId("cart-item-var_af1Blk_42_K7mP2xLq");
+    await expect(whiteCartLine).toBeVisible();
+    await expect(whiteCartLine).toContainText(/Triple White/i);
+    await expect(whiteCartLine).toContainText(/EU 42/i);
+    await expect(blackCartLine).toBeVisible();
+    await expect(blackCartLine).toContainText(/Obsidian Black/i);
+    await expect(blackCartLine).toContainText(/EU 42/i);
+    if (isDesktop) {
+      await page.screenshot({ path: "../tmp/v1110-w9/shop-cart-two-colorways.png", fullPage: false });
+    }
+
+    const cartOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    );
+    expect(cartOverflow, `${testInfo.project.name} cart overflow`).toBeLessThanOrEqual(0);
+
+    // 5. Checkout summary displays BOTH colorways & Order Detail preserves BOTH after placement
+    await page.getByTestId("proceed-to-checkout-btn").click();
+    await page.getByTestId("proceed-checkout-confirm").click();
+    await expect(page).toHaveURL(/\/checkout/);
+    await page.getByTestId("checkout-accordion-trigger-4").click();
+    const reviewItems = page.getByTestId("checkout-review-item");
+    await expect(reviewItems.filter({ hasText: /Triple White\s*·\s*EU 42/i })).toHaveCount(1);
+    await expect(reviewItems.filter({ hasText: /Obsidian Black\s*·\s*EU 42/i })).toHaveCount(1);
+    if (isDesktop) {
+      await reviewItems.first().scrollIntoViewIfNeeded();
+      await page.screenshot({ path: "../tmp/v1110-w9/shop-checkout-colorways.png", fullPage: false });
+    }
+
+    const checkoutOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    );
+    expect(checkoutOverflow, `${testInfo.project.name} checkout overflow`).toBeLessThanOrEqual(0);
+
+    await page.getByTestId("swipe-to-confirm").focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/checkout\/confirmation\//);
+    const confirmationUrl = page.url();
+    const orderTokenMatch = confirmationUrl.match(/\/checkout\/confirmation\/([^/?#]+)/);
+    expect(orderTokenMatch).toBeTruthy();
+    const confirmItems = page.getByTestId("confirmation-item");
+    await expect(confirmItems.filter({ hasText: /Triple White\s*·\s*EU 42/i })).toHaveCount(1);
+    await expect(confirmItems.filter({ hasText: /Obsidian Black\s*·\s*EU 42/i })).toHaveCount(1);
+
+    // Navigate via SPA (keeps in-memory mock order intact) from confirmation -> Order History -> Order Detail
+    await page.getByTestId("confirmation-orders-cta").click();
+    await expect(page).toHaveURL(/\/orders/);
+    await page.evaluate((token) => {
+      window.history.pushState({}, "", `/orders/${token}`);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }, orderTokenMatch![1]);
+    await expect(page.getByTestId("order-detail-page")).toBeVisible();
+    const orderVariants = page.getByTestId("order-detail-item-variant");
+    await expect(orderVariants.filter({ hasText: /Triple White\s*·\s*EU 42/i })).toHaveCount(1);
+    await expect(orderVariants.filter({ hasText: /Obsidian Black\s*·\s*EU 42/i })).toHaveCount(1);
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

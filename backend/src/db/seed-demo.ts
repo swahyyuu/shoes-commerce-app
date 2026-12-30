@@ -125,6 +125,13 @@ export async function runDemoSeed(): Promise<{
   ticketsCount: number;
   returnsCount: number;
   evidenceFilesCount: number;
+  multiColorDemoProduct: {
+    id: string;
+    slug: string;
+    name: string;
+    activeColorways: string[];
+    extraVariantsUpserted: number;
+  };
 }> {
   const env = parseEnv(process.env);
   const pool = createRolePool("migrator", env);
@@ -332,6 +339,95 @@ export async function runDemoSeed(): Promise<{
          AND stock_available > low_stock_threshold`,
       [lowStockTargets]
     );
+
+    // 3a. Persistent multi-color demo product (FR-1110-12 / 4A — core seed.ts untouched)
+    // Primary "Triple White" stays first; extra colorways share the existing .webp gallery (no migration).
+    const multiColorProductId = "prd_nke_Af1LwWh7K3m9PqR2";
+    const multiColorCheck = await client.query<{ id: string; seo_slug: string; name: string }>(
+      `SELECT id, seo_slug, name
+       FROM commerce.products
+       WHERE id = $1 AND archived_at IS NULL AND deleted_at IS NULL AND is_draft = FALSE
+       LIMIT 1`,
+      [multiColorProductId]
+    );
+    const extraColorwaySpecs = [
+      { id: "var_af1Blk_40_K7mP2xLq", colorway: "Obsidian Black", sizeEu: 40, sizeUs: "7.5", sizeUk: "6.5", sizeCm: "26", priceIdr: 1599000, stock: 8 },
+      { id: "var_af1Blk_41_K7mP2xLq", colorway: "Obsidian Black", sizeEu: 41, sizeUs: "8", sizeUk: "7", sizeCm: "26.5", priceIdr: 1599000, stock: 9 },
+      { id: "var_af1Blk_42_K7mP2xLq", colorway: "Obsidian Black", sizeEu: 42, sizeUs: "9", sizeUk: "8", sizeCm: "27.5", priceIdr: 1599000, stock: 10 },
+      { id: "var_af1Blk_43_K7mP2xLq", colorway: "Obsidian Black", sizeEu: 43, sizeUs: "10", sizeUk: "9", sizeCm: "28", priceIdr: 1599000, stock: 7 },
+      { id: "var_af1Snd_40_K7mP2xLq", colorway: "Desert Sand", sizeEu: 40, sizeUs: "7.5", sizeUk: "6.5", sizeCm: "26", priceIdr: 1549000, stock: 0 },
+      { id: "var_af1Snd_41_K7mP2xLq", colorway: "Desert Sand", sizeEu: 41, sizeUs: "8", sizeUk: "7", sizeCm: "26.5", priceIdr: 1549000, stock: 0 },
+      { id: "var_af1Snd_42_K7mP2xLq", colorway: "Desert Sand", sizeEu: 42, sizeUs: "9", sizeUk: "8", sizeCm: "27.5", priceIdr: 1549000, stock: 0 },
+    ] as const;
+    let multiColorDemoProduct = {
+      id: multiColorProductId,
+      slug: "nike-air-force-1-low",
+      name: "Air Force 1 Low Style — Triple White",
+      activeColorways: [] as string[],
+      extraVariantsUpserted: 0,
+    };
+    if (multiColorCheck.rows[0]) {
+      const targetProd = multiColorCheck.rows[0];
+      const baseTsRes = await client.query<{ base_ts: Date | null }>(
+        `SELECT MIN(created_at) AS base_ts
+         FROM commerce.product_variants
+         WHERE product_id = $1 AND LOWER(colorway) = 'triple white'`,
+        [targetProd.id]
+      );
+      const baseTs = baseTsRes.rows[0]?.base_ts ?? new Date();
+      for (const spec of extraColorwaySpecs) {
+        // Keep primary "Triple White" strictly first when sorting by created_at ASC even if core seed inserted all colorways in one transaction
+        const offsetSeconds = spec.colorway === "Obsidian Black" ? 10 : 20;
+        const orderedCreatedAt = new Date(baseTs.getTime() + offsetSeconds * 1000).toISOString();
+        await client.query(
+          `INSERT INTO commerce.product_variants (
+             id, product_id, colorway, size_eu, size_us, size_uk, size_cm,
+             price_idr, sale_price_idr, stock_available, stock_reserved, low_stock_threshold, is_active, created_at
+           ) VALUES (
+             $1, $2, $3, $4, $5, $6, $7,
+             $8, NULL, $9, 0, 5, TRUE, $10::timestamptz
+           )
+           ON CONFLICT (product_id, colorway, size_eu) DO UPDATE SET
+             size_us = EXCLUDED.size_us,
+             size_uk = EXCLUDED.size_uk,
+             size_cm = EXCLUDED.size_cm,
+             price_idr = EXCLUDED.price_idr,
+             sale_price_idr = NULL,
+             stock_available = EXCLUDED.stock_available,
+             low_stock_threshold = EXCLUDED.low_stock_threshold,
+             is_active = TRUE,
+             created_at = EXCLUDED.created_at,
+             updated_at = NOW()`,
+          [
+            spec.id,
+            targetProd.id,
+            spec.colorway,
+            spec.sizeEu,
+            spec.sizeUs,
+            spec.sizeUk,
+            spec.sizeCm,
+            spec.priceIdr,
+            spec.stock,
+            orderedCreatedAt,
+          ]
+        );
+      }
+      const cwRes = await client.query<{ colorway: string }>(
+        `SELECT colorway
+         FROM commerce.product_variants
+         WHERE product_id = $1 AND is_active = TRUE
+         GROUP BY colorway
+         ORDER BY MIN(created_at) ASC, colorway ASC`,
+        [targetProd.id]
+      );
+      multiColorDemoProduct = {
+        id: targetProd.id,
+        slug: targetProd.seo_slug,
+        name: targetProd.name,
+        activeColorways: cwRes.rows.map((r) => r.colorway),
+        extraVariantsUpserted: extraColorwaySpecs.length,
+      };
+    }
 
     // 3b. Ensure 1 deterministic active demo Flash Sale exists (core seed.ts untouched)
     const demoFlashSaleId = "fls_demo_w6_spotlight";
@@ -1483,6 +1579,7 @@ export async function runDemoSeed(): Promise<{
       ticketsCount: demoTickets.length,
       returnsCount: demoReturns.length,
       evidenceFilesCount: evidenceSpecs.length,
+      multiColorDemoProduct,
     };
     logger.info({ event: "DEMO_SEED_COMPLETED", ...result });
     return result;

@@ -73,13 +73,29 @@ export const SEED_PRODUCTS: Product[] = [
     compareAtPriceIdr: 1649000,
     ratingAvg: 4.9,
     ratingCount: 312,
-    variants: makeVariants(
-      "af1Low",
-      "Triple White",
-      1549000,
-      { 38: 9, 40: 14, 41: 6, 42: 4, 43: 11, 44: 7 },
-      1316000 // -15% Flash Sale
-    ),
+    variants: [
+      ...makeVariants(
+        "af1Low",
+        "Triple White",
+        1549000,
+        { 38: 9, 40: 14, 41: 6, 42: 4, 43: 11, 44: 7 },
+        1316000 // -15% Flash Sale
+      ),
+      ...makeVariants(
+        "af1Blk",
+        "Obsidian Black",
+        1599000,
+        { 40: 8, 41: 9, 42: 10, 43: 7 },
+        null
+      ),
+      ...makeVariants(
+        "af1Snd",
+        "Desert Sand",
+        1549000,
+        { 40: 0, 41: 0, 42: 0 },
+        null
+      ),
+    ],
     archivedAt: null,
   },
   {

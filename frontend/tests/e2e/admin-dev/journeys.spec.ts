@@ -4543,13 +4543,11 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       }, path);
     };
 
-    // 1. Open Products & Edit first seeded product (single colorway -> min-1 primary guard active)
+    // 1. Open Products & Edit a single-color seeded product (min-1 primary guard active; AF1 is now multi-color per W9 4A)
     await spaGo("/admin/products");
-    const firstTrigger = page.locator('[data-testid^="product-actions-"]').first();
+    const sku = "ADI-SPS-WH-BK";
+    const firstTrigger = page.getByTestId(`product-actions-${sku}`);
     await expect(firstTrigger).toBeVisible();
-    const rawTestId = (await firstTrigger.getAttribute("data-testid")) ?? "";
-    const sku = rawTestId.replace("product-actions-", "");
-    expect(sku.length).toBeGreaterThan(2);
 
     await firstTrigger.click();
     await page.getByTestId(`product-edit-${sku}`).click();

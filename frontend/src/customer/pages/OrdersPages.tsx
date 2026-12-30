@@ -279,7 +279,7 @@ function downloadMockInvoiceHtml(order: {
   taxIdr: number;
   totalIdr: number;
   shippingAddress?: { name?: string | null; city?: string | null; province?: string | null; postalCode?: string | null } | null;
-  items: Array<{ name: string; sizeEu: number; qty: number; unitPriceIdr: number }>;
+  items: Array<{ name: string; colorway?: string; sizeEu: number; qty: number; unitPriceIdr: number }>;
 }) {
   const html = buildPrintableHtmlReport({
     title: `Alpha Universal Sneakers — Invoice ${order.lookupCode}`,
@@ -306,9 +306,10 @@ function downloadMockInvoiceHtml(order: {
       { label: "Tax (PPN)", value: formatIdr(order.taxIdr) },
       { label: "Total Paid", value: formatIdr(order.totalIdr) },
     ],
-    headers: ["Product", "EU Size", "Qty", "Unit Price", "Line Total"],
+    headers: ["Product", "Color", "EU Size", "Qty", "Unit Price", "Line Total"],
     rows: order.items.map((it) => [
       it.name,
+      it.colorway ?? "—",
       `EU ${it.sizeEu}`,
       it.qty,
       formatIdr(it.unitPriceIdr),
@@ -748,6 +749,7 @@ export function OrdersPage() {
           primaryItem: o.items[0]
             ? {
                 name: o.items[0].productName,
+                colorway: o.items[0].colorway ?? "",
                 sizeEu: o.items[0].sizeEu,
                 image: o.items[0].image ?? FALLBACK_SHOE_IMG,
               }
@@ -802,6 +804,7 @@ export function OrdersPage() {
             primaryItem: o.items[0]
               ? {
                   name: o.items[0].name,
+                  colorway: o.items[0].colorway ?? "",
                   sizeEu: o.items[0].sizeEu,
                   image: o.items[0].image,
                 }
@@ -1124,7 +1127,9 @@ export function OrdersPage() {
 
                     <p className="text-[13.5px] font-medium text-[var(--text-primary)] truncate">
                       {o.itemCount} item{o.itemCount === 1 ? "" : "s"}
-                      {o.primaryItem ? ` · ${o.primaryItem.name} (EU ${o.primaryItem.sizeEu})` : ""}
+                      {o.primaryItem
+                        ? ` · ${o.primaryItem.name} (${o.primaryItem.colorway ? `${o.primaryItem.colorway}, ` : ""}EU ${o.primaryItem.sizeEu})`
+                        : ""}
                       {o.extraItemCount > 0 ? ` + ${o.extraItemCount} more` : ""}
                     </p>
 
@@ -1454,6 +1459,7 @@ export function OrderDetailPage() {
           productId: it.productId,
           variantId: it.variantId,
           name: it.productName,
+          colorway: it.colorway ?? "",
           sizeEu: it.sizeEu,
           qty: it.quantity,
           unitPriceIdr: it.unitPriceIdr,
@@ -1533,6 +1539,7 @@ export function OrderDetailPage() {
         productId: it.productId,
         variantId: it.variantId ?? "",
         name: it.name,
+        colorway: it.colorway ?? "",
         sizeEu: it.sizeEu,
         qty: it.qty,
         unitPriceIdr: it.unitPriceIdr,
@@ -1882,8 +1889,8 @@ export function OrderDetailPage() {
                           {it.name}
                         </p>
                       )}
-                      <p className="text-[12.5px] text-[var(--text-secondary)]">
-                        EU {it.sizeEu} · Qty {it.qty}
+                      <p className="text-[12.5px] text-[var(--text-secondary)]" data-testid="order-detail-item-variant">
+                        {it.colorway ? `${it.colorway} · ` : ""}EU {it.sizeEu} · Qty {it.qty}
                       </p>
                       <p className="font-mono-num text-[14px] font-bold text-[var(--text-primary)] tabular-nums pt-0.5">
                         {formatIdr(it.unitPriceIdr)}

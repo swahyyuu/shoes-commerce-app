@@ -7,6 +7,7 @@ import { formatIdr } from "@common/format";
 export interface AddToCartPopupItem {
   title: string;
   image: string;
+  colorway?: string;
   sizeEu: number;
   priceIdr: number;
   qty: number;
@@ -107,7 +108,7 @@ export function AddToCartPopup({
                   {item.title}
                 </p>
                 <p className="text-[12px] text-[var(--text-secondary)]">
-                  Size EU {item.sizeEu} · Qty {item.qty}
+                  {item.colorway ? `${item.colorway} · ` : ""}Size EU {item.sizeEu} · Qty {item.qty}
                 </p>
                 <p className="font-mono-num text-[13.5px] font-bold text-[var(--text-primary)] tabular-nums">
                   {formatIdr(item.priceIdr)}

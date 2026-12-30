@@ -210,6 +210,7 @@ export interface LiveCartItem {
   compareAtPriceIdr?: number | null;
   effectiveUnitPriceIdr: number;
   stockAvailable: number;
+  isActive?: boolean;
   archived: boolean;
   image: string | null;
   productPath?: string;
