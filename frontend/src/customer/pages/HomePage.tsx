@@ -313,21 +313,46 @@ function TopBrandsStrip() {
   );
 }
 
+const AUTO_ADVANCE_MS = 4500;
+
 function PromoCarousel({ alpha10Coupon }: { alpha10Coupon: LivePublicCoupon | null }) {
   const slides = useMemo(() => buildPromoSlides(alpha10Coupon), [alpha10Coupon]);
   const [activeSlide, setActiveSlide] = useState(0);
-  const [paused, setPaused] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      : false
+  );
+  const [docHidden, setDocHidden] = useState(() =>
+    typeof document !== "undefined" ? document.visibilityState === "hidden" : false
+  );
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   useEffect(() => {
-    if (paused) return;
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    if (mq.matches) return;
+    const onMotionChange = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
+    setReducedMotion(mq.matches);
+    mq.addEventListener("change", onMotionChange);
+
+    const onVisibilityChange = () => setDocHidden(document.visibilityState === "hidden");
+    setDocHidden(document.visibilityState === "hidden");
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      mq.removeEventListener("change", onMotionChange);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (slides.length <= 1 || hovered || focused || reducedMotion || docHidden) return;
     const timer = window.setInterval(() => {
       setActiveSlide((prev) => (prev + 1) % slides.length);
-    }, 3000);
+    }, AUTO_ADVANCE_MS);
     return () => window.clearInterval(timer);
-  }, [paused, slides.length]);
+  }, [activeSlide, docHidden, focused, hovered, reducedMotion, slides.length]);
 
   const goPrev = () =>
     setActiveSlide((prev) => (prev - 1 + slides.length) % slides.length);
@@ -348,14 +373,15 @@ function PromoCarousel({ alpha10Coupon }: { alpha10Coupon: LivePublicCoupon | nu
     <section
       aria-roledescription="carousel"
       aria-label="Featured seasonal promotions"
+      aria-live="off"
       data-testid="promo-carousel"
       className="mx-auto max-w-[1320px] px-4 sm:px-6"
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
-      onFocusCapture={() => setPaused(true)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocusCapture={() => setFocused(true)}
       onBlurCapture={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-          setPaused(false);
+          setFocused(false);
         }
       }}
     >
@@ -371,7 +397,7 @@ function PromoCarousel({ alpha10Coupon }: { alpha10Coupon: LivePublicCoupon | nu
               key={slide.id}
               aria-hidden={!isActive}
               data-active={isActive ? "true" : "false"}
-              className={`grid grid-cols-1 md:grid-cols-12 w-full transition-opacity duration-400 ease-out ${
+              className={`grid grid-cols-1 md:grid-cols-12 w-full transition-opacity duration-300 ease-out ${
                 isActive
                   ? "relative opacity-100 z-10 min-h-[340px] sm:min-h-[360px] lg:min-h-[390px]"
                   : "absolute inset-0 opacity-0 z-0 pointer-events-none"
@@ -490,14 +516,14 @@ function PromoCarousel({ alpha10Coupon }: { alpha10Coupon: LivePublicCoupon | nu
               <button
                 key={slide.id}
                 type="button"
-                aria-label={`Go to slide ${idx + 1}`}
-                aria-pressed={isCurrent}
+                aria-label={`Go to slide ${idx + 1} of ${slides.length}`}
+                aria-current={isCurrent ? "true" : undefined}
                 data-testid={`carousel-dot-${idx}`}
                 onClick={() => setActiveSlide(idx)}
-                className={`h-2 rounded-full border border-black/25 transition-all cursor-pointer ${
+                className={`h-2 rounded-full border transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] ${
                   isCurrent
-                    ? "w-6 bg-[#181311]/75 dark:bg-white/85"
-                    : "w-2 bg-[#181311]/35 hover:bg-[#181311]/60 dark:bg-white/40 dark:hover:bg-white/75"
+                    ? "w-6 bg-[#181311] border-[#181311] dark:bg-white dark:border-white"
+                    : "w-2 bg-[#181311]/40 border-[#181311]/30 hover:bg-[#181311]/70 dark:bg-white/45 dark:border-white/30 dark:hover:bg-white/80"
                 }`}
               />
             );
@@ -1110,7 +1136,7 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
       {/* Gap 1: Full-width Top Brands Strip (flush below Hero) */}
       <TopBrandsStrip />
 
-      {/* 2. Voucher / Advertising Split-Card Carousel (ALPHA10 first slide, 3s rotation) */}
+      {/* 2. Voucher / Advertising Split-Card Carousel (ALPHA10 first slide, 4.5s rotation) */}
       <div className="pt-8">
         <PromoCarousel alpha10Coupon={alpha10Coupon} />
       </div>

@@ -1854,4 +1854,85 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
     ).toBeLessThanOrEqual(0);
   });
+
+  test("J-41 @mock v1.11.0 Wave 8: PromoCarousel auto-advances synced with bottom-left dots, resets timer on click, pauses on hover & reduced-motion", async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    const storefront = new StorefrontPage(page);
+    await storefront.gotoHome();
+
+    const carousel = page.getByTestId("promo-carousel");
+    await expect(carousel).toBeVisible();
+    await expect(carousel).toHaveAttribute("aria-roledescription", "carousel");
+    await expect(carousel).toHaveAttribute("aria-live", "off");
+
+    // 3 bottom-left dots; slide 1 active initially via aria-current="true"
+    const dot0 = carousel.getByTestId("carousel-dot-0");
+    const dot1 = carousel.getByTestId("carousel-dot-1");
+    const dot2 = carousel.getByTestId("carousel-dot-2");
+    await expect(dot0).toHaveAttribute("aria-label", "Go to slide 1 of 3");
+    await expect(dot1).toHaveAttribute("aria-label", "Go to slide 2 of 3");
+    await expect(dot2).toHaveAttribute("aria-label", "Go to slide 3 of 3");
+    await expect(dot0).toHaveAttribute("aria-current", "true");
+    await expect(dot1).not.toHaveAttribute("aria-current", "true");
+    await expect(carousel.locator('[data-active="true"]').first()).toContainText(/LIMITED VOUCHER/i);
+
+    // Move cursor clear of carousel so hover pause cannot interfere with auto-advance
+    await page.mouse.move(0, 0);
+
+    // Without clicking, auto-advance to slide 2 synced with dot 2 + image/headline
+    await expect
+      .poll(async () => dot1.getAttribute("aria-current"), { timeout: 7_500 })
+      .toBe("true");
+    await expect(dot0).not.toHaveAttribute("aria-current", "true");
+    await expect(carousel.locator('[data-active="true"]').first()).toContainText(
+      /Fresh Silhouettes Weekly/i
+    );
+    await expect(
+      carousel.locator('[data-active="true"] img[src="/media/landing/hero-3.webp"]')
+    ).toBeVisible();
+
+    // Clicking dot 3 jumps immediately, updates active dot, and resets timer (holds >= 2s)
+    await dot2.click();
+    await expect(dot2).toHaveAttribute("aria-current", "true");
+    await expect(carousel.locator('[data-active="true"]').first()).toContainText(
+      /Built For Every Mile/i
+    );
+    await expect(
+      carousel.locator('[data-active="true"] img[src="/media/landing/hero-4.webp"]')
+    ).toBeVisible();
+    await dot2.blur();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(2_000);
+    await expect(dot2).toHaveAttribute("aria-current", "true");
+
+    // Hovering over carousel pauses auto-advance cleanly (blur dot first so focus doesn't mask hover)
+    await dot0.click();
+    await expect(dot0).toHaveAttribute("aria-current", "true");
+    await dot0.blur();
+    await carousel.hover();
+    await page.waitForTimeout(5_200);
+    await expect(dot0).toHaveAttribute("aria-current", "true");
+    await expect(carousel.locator('[data-active="true"]').first()).toContainText(/LIMITED VOUCHER/i);
+
+    // Zero horizontal overflow on active viewport (desktop 1440x900 / mobile 390x844)
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    ).toBeLessThanOrEqual(0);
+
+    // Reduced motion disables auto-advance while manual dot click still switches slides
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await storefront.gotoHome();
+    await page.mouse.move(0, 0);
+    const rCarousel = page.getByTestId("promo-carousel");
+    await expect(rCarousel.getByTestId("carousel-dot-0")).toHaveAttribute("aria-current", "true");
+    await page.waitForTimeout(5_200);
+    await expect(rCarousel.getByTestId("carousel-dot-0")).toHaveAttribute("aria-current", "true");
+    await rCarousel.getByTestId("carousel-dot-1").click();
+    await expect(rCarousel.getByTestId("carousel-dot-1")).toHaveAttribute("aria-current", "true");
+    await expect(rCarousel.locator('[data-active="true"]').first()).toContainText(
+      /Fresh Silhouettes Weekly/i
+    );
+  });
 });
