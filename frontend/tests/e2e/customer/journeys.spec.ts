@@ -1001,8 +1001,9 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     const brandsStrip = page.getByTestId("top-brands-strip");
     await expect(brandsStrip).toBeVisible();
     await expect(brandsStrip).toContainText(/Top Brands Available/i);
-    // All 8 brand logos are NON-CLICKABLE (0 anchor links inside strip)
-    await expect(brandsStrip.locator("a")).toHaveCount(0);
+    // All 8 primary brand logos link to filtered /catalog; 8 aria-hidden clones stay out of Tab order (FR-1110-10)
+    await expect(brandsStrip.locator("ul:not([aria-hidden='true']) a")).toHaveCount(8);
+    await expect(brandsStrip.locator("ul[aria-hidden='true'] a")).toHaveCount(8);
     const primaryBrandImgs = brandsStrip.locator("ul:not([aria-hidden='true']) img");
     await expect(primaryBrandImgs).toHaveCount(8);
     await expect(brandsStrip.locator("ul[aria-hidden='true'] img")).toHaveCount(8);
@@ -1745,6 +1746,110 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
         fullPage: false,
       });
     }
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    ).toBeLessThanOrEqual(0);
+  });
+
+  test("J-40 @mock v1.11.0 Wave 7: Top Brands seamless right-to-left infinite marquee, hover pause, catalog link & reduced-motion fallback", async ({
+    page,
+  }) => {
+    const storefront = new StorefrontPage(page);
+    await storefront.gotoHome();
+
+    const brandsStrip = page.getByTestId("top-brands-strip");
+    await expect(brandsStrip).toBeVisible();
+    await expect(brandsStrip).toContainText(/Top Brands Available/i);
+
+    const viewport = brandsStrip.getByTestId("brand-marquee-viewport");
+    const overflowX = await viewport.evaluate((el) => getComputedStyle(el).overflowX);
+    expect(overflowX).toBe("hidden");
+
+    const primaryLinks = brandsStrip.locator("ul:not([aria-hidden='true']) a");
+    const cloneLinks = brandsStrip.locator("ul[aria-hidden='true'] a");
+    const cloneImgs = brandsStrip.locator("ul[aria-hidden='true'] img");
+    await expect(primaryLinks).toHaveCount(8);
+    await expect(cloneLinks).toHaveCount(8);
+    await expect(cloneImgs).toHaveCount(8);
+    for (let i = 0; i < 8; i++) {
+      await expect(cloneLinks.nth(i)).toHaveAttribute("tabindex", "-1");
+      await expect(cloneImgs.nth(i)).toHaveAttribute("alt", "");
+    }
+
+    const track = brandsStrip.getByTestId("brand-marquee-track");
+    const animMeta = await track.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return {
+        name: s.animationName,
+        direction: s.animationDirection,
+        iterationCount: s.animationIterationCount,
+      };
+    });
+    expect(animMeta.name).toBe("aus-brand-marquee");
+    expect(animMeta.direction).toBe("normal");
+    expect(animMeta.iterationCount).toBe("infinite");
+
+    // Sample computed matrix translateX twice ~400ms apart to confirm continuous leftward movement
+    const readTranslateX = async () =>
+      track.evaluate((el) => {
+        const t = getComputedStyle(el).transform;
+        if (!t || t === "none") return 0;
+        const m = new DOMMatrixReadOnly(t);
+        return m.m41;
+      });
+    const x1 = await readTranslateX();
+    await page.waitForTimeout(450);
+    const x2 = await readTranslateX();
+    expect(x2 !== x1).toBe(true);
+    // Usually x2 < x1 (moving left); allow seamless wrap from near -50% back near 0
+    if (x2 >= x1) {
+      expect(x1).toBeLessThan(-100);
+    }
+
+    // Hover pauses animation cleanly
+    await viewport.hover();
+    await expect
+      .poll(async () => track.evaluate((el) => getComputedStyle(el).animationPlayState))
+      .toBe("paused");
+
+    // Clicking a visible in-viewport primary brand logo navigates to filtered /catalog (no force click)
+    const vpBox = await viewport.boundingBox();
+    expect(vpBox).not.toBeNull();
+    let clickedHref: string | null = null;
+    for (let i = 0; i < 8; i++) {
+      const link = primaryLinks.nth(i);
+      const box = await link.boundingBox();
+      if (box && box.x >= vpBox!.x + 40 && box.x + box.width <= vpBox!.x + vpBox!.width - 40) {
+        clickedHref = await link.getAttribute("href");
+        await link.click();
+        break;
+      }
+    }
+    expect(clickedHref).toMatch(/^\/catalog\?brand=/);
+    await expect(page).toHaveURL(
+      new RegExp(clickedHref!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    );
+
+    // Reduced motion disables animation and hides duplicate group
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await storefront.gotoHome();
+    const reduced = await page.getByTestId("brand-marquee-track").evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { name: s.animationName, transform: s.transform };
+    });
+    expect(reduced.name).toBe("none");
+    expect(reduced.transform).toBe("none");
+    const cloneDisplay = await page
+      .locator("[data-testid='top-brands-strip'] ul[aria-hidden='true']")
+      .evaluate((el) => getComputedStyle(el).display);
+    expect(cloneDisplay).toBe("none");
+
+    // Zero horizontal overflow under both reduced-motion and normal motion
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    ).toBeLessThanOrEqual(0);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await storefront.gotoHome();
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
     ).toBeLessThanOrEqual(0);

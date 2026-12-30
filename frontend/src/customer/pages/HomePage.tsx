@@ -267,11 +267,14 @@ function TopBrandsStrip() {
       {TOP_BRANDS.map((brand) => (
         <li
           key={`${isClone ? "clone-" : ""}${brand.name}`}
-          className="flex items-center justify-center shrink-0 select-none cursor-default"
+          className="flex items-center justify-center shrink-0 select-none"
         >
-          <span
+          <Link
+            to={`/catalog?brand=${encodeURIComponent(brand.slug)}`}
+            tabIndex={isClone ? -1 : undefined}
+            aria-label={isClone ? undefined : `Shop ${brand.name}`}
             data-testid={isClone ? undefined : `brand-logo-${brand.slug.toLowerCase().replace(/\s+/g, "-")}`}
-            className="inline-flex items-center justify-center px-1 py-1 opacity-85"
+            className="inline-flex items-center justify-center rounded-md px-1.5 py-1 opacity-85 transition-opacity hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
           >
             <img
               src={brand.src}
@@ -283,7 +286,7 @@ function TopBrandsStrip() {
               draggable={false}
               className={`brand-logo-img w-auto max-w-none object-contain ${brand.cls}`}
             />
-          </span>
+          </Link>
         </li>
       ))}
     </ul>
