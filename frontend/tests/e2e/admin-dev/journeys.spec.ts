@@ -5,6 +5,7 @@ import { OpsWorkflowsPage } from "../../pages/admin-dev/OpsWorkflowsPage";
 import { GovernanceAndAnalyticsPage } from "../../pages/admin-dev/GovernanceAndAnalyticsPage";
 import {
   ADMIN_BASE_URL,
+  CUSTOMER_BASE_URL,
   assertZeroSensitiveStorage,
 } from "../../pages/urls";
 
@@ -4494,6 +4495,210 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth
     );
     expect(overflow, `${testInfo.project.name} horizontal overflow`).toBeLessThanOrEqual(0);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("J-38: v1.11.0 Wave 5 removable product color variants with Cancel/Confirm modal, min-1 primary guard, and aligned customer PDP colorway fallback @mock", async ({
+    page,
+  }, testInfo) => {
+    const isDesktop = testInfo.project.name.includes("desktop");
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+    const setThemeSettled = async (theme: "light" | "dark") => {
+      await page.evaluate((t) => {
+        document.documentElement.classList.add("theme-switching");
+        document.documentElement.setAttribute("data-theme", t);
+        void document.documentElement.offsetHeight;
+        document.documentElement.classList.remove("theme-switching");
+      }, theme);
+      await page.waitForTimeout(60);
+    };
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await setThemeSettled(theme);
+      const results = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze();
+      const serious = results.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(serious, `${label} (${theme}) axe violations`).toEqual([]);
+    };
+
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    const spaGo = async (path: string) => {
+      await page.evaluate((p) => {
+        window.history.pushState({}, "", p);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, path);
+    };
+
+    // 1. Open Products & Edit first seeded product (single colorway -> min-1 primary guard active)
+    await spaGo("/admin/products");
+    const firstTrigger = page.locator('[data-testid^="product-actions-"]').first();
+    await expect(firstTrigger).toBeVisible();
+    const rawTestId = (await firstTrigger.getAttribute("data-testid")) ?? "";
+    const sku = rawTestId.replace("product-actions-", "");
+    expect(sku.length).toBeGreaterThan(2);
+
+    await firstTrigger.click();
+    await page.getByTestId(`product-edit-${sku}`).click();
+    const editor = page.getByTestId("admin-product-new-modal");
+    await expect(editor).toBeVisible();
+    await expect(page.getByTestId("product-variant-min-one-hint")).toContainText(
+      "At least 1 primary color variant must remain active."
+    );
+    const removeBtn0 = page.getByTestId("product-variant-remove-0");
+    await expect(removeBtn0).toBeDisabled();
+    await expect(removeBtn0).toHaveAttribute("aria-disabled", "true");
+
+    if (isDesktop) {
+      await page.getByTestId("product-variant-min-one-hint").scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: "../tmp/v1110-w5/ops-variant-min-one-protected.png",
+        fullPage: false,
+      });
+    }
+
+    // 2. Add a second color option and save
+    const initialCount = await editor.locator('[data-testid^="product-variant-row-"]').count();
+    await page.getByTestId("product-add-variant-option-btn").click();
+    const addedIdx = initialCount;
+    await page.getByTestId(`product-variant-colorway-${addedIdx}`).fill("Sail / Crimson");
+    await page.getByTestId(`product-variant-price-${addedIdx}`).fill("1899000");
+    await page.getByTestId(`product-variant-stock-${addedIdx}`).fill("8");
+
+    await page.getByTestId("product-new-save-btn").click();
+    const typedModal = page.getByTestId("typed-confirm-modal");
+    await expect(typedModal).toBeVisible();
+    await typedModal.getByTestId("typed-confirm-input").fill(sku);
+    await typedModal.getByTestId("typed-confirm-submit").click();
+    await expect(typedModal).toBeHidden();
+    await expect(editor).toBeHidden();
+
+    // 3. Reopen Edit modal (now 2 persisted color options) and exercise Cancel/Confirm double-confirm modal
+    await page.getByTestId(`product-actions-${sku}`).click();
+    await page.getByTestId(`product-edit-${sku}`).click();
+    await expect(editor).toBeVisible();
+    await expect(page.getByTestId(`product-variant-colorway-${addedIdx}`)).toHaveValue(
+      "Sail / Crimson"
+    );
+
+    const removeAddedBtn = page.getByTestId(`product-variant-remove-${addedIdx}`);
+    await expect(removeAddedBtn).toBeEnabled();
+    await removeAddedBtn.scrollIntoViewIfNeeded();
+
+    // Verify J-27 instant mount (tp=none, d=0px) and CDP node/listener hygiene on Cancel/Confirm modal
+    await removeAddedBtn.click();
+    const confirmDialog = page.getByTestId("variant-remove-confirm-modal");
+    await expect(confirmDialog).toBeVisible();
+    const cancelBtn = page.getByTestId("variant-remove-cancel-btn");
+    const confirmBtn = page.getByTestId("variant-remove-confirm-btn");
+    await expect(cancelBtn).toHaveText("Cancel");
+    await expect(confirmBtn).toHaveText("Confirm");
+    await expect(confirmDialog).toContainText("Sail / Crimson");
+    const dialogTp = await confirmDialog.evaluate((el) => getComputedStyle(el).transitionProperty);
+    expect(dialogTp).toBe("none");
+
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1110-w5/ops-variant-remove-cancel-confirm.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:variant-remove-modal-w5", "light");
+      await assertCleanAxe("ops:variant-remove-modal-w5", "dark");
+    } else {
+      await page.screenshot({
+        path: "../tmp/v1110-w5/ops-w5-mobile.png",
+        fullPage: false,
+      });
+    }
+
+    // Cancel preserves option
+    await cancelBtn.click();
+    await expect(confirmDialog).toBeHidden();
+    await expect(page.getByTestId(`product-variant-colorway-${addedIdx}`)).toHaveValue(
+      "Sail / Crimson"
+    );
+
+    if (isDesktop) {
+      const cdp = await page.context().newCDPSession(page);
+      const getCounts = async () => {
+        const metrics = await cdp.send("Performance.getMetrics");
+        const map = new Map(metrics.metrics.map((m) => [m.name, m.value]));
+        return {
+          nodes: map.get("Nodes") ?? 0,
+          listeners: map.get("JSEventListeners") ?? 0,
+        };
+      };
+      await removeAddedBtn.click();
+      await page.keyboard.press("Escape");
+      const before = await getCounts();
+      for (let i = 0; i < 5; i++) {
+        await removeAddedBtn.click();
+        await page.keyboard.press("Escape");
+      }
+      const after = await getCounts();
+      expect(after.nodes - before.nodes, "CDP DOM nodes delta").toBeLessThanOrEqual(0);
+      expect(after.listeners - before.listeners, "CDP event listeners delta").toBeLessThanOrEqual(0);
+      await cdp.detach();
+    }
+
+    // Confirm soft-deletes option immediately and restores min-1 primary protection
+    await removeAddedBtn.click();
+    await expect(confirmDialog).toBeVisible();
+    await page.getByTestId("variant-remove-confirm-btn").click();
+    await expect(confirmDialog).toBeHidden();
+    await expect(page.getByTestId(`product-variant-row-${addedIdx}`)).toHaveCount(0);
+    await expect(page.getByTestId("product-variant-min-one-hint")).toContainText(
+      "At least 1 primary color variant must remain active."
+    );
+    await expect(page.getByTestId("product-variant-remove-0")).toBeDisabled();
+
+    // Close, navigate away & back, reopen Edit modal -> soft-deleted colorway stays removed
+    await page.getByRole("button", { name: "Close product modal" }).click();
+    await expect(editor).toBeHidden();
+    await spaGo("/admin/dashboard");
+    await spaGo("/admin/products");
+    await page.getByTestId(`product-actions-${sku}`).click();
+    await page.getByTestId(`product-edit-${sku}`).click();
+    await expect(editor).toBeVisible();
+    await expect(editor.locator('[data-testid^="product-variant-row-"]')).toHaveCount(initialCount);
+    await page.getByRole("button", { name: "Close product modal" }).click();
+    await expect(editor).toBeHidden();
+
+    const opsOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(opsOverflow, `${testInfo.project.name} ops overflow`).toBeLessThanOrEqual(0);
+
+    // 4. Customer storefront PDP colorway alignment & stale query-param fallback
+    await page.goto(
+      `${CUSTOMER_BASE_URL}/imported/nike-air-force-1-low-9018273645102938475-5162738495016273849?colorway=RemovedColorway`,
+      { waitUntil: "domcontentloaded" }
+    );
+    await expect(page.getByTestId("pdp-colorway-selector")).toBeVisible();
+    await expect(page.getByTestId("pdp-active-colorway-label")).toHaveText("Triple White");
+    await expect(page.getByTestId("pdp-colorway-stock-summary")).toBeVisible();
+    const pdpOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(pdpOverflow, `${testInfo.project.name} pdp overflow`).toBeLessThanOrEqual(0);
+    if (isDesktop) {
+      await assertCleanAxe("shop:pdp-colorway-w5", "light");
+      await assertCleanAxe("shop:pdp-colorway-w5", "dark");
+    }
+
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });

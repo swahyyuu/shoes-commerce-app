@@ -359,6 +359,7 @@ async function dispatchBackInStockAlerts(
        JOIN commerce.products p ON p.id = pv.product_id
        JOIN auth_customer.users u ON u.id = a.user_id
        WHERE a.notified_at IS NULL
+         AND pv.is_active = TRUE
          AND pv.stock_available > 0
          AND p.archived_at IS NULL
          AND u.status = 'active'

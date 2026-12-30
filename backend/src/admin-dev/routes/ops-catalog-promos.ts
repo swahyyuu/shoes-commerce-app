@@ -2931,8 +2931,8 @@ export async function registerOpsCatalogPromosRoutes(
     }>(
       `SELECT fsi.flash_sale_id, fsi.product_id, fsi.promo_price_idr::text, fsi.discount_percent,
               p.sku_base_code, p.name, p.brand, p.images_json,
-              COALESCE((SELECT MIN(v.price_idr) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::bigint::text AS regular_price_idr,
-              COALESCE((SELECT SUM(v.stock_available) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::int AS stock_available
+              COALESCE((SELECT MIN(v.price_idr) FROM commerce.product_variants v WHERE v.product_id = p.id AND v.is_active = TRUE), 0)::bigint::text AS regular_price_idr,
+              COALESCE((SELECT SUM(v.stock_available) FROM commerce.product_variants v WHERE v.product_id = p.id AND v.is_active = TRUE), 0)::int AS stock_available
        FROM commerce.flash_sale_items fsi
        JOIN commerce.products p ON p.id = fsi.product_id
        WHERE fsi.flash_sale_id = ANY($1::text[])
@@ -2984,8 +2984,8 @@ export async function registerOpsCatalogPromosRoutes(
         stock_available: number;
       }>(
         `SELECT p.id, p.sku_base_code, p.name, p.brand, p.images_json,
-                COALESCE((SELECT MIN(v.price_idr) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::bigint::text AS regular_price_idr,
-                COALESCE((SELECT SUM(v.stock_available) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::int AS stock_available
+                COALESCE((SELECT MIN(v.price_idr) FROM commerce.product_variants v WHERE v.product_id = p.id AND v.is_active = TRUE), 0)::bigint::text AS regular_price_idr,
+                COALESCE((SELECT SUM(v.stock_available) FROM commerce.product_variants v WHERE v.product_id = p.id AND v.is_active = TRUE), 0)::int AS stock_available
          FROM commerce.products p
          WHERE p.id = ANY($1::text[])`,
         [[...missingProductIds]]
@@ -3048,8 +3048,8 @@ export async function registerOpsCatalogPromosRoutes(
         stock_available: number;
       }>(
         `SELECT p.id, p.name, p.deleted_at,
-                COALESCE((SELECT MIN(v.price_idr) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::bigint::text AS regular_price_idr,
-                COALESCE((SELECT SUM(v.stock_available) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::int AS stock_available
+                COALESCE((SELECT MIN(v.price_idr) FROM commerce.product_variants v WHERE v.product_id = p.id AND v.is_active = TRUE), 0)::bigint::text AS regular_price_idr,
+                COALESCE((SELECT SUM(v.stock_available) FROM commerce.product_variants v WHERE v.product_id = p.id AND v.is_active = TRUE), 0)::int AS stock_available
          FROM commerce.products p
          WHERE p.id = ANY($1::text[])`,
         [prodIds]

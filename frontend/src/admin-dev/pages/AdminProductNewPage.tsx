@@ -1,4 +1,4 @@
-import { ArrowLeft, Plus, RefreshCw, Trash2, Upload, X } from "lucide-react";
+import { ArrowLeft, Plus, RefreshCw, ShieldAlert, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, useNavigate } from "react-router-dom";
@@ -22,7 +22,7 @@ import {
 } from "@common/utils/inputGuards";
 import type { ProductVariantDraft } from "../data/mockData";
 import { useOps } from "../context/OpsContext";
-import { upsertProductMock } from "../services/opsApi";
+import { createAuditEntry, upsertProductMock } from "../services/opsApi";
 import { opsLiveApi } from "../services/liveClient";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 
@@ -59,8 +59,18 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
   } = useOps();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [variantNotice, setVariantNotice] = useState<string | null>(null);
   const [selectedImageUrl, setSelectedImageUrl] = useState(PRODUCT_IMAGE_PRESETS[0]!.url);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<{
+    idx: number;
+    colorway: string;
+    sizeCount: number;
+    isPersisted: boolean;
+  } | null>(null);
+  const [removingColorway, setRemovingColorway] = useState(false);
+  const removeTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const removeModalTitleId = useId();
   const [skuSeed, setSkuSeed] = useState(() =>
     Math.random().toString(36).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4).padEnd(4, "2")
   );
@@ -216,6 +226,7 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
 
   const handleAddVariantOption = () => {
     const base = variantRows[0];
+    setVariantNotice(null);
     syncVariants([
       ...variantRows,
       {
@@ -228,10 +239,146 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
     ]);
   };
 
-  const handleRemoveVariantOption = (idx: number) => {
-    const target = variantRows[idx];
-    if (!target || target.id || variantRows.length <= 1) return;
-    syncVariants(variantRows.filter((_, i) => i !== idx));
+  const colorwayGroups = useMemo(() => {
+    const map = new Map<string, { label: string; count: number; hasPersisted: boolean }>();
+    for (const row of variantRows) {
+      const raw = row.colorway.trim();
+      const key = raw.toLowerCase() || "__blank__";
+      const cur = map.get(key);
+      if (cur) {
+        cur.count += 1;
+        if (row.id) cur.hasPersisted = true;
+      } else {
+        map.set(key, { label: raw || "Untitled Option", count: 1, hasPersisted: Boolean(row.id) });
+      }
+    }
+    return map;
+  }, [variantRows]);
+
+  const activeColorOptionCount = colorwayGroups.size;
+  const persistedColorwayCount = useMemo(() => {
+    const set = new Set<string>();
+    for (const row of variantRows) {
+      if (row.id && row.colorway.trim()) {
+        set.add(row.colorway.trim().toLowerCase());
+      }
+    }
+    return set.size;
+  }, [variantRows]);
+  const primaryColorKey = variantRows[0]?.colorway.trim().toLowerCase() || "__blank__";
+
+  const closeRemoveModal = () => {
+    if (removingColorway) return;
+    setRemoveTarget(null);
+    removeTriggerRef.current?.focus();
+  };
+
+  useEffect(() => {
+    if (!removeTarget) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        closeRemoveModal();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [removeTarget, removingColorway]);
+
+  const handleConfirmRemoveVariant = async () => {
+    if (!removeTarget) return;
+    const target = removeTarget;
+    setErrorMsg(null);
+
+    if (!target.isPersisted) {
+      const next = variantRows.filter((_, i) => i !== target.idx);
+      if (next.length === 0) {
+        setErrorMsg("At least 1 primary color variant must remain active.");
+        setRemoveTarget(null);
+        return;
+      }
+      syncVariants(next);
+      setVariantNotice(`Removed unsaved option "${target.colorway}".`);
+      setRemoveTarget(null);
+      removeTriggerRef.current?.focus();
+      return;
+    }
+
+    const normalizedKey = target.colorway.trim().toLowerCase();
+    const remainingPersisted = new Set(
+      variantRows
+        .filter((r) => r.id && r.colorway.trim().toLowerCase() !== normalizedKey)
+        .map((r) => r.colorway.trim().toLowerCase())
+    );
+    if (remainingPersisted.size === 0) {
+      setErrorMsg("At least 1 primary color variant must remain active.");
+      setRemoveTarget(null);
+      return;
+    }
+
+    if (liveMode && activeEditingProduct) {
+      setRemovingColorway(true);
+      try {
+        const res = await opsLiveApi.deactivateProductColorway(
+          activeEditingProduct.id,
+          target.colorway
+        );
+        await refreshProducts();
+        const refreshed = (res.product as { variants?: Array<Record<string, unknown>> }).variants;
+        const nextDraftRows: ProductVariantDraft[] = Array.isArray(refreshed)
+          ? refreshed.map((rv) => ({
+              id: String(rv.id ?? ""),
+              colorway: String(rv.colorway ?? ""),
+              sizeEu: String(rv.sizeEu ?? 42),
+              priceIdr: String(rv.priceIdr ?? ""),
+              stockAvailable: String(rv.stockAvailable ?? 0),
+              lowStockThreshold: String(rv.lowStockThreshold ?? 5),
+            }))
+          : variantRows.filter((r) => r.colorway.trim().toLowerCase() !== normalizedKey);
+        syncVariants(nextDraftRows);
+        setVariantNotice(
+          `Removed "${target.colorway}" (${res.deactivatedCount} ${res.deactivatedCount === 1 ? "size" : "sizes"}) — hidden from storefront, order history preserved.`
+        );
+        setRemoveTarget(null);
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error ? err.message : "Failed to remove color variant option."
+        );
+        setRemoveTarget(null);
+      } finally {
+        setRemovingColorway(false);
+      }
+      return;
+    }
+
+    // Mock mode: commit immediately to active product state so reopening/navigating reflects removal
+    const nextRows = variantRows.filter(
+      (r) => !(r.id && r.colorway.trim().toLowerCase() === normalizedKey)
+    );
+    if (activeEditingProduct && staffUser) {
+      const removedVars = activeEditingProduct.variants.filter(
+        (v) => v.colorway.trim().toLowerCase() === normalizedKey
+      );
+      const remainingVars = activeEditingProduct.variants.filter(
+        (v) => v.colorway.trim().toLowerCase() !== normalizedKey
+      );
+      upsertProduct(
+        { ...activeEditingProduct, variants: remainingVars },
+        createAuditEntry(
+          "products",
+          "VARIANT_COLOR_DEACTIVATED",
+          staffUser,
+          activeEditingProduct.skuBaseCode,
+          `${target.colorway} (${removedVars.length} ${removedVars.length === 1 ? "size" : "sizes"}, active)`,
+          `${target.colorway} (soft-deleted, hidden from storefront)`
+        )
+      );
+    }
+    syncVariants(nextRows);
+    setVariantNotice(
+      `Removed "${target.colorway}" (${target.sizeCount} ${target.sizeCount === 1 ? "size" : "sizes"}) — hidden from storefront, order history preserved.`
+    );
+    setRemoveTarget(null);
   };
 
   const splitColumns = (
@@ -391,6 +538,7 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
       {/* Right Column: Compact Rows & Columns Form Fields */}
       <div className="flex-1 min-w-0 lg:overflow-y-auto space-y-4 pr-0.5">
         {errorMsg && <ValidationSummary errors={[errorMsg]} />}
+        {variantNotice && <StatusBadge tone="success">{variantNotice}</StatusBadge>}
         {uploadNotice && <StatusBadge tone="success">{uploadNotice}</StatusBadge>}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 text-[13px]">
@@ -522,7 +670,7 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
                 Primary Variant &amp; Stock
               </p>
               <p className="text-[11px] text-[var(--text-muted)]">
-                {variantRows.length} {variantRows.length === 1 ? "option" : "options"} · EU sizing (saved variant IDs are preserved)
+                {activeColorOptionCount} {activeColorOptionCount === 1 ? "color option" : "color options"} · {variantRows.length} {variantRows.length === 1 ? "SKU row" : "SKU rows"} · EU sizing (soft-delete preserves order history)
               </p>
             </div>
             <button
@@ -535,11 +683,30 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
               Add Option
             </button>
           </div>
+          {persistedColorwayCount <= 1 && activeColorOptionCount === 1 && (
+            <div
+              data-testid="product-variant-min-one-hint"
+              className="px-3.5 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11.5px] text-[var(--text-muted)]"
+            >
+              At least 1 primary color variant must remain active.
+            </div>
+          )}
           <div className="divide-y divide-[var(--border-subtle)]">
             {variantRows.map((v, idx) => {
               const isPrimary = idx === 0;
               const isPersisted = Boolean(v.id);
-              const label = isPrimary ? "Primary Color Option" : `Color Option ${idx + 1}`;
+              const colorKey = v.colorway.trim().toLowerCase() || "__blank__";
+              const isPrimaryColorGroup = colorKey === primaryColorKey;
+              const groupInfo = colorwayGroups.get(colorKey);
+              const displayColor = v.colorway.trim() || `Option ${idx + 1}`;
+              const label = isPrimary
+                ? "Primary Color Option"
+                : v.colorway.trim()
+                  ? `Color Option · ${v.colorway.trim()}`
+                  : `Color Option ${idx + 1}`;
+              const canRemove = isPersisted
+                ? persistedColorwayCount > 1
+                : variantRows.length > 1;
               return (
                 <div
                   key={v.id ?? `new-var-${idx}`}
@@ -547,27 +714,49 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
                   className="p-3.5 space-y-2.5 text-[12.5px]"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="text-[11.5px] font-semibold text-[var(--text-secondary)]">
                         {label}
                       </span>
+                      {(isPrimary || isPrimaryColorGroup) && idx === 0 && (
+                        <StatusBadge tone="info">Primary</StatusBadge>
+                      )}
                       {isPersisted && (
                         <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
                           ID preserved
                         </span>
                       )}
                     </div>
-                    {!isPrimary && !isPersisted && (
-                      <button
-                        type="button"
-                        data-testid={`product-variant-remove-${idx}`}
-                        onClick={() => handleRemoveVariantOption(idx)}
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--status-danger-ink)] hover:underline cursor-pointer"
-                      >
-                        <Trash2 className="w-3 h-3" aria-hidden="true" />
-                        Remove
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      data-testid={`product-variant-remove-${idx}`}
+                      disabled={!canRemove}
+                      aria-disabled={!canRemove}
+                      aria-label={`Remove ${displayColor} color option`}
+                      title={
+                        canRemove
+                          ? `Remove ${displayColor} color option`
+                          : "At least 1 primary color variant must remain active."
+                      }
+                      onClick={(e) => {
+                        if (!canRemove) return;
+                        removeTriggerRef.current = e.currentTarget;
+                        setRemoveTarget({
+                          idx,
+                          colorway: v.colorway.trim() || `Option ${idx + 1}`,
+                          sizeCount: isPersisted ? (groupInfo?.count ?? 1) : 1,
+                          isPersisted,
+                        });
+                      }}
+                      className={`inline-flex items-center gap-1 h-7 px-2 rounded-[var(--radius-sm)] border text-[11px] font-semibold transition-none ${
+                        canRemove
+                          ? "border-[var(--status-danger-border,var(--border-strong))] text-[var(--status-danger-ink)] hover:bg-[var(--status-danger-bg)] cursor-pointer"
+                          : "border-[var(--border-subtle)] text-[var(--text-muted)] opacity-50 cursor-not-allowed"
+                      }`}
+                    >
+                      <Trash2 className="w-3 h-3" aria-hidden="true" />
+                      Remove
+                    </button>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                     <div>
@@ -789,6 +978,74 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
     />
   );
 
+  const removeConfirmModal = removeTarget
+    ? createPortal(
+        <div
+          data-testid="variant-remove-confirm-backdrop"
+          className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-[#15110F]/60 transition-none"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) closeRemoveModal();
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={removeModalTitleId}
+            data-testid="variant-remove-confirm-modal"
+            className="w-full max-w-[440px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] p-5 sm:p-6 space-y-4 transition-none"
+            style={{ boxShadow: "var(--shadow-modal)" }}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-full bg-[var(--status-danger-bg)] text-[var(--status-danger-ink)] flex items-center justify-center shrink-0">
+                <ShieldAlert className="w-4 h-4" aria-hidden="true" />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <h3 id={removeModalTitleId} className="font-display text-[17px] font-bold">
+                  Remove Color Variant?
+                </h3>
+                <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
+                  {removeTarget.isPersisted ? (
+                    <>
+                      Soft-delete <strong className="text-[var(--text-primary)]">&ldquo;{removeTarget.colorway}&rdquo;</strong>{" "}
+                      ({removeTarget.sizeCount} {removeTarget.sizeCount === 1 ? "size" : "sizes"}) from this product?
+                      It will be hidden from the storefront immediately while past order history remains preserved.
+                    </>
+                  ) : (
+                    <>
+                      Remove unsaved color option{" "}
+                      <strong className="text-[var(--text-primary)]">&ldquo;{removeTarget.colorway}&rdquo;</strong>{" "}
+                      from this form?
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
+              <button
+                type="button"
+                data-testid="variant-remove-cancel-btn"
+                disabled={removingColorway}
+                onClick={closeRemoveModal}
+                className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[13px] font-semibold cursor-pointer transition-none"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="variant-remove-confirm-btn"
+                disabled={removingColorway}
+                onClick={() => void handleConfirmRemoveVariant()}
+                className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--status-danger-solid)] text-[#FFFDF9] hover:opacity-90 text-[13px] font-semibold cursor-pointer transition-none"
+              >
+                Confirm
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )
+    : null;
+
   if (mode === "modal") {
     return (
       <>
@@ -832,6 +1089,7 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
           </div>
         </div>
         {confirmModal}
+        {removeConfirmModal}
       </>
     );
   }
@@ -865,6 +1123,7 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
         <div className="pt-3 border-t border-[var(--border-subtle)]">{footerBar}</div>
       </section>
       {confirmModal}
+      {removeConfirmModal}
     </div>
   );
 }

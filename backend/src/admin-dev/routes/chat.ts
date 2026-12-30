@@ -161,7 +161,7 @@ export async function registerOpsChatRoutes(
          ct.product_id, p.name AS product_name, p.brand AS product_brand,
          p.images_json->>0 AS product_image, p.brand_origin AS product_origin,
          p.seo_slug AS product_slug, p.public_id_a AS product_pub_a, p.public_id_b AS product_pub_b,
-         (SELECT MIN(COALESCE(pv.sale_price_idr, pv.price_idr)) FROM commerce.product_variants pv WHERE pv.product_id = p.id)::text AS product_price_idr,
+         (SELECT MIN(COALESCE(pv.sale_price_idr, pv.price_idr)) FROM commerce.product_variants pv WHERE pv.product_id = p.id AND pv.is_active = TRUE)::text AS product_price_idr,
          ct.order_lookup_code,
          ct.assigned_staff_id, sa.full_name AS assigned_staff_name,
          ct.focus_staff_id, fa.full_name AS focus_staff_name, fa.role AS focus_staff_role,
@@ -476,7 +476,7 @@ export async function registerOpsChatRoutes(
               ct.product_id, p.name AS product_name, p.brand AS product_brand,
               p.images_json->>0 AS product_image, p.brand_origin AS product_origin,
               p.seo_slug AS product_slug, p.public_id_a AS product_pub_a, p.public_id_b AS product_pub_b,
-              (SELECT MIN(COALESCE(pv.sale_price_idr, pv.price_idr)) FROM commerce.product_variants pv WHERE pv.product_id = p.id)::text AS product_price_idr,
+              (SELECT MIN(COALESCE(pv.sale_price_idr, pv.price_idr)) FROM commerce.product_variants pv WHERE pv.product_id = p.id AND pv.is_active = TRUE)::text AS product_price_idr,
               ct.order_lookup_code, ct.assigned_staff_id,
               ct.focus_staff_id, fa.full_name AS focus_staff_name, fa.role AS focus_staff_role,
               ct.unanswered_since, ct.status, ct.last_message_at

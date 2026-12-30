@@ -1271,7 +1271,7 @@ export async function registerOrdersReviewsReturnsRoutes(
           );
         }
         const varRes = await deps.pool.query<{ id: string }>(
-          "SELECT id FROM commerce.product_variants WHERE id = $1 AND product_id = $2 LIMIT 1",
+          "SELECT id FROM commerce.product_variants WHERE id = $1 AND product_id = $2 AND is_active = TRUE LIMIT 1",
           [data.requestedVariantId, match.product_id]
         );
         if (!varRes.rows[0]) {

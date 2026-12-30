@@ -112,8 +112,9 @@ export function ProductDetailPage({
   // overriding global `scroll-behavior: smooth` so users never land down at the reviews section.
   useLayoutEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: "instant" as ScrollBehavior });
+    const qpColorway = new URLSearchParams(location.search).get("colorway")?.trim() || null;
     setAngleIdx(0);
-    setSelectedColorway(null);
+    setSelectedColorway(qpColorway);
     setSelectedVariantId(null);
     setSizeError(null);
     setActiveTab("details");
@@ -383,23 +384,44 @@ export function ProductDetailPage({
     setReviewPage(1);
   };
 
-  const uniqueColorways = Array.from(
-    new Set(product.variants.map((v) => v.colorway).filter((c) => Boolean(c && c.trim())))
-  );
-  const activeColorway =
-    selectedColorway && uniqueColorways.includes(selectedColorway)
-      ? selectedColorway
-      : uniqueColorways[0] ?? null;
-  const visibleVariants =
-    uniqueColorways.length > 1 && activeColorway
-      ? product.variants.filter((v) => v.colorway === activeColorway)
-      : product.variants;
+  // Case-insensitive deduplicated active colorways preserving backend primary-first order
+  const uniqueColorways: Array<{ key: string; label: string }> = [];
+  const seenColorwayKeys = new Set<string>();
+  for (const v of product.variants) {
+    const label = (v.colorway ?? "").trim();
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (!seenColorwayKeys.has(key)) {
+      seenColorwayKeys.add(key);
+      uniqueColorways.push({ key, label });
+    }
+  }
+  const selectedColorKey = selectedColorway?.trim().toLowerCase() ?? null;
+  const activeColorObj =
+    (selectedColorKey
+      ? uniqueColorways.find((c) => c.key === selectedColorKey)
+      : undefined) ??
+    uniqueColorways[0] ??
+    null;
+  const activeColorway = activeColorObj?.label ?? null;
+  const visibleVariants = (
+    activeColorObj
+      ? product.variants.filter((v) => (v.colorway ?? "").trim().toLowerCase() === activeColorObj.key)
+      : product.variants
+  )
+    .slice()
+    .sort((a, b) => a.sizeEu - b.sizeEu);
   const activeVariant =
     visibleVariants.find((v) => v.id === selectedVariantId) ?? null;
+  const colorTotalStock = visibleVariants.reduce((sum, v) => sum + v.stockAvailable, 0);
+  const colorHasLowStock = visibleVariants.some(
+    (v) => v.stockAvailable > 0 && v.stockAvailable <= v.lowStockThreshold
+  );
   const alertSaved = activeVariant ? stockAlerts.includes(activeVariant.id) : false;
+  const priceFallbackVariant = visibleVariants[0] ?? product.variants[0];
   const priceDisplay = getPriceDisplay({
-    priceIdr: activeVariant?.priceIdr ?? product.variants[0]?.priceIdr ?? 0,
-    salePriceIdr: activeVariant?.salePriceIdr ?? product.variants[0]?.salePriceIdr ?? null,
+    priceIdr: activeVariant?.priceIdr ?? priceFallbackVariant?.priceIdr ?? 0,
+    salePriceIdr: activeVariant?.salePriceIdr ?? priceFallbackVariant?.salePriceIdr ?? null,
     compareAtPriceIdr: product.compareAtPriceIdr ?? null,
   });
   const displayPrice = priceDisplay.currentPriceIdr;
@@ -632,37 +654,67 @@ export function ProductDetailPage({
                 )}
               </div>
 
-              {/* Multi-Color Selector (shown when product has 2+ colorways) + EU Size Grid */}
+              {/* Multi-Color Selector (all active colorways aligned) + EU Size Grid */}
               <div className="space-y-3">
-                {uniqueColorways.length > 1 && (
+                {activeColorway && (
                   <div className="space-y-2" data-testid="pdp-colorway-selector">
-                    <span className="text-[13px] font-semibold text-[var(--text-primary)] block">
-                      Colorway: <span className="font-normal text-[var(--text-secondary)]">{activeColorway}</span>
-                    </span>
-                    <div className="flex flex-wrap gap-2">
-                      {uniqueColorways.map((cw) => {
-                        const isActive = cw === activeColorway;
-                        return (
-                          <button
-                            key={cw}
-                            type="button"
-                            aria-pressed={isActive}
-                            onClick={() => {
-                              setSelectedColorway(cw);
-                              setSelectedVariantId(null);
-                              setSizeError(null);
-                            }}
-                            className={`h-8 px-3 rounded-full border text-[12px] font-medium transition-colors cursor-pointer ${
-                              isActive
-                                ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold"
-                                : "border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-peach)]"
-                            }`}
-                          >
-                            {cw}
-                          </button>
-                        );
-                      })}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+                        Colorway:{" "}
+                        <span
+                          data-testid="pdp-active-colorway-label"
+                          className="font-normal text-[var(--text-secondary)]"
+                        >
+                          {activeColorway}
+                        </span>
+                      </span>
+                      {!activeVariant && (
+                        <span
+                          data-testid="pdp-colorway-stock-summary"
+                          className={`text-[11.5px] font-semibold font-mono-num ${
+                            colorTotalStock === 0
+                              ? "text-[var(--status-danger-ink)]"
+                              : colorHasLowStock
+                                ? "text-[var(--status-warning-ink)]"
+                                : "text-[var(--status-success-ink)]"
+                          }`}
+                        >
+                          {colorTotalStock === 0
+                            ? "Out of stock"
+                            : colorHasLowStock
+                              ? `${colorTotalStock} pairs · Low stock`
+                              : `${colorTotalStock} pairs in stock`}
+                        </span>
+                      )}
                     </div>
+                    {uniqueColorways.length > 1 && (
+                      <div className="flex flex-wrap gap-2">
+                        {uniqueColorways.map((cw) => {
+                          const isActive = cw.key === activeColorObj?.key;
+                          const slug = cw.key.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "color";
+                          return (
+                            <button
+                              key={cw.key}
+                              type="button"
+                              data-testid={`pdp-colorway-option-${slug}`}
+                              aria-pressed={isActive}
+                              onClick={() => {
+                                setSelectedColorway(cw.label);
+                                setSelectedVariantId(null);
+                                setSizeError(null);
+                              }}
+                              className={`h-8 px-3 rounded-full border text-[12px] font-medium transition-colors cursor-pointer ${
+                                isActive
+                                  ? "border-[var(--brand-primary-aa)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold"
+                                  : "border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-peach)]"
+                              }`}
+                            >
+                              {cw.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
                 <div className="flex items-center justify-between">

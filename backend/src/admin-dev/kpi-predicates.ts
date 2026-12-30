@@ -34,14 +34,14 @@ export function activeProductSql(alias = "p"): string {
   return `${alias}.archived_at IS NULL AND ${alias}.deleted_at IS NULL AND ${alias}.is_draft = FALSE`;
 }
 
-/** Strictly low-stock variant SKUs (1..low_stock_threshold); 0-stock SKUs belong in Out of Stock. */
+/** Strictly low-stock active variant SKUs (1..low_stock_threshold); 0-stock & inactive SKUs excluded. */
 export function lowStockVariantSql(productAlias = "p", variantAlias = "pv"): string {
-  return `${activeProductSql(productAlias)} AND ${variantAlias}.stock_available > 0 AND ${variantAlias}.stock_available <= ${variantAlias}.low_stock_threshold`;
+  return `${activeProductSql(productAlias)} AND ${variantAlias}.is_active = TRUE AND ${variantAlias}.stock_available > 0 AND ${variantAlias}.stock_available <= ${variantAlias}.low_stock_threshold`;
 }
 
-/** Out-of-stock variant SKUs (stock_available = 0) on active products. */
+/** Out-of-stock active variant SKUs (stock_available = 0) on active products. */
 export function outOfStockVariantSql(productAlias = "p", variantAlias = "pv"): string {
-  return `${activeProductSql(productAlias)} AND ${variantAlias}.stock_available = 0`;
+  return `${activeProductSql(productAlias)} AND ${variantAlias}.is_active = TRUE AND ${variantAlias}.stock_available = 0`;
 }
 
 /**

@@ -190,7 +190,7 @@ export async function registerCatalogRoutes(
       "p.deleted_at IS NULL",
       "p.is_draft = FALSE",
     ];
-    const variantConds: string[] = ["v.product_id = p.id"];
+    const variantConds: string[] = ["v.product_id = p.id", "v.is_active = TRUE"];
 
     if (q.origin) {
       params.push(q.origin);
@@ -247,7 +247,7 @@ export async function registerCatalogRoutes(
       variantConds.push("v.sale_price_idr IS NOT NULL");
     }
 
-    if (variantConds.length > 1) {
+    if (variantConds.length > 2) {
       conditions.push(`EXISTS (SELECT 1 FROM commerce.product_variants v WHERE ${variantConds.join(" AND ")})`);
     }
 
@@ -275,7 +275,7 @@ export async function registerCatalogRoutes(
               COALESCE((
                 SELECT MIN(COALESCE(pv.sale_price_idr, pv.price_idr))
                 FROM commerce.product_variants pv
-                WHERE pv.product_id = p.id
+                WHERE pv.product_id = p.id AND pv.is_active = TRUE
               ), 0)::bigint AS min_price_idr
        FROM commerce.products p
        WHERE ${whereSql}
@@ -289,8 +289,8 @@ export async function registerCatalogRoutes(
     if (productIds.length > 0) {
       const variantsRes = await deps.pool.query<VariantRow>(
         `SELECT * FROM commerce.product_variants
-         WHERE product_id = ANY($1::text[])
-         ORDER BY size_eu ASC, colorway ASC`,
+         WHERE product_id = ANY($1::text[]) AND is_active = TRUE
+         ORDER BY created_at ASC, colorway ASC, size_eu ASC`,
         [productIds]
       );
       for (const v of variantsRes.rows) {
@@ -368,7 +368,7 @@ export async function registerCatalogRoutes(
 
       const [variantsRes, breakdownRes, revCountRes, reviewsRes] = await Promise.all([
         deps.pool.query<VariantRow>(
-          "SELECT * FROM commerce.product_variants WHERE product_id = $1 ORDER BY size_eu ASC, colorway ASC",
+          "SELECT * FROM commerce.product_variants WHERE product_id = $1 AND is_active = TRUE ORDER BY created_at ASC, colorway ASC, size_eu ASC",
           [product.id]
         ),
         deps.pool.query<{ rating: number; count: number }>(
@@ -490,7 +490,7 @@ export async function registerCatalogRoutes(
               COALESCE((
                 SELECT MIN(COALESCE(pv.sale_price_idr, pv.price_idr))
                 FROM commerce.product_variants pv
-                WHERE pv.product_id = p.id
+                WHERE pv.product_id = p.id AND pv.is_active = TRUE
               ), 0)::bigint AS min_price_idr
        FROM commerce.products p
        WHERE p.archived_at IS NULL
@@ -581,8 +581,8 @@ export async function registerCatalogRoutes(
     }>(
       `SELECT fsi.product_id, fsi.promo_price_idr::text, fsi.discount_percent,
               p.name, p.brand, p.brand_origin, p.seo_slug, p.public_id_a, p.public_id_b, p.images_json,
-              COALESCE((SELECT MIN(v.price_idr) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::bigint::text AS regular_price_idr,
-              COALESCE((SELECT SUM(v.stock_available) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::int AS pairs_left
+              COALESCE((SELECT MIN(v.price_idr) FROM commerce.product_variants v WHERE v.product_id = p.id AND v.is_active = TRUE), 0)::bigint::text AS regular_price_idr,
+              COALESCE((SELECT SUM(v.stock_available) FROM commerce.product_variants v WHERE v.product_id = p.id AND v.is_active = TRUE), 0)::int AS pairs_left
        FROM commerce.flash_sale_items fsi
        JOIN commerce.products p ON p.id = fsi.product_id
        WHERE fsi.flash_sale_id = $1
@@ -683,8 +683,8 @@ export async function registerCatalogRoutes(
     }>(
       `SELECT fsi.product_id, fsi.promo_price_idr::text, fsi.discount_percent,
               p.name, p.brand, p.brand_origin, p.seo_slug, p.public_id_a, p.public_id_b, p.images_json,
-              COALESCE((SELECT MIN(v.price_idr) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::bigint::text AS regular_price_idr,
-              COALESCE((SELECT SUM(v.stock_available) FROM commerce.product_variants v WHERE v.product_id = p.id), 0)::int AS pairs_left
+              COALESCE((SELECT MIN(v.price_idr) FROM commerce.product_variants v WHERE v.product_id = p.id AND v.is_active = TRUE), 0)::bigint::text AS regular_price_idr,
+              COALESCE((SELECT SUM(v.stock_available) FROM commerce.product_variants v WHERE v.product_id = p.id AND v.is_active = TRUE), 0)::int AS pairs_left
        FROM commerce.flash_sale_items fsi
        JOIN commerce.products p ON p.id = fsi.product_id
        WHERE fsi.flash_sale_id = $1

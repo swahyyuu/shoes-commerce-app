@@ -75,6 +75,7 @@ interface VariantRow {
   stock_available: number;
   stock_reserved: number;
   low_stock_threshold: number;
+  is_active?: boolean;
 }
 
 const ProductsListQuerySchema = z.object({
@@ -136,6 +137,11 @@ const UpdateProductSchema = z.object({
   isDraft: z.boolean().optional(),
   restore: z.boolean().optional(),
   variants: z.array(VariantInputSchema).min(1).optional(),
+  removedColorways: z.array(z.string().trim().min(1).max(60)).max(50).optional(),
+});
+
+const DeactivateColorwaySchema = z.object({
+  colorway: z.string().trim().min(1).max(60),
 });
 
 const CatalogAttributeKindSchema = z.enum([
@@ -425,7 +431,7 @@ export async function registerProductsRoutes(
     const varsByProd = new Map<string, VariantRow[]>();
     if (productIds.length > 0) {
       const varRes = await deps.pool.query<VariantRow>(
-        `SELECT * FROM commerce.product_variants WHERE product_id = ANY($1::text[]) ORDER BY size_eu ASC`,
+        `SELECT * FROM commerce.product_variants WHERE product_id = ANY($1::text[]) AND is_active = TRUE ORDER BY created_at ASC, colorway ASC, size_eu ASC`,
         [productIds]
       );
       for (const v of varRes.rows) {
@@ -537,7 +543,7 @@ export async function registerProductsRoutes(
     const allVarsByProd = new Map<string, VariantRow[]>();
     if (allProdIds.length > 0) {
       const allVarRes = await deps.pool.query<VariantRow>(
-        "SELECT * FROM commerce.product_variants WHERE product_id = ANY($1::text[])",
+        "SELECT * FROM commerce.product_variants WHERE product_id = ANY($1::text[]) AND is_active = TRUE",
         [allProdIds]
       );
       for (const v of allVarRes.rows) {
@@ -584,8 +590,8 @@ export async function registerProductsRoutes(
     const productIds = prodRes.rows.map((p) => p.id);
     const varRes = await deps.pool.query<VariantRow>(
       `SELECT * FROM commerce.product_variants
-       WHERE product_id = ANY($1::text[])
-       ORDER BY size_eu ASC`,
+       WHERE product_id = ANY($1::text[]) AND is_active = TRUE
+       ORDER BY created_at ASC, colorway ASC, size_eu ASC`,
       [productIds]
     );
     const varsByProd = new Map<string, VariantRow[]>();
@@ -784,6 +790,76 @@ export async function registerProductsRoutes(
     }
   });
 
+async function softDeleteColorwaysTx(
+  client: import("pg").PoolClient,
+  params: {
+    productId: string;
+    skuBaseCode: string;
+    colorways: string[];
+    actorId: string;
+    actorRole: string;
+    ipSummary: string;
+  }
+): Promise<{ deactivatedCount: number; deactivatedColorways: string[] }> {
+  // Lock all variant rows for this product in deterministic order to prevent concurrent last-colorway deletion races.
+  const lockedRes = await client.query<{ id: string; colorway: string; is_active: boolean }>(
+    `SELECT id, colorway, is_active
+     FROM commerce.product_variants
+     WHERE product_id = $1
+     ORDER BY id ASC
+     FOR UPDATE`,
+    [params.productId]
+  );
+
+  const normalizedTargets = new Set(params.colorways.map((c) => c.trim().toLowerCase()).filter(Boolean));
+  if (normalizedTargets.size === 0) {
+    return { deactivatedCount: 0, deactivatedColorways: [] };
+  }
+
+  const activeRows = lockedRes.rows.filter((r) => r.is_active);
+  const toDeactivate = activeRows.filter((r) => normalizedTargets.has(r.colorway.trim().toLowerCase()));
+  if (toDeactivate.length === 0) {
+    return { deactivatedCount: 0, deactivatedColorways: [] };
+  }
+
+  const remainingActive = activeRows.filter((r) => !normalizedTargets.has(r.colorway.trim().toLowerCase()));
+  if (remainingActive.length === 0) {
+    throw new AppError(
+      409,
+      "MIN_ONE_ACTIVE_VARIANT",
+      "At least 1 primary color variant must remain active."
+    );
+  }
+
+  const idsToDeactivate = toDeactivate.map((r) => r.id);
+  const deactivatedColorways = Array.from(new Set(toDeactivate.map((r) => r.colorway)));
+
+  await client.query(
+    `UPDATE commerce.product_variants
+     SET is_active = FALSE, updated_at = NOW()
+     WHERE id = ANY($1::text[]) AND product_id = $2`,
+    [idsToDeactivate, params.productId]
+  );
+
+  await appendAuditLog(client, {
+    actorId: params.actorId,
+    actorRole: params.actorRole as "ordinary_admin" | "admin_manager" | "developer",
+    eventType: "VARIANT_COLOR_DEACTIVATED",
+    targetType: "product",
+    targetId: params.skuBaseCode,
+    beforeJson: { colorways: deactivatedColorways, variantIds: idsToDeactivate, isActive: true },
+    afterJson: {
+      colorways: deactivatedColorways,
+      variantIds: idsToDeactivate,
+      isActive: false,
+      remainingActiveCount: remainingActive.length,
+    },
+    ipSummary: params.ipSummary,
+  });
+
+  return { deactivatedCount: idsToDeactivate.length, deactivatedColorways };
+}
+
   app.patch<{ Params: { productId: string } }>(
     "/api/ops/products/:productId",
     async (req, reply) => {
@@ -804,7 +880,7 @@ export async function registerProductsRoutes(
       const body = parseOrThrow(UpdateProductSchema, req.body, "Invalid product payload", true);
 
       const existingVarsRes = await deps.pool.query<VariantRow>(
-        "SELECT * FROM commerce.product_variants WHERE product_id = $1 ORDER BY size_eu ASC",
+        "SELECT * FROM commerce.product_variants WHERE product_id = $1 AND is_active = TRUE ORDER BY created_at ASC, colorway ASC, size_eu ASC",
         [existing.id]
       );
       const beforeSnapshot = formatProductWithVariants(existing, existingVarsRes.rows);
@@ -849,6 +925,14 @@ export async function registerProductsRoutes(
             body.lowStockThreshold !== undefined ? body.lowStockThreshold : null,
           ]
         );
+
+        // Lock all variant rows for this product when mutating variants or soft-deleting colorways
+        if (body.variants || (body.removedColorways && body.removedColorways.length > 0)) {
+          await client.query(
+            "SELECT id FROM commerce.product_variants WHERE product_id = $1 ORDER BY id ASC FOR UPDATE",
+            [existing.id]
+          );
+        }
 
         if (body.variants) {
           const seenKeys = new Set<string>();
@@ -909,46 +993,111 @@ export async function registerProductsRoutes(
                 throw err;
               }
             } else {
-              const dupVar = await client.query<{ id: string }>(
-                `SELECT id FROM commerce.product_variants
+              const dupVar = await client.query<{ id: string; is_active: boolean }>(
+                `SELECT id, is_active FROM commerce.product_variants
                  WHERE product_id = $1 AND LOWER(colorway) = LOWER($2) AND size_eu = $3
                  LIMIT 1`,
                 [existing.id, v.colorway, v.sizeEu]
               );
               if (dupVar.rows[0]) {
-                throw new AppError(
-                  409,
-                  "DUPLICATE_VARIANT",
-                  `Variant "${v.colorway}" EU ${v.sizeEu} already exists on this product`
+                if (dupVar.rows[0].is_active) {
+                  throw new AppError(
+                    409,
+                    "DUPLICATE_VARIANT",
+                    `Variant "${v.colorway}" EU ${v.sizeEu} already exists on this product`
+                  );
+                }
+                // Soft-deleted row exists for this colorway + size: cleanly reactivate & preserve ID
+                await client.query(
+                  `UPDATE commerce.product_variants
+                   SET colorway = $3,
+                       size_us = $4,
+                       size_uk = $5,
+                       size_cm = $6,
+                       price_idr = $7,
+                       sale_price_idr = $8,
+                       stock_available = $9,
+                       low_stock_threshold = $10,
+                       is_active = TRUE,
+                       updated_at = NOW()
+                   WHERE id = $1 AND product_id = $2`,
+                  [
+                    dupVar.rows[0].id,
+                    existing.id,
+                    v.colorway,
+                    sizes.sizeUs,
+                    sizes.sizeUk,
+                    sizes.sizeCm,
+                    v.priceIdr,
+                    v.salePriceIdr ?? null,
+                    v.stockAvailable,
+                    v.lowStockThreshold,
+                  ]
+                );
+                await appendAuditLog(client, {
+                  actorId: staff.id,
+                  actorRole: staff.role,
+                  eventType: "VARIANT_COLOR_REACTIVATED",
+                  targetType: "product",
+                  targetId: existing.sku_base_code,
+                  beforeJson: { variantId: dupVar.rows[0].id, colorway: v.colorway, sizeEu: v.sizeEu, isActive: false },
+                  afterJson: {
+                    variantId: dupVar.rows[0].id,
+                    colorway: v.colorway,
+                    sizeEu: v.sizeEu,
+                    priceIdr: v.priceIdr,
+                    stockAvailable: v.stockAvailable,
+                    isActive: true,
+                  },
+                  ipSummary,
+                });
+              } else {
+                await client.query(
+                  `INSERT INTO commerce.product_variants (
+                     id, product_id, colorway, size_eu, size_us, size_uk, size_cm,
+                     price_idr, sale_price_idr, stock_available, stock_reserved, low_stock_threshold, is_active
+                   ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$11,TRUE)`,
+                  [
+                    `var_${generateNonSequentialId(18)}`,
+                    existing.id,
+                    v.colorway,
+                    v.sizeEu,
+                    sizes.sizeUs,
+                    sizes.sizeUk,
+                    sizes.sizeCm,
+                    v.priceIdr,
+                    v.salePriceIdr ?? null,
+                    v.stockAvailable,
+                    v.lowStockThreshold,
+                  ]
                 );
               }
-              await client.query(
-                `INSERT INTO commerce.product_variants (
-                   id, product_id, colorway, size_eu, size_us, size_uk, size_cm,
-                   price_idr, sale_price_idr, stock_available, stock_reserved, low_stock_threshold
-                 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$11)`,
-                [
-                  `var_${generateNonSequentialId(18)}`,
-                  existing.id,
-                  v.colorway,
-                  v.sizeEu,
-                  sizes.sizeUs,
-                  sizes.sizeUk,
-                  sizes.sizeCm,
-                  v.priceIdr,
-                  v.salePriceIdr ?? null,
-                  v.stockAvailable,
-                  v.lowStockThreshold,
-                ]
-              );
             }
           }
         }
 
+        if (body.removedColorways && body.removedColorways.length > 0) {
+          await softDeleteColorwaysTx(client, {
+            productId: existing.id,
+            skuBaseCode: existing.sku_base_code,
+            colorways: body.removedColorways,
+            actorId: staff.id,
+            actorRole: staff.role,
+            ipSummary,
+          });
+        }
+
         const nextVarsRes = await client.query<VariantRow>(
-          "SELECT * FROM commerce.product_variants WHERE product_id = $1 ORDER BY size_eu ASC",
+          "SELECT * FROM commerce.product_variants WHERE product_id = $1 AND is_active = TRUE ORDER BY created_at ASC, colorway ASC, size_eu ASC",
           [existing.id]
         );
+        if (nextVarsRes.rows.length === 0) {
+          throw new AppError(
+            409,
+            "MIN_ONE_ACTIVE_VARIANT",
+            "At least 1 primary color variant must remain active."
+          );
+        }
         const afterSnapshot = formatProductWithVariants(prodUpd.rows[0]!, nextVarsRes.rows);
 
         await appendAuditLog(client, {
@@ -979,6 +1128,63 @@ export async function registerProductsRoutes(
 
         await client.query("COMMIT");
         return { product: afterSnapshot };
+      } catch (err) {
+        await client.query("ROLLBACK");
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+  );
+
+  // FR-1110-08: Immediate transactional soft-delete for a product color variant option (never hard-deletes).
+  app.patch<{ Params: { productId: string } }>(
+    "/api/ops/products/:productId/variants/deactivate-colorway",
+    async (req, reply) => {
+      const { staff } = await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["admin_manager", "developer"],
+      });
+
+      const body = parseOrThrow(DeactivateColorwaySchema, req.body, "Invalid colorway payload", true);
+      const existingRes = await deps.pool.query<ProductRow>(
+        "SELECT * FROM commerce.products WHERE id = $1 LIMIT 1",
+        [req.params.productId]
+      );
+      const existing = existingRes.rows[0];
+      if (!existing) {
+        throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found");
+      }
+
+      const ipSummary = summarizeIp(req.ip);
+      const client = await deps.pool.connect();
+      try {
+        await client.query("BEGIN");
+        const result = await softDeleteColorwaysTx(client, {
+          productId: existing.id,
+          skuBaseCode: existing.sku_base_code,
+          colorways: [body.colorway],
+          actorId: staff.id,
+          actorRole: staff.role,
+          ipSummary,
+        });
+        if (result.deactivatedCount === 0) {
+          throw new AppError(
+            404,
+            "VARIANT_COLORWAY_NOT_FOUND",
+            `Active colorway "${body.colorway}" was not found on this product.`
+          );
+        }
+        const nextVarsRes = await client.query<VariantRow>(
+          "SELECT * FROM commerce.product_variants WHERE product_id = $1 AND is_active = TRUE ORDER BY created_at ASC, colorway ASC, size_eu ASC",
+          [existing.id]
+        );
+        const afterSnapshot = formatProductWithVariants(existing, nextVarsRes.rows);
+        await client.query("COMMIT");
+        return {
+          colorway: result.deactivatedColorways[0] ?? body.colorway,
+          deactivatedCount: result.deactivatedCount,
+          product: afterSnapshot,
+        };
       } catch (err) {
         await client.query("ROLLBACK");
         throw err;

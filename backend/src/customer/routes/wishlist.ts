@@ -39,7 +39,7 @@ export async function registerWishlistRoutes(
               p.public_id_a, p.public_id_b, p.images_json,
               COALESCE((
                 SELECT MIN(COALESCE(pv.sale_price_idr, pv.price_idr))
-                FROM commerce.product_variants pv WHERE pv.product_id = p.id
+                FROM commerce.product_variants pv WHERE pv.product_id = p.id AND pv.is_active = TRUE
               ), 0)::bigint AS min_price_idr
        FROM commerce.wishlists w
        JOIN commerce.products p ON p.id = w.product_id
@@ -146,13 +146,16 @@ export async function registerWishlistRoutes(
       throw new AppError(422, "VALIDATION_ERROR", parsed.error.issues[0]?.message ?? "Invalid variantId");
     }
 
-    const vRes = await deps.pool.query<{ id: string; stock_available: number }>(
-      "SELECT id, stock_available FROM commerce.product_variants WHERE id = $1 LIMIT 1",
+    const vRes = await deps.pool.query<{ id: string; stock_available: number; is_active: boolean }>(
+      "SELECT id, stock_available, is_active FROM commerce.product_variants WHERE id = $1 LIMIT 1",
       [parsed.data.variantId]
     );
     const variant = vRes.rows[0];
     if (!variant) {
       throw new AppError(404, "VARIANT_NOT_FOUND", "Product variant not found");
+    }
+    if (!variant.is_active) {
+      throw new AppError(409, "VARIANT_INACTIVE", "This color option is no longer available.");
     }
     if (variant.stock_available > 0) {
       throw new AppError(

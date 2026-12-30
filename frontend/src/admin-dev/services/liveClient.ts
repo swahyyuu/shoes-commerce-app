@@ -554,6 +554,15 @@ export const opsLiveApi = {
       typedConfirmationToken,
       body: JSON.stringify({ ...payload, typedConfirmationToken }),
     }),
+  deactivateProductColorway: (productId: string, colorway: string) =>
+    opsJson<{
+      colorway: string;
+      deactivatedCount: number;
+      product: Record<string, unknown>;
+    }>(`/products/${encodeURIComponent(productId)}/variants/deactivate-colorway`, {
+      method: "PATCH",
+      body: JSON.stringify({ colorway }),
+    }),
   archiveProduct: (productId: string, typedConfirmationToken: string, restore = false) =>
     opsJson<{ product: Record<string, unknown> }>(`/products/${encodeURIComponent(productId)}`, {
       method: "DELETE",

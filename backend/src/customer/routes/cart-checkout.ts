@@ -70,6 +70,7 @@ interface CartJoinRow {
   price_idr: string | number;
   sale_price_idr: string | number | null;
   stock_available: number;
+  is_active: boolean;
   product_name: string;
   brand: string;
   brand_origin: "local" | "imported";
@@ -665,7 +666,7 @@ export async function registerCartCheckoutRoutes(
     const res = await db.query<CartJoinRow>(
       `SELECT ci.id AS cart_item_id, ci.variant_id, ci.quantity, ci.item_note,
               pv.product_id, pv.colorway, pv.size_eu, pv.price_idr, pv.sale_price_idr,
-              pv.stock_available,
+              pv.stock_available, pv.is_active,
               p.name AS product_name, p.brand, p.brand_origin, p.gender, p.activity_category,
               p.seo_slug, p.public_id_a, p.public_id_b, p.sku_base_code,
               p.weight_grams, p.images_json, p.compare_at_price_idr, p.archived_at
@@ -1024,7 +1025,7 @@ export async function registerCartCheckoutRoutes(
             : null,
         effectiveUnitPriceIdr: lines[i]!.unitPriceIdr,
         stockAvailable: r.stock_available,
-        archived: r.archived_at !== null,
+        archived: r.archived_at !== null || !r.is_active,
         image: Array.isArray(r.images_json) ? (r.images_json[0] ?? null) : null,
         productPath: buildProductPath(r.brand_origin, r.seo_slug, r.public_id_a, r.public_id_b),
         quantity: r.quantity,
@@ -1071,9 +1072,10 @@ export async function registerCartCheckoutRoutes(
     const vRes = await deps.pool.query<{
       id: string;
       stock_available: number;
+      is_active: boolean;
       archived_at: Date | null;
     }>(
-      `SELECT pv.id, pv.stock_available, p.archived_at
+      `SELECT pv.id, pv.stock_available, pv.is_active, p.archived_at
        FROM commerce.product_variants pv
        JOIN commerce.products p ON p.id = pv.product_id
        WHERE pv.id = $1 LIMIT 1`,
@@ -1085,6 +1087,9 @@ export async function registerCartCheckoutRoutes(
     }
     if (variant.archived_at !== null) {
       throw new AppError(422, "PRODUCT_ARCHIVED", "This product is no longer available");
+    }
+    if (!variant.is_active) {
+      throw new AppError(409, "VARIANT_INACTIVE", "This color option is no longer available.");
     }
     if (variant.stock_available < parsed.data.quantity) {
       throw new AppError(
@@ -1143,8 +1148,8 @@ export async function registerCartCheckoutRoutes(
     }
 
     if (parsed.data.quantity !== undefined) {
-      const vRes = await deps.pool.query<{ stock_available: number; archived_at: Date | null }>(
-        `SELECT pv.stock_available, p.archived_at
+      const vRes = await deps.pool.query<{ stock_available: number; is_active: boolean; archived_at: Date | null }>(
+        `SELECT pv.stock_available, pv.is_active, p.archived_at
          FROM commerce.product_variants pv
          JOIN commerce.products p ON p.id = pv.product_id
          WHERE pv.id = $1 LIMIT 1`,
@@ -1154,6 +1159,9 @@ export async function registerCartCheckoutRoutes(
       if (!variant) throw new AppError(404, "VARIANT_NOT_FOUND", "Product variant not found");
       if (variant.archived_at !== null) {
         throw new AppError(422, "PRODUCT_ARCHIVED", "This product is no longer available");
+      }
+      if (!variant.is_active) {
+        throw new AppError(409, "VARIANT_INACTIVE", "This color option is no longer available.");
       }
       if (parsed.data.quantity > variant.stock_available) {
         throw new AppError(
@@ -1506,6 +1514,7 @@ export async function registerCartCheckoutRoutes(
           price_idr: string | number;
           sale_price_idr: string | number | null;
           stock_available: number;
+          is_active: boolean;
           product_name: string;
           brand: string;
           brand_origin: "local" | "imported";
@@ -1515,7 +1524,7 @@ export async function registerCartCheckoutRoutes(
           archived_at: Date | null;
         }>(
           `SELECT pv.id, pv.product_id, pv.colorway, pv.size_eu, pv.price_idr,
-                  pv.sale_price_idr, pv.stock_available,
+                  pv.sale_price_idr, pv.stock_available, pv.is_active,
                   p.name AS product_name, p.brand, p.brand_origin, p.gender, p.activity_category,
                   p.weight_grams, p.archived_at
            FROM commerce.product_variants pv
@@ -1533,6 +1542,13 @@ export async function registerCartCheckoutRoutes(
           const v = variantMap.get(cartItem.variant_id);
           if (!v || v.archived_at !== null) {
             throw new AppError(422, "PRODUCT_UNAVAILABLE", "An item in your cart is no longer available");
+          }
+          if (!v.is_active) {
+            throw new AppError(
+              409,
+              "VARIANT_INACTIVE",
+              `The selected color option (${v.colorway}) for ${v.product_name} is no longer available.`
+            );
           }
           if (v.stock_available < cartItem.quantity) {
             throw new AppError(
