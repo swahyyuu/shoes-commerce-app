@@ -406,6 +406,24 @@ async function validateSingleCoupon(
     throw new AppError(422, "COUPON_LIMIT_REACHED", `Coupon "${coupon.code}" has reached its usage limit`);
   }
 
+  // v1.8.0 locked rule: coupons are non-stackable with flash-sale items
+  const activeFlashSales = await loadActiveFlashSales(db);
+  if (activeFlashSales.length > 0) {
+    const flashProductIds = new Set<string>();
+    for (const fs of activeFlashSales) {
+      for (const pid of fs.target_product_ids_json ?? []) flashProductIds.add(pid);
+      for (const it of fs.items ?? []) flashProductIds.add(it.product_id);
+    }
+    const hasFlashItem = lines.some((l) => flashProductIds.has(l.productId));
+    if (hasFlashItem) {
+      throw new AppError(
+        422,
+        "COUPON_FLASH_SALE_NON_STACKABLE",
+        "Coupons cannot be stacked with active Flash Sale items"
+      );
+    }
+  }
+
   const termsJson = coupon.terms_json && typeof coupon.terms_json === "object" ? coupon.terms_json : {};
   const maxPerCustomerCol =
     coupon.max_uses_per_customer !== null && coupon.max_uses_per_customer !== undefined
@@ -441,24 +459,6 @@ async function validateSingleCoupon(
         422,
         "COUPON_FIRST_ORDER_ONLY",
         `Coupon "${coupon.code}" is valid for first-time orders only`
-      );
-    }
-  }
-
-  // v1.8.0 locked rule: coupons are non-stackable with flash-sale items
-  const activeFlashSales = await loadActiveFlashSales(db);
-  if (activeFlashSales.length > 0) {
-    const flashProductIds = new Set<string>();
-    for (const fs of activeFlashSales) {
-      for (const pid of fs.target_product_ids_json ?? []) flashProductIds.add(pid);
-      for (const it of fs.items ?? []) flashProductIds.add(it.product_id);
-    }
-    const hasFlashItem = lines.some((l) => flashProductIds.has(l.productId));
-    if (hasFlashItem) {
-      throw new AppError(
-        422,
-        "COUPON_FLASH_SALE_NON_STACKABLE",
-        "Coupons cannot be stacked with active Flash Sale items"
       );
     }
   }

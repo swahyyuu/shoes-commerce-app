@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import sharp from "sharp";
+import { SEED_COUPONS } from "@aus/shared/fixtures";
 import { parseEnv } from "../common/env.js";
 import { encryptPii } from "../common/crypto.js";
 import { createRolePool } from "../common/db/pools.js";
@@ -168,29 +169,89 @@ export async function runDemoSeed(): Promise<{
       variant_id: string;
       colorway: string;
       size_eu: string | number;
+      price_idr: string | number;
+      sale_price_idr: string | number | null;
       unit_price: string | number;
       low_stock_threshold: number;
     }>(
       `SELECT p.id, p.name, p.brand, p.brand_origin, p.gender,
               v.id AS variant_id, v.colorway, v.size_eu,
+              v.price_idr, v.sale_price_idr,
               COALESCE(v.sale_price_idr, v.price_idr) AS unit_price,
               v.low_stock_threshold
        FROM commerce.products p
        JOIN LATERAL (
          SELECT id, colorway, size_eu, price_idr, sale_price_idr, low_stock_threshold
          FROM commerce.product_variants
-         WHERE product_id = p.id
+         WHERE product_id = p.id AND is_active = TRUE
          ORDER BY size_eu ASC, id ASC
          LIMIT 1
        ) v ON TRUE
        WHERE p.archived_at IS NULL AND p.deleted_at IS NULL AND p.is_draft = FALSE
-       ORDER BY p.sku_base_code ASC
-       LIMIT 8`
+       ORDER BY p.sku_base_code ASC`
     );
     if (prodRes.rows.length < 4) {
       throw new Error("Expected at least 4 active seeded products before running seed:demo.");
     }
     const products = prodRes.rows;
+
+    // Pick deterministic active products for promo showcase orders (strictly non-stackable!)
+    const flashTargetCandidates = [
+      products.find((p) => p.id === "prd_hok_ClfOr5P8t3JnK1W2" && p.sale_price_idr === null),
+      products.find((p) => p.id === "prd_brk_BstTp9R3x5LqV1H8" && p.sale_price_idr === null),
+      ...products.filter((p) => p.sale_price_idr === null),
+      ...products,
+    ].filter((p): p is NonNullable<typeof p> => Boolean(p));
+    const flashTargets: typeof products = [];
+    for (const cand of flashTargetCandidates) {
+      if (!flashTargets.some((x) => x.id === cand.id)) {
+        flashTargets.push(cand);
+      }
+      if (flashTargets.length >= 2) break;
+    }
+    const flashTargetIds = new Set(flashTargets.map((p) => p.id));
+    const alphaProduct =
+      products.find(
+        (p) =>
+          p.id === "prd_jrd_Aj1HiCh3R9w5TzL2" &&
+          !flashTargetIds.has(p.id) &&
+          Number(p.unit_price) >= 500000
+      ) ??
+      products.find((p) => !flashTargetIds.has(p.id) && Number(p.unit_price) >= 500000) ??
+      products[0]!;
+    const localProduct =
+      products.find(
+        (p) =>
+          p.id === "prd_cnv_ChkHiBk8T2k5LqV7" &&
+          p.brand_origin === "local" &&
+          !flashTargetIds.has(p.id) &&
+          Number(p.unit_price) >= 300000
+      ) ??
+      products.find(
+        (p) =>
+          p.brand_origin === "local" &&
+          !flashTargetIds.has(p.id) &&
+          Number(p.unit_price) >= 300000
+      ) ??
+      products.find((p) => p.brand_origin === "local") ??
+      products[2]!;
+    const flashOrderProduct = flashTargets[0]!;
+
+    const couponRes = await client.query<{
+      id: string;
+      code: string;
+      discount_type: "percentage" | "fixed_idr";
+      discount_value: number;
+      max_discount_idr: string | number | null;
+      min_order_idr: string | number;
+      global_usage_limit: number;
+    }>(
+      `SELECT id, code, discount_type, discount_value, max_discount_idr, min_order_idr, global_usage_limit
+       FROM commerce.coupons
+       WHERE code = ANY($1::text[])`,
+      [["ALPHA10", "LOCAL50K"]]
+    );
+    const couponByCode = new Map(couponRes.rows.map((c) => [c.code, c]));
 
     // 2. Prepare clean .webp evidence images in UPLOAD_DIR (idempotent — reuse existing file if present)
     const evidenceSpecs = [
@@ -272,7 +333,56 @@ export async function runDemoSeed(): Promise<{
       [lowStockTargets]
     );
 
-    // 4. Realistic Orders (7 orders: 2 paid TODAY WIB, 1 paid yesterday, 1 shipping, 1 delivered, 1 cancelled, 1 completed Return Delivered+Refunded)
+    // 3b. Ensure 1 deterministic active demo Flash Sale exists (core seed.ts untouched)
+    const demoFlashSaleId = "fls_demo_w6_spotlight";
+    const demoFlashDiscountPct = 20;
+    const demoFlashStartsAt = wibDateIso(-5, 0, 0);
+    const demoFlashEndsAt = wibDateIso(14, 23, 59);
+    await client.query(
+      `INSERT INTO commerce.flash_sales (
+         id, promo_slug, title, banner_subtitle, discount_percent,
+         starts_at, ends_at, status, campaign_type, pricing_mode,
+         show_on_homepage, is_draft, target_product_ids_json
+       ) VALUES (
+         $1,'w6-sneaker-spotlight','Year-End Sneaker Spotlight — 20% Off',
+         'Limited-time 20% flash drop on active footwear (non-stackable with coupons)',
+         $2,$3::timestamptz,$4::timestamptz,'active','flash_sale','uniform_percent',
+         TRUE,FALSE,$5::jsonb
+       )
+       ON CONFLICT (id) DO UPDATE SET
+         starts_at = EXCLUDED.starts_at,
+         ends_at = EXCLUDED.ends_at,
+         status = 'active',
+         is_draft = FALSE,
+         paused_at = NULL,
+         discount_percent = EXCLUDED.discount_percent,
+         target_product_ids_json = EXCLUDED.target_product_ids_json`,
+      [
+        demoFlashSaleId,
+        demoFlashDiscountPct,
+        demoFlashStartsAt,
+        demoFlashEndsAt,
+        JSON.stringify(flashTargets.map((p) => p.id)),
+      ]
+    );
+    for (let i = 0; i < flashTargets.length; i++) {
+      const fp = flashTargets[i]!;
+      const promoPrice = Math.round((Number(fp.price_idr) * (100 - demoFlashDiscountPct)) / 100);
+      await client.query(
+        `INSERT INTO commerce.flash_sale_items (
+           id, flash_sale_id, product_id, promo_price_idr, discount_percent
+         ) VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (id) DO UPDATE SET
+           product_id = EXCLUDED.product_id,
+           promo_price_idr = EXCLUDED.promo_price_idr,
+           discount_percent = EXCLUDED.discount_percent,
+           updated_at = NOW()`,
+        [`fsi_demo_w6_${i + 1}`, demoFlashSaleId, fp.id, promoPrice, demoFlashDiscountPct]
+      );
+    }
+
+    // 4. Realistic Orders (12 orders covering EVERY OrderStatusSchema status + delivered+refunded,
+    //    2 core coupon orders [ALPHA10, LOCAL50K], and 1 non-stackable active Flash-Sale order)
     const shipEnc = encryptPii(
       JSON.stringify({
         name: budi.full_name,
@@ -288,7 +398,29 @@ export async function runDemoSeed(): Promise<{
       env.PII_ENCRYPTION_KEY_HEX
     );
 
-    const demoOrders = [
+    interface DemoOrderSpec {
+      id: string;
+      token: string;
+      code: string;
+      status: "pending_payment" | "paid" | "packing" | "shipped" | "delivered" | "cancelled" | "refunded";
+      payStatus: "unpaid" | "paid" | "expired" | "refunded";
+      channel: string;
+      courier: string;
+      tier: string;
+      awb: string | null;
+      product: (typeof products)[number];
+      qty: number;
+      dayOff: number;
+      hourWib: number;
+      minuteWib?: number;
+      province: string;
+      couponCode?: "ALPHA10" | "LOCAL50K";
+      isFlashSale?: boolean;
+      cancelReason?: string | null;
+      note?: string;
+    }
+
+    const demoOrders: DemoOrderSpec[] = [
       {
         id: "ord_demo_w10_today_1",
         token: "tok_demo_w10_t1A8mQ",
@@ -299,11 +431,12 @@ export async function runDemoSeed(): Promise<{
         courier: "JNE",
         tier: "YES",
         awb: null,
-        prodIdx: 0,
+        product: products[0]!,
         qty: 2,
         dayOff: 0,
         hourWib: 1,
         province: "DKI Jakarta",
+        note: "Demo showcase order — paid today WIB",
       },
       {
         id: "ord_demo_w10_today_2",
@@ -315,11 +448,13 @@ export async function runDemoSeed(): Promise<{
         courier: "SiCepat",
         tier: "BEST",
         awb: null,
-        prodIdx: 1,
+        product: products[1]!,
         qty: 1,
         dayOff: 0,
         hourWib: 1,
+        minuteWib: 30,
         province: "Jawa Barat",
+        note: "Demo showcase order — paid today WIB",
       },
       {
         id: "ord_demo_w10_yest_paid",
@@ -331,11 +466,12 @@ export async function runDemoSeed(): Promise<{
         courier: "J&T Express",
         tier: "EZ",
         awb: null,
-        prodIdx: 2,
+        product: products[2]!,
         qty: 1,
         dayOff: -1,
         hourWib: 14,
         province: "Jawa Timur",
+        note: "Demo showcase order — paid yesterday WIB",
       },
       {
         id: "ord_demo_w10_ship",
@@ -347,11 +483,12 @@ export async function runDemoSeed(): Promise<{
         courier: "JNE",
         tier: "REG",
         awb: "JNEW10998811",
-        prodIdx: 3,
+        product: products[3]!,
         qty: 1,
         dayOff: -2,
         hourWib: 11,
         province: "Bali",
+        note: "Double-box protection requested",
       },
       {
         id: "ord_demo_w10_dlvd",
@@ -363,11 +500,12 @@ export async function runDemoSeed(): Promise<{
         courier: "AnterAja",
         tier: "REG",
         awb: "ANTW10776655",
-        prodIdx: 0,
+        product: products[0]!,
         qty: 1,
         dayOff: -3,
         hourWib: 10,
         province: "DKI Jakarta",
+        note: "Completed delivery linked to return claims",
       },
       {
         id: "ord_demo_w10_canc",
@@ -379,11 +517,13 @@ export async function runDemoSeed(): Promise<{
         courier: "JNE",
         tier: "REG",
         awb: null,
-        prodIdx: 2,
+        product: products[2]!,
         qty: 1,
         dayOff: -4,
         hourWib: 16,
         province: "Banten",
+        cancelReason: "Payment window expired (30 minutes unpaid); stock restored.",
+        note: "Cancelled after payment timeout",
       },
       {
         id: "ord_demo_w10_ret_done",
@@ -395,46 +535,180 @@ export async function runDemoSeed(): Promise<{
         courier: "SiCepat",
         tier: "REG",
         awb: "SCPW10443322",
-        prodIdx: 3,
+        product: products[3]!,
         qty: 1,
         dayOff: 0,
         hourWib: 0,
         province: "DI Yogyakarta",
+        note: "Synced 1:1 from completed Return D (Delivered + Refunded)",
       },
-    ] as const;
+      {
+        id: "ord_demo_w6_pend",
+        token: "tok_demo_w6_p1N0aB",
+        code: "DMO-W6PN01",
+        status: "pending_payment",
+        payStatus: "unpaid",
+        channel: "va_bca",
+        courier: "AnterAja",
+        tier: "Regular",
+        awb: null,
+        product: products[1]!,
+        qty: 1,
+        dayOff: 0,
+        hourWib: 0,
+        minuteWib: 40,
+        province: "Sumatera Utara",
+        note: "Awaiting customer Virtual Account transfer",
+      },
+      {
+        id: "ord_demo_w6_pack_cpn",
+        token: "tok_demo_w6_p2C0cD",
+        code: "DMO-W6PC02",
+        status: "packing",
+        payStatus: "paid",
+        channel: "qris",
+        courier: "SiCepat",
+        tier: "BEST",
+        awb: null,
+        product: alphaProduct,
+        qty: 1,
+        dayOff: -1,
+        hourWib: 9,
+        province: "DKI Jakarta",
+        couponCode: "ALPHA10",
+        note: "Regular-priced pair using core coupon ALPHA10 (10%, capped Rp 150.000)",
+      },
+      {
+        id: "ord_demo_w6_dlvd_loc",
+        token: "tok_demo_w6_l3C0eF",
+        code: "DMO-W6LC03",
+        status: "delivered",
+        payStatus: "paid",
+        channel: "gopay",
+        courier: "J&T Express",
+        tier: "EZ",
+        awb: "JNTW60554433",
+        product: localProduct,
+        qty: 1,
+        dayOff: -2,
+        hourWib: 13,
+        province: "Jawa Barat",
+        couponCode: "LOCAL50K",
+        note: "Local-brand order using core coupon LOCAL50K (Rp 50.000 off)",
+      },
+      {
+        id: "ord_demo_w6_flsh",
+        token: "tok_demo_w6_f4S0gH",
+        code: "DMO-W6FS04",
+        status: "paid",
+        payStatus: "paid",
+        channel: "va_mandiri",
+        courier: "JNE",
+        tier: "YES",
+        awb: null,
+        product: flashOrderProduct,
+        qty: 1,
+        dayOff: -1,
+        hourWib: 10,
+        province: "Kalimantan Timur",
+        isFlashSale: true,
+        note: "Active Flash-Sale order (20% drop, strictly non-stackable with coupons)",
+      },
+      {
+        id: "ord_demo_w6_rfnd",
+        token: "tok_demo_w6_r5F0iJ",
+        code: "DMO-W6RF05",
+        status: "refunded",
+        payStatus: "refunded",
+        channel: "ovo",
+        courier: "SiCepat",
+        tier: "REG",
+        awb: "SCPW60991122",
+        product: products[2]!,
+        qty: 1,
+        dayOff: -2,
+        hourWib: 15,
+        province: "Sulawesi Selatan",
+        cancelReason: "Full refund completed following approved defect claim.",
+        note: "Refunded order excluded from Net Revenue",
+      },
+    ];
 
     for (const o of demoOrders) {
-      const p = products[o.prodIdx % products.length]!;
-      const unitPrice = Number(p.unit_price);
-      const subtotal = unitPrice * o.qty;
+      const p = o.product;
+      const baseUnitPrice = o.isFlashSale
+        ? Math.round((Number(p.price_idr) * (100 - demoFlashDiscountPct)) / 100)
+        : Number(p.unit_price);
+      const subtotal = baseUnitPrice * o.qty;
+
+      // Exact coupon calculation matching cart-checkout.ts computeLockedPricing
+      const appliedCoupon = o.couponCode ? couponByCode.get(o.couponCode) ?? null : null;
+      let discountAmt = 0;
+      if (appliedCoupon && !o.isFlashSale) {
+        if (appliedCoupon.discount_type === "percentage") {
+          const raw = Math.round((subtotal * appliedCoupon.discount_value) / 100);
+          discountAmt =
+            appliedCoupon.max_discount_idr !== null
+              ? Math.min(raw, Number(appliedCoupon.max_discount_idr))
+              : raw;
+        } else {
+          discountAmt = Math.min(appliedCoupon.discount_value, subtotal);
+        }
+        discountAmt = Math.max(0, Math.min(discountAmt, subtotal));
+      }
+      const netMerchandise = subtotal - discountAmt;
       const shipFee = 15000;
       const svcFee = 2500;
-      const taxAmt = Math.round(subtotal * 0.11);
-      const total = subtotal + shipFee + svcFee + taxAmt;
-      const createdAt = wibDateIso(o.dayOff, o.hourWib);
-      const paidAt = o.payStatus === "paid" || o.payStatus === "refunded" ? createdAt : null;
-      const deliveredAt = o.status === "delivered" ? createdAt : null;
+      const taxAmt = Math.round(netMerchandise * 0.11);
+      const total = netMerchandise + shipFee + svcFee + taxAmt;
+
+      const createdAtMs = Date.parse(wibDateIso(o.dayOff, o.hourWib, o.minuteWib ?? 15));
+      const nowMs = Date.now();
+      const createdAt = new Date(Math.min(createdAtMs, nowMs - 60_000 * 10)).toISOString();
+      const paidAt =
+        o.payStatus === "paid" || o.payStatus === "refunded"
+          ? new Date(Math.min(Date.parse(createdAt) + 3 * 60_000, nowMs - 60_000 * 6)).toISOString()
+          : null;
+      const deliveredAt =
+        o.status === "delivered"
+          ? new Date(Math.min(Date.parse(paidAt ?? createdAt) + 4 * 60_000, nowMs - 60_000 * 2)).toISOString()
+          : null;
+      const expiresAt =
+        o.status === "pending_payment"
+          ? new Date(nowMs + 25 * 60_000).toISOString()
+          : new Date(Date.parse(createdAt) + 30 * 60_000).toISOString();
 
       await client.query(
         `INSERT INTO commerce.orders (
            id, order_token, lookup_code, user_id, status, payment_channel, payment_status,
            payment_reference_code, payment_expires_at, paid_at, delivered_at,
-           merchandise_subtotal_idr, net_merchandise_idr, shipping_fee_idr,
+           merchandise_subtotal_idr, coupon_id, coupon_code_snapshot, discount_amount_idr,
+           net_merchandise_idr, shipping_fee_idr,
            service_charge_type_snapshot, service_charge_value_snapshot, service_charge_amount_idr,
            tax_mode_snapshot, tax_rate_percent_snapshot, tax_amount_idr, total_payment_idr,
            courier_name_snapshot, courier_tier_snapshot, awb_tracking_number,
-           shipping_province, shipping_snapshot_enc, idempotency_key, created_at
+           shipping_province, shipping_snapshot_enc, cancel_reason, customer_notes, order_notes,
+           idempotency_key, created_at
          ) VALUES (
-           $1,$2,$3,$4,$5,$6,$7,$8,$9::timestamptz + INTERVAL '30 minutes',$10,$11,
-           $12,$12,$13,'flat_idr',2500,$14,'exclusive',11.00,$15,$16,
-           $17,$18,$19,$20,$21,$22,$9::timestamptz
+           $1,$2,$3,$4,$5,$6,$7,$8,$9::timestamptz,$10,$11,
+           $12,$13,$14,$15,$16,$17,'flat_idr',2500,$18,'exclusive',11.00,$19,$20,
+           $21,$22,$23,$24,$25,$26,$27,$27,$28,$29::timestamptz
          )
          ON CONFLICT (id) DO UPDATE SET
            created_at = EXCLUDED.created_at,
            paid_at = EXCLUDED.paid_at,
            delivered_at = EXCLUDED.delivered_at,
+           payment_expires_at = EXCLUDED.payment_expires_at,
            status = EXCLUDED.status,
-           payment_status = EXCLUDED.payment_status`,
+           payment_status = EXCLUDED.payment_status,
+           coupon_id = EXCLUDED.coupon_id,
+           coupon_code_snapshot = EXCLUDED.coupon_code_snapshot,
+           discount_amount_idr = EXCLUDED.discount_amount_idr,
+           merchandise_subtotal_idr = EXCLUDED.merchandise_subtotal_idr,
+           net_merchandise_idr = EXCLUDED.net_merchandise_idr,
+           tax_amount_idr = EXCLUDED.tax_amount_idr,
+           total_payment_idr = EXCLUDED.total_payment_idr,
+           cancel_reason = EXCLUDED.cancel_reason`,
         [
           o.id,
           o.token,
@@ -444,10 +718,14 @@ export async function runDemoSeed(): Promise<{
           o.channel,
           o.payStatus,
           `DEMO-${o.code}`,
-          createdAt,
+          expiresAt,
           paidAt,
           deliveredAt,
           subtotal,
+          appliedCoupon?.id ?? null,
+          appliedCoupon?.code ?? null,
+          discountAmt,
+          netMerchandise,
           shipFee,
           svcFee,
           taxAmt,
@@ -457,7 +735,10 @@ export async function runDemoSeed(): Promise<{
           o.awb,
           o.province,
           shipEnc,
+          o.cancelReason ?? null,
+          o.note ?? "Demo showcase order",
           `demo-w10-idem-${o.id}`,
+          createdAt,
         ]
       );
 
@@ -466,7 +747,7 @@ export async function runDemoSeed(): Promise<{
            id, order_id, product_id, variant_id, product_name_snapshot, brand_snapshot,
            brand_origin_snapshot, gender_snapshot, colorway_snapshot, size_eu_snapshot,
            unit_price_idr, quantity, item_note
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'Demo showcase order')
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
          ON CONFLICT (id) DO NOTHING`,
         [
           `oit_${o.id}`,
@@ -479,10 +760,125 @@ export async function runDemoSeed(): Promise<{
           p.gender,
           p.colorway,
           Number(p.size_eu),
-          unitPrice,
+          baseUnitPrice,
           o.qty,
+          o.isFlashSale ? "Flash Sale 20% Off — non-stackable" : "Demo showcase order",
         ]
       );
+
+      // Chronological append-only order status audit entries (idempotent ON CONFLICT DO NOTHING)
+      const baseTs = Date.parse(paidAt ?? createdAt);
+      const stepIso = (mins: number) =>
+        new Date(Math.min(baseTs + mins * 60_000, nowMs - 10_000)).toISOString();
+
+      const auditEvents: Array<{
+        suffix: string;
+        eventType: string;
+        before: Record<string, unknown> | null;
+        after: Record<string, unknown>;
+        reason: string | null;
+        at: string;
+      }> = [];
+
+      if (o.status === "packing" || o.status === "shipped" || o.status === "delivered" || o.status === "refunded") {
+        auditEvents.push({
+          suffix: "pack",
+          eventType: "ORDER_STATUS_UPDATED",
+          before: { status: "paid" },
+          after: { status: "packing" },
+          reason: o.couponCode ? `Coupon ${o.couponCode} verified; moved to packing` : "Moved to packing station",
+          at: stepIso(1),
+        });
+      }
+      if (o.status === "shipped" || o.status === "delivered" || o.status === "refunded") {
+        auditEvents.push({
+          suffix: "ship",
+          eventType: "ORDER_SHIPPED",
+          before: { status: "packing", awb: null },
+          after: { status: "shipped", awb: o.awb },
+          reason: `Dispatched via ${o.courier} ${o.tier}`,
+          at: stepIso(2),
+        });
+      }
+      if (o.status === "delivered") {
+        auditEvents.push({
+          suffix: "dlvd",
+          eventType: "ORDER_DELIVERED",
+          before: { status: "shipped" },
+          after: { status: "delivered", awb: o.awb },
+          reason: "Confirmed delivered by courier",
+          at: stepIso(3),
+        });
+      }
+      if (o.status === "delivered" && o.payStatus === "refunded") {
+        auditEvents.push({
+          suffix: "rfnd_sync",
+          eventType: "ORDER_RETURN_UPDATED",
+          before: { paymentStatus: "paid" },
+          after: { status: "delivered", paymentStatus: "refunded", returnCode: "RET-W10DD4" },
+          reason: "Synced 1:1 with completed Return D",
+          at: stepIso(4),
+        });
+      }
+      if (o.status === "cancelled") {
+        auditEvents.push({
+          suffix: "canc",
+          eventType: "ORDER_CANCELLED",
+          before: { status: "pending_payment" },
+          after: { status: "cancelled" },
+          reason: o.cancelReason ?? "Cancelled",
+          at: stepIso(30),
+        });
+      }
+      if (o.status === "refunded") {
+        auditEvents.push({
+          suffix: "rfnd",
+          eventType: "ORDER_STATUS_UPDATED",
+          before: { status: "delivered", paymentStatus: "paid" },
+          after: { status: "refunded", paymentStatus: "refunded" },
+          reason: o.cancelReason ?? "Full refund completed",
+          at: stepIso(4),
+        });
+      }
+
+      for (const ev of auditEvents) {
+        await client.query(
+          `INSERT INTO ops.audit_logs (
+             id, actor_id, actor_role, event_type, target_type, target_id,
+             before_json, after_json, ip_summary, reason, occurred_at
+           ) VALUES ($1,$2,$3,$4,'order',$5,$6::jsonb,$7::jsonb,'127.0.0.1',$8,$9::timestamptz)
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            `aud_demo_w6_${o.id}_${ev.suffix}`,
+            staff1.id,
+            staff1.role,
+            ev.eventType,
+            o.code,
+            ev.before ? JSON.stringify(ev.before) : null,
+            JSON.stringify(ev.after),
+            ev.reason,
+            ev.at,
+          ]
+        );
+      }
+    }
+
+    // 4b. Reconcile core coupon global_used_count idempotently (baseline + demo orders, ZERO drift on re-run)
+    for (const cpnCode of ["ALPHA10", "LOCAL50K"] as const) {
+      const seedBaseline = SEED_COUPONS.find((c) => c.code === cpnCode)?.globalUsedCount;
+      const cpnRow = couponByCode.get(cpnCode);
+      if (cpnRow && typeof seedBaseline === "number") {
+        await client.query(
+          `UPDATE commerce.coupons
+           SET global_used_count = LEAST(
+                 global_usage_limit,
+                 $2 + (SELECT COUNT(*)::int FROM commerce.orders WHERE coupon_id = $1 AND id LIKE 'ord_demo_w6_%')
+               ),
+               updated_at = NOW()
+           WHERE id = $1`,
+          [cpnRow.id, seedBaseline]
+        );
+      }
     }
 
     // 5. Realistic Customer Chats (5 threads: 2 unread general, 1 answered general, 1 resolved general, 1 Focus Mode owned by staff1)
@@ -955,6 +1351,118 @@ export async function runDemoSeed(): Promise<{
          WHERE id = $1`,
         [r.ticketId, r.id]
       );
+
+      // Populate chronological return_status_history rows idempotently (works on fresh & existing DBs)
+      const retHist: Array<{
+        suffix: string;
+        fromStatus: string | null;
+        toStatus: string;
+        eventType: string;
+        note: string;
+        actorId: string | null;
+        actorName: string;
+        actorRole: string;
+        at: string;
+      }> = [
+        {
+          suffix: "created",
+          fromStatus: null,
+          toStatus: "pending_review",
+          eventType: "created",
+          note: "Escalated from closed support ticket to returns queue",
+          actorId: staff1.id,
+          actorName: staff1.full_name,
+          actorRole: "Basic Admin",
+          at: wibDateIso(-3, 9, 0),
+        },
+      ];
+      if (r.reviewStartedAt) {
+        retHist.push({
+          suffix: "review_started",
+          fromStatus: "pending_review",
+          toStatus: "reviewing",
+          eventType: "review_started",
+          note: "Review started to unlock evidence verification checklist",
+          actorId: staff1.id,
+          actorName: staff1.full_name,
+          actorRole: "Basic Admin",
+          at: wibDateIso(-2, 10, 0),
+        });
+      }
+      if (r.verdict === "valid") {
+        retHist.push({
+          suffix: "valid",
+          fromStatus: "reviewing",
+          toStatus: "done_review",
+          eventType: "evidence_valid_locked",
+          note: r.verdictNotes ?? "Evidence verified valid and locked",
+          actorId: staff1.id,
+          actorName: staff1.full_name,
+          actorRole: "Basic Admin",
+          at: wibDateIso(-2, 11, 0),
+        });
+      }
+      if (r.status === "packing" || r.status === "delivered") {
+        retHist.push({
+          suffix: "packing",
+          fromStatus: "done_review",
+          toStatus: "packing",
+          eventType: "moved_to_packing",
+          note: "Replacement pair assigned to packing station",
+          actorId: staff1.id,
+          actorName: staff1.full_name,
+          actorRole: "Basic Admin",
+          at: wibDateIso(-1, 12, 0),
+        });
+      }
+      if (r.status === "delivered") {
+        retHist.push(
+          {
+            suffix: "shipping",
+            fromStatus: "packing",
+            toStatus: "shipping",
+            eventType: "shipped",
+            note: `Dispatched replacement pair with AWB ${r.awb ?? "SCPW10443322"}`,
+            actorId: staff1.id,
+            actorName: staff1.full_name,
+            actorRole: "Basic Admin",
+            at: wibDateIso(-1, 15, 0),
+          },
+          {
+            suffix: "delivered",
+            fromStatus: "shipping",
+            toStatus: "delivered",
+            eventType: "delivered",
+            note: "Delivered and synced 1:1 to order DMO-W10R1G (Delivered + Refunded)",
+            actorId: staff1.id,
+            actorName: staff1.full_name,
+            actorRole: "Basic Admin",
+            at: wibDateIso(0, 0, 10),
+          }
+        );
+      }
+
+      for (const h of retHist) {
+        await client.query(
+          `INSERT INTO commerce.return_status_history (
+             id, return_request_id, from_status, to_status, event_type, note,
+             actor_staff_id, actor_name, actor_role, created_at
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::timestamptz)
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            `rsh_demo_w6_${r.id}_${h.suffix}`,
+            r.id,
+            h.fromStatus,
+            h.toStatus,
+            h.eventType,
+            h.note,
+            h.actorId,
+            h.actorName,
+            h.actorRole,
+            h.at,
+          ]
+        );
+      }
     }
 
     // Link Return D 1:1 on the synced Delivered+Refunded order

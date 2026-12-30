@@ -44,7 +44,7 @@ const ORDER_TONE: Record<OrderStatus, "warning" | "success" | "info" | "danger">
   refunded: "danger",
 };
 
-const ORDERS_PAGE_SIZE = 8;
+const ORDERS_PAGE_SIZE = 10;
 
 const FORWARD_STEPS: Array<{ key: OrderStatus; label: string }> = [
   { key: "pending_payment", label: "Pending Payment" },
@@ -745,6 +745,15 @@ export function AdminOrdersPage() {
                           paymentStatus={o.paymentStatus}
                         />
                         <TicketSourceBadge linkedReturnType={o.linkedReturnType} />
+                        {o.couponCode ? (
+                          <StatusBadge tone="success">
+                            Coupon {o.couponCode}
+                          </StatusBadge>
+                        ) : o.isFlashSale ? (
+                          <StatusBadge tone="warning">
+                            Flash Sale
+                          </StatusBadge>
+                        ) : null}
                         {(o.linkedReturnCode || o.linkedTicketCode) && (
                           <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
                             {[o.linkedReturnCode, o.linkedTicketCode].filter(Boolean).join(" · ")}
@@ -1143,6 +1152,17 @@ export function AdminOrderDetailPage() {
     linkedReturnStatus?: string | null;
     linkedTicketCode?: string | null;
     canRefundViaTicket?: boolean;
+    couponCode?: string | null;
+    discountAmountIdr?: number;
+    isFlashSale?: boolean;
+    flashSaleTitle?: string | null;
+    flashSaleDiscountPercent?: number | null;
+    flashSaleSavingsIdr?: number;
+    merchandiseSubtotalIdr?: number;
+    shippingFeeIdr?: number;
+    serviceChargeAmountIdr?: number;
+    taxAmountIdr?: number;
+    totalPaymentIdr?: number;
   } | null>(null);
 
   const [awb, setAwb] = useState("");
@@ -1166,6 +1186,17 @@ export function AdminOrderDetailPage() {
             linkedReturnStatus?: string | null;
             linkedTicketCode?: string | null;
             canRefundViaTicket?: boolean;
+            couponCode?: string | null;
+            discountAmountIdr?: number;
+            isFlashSale?: boolean;
+            flashSaleTitle?: string | null;
+            flashSaleDiscountPercent?: number | null;
+            flashSaleSavingsIdr?: number;
+            merchandiseSubtotalIdr?: number;
+            shippingFeeIdr?: number;
+            serviceChargeAmountIdr?: number;
+            taxAmountIdr?: number;
+            totalPaymentIdr?: number;
           };
           setLiveCustomerNotes(detail.customerNotes ?? null);
           if (Array.isArray(detail.timeline)) setLiveTimeline(detail.timeline);
@@ -1175,6 +1206,24 @@ export function AdminOrderDetailPage() {
             linkedReturnStatus: detail.linkedReturnStatus ?? null,
             linkedTicketCode: detail.linkedTicketCode ?? null,
             canRefundViaTicket: Boolean(detail.canRefundViaTicket),
+            couponCode: detail.couponCode ?? null,
+            discountAmountIdr: typeof detail.discountAmountIdr === "number" ? detail.discountAmountIdr : undefined,
+            isFlashSale: Boolean(detail.isFlashSale),
+            flashSaleTitle: detail.flashSaleTitle ?? null,
+            flashSaleDiscountPercent:
+              typeof detail.flashSaleDiscountPercent === "number" ? detail.flashSaleDiscountPercent : null,
+            flashSaleSavingsIdr:
+              typeof detail.flashSaleSavingsIdr === "number" ? detail.flashSaleSavingsIdr : undefined,
+            merchandiseSubtotalIdr:
+              typeof detail.merchandiseSubtotalIdr === "number" ? detail.merchandiseSubtotalIdr : undefined,
+            shippingFeeIdr:
+              typeof detail.shippingFeeIdr === "number" ? detail.shippingFeeIdr : undefined,
+            serviceChargeAmountIdr:
+              typeof detail.serviceChargeAmountIdr === "number" ? detail.serviceChargeAmountIdr : undefined,
+            taxAmountIdr:
+              typeof detail.taxAmountIdr === "number" ? detail.taxAmountIdr : undefined,
+            totalPaymentIdr:
+              typeof detail.totalPaymentIdr === "number" ? detail.totalPaymentIdr : undefined,
           });
         })
         .catch(() => undefined);
@@ -1202,6 +1251,17 @@ export function AdminOrderDetailPage() {
   const effectiveReturnCode = liveTicketMeta?.linkedReturnCode ?? order.linkedReturnCode ?? null;
   const effectiveTicketCode = liveTicketMeta?.linkedTicketCode ?? order.linkedTicketCode ?? null;
   const canRefundViaTicket = liveTicketMeta?.canRefundViaTicket ?? Boolean(order.canRefundViaTicket);
+  const effectiveCouponCode = liveTicketMeta?.couponCode ?? order.couponCode ?? null;
+  const effectiveDiscountIdr = liveTicketMeta?.discountAmountIdr ?? order.discountIdr;
+  const effectiveIsFlashSale = !effectiveCouponCode && (liveTicketMeta?.isFlashSale ?? Boolean(order.isFlashSale));
+  const effectiveFlashSaleTitle = liveTicketMeta?.flashSaleTitle ?? order.flashSaleTitle ?? null;
+  const effectiveFlashSalePct = liveTicketMeta?.flashSaleDiscountPercent ?? order.flashSaleDiscountPercent ?? null;
+  const effectiveFlashSaleSavingsIdr = liveTicketMeta?.flashSaleSavingsIdr ?? order.flashSaleSavingsIdr ?? 0;
+  const effectiveSubtotalIdr = liveTicketMeta?.merchandiseSubtotalIdr ?? order.subtotalIdr;
+  const effectiveShippingFeeIdr = liveTicketMeta?.shippingFeeIdr ?? order.shippingFeeIdr;
+  const effectiveServiceChargeIdr = liveTicketMeta?.serviceChargeAmountIdr ?? order.serviceChargeIdr;
+  const effectiveTaxIdr = liveTicketMeta?.taxAmountIdr ?? order.taxIdr;
+  const effectiveTotalIdr = liveTicketMeta?.totalPaymentIdr ?? order.totalIdr;
   const nextAction = getOrderNextAction({ status: order.status, canRefundViaTicket });
   const terminalLabel = getTerminalLabel(order.status);
   const timelineEntries = liveTimeline ?? order.timeline;
@@ -1512,27 +1572,58 @@ export function AdminOrderDetailPage() {
             <h2 className="text-[15px] font-bold mb-1">Payment &amp; Order Summary</h2>
             <div className="flex justify-between">
               <span>Subtotal</span>
-              <span className="font-mono-num">{formatIdr(order.subtotalIdr)}</span>
+              <span className="font-mono-num">{formatIdr(effectiveSubtotalIdr)}</span>
             </div>
-            <div className="flex justify-between text-[var(--status-success-ink)]">
-              <span>Coupon Discount</span>
-              <span className="font-mono-num">-{formatIdr(order.discountIdr)}</span>
-            </div>
+            {effectiveCouponCode || effectiveDiscountIdr > 0 ? (
+              <div
+                data-testid="order-coupon-summary"
+                className="flex justify-between text-[var(--status-success-ink)]"
+              >
+                <span>
+                  Coupon Discount{effectiveCouponCode ? ` (${effectiveCouponCode})` : ""}
+                </span>
+                <span className="font-mono-num">-{formatIdr(effectiveDiscountIdr)}</span>
+              </div>
+            ) : effectiveIsFlashSale ? (
+              <div
+                data-testid="order-flash-sale-summary"
+                className="rounded-[var(--radius-sm)] border border-[var(--status-warning-ink)]/25 bg-[var(--status-warning-bg)]/40 px-2.5 py-2 space-y-0.5 text-[12px]"
+              >
+                <div className="flex justify-between font-semibold text-[var(--status-warning-ink)]">
+                  <span>
+                    Flash Sale{effectiveFlashSalePct ? ` (-${effectiveFlashSalePct}%)` : ""}
+                  </span>
+                  <span className="font-mono-num">
+                    {effectiveFlashSaleSavingsIdr > 0
+                      ? `-${formatIdr(effectiveFlashSaleSavingsIdr)}`
+                      : "Applied"}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[var(--text-secondary)]">
+                  {effectiveFlashSaleTitle ?? "Active Flash Drop"} · Non-stackable (no coupon)
+                </p>
+              </div>
+            ) : (
+              <div className="flex justify-between text-[var(--text-muted)]">
+                <span>Coupon Discount</span>
+                <span className="font-mono-num">-{formatIdr(0)}</span>
+              </div>
+            )}
             <div className="flex justify-between">
               <span>Shipping ({order.courierName})</span>
-              <span className="font-mono-num">{formatIdr(order.shippingFeeIdr)}</span>
+              <span className="font-mono-num">{formatIdr(effectiveShippingFeeIdr)}</span>
             </div>
             <div className="flex justify-between">
               <span>Service Charge</span>
-              <span className="font-mono-num">{formatIdr(order.serviceChargeIdr)}</span>
+              <span className="font-mono-num">{formatIdr(effectiveServiceChargeIdr)}</span>
             </div>
             <div className="flex justify-between">
               <span>Tax (PPN)</span>
-              <span className="font-mono-num">{formatIdr(order.taxIdr)}</span>
+              <span className="font-mono-num">{formatIdr(effectiveTaxIdr)}</span>
             </div>
             <div className="flex justify-between border-t border-[var(--border-strong)] pt-3 text-[16px] font-bold">
               <span>Total Paid</span>
-              <span className="font-mono-num">{formatIdr(order.totalIdr)}</span>
+              <span className="font-mono-num">{formatIdr(effectiveTotalIdr)}</span>
             </div>
           </section>
         </aside>

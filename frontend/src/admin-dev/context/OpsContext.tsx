@@ -129,7 +129,13 @@ function mapLiveOrderRow(o: Record<string, unknown>): OpsOrder {
     status,
     bucket: mapOrderBucket(status),
     subtotalIdr: Number(o.subtotalIdr ?? total),
-    discountIdr: Number(o.discountIdr ?? 0),
+    discountIdr: Number(o.discountAmountIdr ?? o.discountIdr ?? 0),
+    couponCode: typeof o.couponCode === "string" && o.couponCode.trim() ? o.couponCode : null,
+    isFlashSale: Boolean(o.isFlashSale),
+    flashSaleTitle: typeof o.flashSaleTitle === "string" ? o.flashSaleTitle : null,
+    flashSaleDiscountPercent:
+      typeof o.flashSaleDiscountPercent === "number" ? o.flashSaleDiscountPercent : null,
+    flashSaleSavingsIdr: Number(o.flashSaleSavingsIdr ?? 0),
     shippingFeeIdr: Number(o.shippingFeeIdr ?? 0),
     serviceChargeIdr: Number(o.serviceChargeIdr ?? 0),
     taxIdr: Number(o.taxIdr ?? 0),
@@ -470,7 +476,7 @@ export function OpsProvider({ children }: { children: ReactNode }) {
 
   const refreshOrders = useCallback(async () => {
     if (!liveMode) return;
-    const res = await opsLiveApi.listOrders();
+    const res = await opsLiveApi.listOrders({ pageSize: 50 });
     setOrders(res.orders.map(mapLiveOrderRow));
   }, [liveMode]);
 

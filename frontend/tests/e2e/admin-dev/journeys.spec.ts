@@ -4702,4 +4702,178 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("J-39: v1.11.0 Wave 6 multi-status orders, applied core coupon & non-stackable flash-sale orders, and linked Return/Ticket/Order timelines @mock", async ({
+    page,
+  }, testInfo) => {
+    const isDesktop = testInfo.project.name.includes("desktop");
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+    const setThemeSettled = async (theme: "light" | "dark") => {
+      await page.evaluate((t) => {
+        document.documentElement.classList.add("theme-switching");
+        document.documentElement.setAttribute("data-theme", t);
+        void document.documentElement.offsetHeight;
+        document.documentElement.classList.remove("theme-switching");
+      }, theme);
+      await page.waitForTimeout(60);
+    };
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await setThemeSettled(theme);
+      const results = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze();
+      const serious = results.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(serious, `${label} (${theme}) axe violations`).toEqual([]);
+    };
+
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    const spaGo = async (path: string) => {
+      await page.evaluate((p) => {
+        window.history.pushState({}, "", p);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, path);
+    };
+
+    // 1. /admin/orders displays every OrderStatusSchema status (across pagination) + promo badges, zero AUS-7R5K3B
+    await spaGo("/admin/orders");
+    await expect(page.getByRole("table")).toBeVisible();
+    await expect(page.getByText("AUS-7R5K3B")).toHaveCount(0);
+
+    const collectedTexts: string[] = [await page.locator("table tbody").innerText()];
+    const nextBtn = page.getByTestId("orders-pagination").getByRole("button", { name: /Next/i });
+    if (await nextBtn.isEnabled()) {
+      await nextBtn.click();
+      await page.waitForTimeout(100);
+      collectedTexts.push(await page.locator("table tbody").innerText());
+      await page.getByTestId("orders-pagination").getByRole("button", { name: /Prev/i }).click();
+      await page.waitForTimeout(100);
+    }
+    const allOrdersText = collectedTexts.join("\n");
+    for (const label of [
+      "Pending Payment",
+      "Awaiting Packing",
+      "Packing",
+      "Shipping",
+      "Delivered",
+      "Cancelled",
+      "Refunded",
+    ]) {
+      expect(allOrdersText, `Expected order status "${label}" in /admin/orders`).toContain(label);
+    }
+    await expect(page.getByTestId("order-row-AUS-9L2M7Q")).toContainText("Coupon ALPHA10");
+    await expect(page.getByTestId("order-row-AUS-4F8S2L")).toContainText("Flash Sale");
+
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1110-w6/ops-orders-all-statuses-promo.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:orders-w6", "light");
+      await assertCleanAxe("ops:orders-w6", "dark");
+
+      // CDP node/listener hygiene across opening/closing an order drawer 5x
+      const cdp = await page.context().newCDPSession(page);
+      const getCounts = async () => {
+        const metrics = await cdp.send("Performance.getMetrics");
+        const map = new Map(metrics.metrics.map((m) => [m.name, m.value]));
+        return {
+          nodes: map.get("Nodes") ?? 0,
+          listeners: map.get("JSEventListeners") ?? 0,
+        };
+      };
+      await page.getByTestId("order-row-AUS-9L2M7Q").click();
+      await page.keyboard.press("Escape");
+      const before = await getCounts();
+      for (let i = 0; i < 5; i++) {
+        await page.getByTestId("order-row-AUS-9L2M7Q").click();
+        await page.keyboard.press("Escape");
+      }
+      const after = await getCounts();
+      expect(after.nodes - before.nodes, "CDP DOM nodes delta").toBeLessThanOrEqual(0);
+      expect(after.listeners - before.listeners, "CDP event listeners delta").toBeLessThanOrEqual(0);
+      await cdp.detach();
+    } else {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1110-w6/ops-w6-mobile.png",
+        fullPage: false,
+      });
+    }
+
+    const ordersOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(ordersOverflow, `${testInfo.project.name} orders overflow`).toBeLessThanOrEqual(0);
+
+    // 2. Applied Core Coupon Order detail (AUS-9L2M7Q -> ALPHA10, -Rp 150.000, zero flash-sale stacking)
+    await page.getByTestId("order-row-AUS-9L2M7Q").click();
+    await page.getByRole("link", { name: /Open Full Order/i }).click();
+    await expect(page.getByTestId("order-coupon-summary")).toBeVisible();
+    await expect(page.getByTestId("order-coupon-summary")).toContainText("ALPHA10");
+    await expect(page.getByTestId("order-coupon-summary")).toContainText("150.000");
+    await expect(page.getByTestId("order-flash-sale-summary")).toHaveCount(0);
+    expect(await page.getByTestId("ops-order-timeline").locator("li").count()).toBeGreaterThanOrEqual(2);
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1110-w6/ops-order-coupon-detail.png",
+        fullPage: true,
+      });
+    }
+
+    // 3. Applied Flash-Sale Order detail (AUS-4F8S2L -> -20%, non-stackable, zero coupon)
+    await spaGo("/admin/orders");
+    await page.getByTestId("order-row-AUS-4F8S2L").click();
+    await page.getByRole("link", { name: /Open Full Order/i }).click();
+    await expect(page.getByTestId("order-flash-sale-summary")).toBeVisible();
+    await expect(page.getByTestId("order-flash-sale-summary")).toContainText("Flash Sale (-20%)");
+    await expect(page.getByTestId("order-flash-sale-summary")).toContainText("Non-stackable");
+    await expect(page.getByTestId("order-coupon-summary")).toHaveCount(0);
+    expect(await page.getByTestId("ops-order-timeline").locator("li").count()).toBeGreaterThanOrEqual(2);
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1110-w6/ops-order-flashsale-detail.png",
+        fullPage: true,
+      });
+    }
+
+    // 4. Linked Return detail timeline & clickable From-Ticket link (RET-3N8X9K)
+    await spaGo("/admin/returns/RET-3N8X9K");
+    await expect(page.getByTestId("return-history-timeline-card")).toBeVisible();
+    expect(await page.getByTestId("return-history-item").count()).toBeGreaterThanOrEqual(5);
+    await expect(page.getByTestId("return-from-ticket-link")).toBeVisible();
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.getByTestId("return-history-timeline-card").scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: "../tmp/v1110-w6/ops-return-journey-timeline.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:return-timeline-w6", "light");
+      await assertCleanAxe("ops:return-timeline-w6", "dark");
+    }
+
+    const retOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(retOverflow, `${testInfo.project.name} return detail overflow`).toBeLessThanOrEqual(0);
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

@@ -78,6 +78,10 @@ interface OpsOrderRow {
   linked_return_status?: string | null;
   linked_source_ticket_id?: string | null;
   linked_ticket_code?: string | null;
+  is_flash_sale?: boolean;
+  flash_sale_title?: string | null;
+  flash_sale_discount_percent?: number | null;
+  flash_sale_savings_idr?: string | number | null;
 }
 
 const ACTIVE_REVIEW_SQL = ACTIVE_RETURN_REVIEW_STATUSES.map((s) => `'${s}'`).join(",");
@@ -337,7 +341,18 @@ export async function registerOrdersRoutes(
               lr.request_type AS linked_return_type,
               lr.status AS linked_return_status,
               lr.source_ticket_id AS linked_source_ticket_id,
-              st.ticket_code AS linked_ticket_code
+              st.ticket_code AS linked_ticket_code,
+              EXISTS (
+                SELECT 1
+                FROM commerce.order_items oi_fs
+                JOIN commerce.flash_sale_items fsi ON fsi.product_id = oi_fs.product_id
+                JOIN commerce.flash_sales fs ON fs.id = fsi.flash_sale_id
+                WHERE oi_fs.order_id = o.id
+                  AND fs.status IN ('active', 'ended')
+                  AND COALESCE(fs.is_draft, FALSE) = FALSE
+                  AND fs.starts_at <= o.created_at
+                  AND fs.ends_at >= o.created_at
+              ) AS is_flash_sale
        FROM commerce.orders o
        LEFT JOIN LATERAL (
          SELECT COALESCE(r.return_code, r.request_code) AS return_code,
@@ -384,6 +399,9 @@ export async function registerOrdersRoutes(
           paymentMethod: o.payment_method ?? null,
           paymentChannel: o.payment_channel,
           paymentStatus: o.payment_status,
+          couponCode: o.coupon_code_snapshot,
+          discountAmountIdr: Number(o.discount_amount_idr),
+          isFlashSale: !o.coupon_code_snapshot && Boolean(o.is_flash_sale),
           totalPaymentIdr: Number(o.total_payment_idr),
           courierName: o.courier_name_snapshot,
           courierTier: o.courier_tier_snapshot,
@@ -409,7 +427,11 @@ export async function registerOrdersRoutes(
                 lr.request_type AS linked_return_type,
                 lr.status AS linked_return_status,
                 lr.source_ticket_id AS linked_source_ticket_id,
-                st.ticket_code AS linked_ticket_code
+                st.ticket_code AS linked_ticket_code,
+                fs_meta.title AS flash_sale_title,
+                fs_meta.discount_percent AS flash_sale_discount_percent,
+                COALESCE(fs_meta.savings_idr, 0) AS flash_sale_savings_idr,
+                (fs_meta.title IS NOT NULL) AS is_flash_sale
          FROM commerce.orders o
          LEFT JOIN LATERAL (
            SELECT COALESCE(r.return_code, r.request_code) AS return_code,
@@ -419,6 +441,22 @@ export async function registerOrdersRoutes(
            ORDER BY r.created_at DESC
            LIMIT 1
          ) lr ON TRUE
+         LEFT JOIN LATERAL (
+           SELECT fs.title,
+                  COALESCE(fsi.discount_percent, fs.discount_percent) AS discount_percent,
+                  GREATEST(0, pv.price_idr - oi_fs.unit_price_idr) * oi_fs.quantity AS savings_idr
+           FROM commerce.order_items oi_fs
+           JOIN commerce.product_variants pv ON pv.id = oi_fs.variant_id
+           JOIN commerce.flash_sale_items fsi ON fsi.product_id = oi_fs.product_id
+           JOIN commerce.flash_sales fs ON fs.id = fsi.flash_sale_id
+           WHERE oi_fs.order_id = o.id
+             AND fs.status IN ('active', 'ended')
+             AND COALESCE(fs.is_draft, FALSE) = FALSE
+             AND fs.starts_at <= o.created_at
+             AND fs.ends_at >= o.created_at
+           ORDER BY fs.starts_at DESC
+           LIMIT 1
+         ) fs_meta ON TRUE
          LEFT JOIN commerce.support_tickets st ON st.id = lr.source_ticket_id
          WHERE o.order_token = $1
          LIMIT 1`,
@@ -500,7 +538,16 @@ export async function registerOrdersRoutes(
           paymentChannel: order.payment_channel,
           paymentStatus: order.payment_status,
           merchandiseSubtotalIdr: Number(order.merchandise_subtotal_idr),
+          couponCode: order.coupon_code_snapshot,
           discountAmountIdr: Number(order.discount_amount_idr),
+          isFlashSale: !order.coupon_code_snapshot && Boolean(order.is_flash_sale),
+          flashSaleTitle: !order.coupon_code_snapshot ? order.flash_sale_title ?? null : null,
+          flashSaleDiscountPercent: !order.coupon_code_snapshot
+            ? order.flash_sale_discount_percent ?? null
+            : null,
+          flashSaleSavingsIdr: !order.coupon_code_snapshot
+            ? Number(order.flash_sale_savings_idr ?? 0)
+            : 0,
           shippingFeeIdr: Number(order.shipping_fee_idr),
           serviceChargeAmountIdr: Number(order.service_charge_amount_idr),
           taxAmountIdr: Number(order.tax_amount_idr),
@@ -822,7 +869,11 @@ export async function registerOrdersRoutes(
                 lr.request_type AS linked_return_type,
                 lr.status AS linked_return_status,
                 lr.source_ticket_id AS linked_source_ticket_id,
-                st.ticket_code AS linked_ticket_code
+                st.ticket_code AS linked_ticket_code,
+                fs_meta.title AS flash_sale_title,
+                fs_meta.discount_percent AS flash_sale_discount_percent,
+                COALESCE(fs_meta.savings_idr, 0) AS flash_sale_savings_idr,
+                (fs_meta.title IS NOT NULL) AS is_flash_sale
          FROM commerce.orders o
          LEFT JOIN LATERAL (
            SELECT COALESCE(r.return_code, r.request_code) AS return_code,
@@ -832,6 +883,22 @@ export async function registerOrdersRoutes(
            ORDER BY r.created_at DESC
            LIMIT 1
          ) lr ON TRUE
+         LEFT JOIN LATERAL (
+           SELECT fs.title,
+                  COALESCE(fsi.discount_percent, fs.discount_percent) AS discount_percent,
+                  GREATEST(0, pv.price_idr - oi_fs.unit_price_idr) * oi_fs.quantity AS savings_idr
+           FROM commerce.order_items oi_fs
+           JOIN commerce.product_variants pv ON pv.id = oi_fs.variant_id
+           JOIN commerce.flash_sale_items fsi ON fsi.product_id = oi_fs.product_id
+           JOIN commerce.flash_sales fs ON fs.id = fsi.flash_sale_id
+           WHERE oi_fs.order_id = o.id
+             AND fs.status IN ('active', 'ended')
+             AND COALESCE(fs.is_draft, FALSE) = FALSE
+             AND fs.starts_at <= o.created_at
+             AND fs.ends_at >= o.created_at
+           ORDER BY fs.starts_at DESC
+           LIMIT 1
+         ) fs_meta ON TRUE
          LEFT JOIN commerce.support_tickets st ON st.id = lr.source_ticket_id
          WHERE o.order_token = $1
          LIMIT 1`,
