@@ -147,6 +147,14 @@ function roleLabelForMock(role: string): string {
   return role;
 }
 
+const POST_REVIEW_LOCKED_STATUSES: ReadonlyArray<ReturnLifecycleStatus> = [
+  "done_review",
+  "packing",
+  "shipping",
+  "delivered",
+  "refunded",
+];
+
 const BADGE_TONE: Record<ReturnLifecycleStatus, "warning" | "info" | "success" | "danger" | "neutral"> = {
   pending_review: "warning",
   reviewing: "info",
@@ -961,8 +969,14 @@ export function AdminReturnDetailPage() {
   const currentIdx = steps.indexOf(detail.status);
   const nextStep = NEXT_STEP[detail.status](detail.requestType);
   const reviewStarted = Boolean(detail.reviewStartedAt);
-  const evidenceLocked = detail.evidenceVerdict === "valid";
-  const checklistUnlocked = canMutate && reviewStarted && !evidenceLocked;
+  const isPostReviewLocked =
+    detail.evidenceVerdict === "valid" ||
+    POST_REVIEW_LOCKED_STATUSES.includes(detail.status);
+  const isPreReviewLocked =
+    !reviewStarted && detail.status === "pending_review" && !isPostReviewLocked;
+  const isChecklistLocked = isPreReviewLocked || isPostReviewLocked;
+  const evidenceLocked = isPostReviewLocked;
+  const checklistUnlocked = canMutate && reviewStarted && !isChecklistLocked;
   const allChecksChecked = RETURN_EVIDENCE_CHECKLIST_ITEMS.every((item) => Boolean(checklist[item.id]));
   const canReject = canMutate && !evidenceLocked && (detail.status === "pending_review" || detail.status === "reviewing");
 
@@ -1170,10 +1184,29 @@ export function AdminReturnDetailPage() {
 
           <div
             data-testid="return-evidence-checklist-card"
-            className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3"
+            data-checklist-locked={isChecklistLocked ? "true" : "false"}
+            data-lock-phase={
+              isPreReviewLocked ? "pre_review" : isPostReviewLocked ? "post_review" : "unlocked"
+            }
+            className={`rounded-[var(--radius-lg)] border p-5 space-y-3 ${
+              isChecklistLocked
+                ? "border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
+            }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-[15px] font-bold">Evidence Verification Checklist</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-[15px] font-bold">Evidence Verification Checklist</h2>
+                {isChecklistLocked && (
+                  <span
+                    data-testid="return-checklist-locked-badge"
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)]"
+                  >
+                    <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    Locked
+                  </span>
+                )}
+              </div>
               {detail.evidenceVerdict === "valid" && (
                 <StatusBadge tone="success">Proof Verified · Valid</StatusBadge>
               )}
@@ -1182,13 +1215,13 @@ export function AdminReturnDetailPage() {
               )}
             </div>
 
-            {evidenceLocked && (
+            {isPostReviewLocked && (
               <div
                 role="status"
                 data-testid="return-evidence-verified-stamp"
-                className="rounded-[var(--radius-md)] border border-[var(--status-success-ink,#15803d)]/35 bg-[var(--status-success-bg)] px-3.5 py-2.5 text-[12.5px] text-[var(--status-success-ink,#15803d)] flex flex-wrap items-center justify-between gap-2"
+                className="rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-[12.5px] text-[var(--text-secondary)] flex flex-wrap items-center justify-between gap-2"
               >
-                <span className="inline-flex items-center gap-2 font-semibold">
+                <span className="inline-flex items-center gap-2 font-semibold text-[var(--text-primary)]">
                   <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
                   {detail.evidenceVerifiedByName ? (
                     <>
@@ -1198,22 +1231,22 @@ export function AdminReturnDetailPage() {
                       )}
                     </>
                   ) : (
-                    <span>Verified (timestamp recorded)</span>
+                    <span>Checklist locked · read-only after review</span>
                   )}
                 </span>
                 {detail.evidenceVerifiedAt && (
-                  <span className="font-mono text-[11.5px] font-medium">
+                  <span className="font-mono text-[11.5px] font-medium text-[var(--text-secondary)]">
                     on {formatDateWib(detail.evidenceVerifiedAt, true)}
                   </span>
                 )}
               </div>
             )}
 
-            {!reviewStarted && !evidenceLocked && (
+            {isPreReviewLocked && (
               <div
                 role="status"
                 data-testid="return-checklist-locked-notice"
-                className="rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-[12.5px] font-medium text-[var(--text-secondary)] flex flex-wrap items-center justify-between gap-2"
+                className="rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-[12.5px] font-medium text-[var(--text-secondary)] flex flex-wrap items-center justify-between gap-2"
               >
                 <span className="inline-flex items-center gap-2">
                   <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -1231,19 +1264,28 @@ export function AdminReturnDetailPage() {
               </div>
             )}
 
-            <div className={`space-y-2 ${!checklistUnlocked ? "opacity-60" : ""}`}>
+            <div className={`space-y-2 ${isChecklistLocked || !checklistUnlocked ? "opacity-60" : ""}`}>
               {RETURN_EVIDENCE_CHECKLIST_ITEMS.map((item) => (
                 <label
                   key={item.id}
-                  className={`flex items-center gap-2.5 text-[13px] ${checklistUnlocked ? "cursor-pointer" : "cursor-not-allowed"}`}
+                  className={`flex items-center gap-2.5 text-[13px] ${
+                    checklistUnlocked ? "cursor-pointer" : "cursor-not-allowed select-none"
+                  }`}
                 >
                   <input
                     type="checkbox"
                     data-testid={`return-check-${item.id}`}
                     disabled={!checklistUnlocked}
+                    readOnly={!checklistUnlocked}
+                    aria-disabled={!checklistUnlocked ? "true" : undefined}
                     checked={Boolean(checklist[item.id])}
-                    onChange={(e) => setChecklist((c) => ({ ...c, [item.id]: e.target.checked }))}
-                    className="w-4 h-4 accent-[var(--brand-primary-aa)]"
+                    onChange={(e) => {
+                      if (!checklistUnlocked) return;
+                      setChecklist((c) => ({ ...c, [item.id]: e.target.checked }));
+                    }}
+                    className={`w-4 h-4 accent-[var(--brand-primary-aa)] ${
+                      !checklistUnlocked ? "pointer-events-none" : ""
+                    }`}
                   />
                   <span>{item.label}</span>
                 </label>

@@ -2164,6 +2164,14 @@ export async function registerOpsCatalogPromosRoutes(
     }
   );
 
+  const POST_REVIEW_LOCKED_STATUSES: ReadonlySet<ReturnLifecycleStatus> = new Set([
+    "done_review",
+    "packing",
+    "shipping",
+    "delivered",
+    "refunded",
+  ]);
+
   // FR-1100-31: Double-confirmed Start Review unlocks the Return Evidence Verification Checklist
   app.post<{ Params: { returnId: string } }>(
     "/api/ops/returns/:returnId/start-review",
@@ -2186,7 +2194,8 @@ export async function registerOpsCatalogPromosRoutes(
         if (!locked) {
           throw new AppError(404, "RETURN_NOT_FOUND", "Return/exchange request not found");
         }
-        if (locked.evidence_verdict === "valid") {
+        const currentNorm = normalizeReturnStatus(locked.status);
+        if (locked.evidence_verdict === "valid" || POST_REVIEW_LOCKED_STATUSES.has(currentNorm)) {
           throw new AppError(
             409,
             "RETURN_EVIDENCE_LOCKED",
@@ -2194,7 +2203,6 @@ export async function registerOpsCatalogPromosRoutes(
           );
         }
         const code = locked.return_code ?? locked.request_code;
-        const currentNorm = normalizeReturnStatus(locked.status);
         const nextNorm: ReturnLifecycleStatus =
           currentNorm === "pending_review" ? "reviewing" : currentNorm;
 
@@ -2317,7 +2325,8 @@ export async function registerOpsCatalogPromosRoutes(
         if (!locked) {
           throw new AppError(404, "RETURN_NOT_FOUND", "Return/exchange request not found");
         }
-        if (locked.evidence_verdict === "valid") {
+        const currentNorm = normalizeReturnStatus(locked.status);
+        if (locked.evidence_verdict === "valid" || POST_REVIEW_LOCKED_STATUSES.has(currentNorm)) {
           throw new AppError(
             409,
             "RETURN_EVIDENCE_LOCKED",
@@ -2333,7 +2342,6 @@ export async function registerOpsCatalogPromosRoutes(
         }
         const code = locked.return_code ?? locked.request_code;
 
-        const currentNorm = normalizeReturnStatus(locked.status);
         const nextNorm: ReturnLifecycleStatus =
           body.verdict === "valid" && (currentNorm === "pending_review" || currentNorm === "reviewing")
             ? "done_review"
@@ -2643,8 +2651,10 @@ export async function registerOpsCatalogPromosRoutes(
             );
           }
         }
+        const isPostReviewLocked =
+          locked.evidence_verdict === "valid" || POST_REVIEW_LOCKED_STATUSES.has(currentNorm);
         if (
-          locked.evidence_verdict === "valid" &&
+          isPostReviewLocked &&
           body.evidenceChecklist !== undefined &&
           !areChecklistsEqual(body.evidenceChecklist, locked.evidence_checklist_json)
         ) {
@@ -2655,7 +2665,7 @@ export async function registerOpsCatalogPromosRoutes(
           );
         }
         if (
-          locked.evidence_verdict === "valid" &&
+          isPostReviewLocked &&
           body.reviewNotes !== undefined &&
           (body.reviewNotes ?? "") !== (locked.review_notes ?? "") &&
           !isStatusChanging

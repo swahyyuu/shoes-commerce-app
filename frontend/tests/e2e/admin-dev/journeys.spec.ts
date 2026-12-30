@@ -4276,4 +4276,225 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("J-37: v1.11.0 Wave 4 unified locked Return Evidence Verification Checklist card across pending_review and all post-review statuses (Decision 1A) @mock", async ({
+    page,
+  }, testInfo) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+    const isDesktop = testInfo.project.name.includes("desktop");
+    const shell = new StaffAuthAndShellPage(page);
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+
+    const spaGo = async (route: string) => {
+      await page.evaluate((path) => {
+        window.history.pushState({}, "", path);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, route);
+      await page.waitForTimeout(150);
+    };
+
+    const setThemeSettled = async (theme: "light" | "dark") => {
+      await page.evaluate((t) => {
+        document.documentElement.classList.add("theme-switching");
+        document.documentElement.setAttribute("data-theme", t);
+        void document.documentElement.offsetHeight;
+        document.documentElement.classList.remove("theme-switching");
+      }, theme);
+      await page.waitForTimeout(60);
+    };
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await setThemeSettled(theme);
+      const scan = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze();
+      const blocking = scan.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(
+        blocking.map((v) => `${v.id}: ${v.help}`),
+        `${label} (${theme}) axe violations`
+      ).toEqual([]);
+    };
+
+    const checkIds = [
+      "box_intact",
+      "tags_attached",
+      "unworn_condition",
+      "photos_verified",
+      "sku_size_matched",
+    ];
+
+    // 1. pending_review (pre-Start Review) — canonical locked frame, blank unchecked checkboxes, Start Review available
+    await spaGo("/admin/returns/RET-5N9Q1X");
+    await expect(page.getByTestId("ops-return-detail-page")).toBeVisible();
+    const card = page.getByTestId("return-evidence-checklist-card");
+    await expect(card).toHaveAttribute("data-checklist-locked", "true");
+    await expect(card).toHaveAttribute("data-lock-phase", "pre_review");
+    await expect(page.getByTestId("return-checklist-locked-badge")).toBeVisible();
+    await expect(page.getByTestId("return-checklist-locked-notice")).toBeVisible();
+    await expect(page.getByTestId("return-start-review-btn")).toBeVisible();
+
+    const lockedFrameClass = await card.getAttribute("class");
+    expect(lockedFrameClass).toBeTruthy();
+    for (const id of checkIds) {
+      const box = page.getByTestId(`return-check-${id}`);
+      await expect(box).toBeDisabled();
+      await expect(box).toHaveAttribute("aria-disabled", "true");
+      await expect(box).not.toBeChecked();
+    }
+    if (isDesktop) {
+      await card.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: "../tmp/v1110-w4/ops-return-pending-locked.png",
+        fullPage: false,
+      });
+    }
+
+    // 2. Drive RET-5N9Q1X through Start Review -> Verify Valid -> done_review -> packing -> shipping -> delivered
+    const modal = page.getByTestId("typed-confirm-modal");
+    await page.getByTestId("return-start-review-btn").click();
+    await modal.getByTestId("typed-confirm-input").fill("start review");
+    await modal.getByTestId("typed-confirm-submit").click();
+    await expect(modal).toBeHidden();
+    await expect(card).toHaveAttribute("data-checklist-locked", "false");
+    await expect(card).toHaveAttribute("data-lock-phase", "unlocked");
+
+    for (const id of checkIds) {
+      await page.getByTestId(`return-check-${id}`).check();
+    }
+    await page.getByTestId("return-verdict-valid-btn").click();
+    await modal.getByTestId("typed-confirm-input").fill("verify valid");
+    await modal.getByTestId("typed-confirm-submit").click();
+    await expect(modal).toBeHidden();
+
+    const assertPostReviewLockedMatch = async (stage: string, expectAdvance: boolean) => {
+      await expect(card, `${stage} locked attr`).toHaveAttribute("data-checklist-locked", "true");
+      await expect(card, `${stage} phase`).toHaveAttribute("data-lock-phase", "post_review");
+      await expect(card, `${stage} identical locked frame classes`).toHaveAttribute(
+        "class",
+        lockedFrameClass!
+      );
+      await expect(page.getByTestId("return-checklist-locked-badge")).toBeVisible();
+      await expect(page.getByTestId("return-evidence-verified-stamp")).toContainText("WIB");
+      await expect(page.getByTestId("return-start-review-btn")).toHaveCount(0);
+      await expect(page.getByTestId("return-verdict-valid-btn")).toHaveCount(0);
+      await expect(page.getByTestId("return-verdict-invalid-btn")).toHaveCount(0);
+      await expect(page.getByTestId("return-save-notes-btn")).toHaveCount(0);
+      for (const id of checkIds) {
+        const box = page.getByTestId(`return-check-${id}`);
+        await expect(box, `${stage} ${id} disabled`).toBeDisabled();
+        await expect(box, `${stage} ${id} aria-disabled`).toHaveAttribute("aria-disabled", "true");
+        await expect(box, `${stage} ${id} checked`).toBeChecked();
+      }
+      if (expectAdvance) {
+        await expect(page.getByTestId("return-advance-btn")).toBeEnabled();
+      } else {
+        await expect(page.getByTestId("return-advance-btn")).toHaveCount(0);
+      }
+    };
+
+    // done_review
+    await assertPostReviewLockedMatch("done_review", true);
+
+    // packing
+    await page.getByTestId("return-advance-btn").click();
+    await modal.getByTestId("typed-confirm-input").fill("RET-5N9Q1X");
+    await modal.getByTestId("typed-confirm-submit").click();
+    await expect(modal).toBeHidden();
+    await assertPostReviewLockedMatch("packing", true);
+
+    if (isDesktop) {
+      await card.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: "../tmp/v1110-w4/ops-return-packing-locked-match.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:return-packing-locked-w4", "light");
+      await assertCleanAxe("ops:return-packing-locked-w4", "dark");
+      await setThemeSettled("light");
+    }
+
+    // shipping
+    await page.getByTestId("return-advance-btn").click();
+    await modal.getByTestId("typed-confirm-input").fill("RET-5N9Q1X");
+    await modal.getByTestId("typed-confirm-submit").click();
+    await expect(modal).toBeHidden();
+    await assertPostReviewLockedMatch("shipping", true);
+
+    // delivered (terminal)
+    await page.getByTestId("return-advance-btn").click();
+    await modal.getByTestId("typed-confirm-input").fill("RET-5N9Q1X");
+    await modal.getByTestId("typed-confirm-submit").click();
+    await expect(modal).toBeHidden();
+    await assertPostReviewLockedMatch("delivered", false);
+
+    if (isDesktop) {
+      await card.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: "../tmp/v1110-w4/ops-return-delivered-locked-match.png",
+        fullPage: false,
+      });
+    } else {
+      await card.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: "../tmp/v1110-w4/ops-w4-mobile.png",
+        fullPage: false,
+      });
+    }
+
+    // 3. Also confirm pre-seeded post-review returns with missing verdict metadata stay locked
+    await spaGo("/admin/returns/RET-2K1X3Y");
+    await expect(card).toHaveAttribute("data-checklist-locked", "true");
+    await expect(card).toHaveAttribute("data-lock-phase", "post_review");
+    await expect(card).toHaveAttribute("class", lockedFrameClass!);
+    await expect(page.getByTestId("return-verdict-valid-btn")).toHaveCount(0);
+
+    // CDP node/listener hygiene + J-27 instant mount on Returns FilterPopover
+    if (isDesktop) {
+      await spaGo("/admin/returns");
+      const cdp = await page.context().newCDPSession(page);
+      const getCounts = async () => {
+        const metrics = await cdp.send("Performance.getMetrics");
+        const map = new Map(metrics.metrics.map((m) => [m.name, m.value]));
+        return {
+          nodes: map.get("Nodes") ?? 0,
+          listeners: map.get("JSEventListeners") ?? 0,
+        };
+      };
+      await page.getByTestId("returns-filter-btn").click();
+      await page.keyboard.press("Escape");
+      const before = await getCounts();
+      for (let i = 0; i < 5; i++) {
+        await page.getByTestId("returns-filter-btn").click();
+        await page.keyboard.press("Escape");
+      }
+      const after = await getCounts();
+      expect(after.nodes - before.nodes, "CDP DOM nodes delta").toBeLessThanOrEqual(0);
+      expect(after.listeners - before.listeners, "CDP event listeners delta").toBeLessThanOrEqual(0);
+      await cdp.detach();
+
+      await page.getByTestId("returns-filter-btn").click();
+      const dialog = page.getByRole("dialog").first();
+      await expect(dialog).toBeVisible();
+      const tp = await dialog.evaluate((el) => getComputedStyle(el).transitionProperty);
+      expect(tp).toBe("none");
+      await page.keyboard.press("Escape");
+    }
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow, `${testInfo.project.name} horizontal overflow`).toBeLessThanOrEqual(0);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

@@ -601,4 +601,89 @@ describe("v1.11.0 Wave 2: Migration 028, Return Unlist & Same-Code Re-List, Post
       expect(events).toContain("delivered");
     }
   });
+
+  it("FR-1110-07 (V1110-W4, Decision 1A): rejects start-review, verify-evidence, and checklist PATCH with HTTP 409 RETURN_EVIDENCE_LOCKED across all post-review statuses even if evidence_verdict is NULL", async () => {
+    const ord = await seedDeliveredOrder("W4LOCK");
+    const tkt = await createCustomerTicketWithWebp(ord.orderId, "W11W4 Post-Review Status Lock Parity");
+
+    await opsCtx.app.inject({
+      method: "POST",
+      url: `/api/ops/tickets/${tkt.ticketCode}/take`,
+      headers: { cookie: staff1Cookie, "x-typed-confirmation-token": tkt.ticketCode },
+    });
+    const escRes = await opsCtx.app.inject({
+      method: "POST",
+      url: `/api/ops/tickets/${tkt.ticketCode}/escalate-return`,
+      headers: { cookie: staff1Cookie },
+      payload: { requestType: "refund" },
+    });
+    expect(escRes.statusCode).toBe(201);
+    const ret = escRes.json<{ returnRequest: { id: string; returnCode: string } }>().returnRequest;
+    createdReturnIds.push(ret.id);
+
+    const postReviewStatuses = [
+      "done_review",
+      "packing",
+      "shipping",
+      "delivered",
+      "refunded",
+    ] as const;
+
+    for (const status of postReviewStatuses) {
+      await migrator.query(
+        `UPDATE commerce.return_exchange_requests
+         SET status = $2, evidence_verdict = NULL, review_started_at = NOW()
+         WHERE id = $1`,
+        [ret.id, status]
+      );
+
+      const startRes = await opsCtx.app.inject({
+        method: "POST",
+        url: `/api/ops/returns/${ret.returnCode}/start-review`,
+        headers: { cookie: staff1Cookie, "x-typed-confirmation-token": "START REVIEW" },
+        payload: { typedConfirmationToken: "START REVIEW" },
+      });
+      expect(startRes.statusCode, `start-review locked at ${status}`).toBe(409);
+      expect(startRes.json<{ error: string }>().error).toBe("RETURN_EVIDENCE_LOCKED");
+
+      const verifyRes = await opsCtx.app.inject({
+        method: "POST",
+        url: `/api/ops/returns/${ret.returnCode}/verify-evidence`,
+        headers: { cookie: staff1Cookie, "x-typed-confirmation-token": "VERIFY INVALID" },
+        payload: {
+          checklist: { box_intact: false },
+          verdict: "invalid",
+          notes: "Attempt overwrite on post-review status",
+        },
+      });
+      expect(verifyRes.statusCode, `verify-evidence locked at ${status}`).toBe(409);
+      expect(verifyRes.json<{ error: string }>().error).toBe("RETURN_EVIDENCE_LOCKED");
+
+      const patchRes = await opsCtx.app.inject({
+        method: "PATCH",
+        url: `/api/ops/returns/${ret.returnCode}`,
+        headers: { cookie: staff1Cookie, "x-typed-confirmation-token": ret.returnCode },
+        payload: { evidenceChecklist: { box_intact: true } },
+      });
+      expect(patchRes.statusCode, `checklist PATCH locked at ${status}`).toBe(409);
+      expect(patchRes.json<{ error: string }>().error).toBe("RETURN_EVIDENCE_LOCKED");
+    }
+
+    // Confirm fulfillment progression remains allowed when advancing from done_review -> packing -> shipping -> refunded
+    await migrator.query(
+      `UPDATE commerce.return_exchange_requests
+       SET status = 'done_review', evidence_verdict = 'valid', review_started_at = NOW()
+       WHERE id = $1`,
+      [ret.id]
+    );
+    for (const next of ["packing", "shipping", "refunded"] as const) {
+      const stepRes = await opsCtx.app.inject({
+        method: "PATCH",
+        url: `/api/ops/returns/${ret.returnCode}`,
+        headers: { cookie: staff1Cookie, "x-typed-confirmation-token": ret.returnCode },
+        payload: { status: next, ...(next === "shipping" ? { replacementAwb: "SCPW11W4LOCK" } : {}) },
+      });
+      expect(stepRes.statusCode, `fulfillment step ${next}`).toBe(200);
+    }
+  });
 });
