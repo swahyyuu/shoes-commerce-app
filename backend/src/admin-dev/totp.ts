@@ -3,6 +3,8 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const BACKUP_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 export const TOTP_PERIOD_SECONDS = 30;
+/** Covers the full ±1 30-second verification window (90s) so replay keys never expire early. */
+export const TOTP_REPLAY_TTL_SECONDS = TOTP_PERIOD_SECONDS * 3;
 
 export function encodeBase32(buf: Buffer): string {
   let bits = 0;

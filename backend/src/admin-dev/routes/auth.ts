@@ -33,7 +33,7 @@ import {
   buildOtpAuthUri,
   generateBackupCodes,
   generateTotpSecretBase32,
-  TOTP_PERIOD_SECONDS,
+  TOTP_REPLAY_TTL_SECONDS,
   verifyTotpWindow,
 } from "../totp.js";
 
@@ -179,18 +179,19 @@ function formatStaffProfile(staff: StaffAccountRow) {
   };
 }
 
-async function verifyTotpWithSecret(
+export async function verifyTotpWithSecret(
   deps: Pick<StaffAuthRoutesDeps, "pool" | "redis">,
   staff: StaffAccountRow,
   secretBase32: string,
-  code: string
+  code: string,
+  nowMs = Date.now()
 ): Promise<number> {
-  const matchedStep = verifyTotpWindow(secretBase32, code);
+  const matchedStep = verifyTotpWindow(secretBase32, code, nowMs);
   if (matchedStep === null) {
     throw new AppError(401, "INVALID_TOTP", "Invalid Google Authenticator TOTP code");
   }
 
-  // 30s TOTP replay protection stored in Redis 7 (and mirrored to last_totp_step)
+  // TOTP replay protection stored in Redis 7 for the full ±1 step window (90s) and enforced monotonically in DB
   const codeReplayKey = `totp:replay:${staff.id}:${code}`;
   const stepReplayKey = `totp:step:${staff.id}:${matchedStep}`;
 
@@ -198,14 +199,14 @@ async function verifyTotpWithSecret(
     codeReplayKey,
     String(matchedStep),
     "EX",
-    TOTP_PERIOD_SECONDS,
+    TOTP_REPLAY_TTL_SECONDS,
     "NX"
   );
   if (acquiredCode !== "OK") {
     throw new AppError(
       409,
       "REPLAYED_TOTP",
-      "TOTP code was already used within the active 30-second window"
+      "TOTP code was already used within the active 90-second window"
     );
   }
 
@@ -213,7 +214,7 @@ async function verifyTotpWithSecret(
     stepReplayKey,
     code,
     "EX",
-    TOTP_PERIOD_SECONDS,
+    TOTP_REPLAY_TTL_SECONDS,
     "NX"
   );
   if (acquiredStep !== "OK") {
@@ -228,10 +229,13 @@ async function verifyTotpWithSecret(
     throw new AppError(409, "REPLAYED_TOTP", "TOTP step was already consumed");
   }
 
-  await deps.pool.query(
-    "UPDATE auth_staff.staff_accounts SET last_totp_step = $2, updated_at = NOW() WHERE id = $1",
+  const updated = await deps.pool.query(
+    "UPDATE auth_staff.staff_accounts SET last_totp_step = $2, updated_at = NOW() WHERE id = $1 AND (last_totp_step IS NULL OR last_totp_step < $2)",
     [staff.id, matchedStep]
   );
+  if (updated.rowCount === 0) {
+    throw new AppError(409, "REPLAYED_TOTP", "TOTP step was already consumed");
+  }
 
   return matchedStep;
 }

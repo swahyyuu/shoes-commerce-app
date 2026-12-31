@@ -7,6 +7,7 @@ import {
   type AppEnv,
 } from "../../../src/common/index.js";
 import { buildAdminDevApp, type AdminDevAppInstance } from "../../../src/admin-dev/app.js";
+import { computeTotpAtStep, TOTP_PERIOD_SECONDS } from "../../../src/admin-dev/totp.js";
 import {
   extractCookiePair as extractCookiePairWithPrefix,
   generateTotp,
@@ -34,6 +35,8 @@ describe("admin-dev-api 5-role governance, fees, read-only PII vault & triple-co
   let staffCookie = "";
   let managerCookie = "";
   let devCookie = "";
+  let devLoginStep = 0;
+  let devLoginTotpCode = "";
 
   const budi = SEED_CUSTOMER_PERSONAS[0]!;
   const sari = SEED_CUSTOMER_PERSONAS[1]!;
@@ -57,20 +60,23 @@ describe("admin-dev-api 5-role governance, fees, read-only PII vault & triple-co
 
     ctx = await buildAdminDevApp({ env });
 
-    const loginWithTotp = async (email: string, password: string, stepOffset = 0) => {
+    const loginWithTotp = async (email: string, password: string, code: string) => {
       const res = await ctx.app.inject({
         method: "POST",
         url: "/api/ops/auth/login",
-        payload: { email, password, code: generateTotp(SEEDED_TOTP_BASE32, stepOffset) },
+        payload: { email, password, code },
       });
       expect(res.statusCode).toBe(200);
       return extractCookiePair(res.headers["set-cookie"]);
     };
 
-    // Developer logs in with step -1 so step 0 stays fresh and unused for Triple-Confirmation TOTP check
-    staffCookie = await loginWithTotp(STAFF1_EMAIL, STAFF1_PASS, 0);
-    managerCookie = await loginWithTotp(MANAGER_EMAIL, MANAGER_PASS, 0);
-    devCookie = await loginWithTotp(DEV_EMAIL, DEV_PASS, -1);
+    // Developer logs in with pinned step S (offset 0) and we reuse that exact code for the replay check;
+    // step S+1 stays unused and remains inside ±1 even if the 30s epoch rolls over mid-test.
+    devLoginStep = Math.floor(Date.now() / (TOTP_PERIOD_SECONDS * 1000));
+    devLoginTotpCode = computeTotpAtStep(SEEDED_TOTP_BASE32, devLoginStep);
+    staffCookie = await loginWithTotp(STAFF1_EMAIL, STAFF1_PASS, generateTotp(SEEDED_TOTP_BASE32, 0));
+    managerCookie = await loginWithTotp(MANAGER_EMAIL, MANAGER_PASS, generateTotp(SEEDED_TOTP_BASE32, 0));
+    devCookie = await loginWithTotp(DEV_EMAIL, DEV_PASS, devLoginTotpCode);
   });
 
   afterAll(async () => {
@@ -491,8 +497,8 @@ describe("admin-dev-api 5-role governance, fees, read-only PII vault & triple-co
     const grantId = (reqRes.json() as { grant: { id: string; status: string } }).grant.id;
     createdGrantIds.push(grantId);
 
-    // 5. Missing/wrong GRANT-PII-ACCESS token -> 422 (does NOT burn fresh step 0 TOTP!)
-    const freshTotp = generateTotp(SEEDED_TOTP_BASE32, 0);
+    // 5. Missing/wrong GRANT-PII-ACCESS token -> 422 (does NOT burn fresh step S+1 TOTP!)
+    const freshTotp = computeTotpAtStep(SEEDED_TOTP_BASE32, devLoginStep + 1);
     const badGrantToken = await ctx.app.inject({
       method: "POST",
       url: "/api/ops/dev/pii/toggle",
@@ -507,8 +513,7 @@ describe("admin-dev-api 5-role governance, fees, read-only PII vault & triple-co
     });
     expect(badGrantToken.statusCode).toBe(422);
 
-    // 6. Replayed TOTP (step -1 already used at login) -> 409 REPLAYED_TOTP
-    const replayedTotp = generateTotp(SEEDED_TOTP_BASE32, -1);
+    // 6. Replayed TOTP (exact code already consumed at developer login, step S) -> 409 REPLAYED_TOTP
     const replayGrant = await ctx.app.inject({
       method: "POST",
       url: "/api/ops/dev/pii/toggle",
@@ -518,7 +523,7 @@ describe("admin-dev-api 5-role governance, fees, read-only PII vault & triple-co
         scope: "single_customer",
         durationMinutes: 60,
         typedConfirmationToken: "GRANT-PII-ACCESS",
-        totpCode: replayedTotp,
+        totpCode: devLoginTotpCode,
       },
     });
     expect(replayGrant.statusCode).toBe(409);

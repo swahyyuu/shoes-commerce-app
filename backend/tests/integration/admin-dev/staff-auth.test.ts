@@ -303,10 +303,10 @@ describe("admin-dev-api staff Better Auth realm, TOTP replay block, idle timeout
       expect([401, 409]).toContain(replayAttempt.statusCode);
       expect(replayAttempt.json()).toMatchObject({ error: "REPLAYED_TOTP" });
 
-      // Confirm Redis 7 stores the 30s replay key with active TTL
+      // Confirm Redis 7 stores the 90s replay key covering the full ±1 30s step window
       const ttl = await redis.ttl(`totp:replay:${STAFF2_ID}:${liveTotp}`);
-      expect(ttl).toBeGreaterThan(0);
-      expect(ttl).toBeLessThanOrEqual(30);
+      expect(ttl).toBeGreaterThan(30);
+      expect(ttl).toBeLessThanOrEqual(90);
 
       // Replaying an older -1 step code after step 0 was already consumed MUST also be rejected
       const olderStepReplay = await opsCtx.app.inject({
