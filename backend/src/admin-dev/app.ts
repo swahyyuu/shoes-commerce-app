@@ -15,6 +15,7 @@ import {
   RedisSlidingWindowAdapter,
   type AppEnv,
   type IRealtimeBrokerAdapter,
+  type PaymentFetchFn,
   type ShippingFetchFn,
 } from "../common/index.js";
 import { createStaffAuthRealm } from "./auth-realm.js";
@@ -27,11 +28,15 @@ import { registerAnalyticsAndReportRoutes } from "./routes/analytics-reports.js"
 import { registerGovernanceAndPiiRoutes } from "./routes/governance-pii.js";
 import { registerOpsChatRoutes } from "./routes/chat.js";
 import { registerOpsTicketRoutes } from "./routes/tickets.js";
-import { registerOpsPaymentsRoutes } from "./routes/payments.js";
+import {
+  registerOpsPaymentsRoutes,
+  registerPaymentWebhookRoutes,
+} from "./routes/payments.js";
 
 export interface BuildAdminDevAppOptions {
   env: AppEnv;
   shippingFetchFn?: ShippingFetchFn;
+  paymentFetchFn?: PaymentFetchFn;
 }
 
 export interface AdminDevAppInstance {
@@ -191,9 +196,12 @@ export async function buildAdminDevApp(
     storage,
   });
   await registerOpsPaymentsRoutes(app, {
+    env,
     pool,
     realm,
+    paymentFetchFn: options.paymentFetchFn,
   });
+  await registerPaymentWebhookRoutes(app, { env, pool });
 
   const close = async () => {
     await app.close();

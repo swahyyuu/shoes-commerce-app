@@ -91,6 +91,20 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
       customer,
       "DELETE FROM commerce.chat_auto_reply_templates WHERE id = 'cat_deny_cust'"
     );
+    // v1.12.0 Wave 9: customer role has ZERO access to encrypted payment credentials, webhooks, settlement rules, or attempts
+    await expectPgDenied(customer, "SELECT api_key_enc FROM commerce.payment_gateways LIMIT 1");
+    await expectPgDenied(customer, "SELECT client_key_enc FROM commerce.payment_gateways LIMIT 1");
+    await expectPgDenied(customer, "SELECT webhook_secret_enc FROM commerce.payment_gateways LIMIT 1");
+    await expectPgDenied(customer, "SELECT * FROM commerce.payment_webhook_events LIMIT 1");
+    await expectPgDenied(customer, "SELECT * FROM commerce.payment_settlement_rules LIMIT 1");
+    await expectPgDenied(customer, "SELECT * FROM commerce.order_payment_attempts LIMIT 1");
+    await expectPgDenied(
+      customer,
+      `INSERT INTO commerce.order_payment_attempts (
+         id, order_id, order_code, provider_code, payment_channel_code, idempotency_key,
+         attempt_status, expected_amount_idr
+       ) VALUES ('pay_deny_cust', 'ord_anl_01', 'AUS-DENY', 'midtrans', 'qris', 'idem_deny', 'pending_payment', 1000)`
+    );
   });
 
   it("keeps auth_customer.users strictly read-only for aus_ops_db_role", async () => {

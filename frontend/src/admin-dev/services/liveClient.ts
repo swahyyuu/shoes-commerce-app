@@ -1,9 +1,14 @@
 import type { OrderStatus, PiiAccessScope, StaffRole } from "@aus/shared/contracts/common";
 import type {
+  PaymentApiConfigUpdate,
   PaymentGatewayDto,
   PaymentImpactPreviewDto,
   PaymentManualAccountDto,
   PaymentOverviewDto,
+  PaymentSettlementEstimateDto,
+  PaymentSettlementRuleDto,
+  PaymentSettlementRuleUpdate,
+  PaymentTestResultDto,
   PaymentWebhookEventDto,
   TripleConfirmPayload,
 } from "@aus/shared/contracts/payments";
@@ -2329,15 +2334,56 @@ export const opsLiveApi = {
     }),
   // v1.12.0 Wave 8: Payment Gateways & Methods Console
   getPaymentsOverview: () => opsJson<PaymentOverviewDto>("/payments/overview"),
-  getPaymentWebhooks: (params?: { provider?: string; status?: string; limit?: number; offset?: number }) => {
+  getPaymentWebhooks: (params?: {
+    provider?: string;
+    status?: string;
+    signatureValid?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
     const qs = toQueryString({
       provider: params?.provider,
       status: params?.status,
+      signatureValid: params?.signatureValid,
+      dateFrom: params?.dateFrom,
+      dateTo: params?.dateTo,
       limit: params?.limit,
       offset: params?.offset,
     });
     return opsJson<{ events: PaymentWebhookEventDto[]; total: number }>(`/payments/webhooks${qs}`);
   },
+  reprocessPaymentWebhook: (id: string) =>
+    opsJson<{
+      ok: true;
+      id: string;
+      processingStatus: string;
+      orderUpdated: boolean;
+      retryCount: number;
+    }>(`/payments/webhooks/${encodeURIComponent(id)}/reprocess`, { method: "POST" }),
+  updatePaymentApiConfig: (id: string, payload: PaymentApiConfigUpdate) =>
+    opsJson<{ gateway: PaymentGatewayDto }>(`/payments/gateways/${encodeURIComponent(id)}/api-config`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  testPaymentGateway: (id: string) =>
+    opsJson<PaymentTestResultDto>(`/payments/gateways/${encodeURIComponent(id)}/test`, {
+      method: "POST",
+    }),
+  getPaymentSettlementRules: () =>
+    opsJson<{
+      settlementRule: PaymentSettlementRuleDto;
+      estimate: PaymentSettlementEstimateDto;
+    }>("/payments/settlement-rules"),
+  updatePaymentSettlementRules: (payload: PaymentSettlementRuleUpdate) =>
+    opsJson<{
+      settlementRule: PaymentSettlementRuleDto;
+      estimate: PaymentSettlementEstimateDto;
+    }>("/payments/settlement-rules", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
   getPaymentImpactPreview: (kind: "gateway" | "channel" | "account", id: string) =>
     opsJson<PaymentImpactPreviewDto>(`/payments/impact/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`),
   createPaymentGateway: (payload: {

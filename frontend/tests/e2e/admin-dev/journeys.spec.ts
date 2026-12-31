@@ -6526,12 +6526,12 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
 
     // Settlement Rules drawer & Webhook History tab
     await page.getByTestId("payments-header-settlement-btn").click();
-    await expect(page.getByTestId("payments-settlement-drawer")).toContainText("T+1 Daily Auto-Disbursal");
+    await expect(page.getByTestId("settlement-label-input")).toHaveValue("T+1 Daily Auto-Disbursal");
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("payments-settlement-drawer")).toBeHidden();
 
     await page.getByTestId("payments-tab-webhooks").click();
-    await expect(page.getByTestId("payments-webhooks-panel")).toContainText("No webhook events yet");
+    await expect(page.getByTestId("payments-webhooks-panel")).toBeVisible();
     await page.getByTestId("payments-tab-all").click();
 
     // 2. Manual Bank Accounts masked preview
@@ -6699,6 +6699,233 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth
     );
     expect(shopOv, `${testInfo.project.name} checkout overflow`).toBeLessThanOrEqual(0);
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("J-51 @mock v1.12.0 Wave 9 — Configure API modal (masked keys, Replace/Clear, Test Connection), Webhook Logs filters/drawer/Developer reprocess, editable Settlement Rules, Basic Admin read-only, J-27 d=0px tp=none, axe & CDP", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(90_000);
+    const isDesktop = testInfo.project.name === "desktop-1440x900";
+    const opsBase = ADMIN_BASE_URL;
+    const shell = new StaffAuthAndShellPage(page);
+
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const setThemeSettled = async (theme: "light" | "dark") => {
+      await page.evaluate((t) => {
+        document.documentElement.classList.add("theme-switching");
+        document.documentElement.dataset.theme = t;
+        document.documentElement.style.colorScheme = t;
+        void document.documentElement.offsetHeight;
+        document.documentElement.classList.remove("theme-switching");
+      }, theme);
+      await page.waitForTimeout(100);
+    };
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await setThemeSettled(theme);
+      const results = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+        .analyze();
+      const serious = results.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(
+        serious,
+        `${testInfo.project.name} [${label}:${theme}] axe: ${serious.map((v) => v.id).join(", ")}`
+      ).toEqual([]);
+    };
+
+    const measureModalJ27 = async (openFn: () => Promise<void>, testId: string, label: string) => {
+      await openFn();
+      const dialog = page.getByTestId(testId);
+      await expect(dialog).toBeVisible();
+      const probe = await dialog.evaluate((el) => {
+        const t0 = el.getBoundingClientRect();
+        const cs = getComputedStyle(el);
+        return { top0: t0.top, left0: t0.left, tp: cs.transitionProperty };
+      });
+      await page.waitForTimeout(80);
+      const pos1 = await dialog.evaluate((el) => {
+        const t1 = el.getBoundingClientRect();
+        return { top1: t1.top, left1: t1.left };
+      });
+      const d = Math.hypot(pos1.top1 - probe.top0, pos1.left1 - probe.left0);
+      console.log(`J-27 [${testInfo.project.name}] ${label}: d=${d}px tp=${probe.tp}`);
+      expect(d).toBe(0);
+      expect(probe.tp).toBe("none");
+    };
+
+    // 1. Developer signs in -> opens Configure API modal on DOKU (Off default, zero sandbox text)
+    await shell.gotoLogin();
+    await shell.loginAs("dev@aus.local", "482917");
+    await expect(page).toHaveURL(`${opsBase}/admin/dashboard`);
+    await page.goto(`${opsBase}/admin/payments`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByTestId("ops-payments-page")).toBeVisible();
+    await page.evaluate(() => {
+      window.localStorage.removeItem("aus_mock_payments_v1");
+      window.localStorage.removeItem("aus_mock_payment_webhooks_v1");
+    });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(page.getByTestId("ops-payments-page")).toBeVisible();
+
+    await measureModalJ27(
+      async () => {
+        await page.getByTestId("payment-configure-doku").click();
+      },
+      "configure-gateway-modal",
+      "ConfigurePaymentApiModal"
+    );
+    await expect(page.getByTestId("cfg-api-enabled-toggle")).not.toBeChecked();
+    await expect(page.getByTestId("configure-gateway-modal")).not.toContainText(/sandbox/i);
+
+    // Save masked API key + enable API
+    await page.getByTestId("cfg-api-enabled-toggle").check();
+    await page.getByTestId("cfg-api-key-input").fill("DK-TEST-SECRET-4321");
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1120-w9/ops-payments-configure-api-modal.png",
+        fullPage: false,
+      });
+    }
+    await assertCleanAxe("ops:configure-api", "light");
+    await assertCleanAxe("ops:configure-api", "dark");
+    await setThemeSettled("light");
+    await page.getByTestId("configure-gateway-save").click();
+
+    // Re-open -> verify masked ••••4321 + Test Connection returns ok latency
+    await page.getByTestId("payment-configure-doku").click();
+    await expect(page.getByTestId("cfg-api-key-masked")).toContainText("••••4321");
+    await page.getByTestId("cfg-test-connection-btn").click();
+    await expect(page.getByTestId("cfg-test-result")).toContainText("ok");
+    await expect(page.getByTestId("cfg-test-result")).toContainText("42 ms");
+    // Clear key
+    await page.getByTestId("cfg-api-key-clear").click();
+    await page.getByTestId("configure-gateway-save").click();
+    await page.getByTestId("payment-configure-doku").click();
+    await expect(page.getByTestId("cfg-api-key-masked")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+
+    // 2. Webhook History tab -> Filters, redacted Payload Inspection Drawer, Developer Reprocess
+    await page.getByTestId("payments-tab-webhooks").click();
+    await expect(page.getByTestId("webhooks-table")).toBeVisible();
+    await measureModalJ27(
+      async () => {
+        await page.getByTestId("webhook-inspect-pwh_mock_midtrans_01").click();
+      },
+      "webhook-payload-drawer",
+      "WebhookPayloadDrawer"
+    );
+    await expect(page.getByTestId("webhook-payload-json")).toContainText("[REDACTED]");
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1120-w9/ops-payments-webhook-logs-drawer.png",
+        fullPage: false,
+      });
+    }
+    await page.keyboard.press("Escape");
+
+    // Developer can safely reprocess verified event, NOT invalid signature event
+    await expect(page.getByTestId("webhook-reprocess-pwh_mock_xendit_02")).toBeDisabled();
+    await page.getByTestId("webhook-reprocess-pwh_mock_midtrans_01").click();
+    await expect(page.getByTestId("webhook-row-pwh_mock_midtrans_01")).toContainText("1");
+
+    // Filter to DOKU -> clean empty state "No Events Yet"
+    await page.getByTestId("webhook-filters-btn").click();
+    await page.getByTestId("webhook-filters-modal").locator("select").first().selectOption("doku");
+    await page.getByTestId("webhook-filters-apply").click();
+    await expect(page.getByTestId("webhooks-empty-state")).toContainText("No Events Yet");
+
+    // 3. Editable Settlement Rules drawer + surcharge compliance note + payout estimate
+    await measureModalJ27(
+      async () => {
+        await page.getByTestId("payments-header-settlement-btn").click();
+      },
+      "payments-settlement-drawer",
+      "SettlementRulesDrawer"
+    );
+    await expect(page.getByTestId("settlement-surcharge-note")).toContainText("QRIS");
+    await expect(page.getByTestId("settlement-estimate-card")).toContainText("Net Estimated Payout");
+    await page.getByTestId("settlement-cycle-input").fill("2");
+    await page.getByTestId("settlement-label-input").fill("T+2 Scheduled Disbursal");
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1120-w9/ops-payments-settlement-rules-drawer.png",
+        fullPage: false,
+      });
+    }
+    await assertCleanAxe("ops:settlement-drawer", "light");
+    await assertCleanAxe("ops:settlement-drawer", "dark");
+    await setThemeSettled("light");
+    await page.getByTestId("settlement-save-btn").click();
+    await expect(page.getByTestId("payments-settlement-drawer")).toBeHidden();
+
+    // Mobile screenshot & zero overflow check
+    const ov = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(ov, `${testInfo.project.name} w9 overflow`).toBeLessThanOrEqual(0);
+    if (!isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1120-w9/ops-w9-mobile.png",
+        fullPage: false,
+      });
+    }
+
+    // CDP leak check on ConfigurePaymentApiModal (5x open/close)
+    if (isDesktop) {
+      const cdp = await page.context().newCDPSession(page);
+      const getCounters = async () => {
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+        await cdp.send("HeapProfiler.collectGarbage");
+        await cdp.send("HeapProfiler.collectGarbage");
+        const res = await cdp.send("Performance.getMetrics");
+        const map = new Map(res.metrics.map((m) => [m.name, m.value]));
+        return { nodes: map.get("Nodes") ?? 0, listeners: map.get("JSEventListeners") ?? 0 };
+      };
+      await page.getByTestId("payments-tab-all").click();
+      await cdp.send("Performance.enable");
+      await cdp.send("HeapProfiler.enable");
+      await page.getByTestId("payment-configure-doku").click();
+      await page.keyboard.press("Escape");
+      const before = await getCounters();
+      for (let i = 0; i < 5; i++) {
+        await page.getByTestId("payment-configure-doku").click();
+        await page.keyboard.press("Escape");
+      }
+      const after = await getCounters();
+      console.log(
+        `CDP [${testInfo.project.name}] ConfigurePaymentApiModal: nodesDelta=${after.nodes - before.nodes} listenersDelta=${after.listeners - before.listeners}`
+      );
+      expect(after.nodes - before.nodes).toBeLessThanOrEqual(20);
+      expect(after.listeners - before.listeners).toBeLessThanOrEqual(10);
+      await cdp.detach();
+    }
+
+    // 4. Admin Manager sees read-only credential lock & NO Reprocess button
+    await shell.signOut();
+    await shell.loginAs("manager@aus.local", "482917");
+    await page.goto(`${opsBase}/admin/payments`, { waitUntil: "domcontentloaded" });
+    await page.getByTestId("payment-configure-doku").click();
+    await expect(page.getByTestId("cfg-credential-lock-notice")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByTestId("payments-tab-webhooks").click();
+    await expect(page.getByTestId("webhook-reprocess-pwh_mock_midtrans_01")).toHaveCount(0);
+
+    // 5. Basic Admin read-only view
+    await shell.signOut();
+    await shell.loginAs("staff1@aus.local", "482917");
+    await page.goto(`${opsBase}/admin/payments`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByTestId("payments-readonly-banner")).toBeVisible();
+    await expect(page.getByTestId("payment-test-midtrans")).toBeDisabled();
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

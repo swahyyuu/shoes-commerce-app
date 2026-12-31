@@ -1,6 +1,5 @@
 import {
   Activity,
-  CheckCircle2,
   ExternalLink,
   Filter,
   History,
@@ -10,7 +9,6 @@ import {
   RotateCcw,
   Search,
   Settings2,
-  ShieldCheck,
   SlidersHorizontal,
   Trash2,
   Webhook,
@@ -22,26 +20,34 @@ import { Link } from "react-router-dom";
 import {
   buildPaymentConfirmPhrase,
   maskAccountNumber,
+  type PaymentApiConfigUpdate,
   type PaymentChannelDto,
   type PaymentChannelGroupCode,
   type PaymentGatewayDto,
   type PaymentImpactPreviewDto,
   type PaymentManualAccountDto,
   type PaymentOverviewDto,
+  type PaymentSettlementRuleUpdate,
+  type PaymentTestResultDto,
   type PaymentWebhookEventDto,
   type TripleConfirmPayload,
 } from "@aus/shared/contracts/payments";
 import { formatIdr } from "@aus/shared/utils/format";
 import { StatusBadge } from "@common/components/States";
+import { ConfigurePaymentApiModal } from "../components/ConfigurePaymentApiModal";
+import { SettlementRulesDrawer } from "../components/SettlementRulesDrawer";
 import {
   TripleConfirmPaymentModal,
   type TripleConfirmTarget,
 } from "../components/TripleConfirmPaymentModal";
+import { WebhookLogsTab, type WebhookFilters } from "../components/WebhookLogsTab";
 import { useDialogFocusTrap } from "../components/useDialogFocusTrap";
 import { useOps } from "../context/OpsContext";
 import {
   createInitialMockPaymentsOverview,
+  createInitialMockPaymentWebhooks,
   deriveStorePaymentGroupsFromOverview,
+  MOCK_PAYMENT_WEBHOOKS_STORAGE_KEY,
   MOCK_PAYMENTS_STORAGE_KEY,
   recomputeMockPaymentsOverview,
 } from "../data/mockData";
@@ -114,6 +120,27 @@ function writeMockOverview(ov: PaymentOverviewDto): void {
   }
 }
 
+function readMockWebhooks(): PaymentWebhookEventDto[] {
+  try {
+    const raw = window.localStorage.getItem(MOCK_PAYMENT_WEBHOOKS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as PaymentWebhookEventDto[];
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return createInitialMockPaymentWebhooks();
+}
+
+function writeMockWebhooks(events: PaymentWebhookEventDto[]): void {
+  try {
+    window.localStorage.setItem(MOCK_PAYMENT_WEBHOOKS_STORAGE_KEY, JSON.stringify(events));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function AdminPaymentsPage() {
   const { role, liveMode } = useOps();
   const mockMode = !liveMode;
@@ -136,8 +163,14 @@ export function AdminPaymentsPage() {
   const [filterGroups, setFilterGroups] = useState<PaymentChannelGroupCode[]>([]);
   const [showArchived, setShowArchived] = useState(false);
 
-  const [webhookProviderFilter, setWebhookProviderFilter] = useState("");
-  const [webhookStatusFilter, setWebhookStatusFilter] = useState("");
+  const [webhookFilters, setWebhookFilters] = useState<WebhookFilters>({
+    provider: "",
+    status: "",
+    signatureValid: "",
+    dateFrom: "",
+    dateTo: "",
+  });
+  const [reprocessingId, setReprocessingId] = useState<string | null>(null);
 
   // Drawers / modals
   const [settlementOpen, setSettlementOpen] = useState(false);
@@ -168,6 +201,7 @@ export function AdminPaymentsPage() {
   const loadData = useCallback(async () => {
     if (mockMode) {
       setOverview(readMockOverview());
+      setWebhooks(readMockWebhooks());
       setLoading(false);
       return;
     }
@@ -177,8 +211,11 @@ export function AdminPaymentsPage() {
       const [ov, wh] = await Promise.all([
         opsLiveApi.getPaymentsOverview(),
         opsLiveApi.getPaymentWebhooks({
-          provider: webhookProviderFilter || undefined,
-          status: webhookStatusFilter || undefined,
+          provider: webhookFilters.provider || undefined,
+          status: webhookFilters.status || undefined,
+          signatureValid: webhookFilters.signatureValid || undefined,
+          dateFrom: webhookFilters.dateFrom || undefined,
+          dateTo: webhookFilters.dateTo || undefined,
         }),
       ]);
       setOverview(ov);
@@ -188,7 +225,7 @@ export function AdminPaymentsPage() {
     } finally {
       setLoading(false);
     }
-  }, [mockMode, webhookProviderFilter, webhookStatusFilter]);
+  }, [mockMode, webhookFilters]);
 
   useEffect(() => {
     void loadData();
@@ -1135,14 +1172,39 @@ export function AdminPaymentsPage() {
                           <button
                             type="button"
                             data-testid={`payment-test-${gw.code}`}
-                            onClick={() =>
-                              setTestMessages((prev) => ({
-                                ...prev,
-                                [gw.id]:
-                                  "External API is turned off. Live provider connection checks will be enabled in Wave 9.",
-                              }))
-                            }
-                            className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-none"
+                            disabled={!canMutate}
+                            onClick={() => {
+                              void (async () => {
+                                if (mockMode) {
+                                  const msg =
+                                    gw.providerType === "manual"
+                                      ? "Manual bank transfer does not use an external API"
+                                      : !gw.apiEnabled
+                                        ? "External API is turned off for this gateway"
+                                        : gw.provider === "direct_gateway"
+                                          ? "Direct gateway adapter awaiting partner credentials"
+                                          : !gw.hasApiKey
+                                            ? "No API key configured"
+                                            : `Connected to ${(gw.provider ?? gw.code).toUpperCase()} (42 ms)`;
+                                  setTestMessages((prev) => ({ ...prev, [gw.id]: msg }));
+                                  return;
+                                }
+                                try {
+                                  const res = await opsLiveApi.testPaymentGateway(gw.id);
+                                  setTestMessages((prev) => ({
+                                    ...prev,
+                                    [gw.id]: res.latencyMs > 0 ? `${res.message} (${res.latencyMs} ms)` : res.message,
+                                  }));
+                                  await loadData();
+                                } catch (err) {
+                                  setTestMessages((prev) => ({
+                                    ...prev,
+                                    [gw.id]: err instanceof Error ? err.message : "Connection check failed",
+                                  }));
+                                }
+                              })();
+                            }}
+                            className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] text-[12px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer transition-none"
                           >
                             <Activity className="w-3.5 h-3.5" aria-hidden="true" />
                             Test Connection
@@ -1329,44 +1391,50 @@ export function AdminPaymentsPage() {
 
       {/* Webhook History Tab */}
       {tab === "webhooks" && (
-        <div className="space-y-4" data-testid="payments-webhooks-panel">
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              aria-label="Filter webhooks by provider"
-              value={webhookProviderFilter}
-              onChange={(e) => setWebhookProviderFilter(e.target.value)}
-              className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
-            >
-              <option value="">All Providers</option>
-              {overview.gateways.map((g) => (
-                <option key={g.id} value={g.code}>
-                  {g.displayName}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Filter webhooks by status"
-              value={webhookStatusFilter}
-              onChange={(e) => setWebhookStatusFilter(e.target.value)}
-              className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
-            >
-              <option value="">All Statuses</option>
-              <option value="processed">Processed</option>
-              <option value="duplicate">Duplicate</option>
-              <option value="fraud_review">Fraud Review</option>
-              <option value="failed">Failed</option>
-            </select>
-          </div>
-          <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-10 text-center space-y-2">
-            <Webhook className="w-7 h-7 mx-auto text-[var(--text-muted)]" aria-hidden="true" />
-            <p className="text-[14px] font-semibold text-[var(--text-primary)]">
-              {webhooks.length === 0 ? "No webhook events yet" : `${webhooks.length} events recorded`}
-            </p>
-            <p className="text-[12.5px] text-[var(--text-secondary)] max-w-[52ch] mx-auto">
-              Live raw-body signature-verified webhook receivers (`/api/webhooks/payments/&#123;provider&#125;`) and safe Developer reprocessing will be enabled in Wave 9.
-            </p>
-          </div>
-        </div>
+        <WebhookLogsTab
+          events={
+            mockMode
+              ? webhooks.filter((ev) => {
+                  if (webhookFilters.provider && ev.providerCode !== webhookFilters.provider) return false;
+                  if (webhookFilters.status && ev.processingStatus !== webhookFilters.status) return false;
+                  if (webhookFilters.signatureValid === "true" && ev.signatureValid !== true) return false;
+                  if (webhookFilters.signatureValid === "false" && ev.signatureValid !== false) return false;
+                  if (webhookFilters.dateFrom && ev.receivedAt.slice(0, 10) < webhookFilters.dateFrom) return false;
+                  if (webhookFilters.dateTo && ev.receivedAt.slice(0, 10) > webhookFilters.dateTo) return false;
+                  return true;
+                })
+              : webhooks
+          }
+          providers={overview.gateways.map((g) => ({ code: g.code, displayName: g.displayName }))}
+          filters={webhookFilters}
+          isDeveloper={isDeveloper}
+          reprocessingId={reprocessingId}
+          onApplyFilters={setWebhookFilters}
+          onReprocess={async (ev) => {
+            if (!isDeveloper || ev.signatureValid !== true) return;
+            setReprocessingId(ev.id);
+            try {
+              if (mockMode) {
+                const next = webhooks.map((row) =>
+                  row.id === ev.id
+                    ? { ...row, retryCount: row.retryCount + 1, processingStatus: "processed_paid" }
+                    : row
+                );
+                setWebhooks(next);
+                writeMockWebhooks(next);
+                showToast(`Reprocessed verified webhook ${ev.id}.`);
+                return;
+              }
+              const res = await opsLiveApi.reprocessPaymentWebhook(ev.id);
+              await loadData();
+              showToast(`Reprocessed (${res.processingStatus}, retries: ${res.retryCount}).`);
+            } catch (err) {
+              setErrorMsg(err instanceof Error ? err.message : "Failed to reprocess webhook.");
+            } finally {
+              setReprocessingId(null);
+            }
+          }}
+        />
       )}
 
       {/* Portaled 3-dot Menu (transition-none, d=0px, tp=none) */}
@@ -1473,11 +1541,40 @@ export function AdminPaymentsPage() {
         submitting={confirmSubmitting}
       />
 
-      {/* Settlement Rules Read-Only Drawer */}
+      {/* Editable Settlement Rules Drawer (Wave 9 D4A) */}
       <SettlementRulesDrawer
         open={settlementOpen}
-        onClose={() => setSettlementOpen(false)}
+        canEdit={canMutate}
         rule={overview.settlementRule}
+        estimate={overview.settlementEstimate}
+        onClose={() => setSettlementOpen(false)}
+        onSave={async (payload: PaymentSettlementRuleUpdate) => {
+          if (mockMode) {
+            commitMock((prev) => ({
+              ...prev,
+              settlementRule: {
+                ...prev.settlementRule,
+                baseCurrency: "IDR",
+                settlementCycleDays: payload.settlementCycleDays,
+                settlementLabel: payload.settlementLabel,
+                cutoffHourWib: payload.cutoffHourWib,
+                feeBearer: payload.feeBearer,
+                updatedAt: new Date().toISOString(),
+              },
+            }));
+            setSettlementOpen(false);
+            showToast("Settlement rules saved.");
+            return;
+          }
+          const res = await opsLiveApi.updatePaymentSettlementRules(payload);
+          setOverview((prev) => ({
+            ...prev,
+            settlementRule: res.settlementRule,
+            settlementEstimate: res.estimate,
+          }));
+          setSettlementOpen(false);
+          showToast("Settlement rules saved.");
+        }}
       />
 
       {/* Filters Grid Modal */}
@@ -1546,12 +1643,13 @@ export function AdminPaymentsPage() {
         }}
       />
 
-      {/* Configure / Edit Provider Modal (E1 stages unpublishedChanges on live providers) */}
-      <ConfigureGatewayModal
+      {/* Configure API / Edit Provider Modal (Wave 9 PM3A + W8 E1 staging) */}
+      <ConfigurePaymentApiModal
         gateway={configGw}
         isDeveloper={isDeveloper}
+        canTest={canMutate}
         onClose={() => setConfigGw(null)}
-        onSave={async (gw, patch) => {
+        onSaveBasic={async (gw, patch) => {
           const isLive = gw.status === "active" && gw.isActive && !gw.deletedAt;
           if (mockMode) {
             commitMock((prev) => ({
@@ -1571,10 +1669,7 @@ export function AdminPaymentsPage() {
                 return {
                   ...g,
                   displayName: patch.displayName ?? g.displayName,
-                  priority: patch.priority ?? g.priority,
                   description: patch.description ?? g.description,
-                  providerHost:
-                    patch.providerHost !== undefined ? patch.providerHost : g.providerHost,
                 };
               }),
             }));
@@ -1594,6 +1689,101 @@ export function AdminPaymentsPage() {
               ? `Changes staged for ${gw.displayName} (Unpublished changes).`
               : `Saved ${gw.displayName} settings.`
           );
+        }}
+        onSaveApiConfig={async (gw, payload: PaymentApiConfigUpdate) => {
+          const isLive = gw.status === "active" && gw.isActive && !gw.deletedAt;
+          const { apiKey, clientKey, webhookSecret, clearApiKey, clearClientKey, clearWebhookSecret, ...nonSecret } = payload;
+          const hasNonSecret = Object.keys(nonSecret).length > 0;
+          if (mockMode) {
+            commitMock((prev) => ({
+              ...prev,
+              gateways: prev.gateways.map((g) => {
+                if (g.id !== gw.id) return g;
+                const nextApiKeyLast4 = clearApiKey ? null : apiKey?.trim() ? apiKey.trim().slice(-4) : g.apiKeyLast4;
+                const nextHasApiKey = clearApiKey ? false : apiKey?.trim() ? true : g.hasApiKey;
+                const nextClientLast4 = clearClientKey ? null : clientKey?.trim() ? clientKey.trim().slice(-4) : g.clientKeyLast4;
+                const nextHasClient = clearClientKey ? false : clientKey?.trim() ? true : g.hasClientKey;
+                const nextWhLast4 = clearWebhookSecret ? null : webhookSecret?.trim() ? webhookSecret.trim().slice(-4) : g.webhookSecretLast4;
+                const nextHasWh = clearWebhookSecret ? false : webhookSecret?.trim() ? true : g.hasWebhookSecret;
+                const base = {
+                  ...g,
+                  hasApiKey: nextHasApiKey,
+                  apiKeyLast4: nextApiKeyLast4,
+                  hasClientKey: nextHasClient,
+                  clientKeyLast4: nextClientLast4,
+                  hasWebhookSecret: nextHasWh,
+                  webhookSecretLast4: nextWhLast4,
+                };
+                if (isLive && hasNonSecret) {
+                  return {
+                    ...base,
+                    unpublishedChanges: {
+                      ...(g.unpublishedChanges ?? {}),
+                      ...nonSecret,
+                      stagedAt: new Date().toISOString(),
+                    },
+                  };
+                }
+                return {
+                  ...base,
+                  apiEnabled: payload.apiEnabled ?? g.apiEnabled,
+                  provider: payload.provider ?? g.provider,
+                  expiryMinutes: payload.expiryMinutes ?? g.expiryMinutes,
+                  minOrderIdr: payload.minOrderIdr ?? g.minOrderIdr,
+                  maxOrderIdr: payload.maxOrderIdr !== undefined ? payload.maxOrderIdr : g.maxOrderIdr,
+                  timeoutMs: payload.timeoutMs ?? g.timeoutMs,
+                  fallbackEnabled: payload.fallbackEnabled ?? g.fallbackEnabled,
+                  feeModel: payload.feeModel ?? g.feeModel,
+                  defaultFeePercent: payload.defaultFeePercent ?? g.defaultFeePercent,
+                  defaultFeeFlatIdr: payload.defaultFeeFlatIdr ?? g.defaultFeeFlatIdr,
+                  description: payload.description ?? g.description,
+                };
+              }),
+            }));
+            setConfigGw(null);
+            showToast(
+              isLive && hasNonSecret
+                ? `API config saved & non-secret changes staged for ${gw.displayName}.`
+                : `API configuration saved for ${gw.displayName}.`
+            );
+            return;
+          }
+          await opsLiveApi.updatePaymentApiConfig(gw.id, payload);
+          await loadData();
+          setConfigGw(null);
+          showToast(
+            isLive && hasNonSecret
+              ? `API config saved & non-secret changes staged for ${gw.displayName}.`
+              : `API configuration saved for ${gw.displayName}.`
+          );
+        }}
+        onTestConnection={async (gw): Promise<PaymentTestResultDto> => {
+          if (mockMode) {
+            let res: PaymentTestResultDto;
+            if (gw.providerType === "manual") {
+              res = { ok: false, status: "manual_only", latencyMs: 0, message: "Manual bank transfer does not use an external API" };
+            } else if (!gw.apiEnabled) {
+              res = { ok: false, status: "disabled", latencyMs: 0, message: "External API is turned off for this gateway" };
+            } else if (gw.provider === "direct_gateway") {
+              res = { ok: false, status: "not_configured", latencyMs: 0, message: "Direct gateway adapter awaiting partner credentials" };
+            } else if (!gw.hasApiKey) {
+              res = { ok: false, status: "missing_credentials", latencyMs: 0, message: "No API key configured" };
+            } else {
+              res = { ok: true, status: "ok", latencyMs: 42, message: `Connected to ${(gw.provider ?? gw.code).toUpperCase()} (42 ms)` };
+            }
+            commitMock((prev) => ({
+              ...prev,
+              gateways: prev.gateways.map((g) =>
+                g.id === gw.id
+                  ? { ...g, lastTestStatus: res.status, lastTestLatencyMs: res.latencyMs, lastTestAt: new Date().toISOString() }
+                  : g
+              ),
+            }));
+            return res;
+          }
+          const res = await opsLiveApi.testPaymentGateway(gw.id);
+          await loadData();
+          return res;
         }}
       />
 
@@ -1657,79 +1847,6 @@ export function AdminPaymentsPage() {
         }
       />
     </div>
-  );
-}
-
-function SettlementRulesDrawer({
-  open,
-  onClose,
-  rule,
-}: {
-  open: boolean;
-  onClose: () => void;
-  rule: PaymentOverviewDto["settlementRule"];
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  useDialogFocusTrap(open, onClose, ref);
-  if (!open || typeof document === "undefined") return null;
-
-  return createPortal(
-    <>
-      <div onClick={onClose} className="fixed inset-0 z-[85] bg-[#15110F]/45 transition-none" />
-      <div
-        ref={ref}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Settlement Rules"
-        data-testid="payments-settlement-drawer"
-        className="fixed inset-y-0 right-0 z-[85] w-full max-w-[420px] border-l border-[var(--border-strong)] bg-[var(--bg-elevated)] p-6 flex flex-col gap-5 overflow-y-auto transition-none"
-        style={{ boxShadow: "var(--shadow-modal)" }}
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="text-[18px] font-bold text-[var(--text-primary)]">Settlement Rules</h2>
-            <p className="text-[12.5px] text-[var(--text-secondary)]">Read-only policy summary</p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Settlement Rules drawer"
-            className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] inline-flex items-center justify-center cursor-pointer transition-none"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <dl className="divide-y divide-[var(--border-subtle)] border-t border-b border-[var(--border-subtle)] text-[13px]">
-          <div className="py-3 flex justify-between gap-3">
-            <dt className="text-[var(--text-secondary)]">Base Currency</dt>
-            <dd className="font-mono font-semibold text-[var(--text-primary)]">{rule.baseCurrency} (Rp)</dd>
-          </div>
-          <div className="py-3 flex justify-between gap-3">
-            <dt className="text-[var(--text-secondary)]">Disbursal Cycle</dt>
-            <dd className="font-semibold text-[var(--text-primary)]">T+{rule.settlementCycleDays}</dd>
-          </div>
-          <div className="py-3 flex justify-between gap-3">
-            <dt className="text-[var(--text-secondary)]">Policy Label</dt>
-            <dd className="font-semibold text-[var(--text-primary)] text-right">{rule.settlementLabel}</dd>
-          </div>
-          <div className="py-3 flex justify-between gap-3">
-            <dt className="text-[var(--text-secondary)]">Daily Cut-Off (WIB)</dt>
-            <dd className="font-mono font-semibold text-[var(--text-primary)]">{String(rule.cutoffHourWib).padStart(2, "0")}:00 WIB</dd>
-          </div>
-          <div className="py-3 flex justify-between gap-3">
-            <dt className="text-[var(--text-secondary)]">Gateway Fee Bearer</dt>
-            <dd className="font-semibold capitalize text-[var(--text-primary)]">{rule.feeBearer}</dd>
-          </div>
-        </dl>
-
-        <div className="rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 text-[12.5px] text-[var(--text-secondary)]">
-          <ShieldCheck className="w-4 h-4 text-[var(--brand-link-aa)] mb-1" aria-hidden="true" />
-          Editable settlement policy settings and reconciliation estimates land in Wave 9.
-        </div>
-      </div>
-    </>,
-    document.body
   );
 }
 
@@ -2062,140 +2179,6 @@ function AddGatewayModal({
             </button>
           </div>
         </form>
-      </div>
-    </>,
-    document.body
-  );
-}
-
-function ConfigureGatewayModal({
-  gateway,
-  isDeveloper,
-  onClose,
-  onSave,
-}: {
-  gateway: PaymentGatewayDto | null;
-  isDeveloper: boolean;
-  onClose: () => void;
-  onSave: (
-    gw: PaymentGatewayDto,
-    patch: { displayName?: string; priority?: number; providerHost?: string | null; description?: string }
-  ) => Promise<void>;
-}) {
-  const [displayName, setDisplayName] = useState("");
-  const [description, setDescription] = useState("");
-  const [providerHost, setProviderHost] = useState("");
-  const [err, setErr] = useState<string | null>(null);
-  const ref = useRef<HTMLDivElement>(null);
-  useDialogFocusTrap(Boolean(gateway), onClose, ref);
-
-  useEffect(() => {
-    if (gateway) {
-      setDisplayName(gateway.displayName);
-      setDescription(gateway.description);
-      setProviderHost(gateway.providerHost ?? "");
-      setErr(null);
-    }
-  }, [gateway]);
-
-  if (!gateway || typeof document === "undefined") return null;
-
-  const isLive = gateway.status === "active" && gateway.isActive && !gateway.deletedAt;
-
-  return createPortal(
-    <>
-      <div onClick={onClose} className="fixed inset-0 z-[85] bg-[#15110F]/45 transition-none" />
-      <div className="fixed inset-0 z-[85] flex items-center justify-center p-4 pointer-events-none transition-none">
-        <div
-          ref={ref}
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Configure ${gateway.displayName}`}
-          data-testid="configure-gateway-modal"
-          className="pointer-events-auto w-full max-w-[500px] rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 space-y-4 transition-none"
-          style={{ boxShadow: "var(--shadow-modal)" }}
-        >
-          <div className="flex items-center justify-between">
-            <h2 className="text-[16px] font-bold text-[var(--text-primary)]">
-              Configure {gateway.displayName}
-            </h2>
-            <button type="button" onClick={onClose} aria-label="Close modal" className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] inline-flex items-center justify-center cursor-pointer transition-none">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          {isLive && (
-            <div className="rounded-[var(--radius-md)] border border-[var(--status-warning-ink)]/30 bg-[var(--status-warning-bg)] px-3 py-2 text-[12px] text-[var(--status-warning-ink)]">
-              This gateway is currently live. Saving stages an <strong>Unpublished changes</strong> badge without altering Customer Checkout until you apply changes from the card menu.
-            </div>
-          )}
-
-          <div className="space-y-3 text-[12.5px]">
-            <label className="block space-y-1">
-              <span className="font-semibold">Display Name</span>
-              <input
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              />
-            </label>
-            <label className="block space-y-1">
-              <span className="font-semibold">Description</span>
-              <input
-                data-testid="configure-gateway-description"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-              />
-            </label>
-            <label className="block space-y-1">
-              <span className="font-semibold">Provider HTTPS Host</span>
-              <input
-                value={providerHost}
-                onChange={(e) => setProviderHost(e.target.value)}
-                className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono"
-              />
-            </label>
-
-            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 space-y-1">
-              <p className="font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-[var(--brand-link-aa)]" aria-hidden="true" />
-                External API Credentials (Wave 9)
-              </p>
-              <p className="text-[11.5px] text-[var(--text-secondary)]">
-                {isDeveloper
-                  ? "AEAD-encrypted Server Key, Client Key, and Webhook Signing Secret slots are reserved in Migration 034 and will unlock in Wave 9."
-                  : "Developer-only: API keys and webhook signing secrets can only be viewed or replaced by a Developer account."}
-              </p>
-            </div>
-          </div>
-
-          {err && <p className="text-[12px] text-[var(--status-danger-ink)]">{err}</p>}
-
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={onClose} className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] font-medium cursor-pointer transition-none">
-              Cancel
-            </button>
-            <button
-              type="button"
-              data-testid="configure-gateway-save"
-              onClick={() => {
-                if (providerHost.trim() && !providerHost.trim().startsWith("https://")) {
-                  setErr("Provider host must start with https://.");
-                  return;
-                }
-                void onSave(gateway, {
-                  displayName: displayName.trim(),
-                  description: description.trim(),
-                  providerHost: providerHost.trim() || null,
-                });
-              }}
-              className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[13px] font-semibold cursor-pointer transition-none"
-            >
-              {isLive ? "Stage Changes" : "Save Settings"}
-            </button>
-          </div>
-        </div>
       </div>
     </>,
     document.body

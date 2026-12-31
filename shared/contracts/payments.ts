@@ -78,6 +78,93 @@ export interface PaymentManualAccountDto {
   updatedAt: string;
 }
 
+export const ExternalPaymentProviderSchema = z.enum([
+  "midtrans",
+  "xendit",
+  "doku",
+  "direct_gateway",
+]);
+export type ExternalPaymentProvider = z.infer<typeof ExternalPaymentProviderSchema>;
+
+export const PaymentFeeBearerSchema = z.enum(["merchant", "customer_non_restricted"]);
+export type PaymentFeeBearer = z.infer<typeof PaymentFeeBearerSchema>;
+
+export const PaymentApiConfigUpdateSchema = z
+  .object({
+    apiEnabled: z.boolean().optional(),
+    provider: ExternalPaymentProviderSchema.optional(),
+    apiKey: z.string().max(512).optional(),
+    clearApiKey: z.boolean().optional(),
+    clientKey: z.string().max(512).optional(),
+    clearClientKey: z.boolean().optional(),
+    webhookSecret: z.string().max(512).optional(),
+    clearWebhookSecret: z.boolean().optional(),
+    expiryMinutes: z.number().int().min(5).max(10080).optional(),
+    minOrderIdr: z.number().int().min(0).max(1_000_000_000).optional(),
+    maxOrderIdr: z.number().int().min(0).max(5_000_000_000).nullable().optional(),
+    timeoutMs: z.number().int().min(500).max(15_000).optional(),
+    fallbackEnabled: z.boolean().optional(),
+    feeModel: z.enum(["fixed", "percent", "hybrid"]).optional(),
+    defaultFeePercent: z.number().min(0).max(100).optional(),
+    defaultFeeFlatIdr: z.number().int().min(0).max(10_000_000).optional(),
+    channelCodes: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
+    description: z.string().trim().max(240).optional(),
+  })
+  .strict();
+export type PaymentApiConfigUpdate = z.infer<typeof PaymentApiConfigUpdateSchema>;
+
+export const PaymentSettlementRuleUpdateSchema = z
+  .object({
+    baseCurrency: z.literal("IDR").optional(),
+    settlementCycleDays: z.number().int().min(1).max(7),
+    settlementLabel: z.string().trim().min(2).max(60),
+    cutoffHourWib: z.number().int().min(0).max(23),
+    feeBearer: PaymentFeeBearerSchema.default("merchant"),
+  })
+  .strict();
+export type PaymentSettlementRuleUpdate = z.infer<typeof PaymentSettlementRuleUpdateSchema>;
+
+export interface PaymentSettlementEstimateDto {
+  paidOrderCount: number;
+  grossPaidIdr: number;
+  estimatedFeeIdr: number;
+  estimatedNetPayoutIdr: number;
+}
+
+export interface PaymentTestResultDto {
+  ok: boolean;
+  status:
+    | "ok"
+    | "disabled"
+    | "manual_only"
+    | "not_configured"
+    | "missing_credentials"
+    | "upstream_error"
+    | "timeout";
+  latencyMs: number;
+  message: string;
+}
+
+export const PCI_RAW_CARD_FIELD_NAMES = new Set([
+  "cardnumber",
+  "card_number",
+  "pan",
+  "cvv",
+  "cvc",
+  "cardcvv",
+  "card_cvv",
+  "cardcvc",
+  "card_cvc",
+  "securitycode",
+  "security_code",
+  "cardexpiry",
+  "card_expiry",
+  "expirymonth",
+  "expiry_month",
+  "expiryyear",
+  "expiry_year",
+]);
+
 export interface PaymentGatewayDto {
   id: string;
   code: string;
@@ -87,8 +174,17 @@ export interface PaymentGatewayDto {
   apiEnabled: boolean;
   priority: number;
   providerHost: string | null;
+  provider?: ExternalPaymentProvider | null;
   description: string;
   webhookPath: string;
+  expiryMinutes?: number;
+  minOrderIdr?: number;
+  maxOrderIdr?: number | null;
+  timeoutMs?: number;
+  fallbackEnabled?: boolean;
+  feeModel?: "fixed" | "percent" | "hybrid";
+  defaultFeePercent?: number;
+  defaultFeeFlatIdr?: number;
   hasApiKey: boolean;
   apiKeyLast4: string | null;
   hasClientKey: boolean;
@@ -176,6 +272,7 @@ export interface PaymentOverviewDto {
   gateways: PaymentGatewayDto[];
   channels: PaymentChannelDto[];
   settlementRule: PaymentSettlementRuleDto;
+  settlementEstimate?: PaymentSettlementEstimateDto;
 }
 
 export interface PaymentImpactPreviewDto {

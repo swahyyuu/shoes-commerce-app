@@ -1720,10 +1720,56 @@ import type {
   PaymentChannelGroupCode,
   PaymentGatewayDto,
   PaymentOverviewDto,
+  PaymentWebhookEventDto,
   StorePaymentGroupDto,
 } from "@aus/shared/contracts/payments";
 
 export const MOCK_PAYMENTS_STORAGE_KEY = "aus_mock_payments_v1";
+export const MOCK_PAYMENT_WEBHOOKS_STORAGE_KEY = "aus_mock_payment_webhooks_v1";
+
+export function createInitialMockPaymentWebhooks(): PaymentWebhookEventDto[] {
+  const now = Date.now();
+  return [
+    {
+      id: "pwh_mock_midtrans_01",
+      providerCode: "midtrans",
+      eventDedupKey: "tx-mt-9001:settlement:none",
+      eventType: "settlement",
+      orderCode: "AUS-2026-0001",
+      signatureValid: true,
+      httpStatus: 200,
+      latencyMs: 84,
+      processingStatus: "processed_paid",
+      redactedPayloadJson: {
+        order_id: "AUS-2026-0001",
+        transaction_status: "settlement",
+        gross_amount: "1899000",
+        payment_type: "qris",
+        _headers: { authorization: "[REDACTED]" },
+      },
+      retryCount: 0,
+      receivedAt: new Date(now - 2 * 60 * 60 * 1000).toISOString(),
+    },
+    {
+      id: "pwh_mock_xendit_02",
+      providerCode: "xendit",
+      eventDedupKey: "tx-xd-9002:EXPIRED",
+      eventType: "expired",
+      orderCode: "AUS-2026-0002",
+      signatureValid: false,
+      httpStatus: 401,
+      latencyMs: 12,
+      processingStatus: "rejected_invalid_signature",
+      redactedPayloadJson: {
+        external_id: "AUS-2026-0002",
+        status: "EXPIRED",
+        _headers: { "x-callback-token": "[REDACTED]" },
+      },
+      retryCount: 0,
+      receivedAt: new Date(now - 5 * 60 * 60 * 1000).toISOString(),
+    },
+  ];
+}
 
 export function createInitialMockPaymentsOverview(): PaymentOverviewDto {
   const now = new Date().toISOString();
@@ -2005,6 +2051,12 @@ export function createInitialMockPaymentsOverview(): PaymentOverviewDto {
       cutoffHourWib: 23,
       feeBearer: "merchant",
       updatedAt: now,
+    },
+    settlementEstimate: {
+      paidOrderCount: 4,
+      grossPaidIdr: 8_496_000,
+      estimatedFeeIdr: 68_472,
+      estimatedNetPayoutIdr: 8_427_528,
     },
   });
 }
