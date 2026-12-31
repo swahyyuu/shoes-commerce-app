@@ -555,7 +555,16 @@ export const opsLiveApi = {
     opsJson<Record<string, unknown>>(`/orders/${encodeURIComponent(orderToken)}/label`),
 
   // Products & Bulk CSV (FR-19, FR-23)
-  listProducts: (params?: { q?: string; origin?: string; gender?: string; stockStatus?: string }) =>
+  listProducts: (params?: {
+    q?: string;
+    origin?: string;
+    gender?: string;
+    stockStatus?: string;
+    datePreset?: "all" | "7d" | "30d" | "custom";
+    dateFrom?: string;
+    dateTo?: string;
+    sort?: "default" | "recently_added";
+  }) =>
     opsJson<{ products: Array<Record<string, unknown>> }>(`/products${toQueryString(params ?? {})}`),
   exportCatalogCsv: async () => {
     const res = await fetch(`${getOpsApiBase()}/products/export`, {

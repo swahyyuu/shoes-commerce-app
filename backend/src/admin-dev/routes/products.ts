@@ -79,16 +79,99 @@ interface VariantRow {
   is_active?: boolean;
 }
 
-const ProductsListQuerySchema = z.object({
-  q: z.string().trim().max(80).optional(),
-  origin: multiQueryEnumSchema(BrandOriginSchema),
-  gender: multiQueryEnumSchema(GenderSchema),
-  activityCategory: multiQueryEnumSchema(ActivityCategorySchema),
-  brand: multiQueryEnumSchema(z.string().trim().min(1).max(60)),
-  stockStatus: multiQueryEnumSchema(z.enum(["in_stock", "low", "out", "drafts", "archived"])),
-  includeArchived: z.coerce.boolean().default(false),
-  includeDeleted: z.coerce.boolean().default(false),
-});
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidIsoCalendarDate(value: string): boolean {
+  if (!ISO_DATE_RE.test(value)) return false;
+  const [yStr, mStr, dStr] = value.split("-");
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function getTodayWibDateString(now = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const y = parts.find((p) => p.type === "year")?.value ?? "1970";
+  const m = parts.find((p) => p.type === "month")?.value ?? "01";
+  const d = parts.find((p) => p.type === "day")?.value ?? "01";
+  return `${y}-${m}-${d}`;
+}
+
+function shiftIsoDate(dateStr: string, deltaDays: number): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y!, m! - 1, d! + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+function wibDayStartUtc(dateStr: string): Date {
+  return new Date(`${dateStr}T00:00:00.000+07:00`);
+}
+
+function wibDayEndUtc(dateStr: string): Date {
+  return new Date(`${dateStr}T23:59:59.999+07:00`);
+}
+
+const ProductsListQuerySchema = z
+  .object({
+    q: z.string().trim().max(80).optional(),
+    origin: multiQueryEnumSchema(BrandOriginSchema),
+    gender: multiQueryEnumSchema(GenderSchema),
+    activityCategory: multiQueryEnumSchema(ActivityCategorySchema),
+    brand: multiQueryEnumSchema(z.string().trim().min(1).max(60)),
+    stockStatus: multiQueryEnumSchema(z.enum(["in_stock", "low", "out", "drafts", "archived"])),
+    includeArchived: z.coerce.boolean().default(false),
+    includeDeleted: z.coerce.boolean().default(false),
+    datePreset: z.enum(["all", "7d", "30d", "custom"]).default("all"),
+    dateFrom: z.string().trim().optional(),
+    dateTo: z.string().trim().optional(),
+    sort: z.enum(["default", "recently_added"]).default("default"),
+  })
+  .superRefine((data, ctx) => {
+    const hasFrom = Boolean(data.dateFrom);
+    const hasTo = Boolean(data.dateTo);
+    if (hasFrom && !isValidIsoCalendarDate(data.dateFrom!)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["dateFrom"],
+        message: "dateFrom must be a valid YYYY-MM-DD date.",
+      });
+    }
+    if (hasTo && !isValidIsoCalendarDate(data.dateTo!)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["dateTo"],
+        message: "dateTo must be a valid YYYY-MM-DD date.",
+      });
+    }
+    if (
+      hasFrom &&
+      hasTo &&
+      isValidIsoCalendarDate(data.dateFrom!) &&
+      isValidIsoCalendarDate(data.dateTo!) &&
+      data.dateFrom! > data.dateTo!
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["dateTo"],
+        message: "dateFrom cannot be after dateTo.",
+      });
+    }
+    if (data.datePreset === "custom" && !hasFrom && !hasTo) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["dateFrom"],
+        message: "Provide at least dateFrom or dateTo for custom date range.",
+      });
+    }
+  });
 
 const VariantInputSchema = z.object({
   id: z.string().min(8).max(40).optional(),
@@ -432,6 +515,8 @@ function formatProductWithVariants(p: ProductRow, variants: VariantRow[]) {
     lowStockThreshold: p.low_stock_threshold ?? formattedVariants[0]?.lowStockThreshold ?? 5,
     archivedAt: p.archived_at ? new Date(p.archived_at).toISOString() : null,
     deletedAt: p.deleted_at ? new Date(p.deleted_at).toISOString() : null,
+    createdAt: p.created_at ? new Date(p.created_at).toISOString() : null,
+    updatedAt: p.updated_at ? new Date(p.updated_at).toISOString() : null,
     hasLowStock: formattedVariants.some((v) => v.isLowStock),
     variants: formattedVariants,
   };
@@ -716,11 +801,34 @@ export async function registerProductsRoutes(
       );
     }
 
+    if (query.datePreset === "7d" || query.datePreset === "30d") {
+      const todayWib = getTodayWibDateString();
+      const spanDays = query.datePreset === "7d" ? 6 : 29;
+      params.push(wibDayStartUtc(shiftIsoDate(todayWib, -spanDays)));
+      where.push(`p.created_at >= $${params.length}`);
+      params.push(wibDayEndUtc(todayWib));
+      where.push(`p.created_at <= $${params.length}`);
+    } else if (query.datePreset === "custom" || query.dateFrom || query.dateTo) {
+      if (query.dateFrom) {
+        params.push(wibDayStartUtc(query.dateFrom));
+        where.push(`p.created_at >= $${params.length}`);
+      }
+      if (query.dateTo) {
+        params.push(wibDayEndUtc(query.dateTo));
+        where.push(`p.created_at <= $${params.length}`);
+      }
+    }
+
+    const orderBySql =
+      query.sort === "recently_added"
+        ? "p.created_at DESC, p.id DESC"
+        : "p.created_at DESC, p.id DESC";
+
     const prodRes = await deps.pool.query<ProductRow>(
       `SELECT p.*
        FROM commerce.products p
        ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
-       ORDER BY p.created_at DESC
+       ORDER BY ${orderBySql}
        LIMIT 100`,
       params
     );
@@ -812,6 +920,26 @@ export async function registerProductsRoutes(
     }
 
     return { products: formatted, kpis };
+  });
+
+  app.get<{ Params: { productId: string } }>("/api/ops/products/:productId", async (req, reply) => {
+    await deps.realm.requireStaffSession(req, reply);
+    const { productId } = req.params;
+    const prodRes = await deps.pool.query<ProductRow>(
+      `SELECT p.* FROM commerce.products p WHERE p.id = $1 LIMIT 1`,
+      [productId]
+    );
+    const product = prodRes.rows[0];
+    if (!product) {
+      throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found");
+    }
+    const varRes = await deps.pool.query<VariantRow>(
+      `SELECT * FROM commerce.product_variants
+       WHERE product_id = $1 AND is_active = TRUE
+       ORDER BY created_at ASC, colorway ASC, size_eu ASC`,
+      [product.id]
+    );
+    return { product: formatProductWithVariants(product, varRes.rows) };
   });
 
   app.post("/api/ops/products", async (req, reply) => {

@@ -3,6 +3,8 @@ import { expect, test } from "@playwright/test";
 import { StaffAuthAndShellPage } from "../../pages/admin-dev/StaffAuthAndShellPage";
 import { OpsWorkflowsPage } from "../../pages/admin-dev/OpsWorkflowsPage";
 import { GovernanceAndAnalyticsPage } from "../../pages/admin-dev/GovernanceAndAnalyticsPage";
+import { CustomerAuthPage } from "../../pages/customer/CustomerAuthPage";
+import { CheckoutAndOrdersPage } from "../../pages/customer/CheckoutAndOrdersPage";
 import {
   ADMIN_BASE_URL,
   CUSTOMER_BASE_URL,
@@ -5533,6 +5535,203 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth
     );
     expect(overflowOps, `${testInfo.project.name} ops horizontal overflow`).toBeLessThanOrEqual(0);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("J-46 @mock v1.12.0 Wave 4: AnterAja/JNE/J&T/SiCepat logos on couriers & checkout + products created date and recent filter (FR-1200-06, FR-1200-07)", async ({
+    page,
+  }, testInfo) => {
+    const shell = new StaffAuthAndShellPage(page);
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+    const opsBase = ADMIN_BASE_URL;
+    const isDesktop = testInfo.project.name.includes("desktop");
+
+    const setThemeSettled = async (target: "light" | "dark") => {
+      await page.evaluate((t) => {
+        const root = document.documentElement;
+        root.classList.add("theme-switching");
+        root.setAttribute("data-theme", t);
+        void root.offsetHeight;
+        requestAnimationFrame(() => root.classList.remove("theme-switching"));
+      }, target);
+      await page.waitForTimeout(80);
+    };
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await setThemeSettled(theme);
+      const report = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+        .analyze();
+      const blocking = report.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(blocking, `axe ${label} (${theme})`).toEqual([]);
+    };
+
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${opsBase}/admin/dashboard`);
+
+    // 1. /admin/couriers shows JNE, J&T, SiCepat, and AnterAja logos loaded in Light & Dark modes
+    await page.goto(`${opsBase}/admin/couriers`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByTestId("ops-couriers-overview")).toBeVisible();
+    for (const slug of ["jne", "jnt", "sicepat", "anteraja"]) {
+      const img = page.getByTestId(`courier-logo-${slug}`).first();
+      await expect(img).toBeVisible();
+      const dims = await img.evaluate((el: HTMLImageElement) => ({
+        complete: el.complete,
+        naturalWidth: el.naturalWidth,
+      }));
+      expect(dims.complete, `${slug} complete`).toBe(true);
+      expect(dims.naturalWidth, `${slug} naturalWidth`).toBeGreaterThan(0);
+    }
+
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w4/ops-couriers-all-4-logos-light.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:couriers-logos", "light");
+      await setThemeSettled("dark");
+      await page.screenshot({
+        path: "../tmp/v1120-w4/ops-couriers-all-4-logos-dark.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:couriers-logos", "dark");
+      await setThemeSettled("light");
+    } else {
+      const ov = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      );
+      expect(ov, "mobile /admin/couriers overflow").toBeLessThanOrEqual(0);
+    }
+
+    // 2. /admin/products renders Created Date column (WIB Geist Mono), Edit shows Created Date, Add does NOT
+    await page.goto(`${opsBase}/admin/products`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("columnheader", { name: "Created Date" })).toBeVisible();
+    const af1Sku = "NKE-AF1-LW-TW";
+    await expect(page.getByTestId(`product-created-at-${af1Sku}`)).toContainText(/WIB/);
+
+    // Blank Add Product hides Created Date
+    await page.getByTestId("products-add-link").click();
+    const editor = page.getByTestId("admin-product-new-modal");
+    await expect(editor).toBeVisible();
+    await expect(page.getByTestId("product-editor-created-date")).toHaveCount(0);
+    await page.getByRole("button", { name: "Close product modal" }).click();
+    await expect(editor).toBeHidden();
+
+    // Edit Product header displays Created Date in WIB
+    await page.getByTestId(`product-actions-${af1Sku}`).click();
+    await page.getByTestId(`product-edit-${af1Sku}`).click();
+    await expect(editor).toBeVisible();
+    await expect(page.getByTestId("product-editor-created-date")).toContainText(/Created .* WIB/);
+    await page.getByRole("button", { name: "Close product modal" }).click();
+    await expect(editor).toBeHidden();
+
+    // 3. Products Filters modal: Date Added preset + Recently Added sort + active count + Reset
+    await page.getByTestId("products-filter-btn").click();
+    await page.getByTestId("products-filter-date-preset").selectOption("7d");
+    await page.getByTestId("products-filter-sort").selectOption("recently_added");
+    await page.getByTestId("filter-popover-portal").getByRole("button", { name: "Apply", exact: true }).click();
+
+    await expect(page.getByTestId("products-filter-btn")).toContainText("2");
+    const timestamps = await page
+      .locator('[data-testid^="product-created-at-"]')
+      .evaluateAll((els) => els.map((e) => Date.parse(e.getAttribute("data-created-at") ?? "")));
+    expect(timestamps.length).toBeGreaterThan(0);
+    for (let i = 1; i < timestamps.length; i++) {
+      expect(timestamps[i - 1]!).toBeGreaterThanOrEqual(timestamps[i]!);
+    }
+
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w4/ops-products-created-date-filters.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:products-created-date-filters", "light");
+    } else {
+      await page.screenshot({
+        path: "../tmp/v1120-w4/ops-w4-mobile.png",
+        fullPage: false,
+      });
+      const ov = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      );
+      expect(ov, "mobile /admin/products overflow").toBeLessThanOrEqual(0);
+    }
+
+    // Reset restores defaults
+    await page.getByTestId("products-filter-btn").click();
+    await page.getByRole("button", { name: "Reset" }).click();
+    await expect(page).not.toHaveURL(/datePreset=/);
+    await expect(page).not.toHaveURL(/sort=/);
+
+    // 4. Customer Checkout shipping selector renders courier logos cleanly with 0px mobile overflow
+    const custAuth = new CustomerAuthPage(page);
+    const custFlow = new CheckoutAndOrdersPage(page);
+    await custAuth.loginAsBudi();
+    await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/`);
+    await custFlow.gotoCart();
+    await page.getByTestId("proceed-to-checkout-btn").click();
+    await expect(page.getByTestId("proceed-checkout-modal")).toBeVisible();
+    await page.getByTestId("proceed-checkout-confirm").click();
+    await expect(page).toHaveURL(`${CUSTOMER_BASE_URL}/checkout`);
+    await page.getByTestId("checkout-accordion-trigger-2").click();
+    await expect(page.getByTestId("checkout-accordion-trigger-2")).toHaveAttribute("aria-expanded", "true");
+    const checkoutLogos = page.locator('#chk-panel-2 img[data-testid^="courier-logo-"]');
+    const count = await checkoutLogos.count();
+    expect(count).toBeGreaterThanOrEqual(4);
+    for (let i = 0; i < count; i++) {
+      const dims = await checkoutLogos.nth(i).evaluate((el: HTMLImageElement) => ({
+        complete: el.complete,
+        naturalWidth: el.naturalWidth,
+      }));
+      expect(dims.complete).toBe(true);
+      expect(dims.naturalWidth).toBeGreaterThan(0);
+    }
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1120-w4/shop-checkout-courier-logos.png",
+        fullPage: false,
+      });
+    }
+    const shopOv = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(shopOv, `${testInfo.project.name} checkout horizontal overflow`).toBeLessThanOrEqual(0);
+
+    // 5. CDP leak check on Products Filters modal open/close cycles
+    if (isDesktop) {
+      await page.goto(`${opsBase}/admin/products`, { waitUntil: "domcontentloaded" });
+      const cdp = await page.context().newCDPSession(page);
+      const getCounts = async () => {
+        const metrics = await cdp.send("Performance.getMetrics");
+        const map = new Map(metrics.metrics.map((m) => [m.name, m.value]));
+        return {
+          nodes: map.get("Nodes") ?? 0,
+          listeners: map.get("JSEventListeners") ?? 0,
+        };
+      };
+      const before = await getCounts();
+      for (let i = 0; i < 3; i++) {
+        await page.getByTestId("products-filter-btn").click();
+        await page.keyboard.press("Escape");
+      }
+      const after = await getCounts();
+      expect(after.nodes - before.nodes, "CDP nodesDelta").toBeLessThanOrEqual(0);
+      expect(after.listeners - before.listeners, "CDP listenersDelta").toBeLessThanOrEqual(0);
+      await cdp.detach();
+    }
+
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });

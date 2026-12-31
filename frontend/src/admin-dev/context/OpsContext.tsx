@@ -360,7 +360,16 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   const idleCfg = getIdleTimeoutConfig(role);
 
   const [orders, setOrders] = useState<OpsOrder[]>(liveMode ? [] : OPS_ORDERS);
-  const [products, setProducts] = useState<OpsProduct[]>(liveMode ? [] : SEED_PRODUCTS);
+  const [products, setProducts] = useState<OpsProduct[]>(() => {
+    if (liveMode) return [];
+    const nowMs = Date.now();
+    const dayOffsets = [2, 5, 1, 11, 19, 25, 42, 58, 34, 7, 14, 48, 3, 22, 65, 9];
+    return SEED_PRODUCTS.map((p, idx) => {
+      const daysAgo = dayOffsets[idx % dayOffsets.length] ?? idx * 3;
+      const iso = new Date(nowMs - daysAgo * 86_400_000 - (idx % 5) * 3_600_000).toISOString();
+      return { ...p, createdAt: iso, updatedAt: iso };
+    });
+  });
   const [returns, setReturns] = useState<OpsReturn[]>(liveMode ? [] : OPS_RETURNS);
   const [returnPolicy, setReturnPolicy] = useState<ReturnPolicy>(DEFAULT_RETURN_POLICY);
   const [coupons, setCoupons] = useState<OpsCoupon[]>(liveMode ? [] : SEED_COUPONS);

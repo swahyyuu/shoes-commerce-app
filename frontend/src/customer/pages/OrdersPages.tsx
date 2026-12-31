@@ -30,6 +30,7 @@ import {
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
+import { CourierLogo } from "@common/components/CourierLogo";
 import { formatDateWib, formatIdr } from "@common/format";
 import { ProfileDashboardLayout } from "../components/ProfileDashboardLayout";
 import { useCustomer } from "../context/CustomerContext";
@@ -2127,8 +2128,9 @@ export function OrderDetailPage() {
               <dl className="space-y-2.5 text-[13px]">
                 <div className="flex items-center justify-between gap-2">
                   <dt className="text-[var(--text-muted)]">Courier</dt>
-                  <dd className="font-semibold text-[var(--text-primary)] text-right">
-                    {order.courierName} {order.courierTier}
+                  <dd className="font-semibold text-[var(--text-primary)] text-right inline-flex items-center gap-2 min-w-0">
+                    <CourierLogo code={order.courierName} name={order.courierName} size="sm" />
+                    <span className="truncate">{order.courierName} {order.courierTier}</span>
                   </dd>
                 </div>
 

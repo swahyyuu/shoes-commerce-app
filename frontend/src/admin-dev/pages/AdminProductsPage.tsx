@@ -19,7 +19,7 @@ import {
 import { StatusBadge, ValidationSummary } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { InfoTooltip } from "@common/components/InfoTooltip";
-import { formatIdr } from "@common/format";
+import { formatDateWib, formatIdr } from "@common/format";
 import { normalizeColorKey } from "@aus/shared/utils/format";
 import type { OpsProduct } from "../data/mockData";
 import { useOps } from "../context/OpsContext";
@@ -59,6 +59,15 @@ export function AdminProductsPage() {
   const brandFilters = parseMultiParam(searchParams.get("brand"));
   const categoryFilters = parseMultiParam(searchParams.get("activityCategory"));
   const stockFilters = parseMultiParam(searchParams.get("stockStatus"));
+  const rawDatePreset = searchParams.get("datePreset");
+  const datePreset: "all" | "7d" | "30d" | "custom" =
+    rawDatePreset === "7d" || rawDatePreset === "30d" || rawDatePreset === "custom"
+      ? rawDatePreset
+      : "all";
+  const dateFrom = searchParams.get("dateFrom") || "";
+  const dateTo = searchParams.get("dateTo") || "";
+  const sortMode: "default" | "recently_added" =
+    searchParams.get("sort") === "recently_added" ? "recently_added" : "default";
 
   const activeTab: ProductTab =
     stockFilters.length === 1 &&
@@ -76,13 +85,22 @@ export function AdminProductsPage() {
     brands: string[];
     activityCategories: string[];
     stockStatuses: string[];
+    datePreset: "all" | "7d" | "30d" | "custom";
+    dateFrom: string;
+    dateTo: string;
+    sort: "default" | "recently_added";
   }>({
     origins: originFilters,
     genders: genderFilters,
     brands: brandFilters,
     activityCategories: categoryFilters,
     stockStatuses: stockFilters,
+    datePreset,
+    dateFrom,
+    dateTo,
+    sort: sortMode,
   });
+  const [dateFilterError, setDateFilterError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(10);
   const [confirmMode, setConfirmMode] = useState<{ kind: "archive"; product: OpsProduct } | null>(null);
@@ -97,7 +115,7 @@ export function AdminProductsPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [q, originKey, genderKey, brandKey, categoryKey, stockKey, rowsPerPage]);
+  }, [q, originKey, genderKey, brandKey, categoryKey, stockKey, datePreset, dateFrom, dateTo, sortMode, rowsPerPage]);
 
   const closeMenu = useCallback((restoreFocus = false) => {
     const prevId = openMenuId;
@@ -204,6 +222,42 @@ export function AdminProductsPage() {
 
   const brandOptions = Array.from(new Set(visibleProducts.map((p) => p.brand))).sort();
 
+  const getWibTodayStr = () => {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Jakarta",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
+    const y = parts.find((pt) => pt.type === "year")?.value ?? "1970";
+    const m = parts.find((pt) => pt.type === "month")?.value ?? "01";
+    const d = parts.find((pt) => pt.type === "day")?.value ?? "01";
+    return `${y}-${m}-${d}`;
+  };
+
+  const shiftIso = (dateStr: string, deltaDays: number) => {
+    const [y, m, d] = dateStr.split("-").map(Number);
+    return new Date(Date.UTC(y!, m! - 1, d! + deltaDays)).toISOString().slice(0, 10);
+  };
+
+  const activeRangeBounds = (() => {
+    if (datePreset === "7d" || datePreset === "30d") {
+      const today = getWibTodayStr();
+      const span = datePreset === "7d" ? 6 : 29;
+      return {
+        minMs: Date.parse(`${shiftIso(today, -span)}T00:00:00.000+07:00`),
+        maxMs: Date.parse(`${today}T23:59:59.999+07:00`),
+      };
+    }
+    if (datePreset === "custom" || dateFrom || dateTo) {
+      return {
+        minMs: dateFrom ? Date.parse(`${dateFrom}T00:00:00.000+07:00`) : Number.NEGATIVE_INFINITY,
+        maxMs: dateTo ? Date.parse(`${dateTo}T23:59:59.999+07:00`) : Number.POSITIVE_INFINITY,
+      };
+    }
+    return null;
+  })();
+
   const filtered = visibleProducts.filter((p) => {
     if (originFilters.length > 0 && !originFilters.includes(p.brandOrigin)) return false;
     if (genderFilters.length > 0 && !genderFilters.includes(p.gender)) return false;
@@ -219,6 +273,12 @@ export function AdminProductsPage() {
         (stockFilters.includes("archived") && Boolean(p.archivedAt));
       if (!matchesStock) return false;
     }
+    if (activeRangeBounds) {
+      const ts = p.createdAt ? Date.parse(p.createdAt) : Number.NaN;
+      if (!Number.isFinite(ts) || ts < activeRangeBounds.minMs || ts > activeRangeBounds.maxMs) {
+        return false;
+      }
+    }
     if (
       q.trim() &&
       !p.name.toLowerCase().includes(q.toLowerCase()) &&
@@ -230,10 +290,20 @@ export function AdminProductsPage() {
     return true;
   });
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / rowsPerPage));
+  const sortedFiltered =
+    sortMode === "recently_added"
+      ? [...filtered].sort((a, b) => {
+          const ta = a.createdAt ? Date.parse(a.createdAt) : 0;
+          const tb = b.createdAt ? Date.parse(b.createdAt) : 0;
+          if (tb !== ta) return tb - ta;
+          return b.id.localeCompare(a.id);
+        })
+      : filtered;
+
+  const totalPages = Math.max(1, Math.ceil(sortedFiltered.length / rowsPerPage));
   const safePage = Math.min(page, totalPages);
   const pageStart = (safePage - 1) * rowsPerPage;
-  const pageRows = filtered.slice(pageStart, pageStart + rowsPerPage);
+  const pageRows = sortedFiltered.slice(pageStart, pageStart + rowsPerPage);
 
   const canWrite = role === "admin_manager" || role === "developer";
   const activeFilterCount =
@@ -241,7 +311,9 @@ export function AdminProductsPage() {
     genderFilters.length +
     brandFilters.length +
     categoryFilters.length +
-    stockFilters.length;
+    stockFilters.length +
+    (datePreset !== "all" ? 1 : 0) +
+    (sortMode !== "default" ? 1 : 0);
 
   const openEditModal = (p: OpsProduct) => {
     closeMenu(false);
@@ -437,18 +509,37 @@ export function AdminProductsPage() {
             serializeMultiParam(draftFilters.genders) !== genderKey ||
             serializeMultiParam(draftFilters.brands) !== brandKey ||
             serializeMultiParam(draftFilters.activityCategories) !== categoryKey ||
-            serializeMultiParam(draftFilters.stockStatuses) !== stockKey
+            serializeMultiParam(draftFilters.stockStatuses) !== stockKey ||
+            draftFilters.datePreset !== datePreset ||
+            draftFilters.dateFrom !== dateFrom ||
+            draftFilters.dateTo !== dateTo ||
+            draftFilters.sort !== sortMode
           }
-          onOpen={() =>
+          onOpen={() => {
+            setDateFilterError(null);
             setDraftFilters({
               origins: originFilters,
               genders: genderFilters,
               brands: brandFilters,
               activityCategories: categoryFilters,
               stockStatuses: stockFilters,
-            })
-          }
+              datePreset,
+              dateFrom,
+              dateTo,
+              sort: sortMode,
+            });
+          }}
           onApply={() => {
+            if (
+              draftFilters.datePreset === "custom" &&
+              draftFilters.dateFrom &&
+              draftFilters.dateTo &&
+              draftFilters.dateFrom > draftFilters.dateTo
+            ) {
+              setDateFilterError("From date cannot be after To date.");
+              return;
+            }
+            setDateFilterError(null);
             const next = new URLSearchParams(searchParams);
             const entries: Array<[string, string]> = [
               ["origin", serializeMultiParam(draftFilters.origins)],
@@ -456,6 +547,10 @@ export function AdminProductsPage() {
               ["brand", serializeMultiParam(draftFilters.brands)],
               ["activityCategory", serializeMultiParam(draftFilters.activityCategories)],
               ["stockStatus", serializeMultiParam(draftFilters.stockStatuses)],
+              ["datePreset", draftFilters.datePreset === "all" ? "" : draftFilters.datePreset],
+              ["dateFrom", draftFilters.datePreset === "custom" ? draftFilters.dateFrom : ""],
+              ["dateTo", draftFilters.datePreset === "custom" ? draftFilters.dateTo : ""],
+              ["sort", draftFilters.sort === "default" ? "" : draftFilters.sort],
             ];
             for (const [k, v] of entries) {
               if (v) next.set(k, v);
@@ -464,16 +559,101 @@ export function AdminProductsPage() {
             setSearchParams(next, { replace: true });
           }}
           onReset={() => {
+            setDateFilterError(null);
             setDraftFilters({
               origins: [],
               genders: [],
               brands: [],
               activityCategories: [],
               stockStatuses: [],
+              datePreset: "all",
+              dateFrom: "",
+              dateTo: "",
+              sort: "default",
             });
             setSearchParams({}, { replace: true });
           }}
         >
+          <div className="space-y-1.5">
+            <label htmlFor="products-filter-date-preset" className="font-medium block">
+              Date Added
+            </label>
+            <select
+              id="products-filter-date-preset"
+              data-testid="products-filter-date-preset"
+              value={draftFilters.datePreset}
+              onChange={(e) => {
+                const nextPreset = e.target.value as "all" | "7d" | "30d" | "custom";
+                setDateFilterError(null);
+                setDraftFilters((d) => ({
+                  ...d,
+                  datePreset: nextPreset,
+                  ...(nextPreset !== "custom" ? { dateFrom: "", dateTo: "" } : {}),
+                }));
+              }}
+              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
+            >
+              <option value="all">All Time</option>
+              <option value="7d">Last 7 Days</option>
+              <option value="30d">Last 30 Days</option>
+              <option value="custom">Custom Range</option>
+            </select>
+            {draftFilters.datePreset === "custom" && (
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <label className="block text-[11.5px] text-[var(--text-secondary)]">
+                  <span className="block mb-0.5">From</span>
+                  <input
+                    type="date"
+                    data-testid="products-filter-date-from"
+                    value={draftFilters.dateFrom}
+                    onChange={(e) => {
+                      setDateFilterError(null);
+                      setDraftFilters((d) => ({ ...d, dateFrom: e.target.value }));
+                    }}
+                    className="w-full h-8 px-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px] font-mono-num"
+                  />
+                </label>
+                <label className="block text-[11.5px] text-[var(--text-secondary)]">
+                  <span className="block mb-0.5">To</span>
+                  <input
+                    type="date"
+                    data-testid="products-filter-date-to"
+                    value={draftFilters.dateTo}
+                    onChange={(e) => {
+                      setDateFilterError(null);
+                      setDraftFilters((d) => ({ ...d, dateTo: e.target.value }));
+                    }}
+                    className="w-full h-8 px-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12px] font-mono-num"
+                  />
+                </label>
+              </div>
+            )}
+            {dateFilterError && (
+              <p role="alert" className="text-[11.5px] font-medium text-[var(--status-danger-ink)]">
+                {dateFilterError}
+              </p>
+            )}
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor="products-filter-sort" className="font-medium block">
+              Sort Order
+            </label>
+            <select
+              id="products-filter-sort"
+              data-testid="products-filter-sort"
+              value={draftFilters.sort}
+              onChange={(e) =>
+                setDraftFilters((d) => ({
+                  ...d,
+                  sort: e.target.value as "default" | "recently_added",
+                }))
+              }
+              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px]"
+            >
+              <option value="default">Default</option>
+              <option value="recently_added">Recently Added (Newest first)</option>
+            </select>
+          </div>
           <FilterChecklistGroup
             label="Origin"
             testIdPrefix="products-filter-origin"
@@ -544,6 +724,7 @@ export function AdminProductsPage() {
                   <th className="py-3 px-4 font-semibold">Origin / Fit / Category</th>
                   <th className="py-3 px-4 font-semibold text-right">Base Price</th>
                   <th className="py-3 px-4 font-semibold">Stock Alert</th>
+                  <th className="py-3 px-4 font-semibold whitespace-nowrap">Created Date</th>
                   {canWrite && <th className="py-3 px-4 font-semibold text-right">Actions</th>}
                 </tr>
               </thead>
@@ -586,6 +767,13 @@ export function AdminProductsPage() {
                       <td className="px-4 whitespace-nowrap">
                         <StatusBadge tone={stockSum.tone}>{stockSum.label}</StatusBadge>
                       </td>
+                      <td
+                        data-testid={`product-created-at-${p.skuBaseCode}`}
+                        data-created-at={p.createdAt ?? ""}
+                        className="px-4 font-mono-num tabular-nums text-[12px] text-[var(--text-secondary)] whitespace-nowrap"
+                      >
+                        {p.createdAt ? formatDateWib(p.createdAt, true) : "—"}
+                      </td>
                       {canWrite && (
                         <td className="px-4 text-right whitespace-nowrap">
                           <button
@@ -617,8 +805,8 @@ export function AdminProductsPage() {
 
           <div className="px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-3 text-[12px] text-[var(--text-secondary)]">
             <span className="font-mono-num">
-              Showing {pageStart + 1}–{Math.min(pageStart + rowsPerPage, filtered.length)} of{" "}
-              {filtered.length} products
+              Showing {pageStart + 1}–{Math.min(pageStart + rowsPerPage, sortedFiltered.length)} of{" "}
+              {sortedFiltered.length} products
             </span>
             <div className="flex items-center gap-2">
               <button

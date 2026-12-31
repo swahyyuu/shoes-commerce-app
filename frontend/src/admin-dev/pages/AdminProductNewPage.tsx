@@ -14,7 +14,7 @@ import {
   ValidationSummary,
 } from "@common/components/States";
 import { getProductPriceRange, normalizeColorKey } from "@aus/shared/utils/format";
-import { formatIdr } from "@common/format";
+import { formatDateWib, formatIdr } from "@common/format";
 import {
   decimalInputProps,
   numericInputProps,
@@ -1856,6 +1856,14 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
               <p className="text-[11.5px] text-[var(--text-muted)] truncate">
                 Split media &amp; catalog editor · Option 1B WebP upload · typed CAPSLOCK confirm.
               </p>
+              {activeEditingProduct?.createdAt && (
+                <p
+                  data-testid="product-editor-created-date"
+                  className="text-[11px] text-[var(--text-secondary)] font-mono-num tabular-nums mt-0.5 truncate"
+                >
+                  Created {formatDateWib(activeEditingProduct.createdAt, true)}
+                </p>
+              )}
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <StatusBadge tone="info">Draft auto-saved</StatusBadge>
@@ -1902,6 +1910,14 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
             <p className="text-[13px] text-[var(--text-secondary)]">
               Create or edit master sneaker SKUs with WebP media validation and typed CAPSLOCK confirmation.
             </p>
+            {activeEditingProduct?.createdAt && (
+              <p
+                data-testid="product-editor-created-date"
+                className="text-[12px] text-[var(--text-secondary)] font-mono-num tabular-nums mt-1"
+              >
+                Created {formatDateWib(activeEditingProduct.createdAt, true)}
+              </p>
+            )}
           </div>
           <StatusBadge tone="info">Draft auto-saved (non-sensitive)</StatusBadge>
         </div>

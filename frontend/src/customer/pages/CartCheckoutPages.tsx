@@ -41,6 +41,7 @@ import {
   ValidationSummary,
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
+import { CourierLogo } from "@common/components/CourierLogo";
 import { buildProductPath, formatDateWib, formatIdr } from "@common/format";
 import {
   SEED_COUPONS,
@@ -2169,21 +2170,25 @@ export function CheckoutPage() {
                           type="button"
                           onClick={() => updateCheckoutDraft({ courierTierId: t.id })}
                           aria-pressed={active}
-                          className={`p-3.5 rounded-[var(--radius-md)] border text-left flex items-center justify-between cursor-pointer ${
+                          data-testid={`checkout-courier-option-${t.id}`}
+                          className={`p-3.5 rounded-[var(--radius-md)] border text-left flex items-center justify-between gap-3 cursor-pointer ${
                             active
                               ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)]"
                               : "border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)]"
                           }`}
                         >
-                          <div>
-                            <p className="text-[14px] font-semibold text-[var(--text-primary)]">
-                              {c.courierName} {t.tierName}
-                            </p>
-                            <p className="text-[12px] text-[var(--text-muted)]">
-                              ETA {t.etaMinDays}–{t.etaMaxDays} days
-                            </p>
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <CourierLogo code={c.courierCode} name={c.courierName} size="sm" />
+                            <div className="min-w-0">
+                              <p className="text-[14px] font-semibold text-[var(--text-primary)] truncate">
+                                {c.courierName} {t.tierName}
+                              </p>
+                              <p className="text-[12px] text-[var(--text-muted)]">
+                                ETA {t.etaMinDays}–{t.etaMaxDays} days
+                              </p>
+                            </div>
                           </div>
-                          <span className="font-mono-num text-[14px] font-semibold tabular-nums">
+                          <span className="font-mono-num text-[14px] font-semibold tabular-nums shrink-0">
                             {formatIdr(t.baseRateIdr)}
                           </span>
                         </button>

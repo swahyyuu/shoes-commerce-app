@@ -482,6 +482,8 @@ export const INITIAL_OPS_STAFF: OpsStaffMember[] = SEED_STAFF_PERSONAS.map(
 export interface OpsProduct extends Product {
   isDraft?: boolean;
   deletedAt?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
 }
 
 export interface ReturnPolicy {

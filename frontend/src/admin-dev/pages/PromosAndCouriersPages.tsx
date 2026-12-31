@@ -22,6 +22,7 @@ import {
   StatusBadge,
   ValidationSummary,
 } from "@common/components/States";
+import { CourierLogo } from "@common/components/CourierLogo";
 import { useOps } from "../context/OpsContext";
 import type {
   CouponSettings,
@@ -65,15 +66,6 @@ function wibLocalToIso(localVal: string): string {
   if (!trimmed) return new Date().toISOString();
   const parsed = Date.parse(`${trimmed}:00+07:00`);
   return Number.isFinite(parsed) ? new Date(parsed).toISOString() : new Date().toISOString();
-}
-
-function courierBrandStyle(code: string): { bg: string; fg: string; abbr: string } {
-  const upper = code.toUpperCase();
-  if (upper.includes("ANTERAJA")) return { bg: "#FCE7F3", fg: "#BE185D", abbr: "AA" };
-  if (upper.includes("JNT") || upper.includes("J&T")) return { bg: "#DC2626", fg: "#FFFFFF", abbr: "J&T" };
-  if (upper.includes("JNE")) return { bg: "#EFF6FF", fg: "#1D4ED8", abbr: "JNE" };
-  if (upper.includes("SICEPAT")) return { bg: "#B91C1C", fg: "#FFFFFF", abbr: "SC" };
-  return { bg: "var(--bg-peach-soft)", fg: "var(--text-primary)", abbr: upper.slice(0, 3) };
 }
 
 function formatRegionLabel(region?: string): string {
@@ -2167,7 +2159,10 @@ export function AdminCouriersPage() {
                 c.serviceTiers.map((t) => (
                   <tr key={t.id} className="h-[52px]">
                     <td className="px-4 font-semibold whitespace-nowrap">
-                      {c.courierName} ({c.courierCode})
+                      <span className="inline-flex items-center gap-2.5">
+                        <CourierLogo code={c.courierCode} name={c.courierName} size="sm" />
+                        <span>{c.courierName} ({c.courierCode})</span>
+                      </span>
                     </td>
                     <td className="px-4 whitespace-nowrap">{t.tierName}</td>
                     <td className="px-4 whitespace-nowrap">
@@ -2197,9 +2192,7 @@ export function AdminCouriersPage() {
               No couriers match your filters.
             </p>
           ) : (
-            filtered.map((c) => {
-              const badge = courierBrandStyle(c.courierCode);
-              return (
+            filtered.map((c) => (
                 <article
                   key={c.id}
                   className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 flex flex-col justify-between gap-4"
@@ -2207,13 +2200,7 @@ export function AdminCouriersPage() {
                   <div className="space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-3 min-w-0">
-                        <span
-                          aria-hidden="true"
-                          className="w-9 h-9 rounded-[var(--radius-sm)] font-bold text-[11px] inline-flex items-center justify-center shrink-0 border border-[var(--border-subtle)]"
-                          style={{ backgroundColor: badge.bg, color: badge.fg }}
-                        >
-                          {badge.abbr}
-                        </span>
+                        <CourierLogo code={c.courierCode} name={c.courierName} size="md" />
                         <h2 className="text-[16px] font-bold truncate">
                           {c.courierName} ({c.courierCode})
                         </h2>
@@ -2262,8 +2249,7 @@ export function AdminCouriersPage() {
                     </span>
                   </div>
                 </article>
-              );
-            })
+            ))
           )}
         </div>
       )}
@@ -2307,6 +2293,7 @@ export function AdminCouriersPage() {
                 {activeOptions.slice(0, 6).map((o) => (
                   <div key={o.key} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-[13px]">
                     <div className="flex flex-wrap items-center gap-2">
+                      <CourierLogo code={o.courierCode} name={o.courierName} size="sm" />
                       <span className="font-semibold text-[var(--text-primary)]">
                         {o.courierName} {o.tierName}
                       </span>
