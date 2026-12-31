@@ -374,7 +374,16 @@ export function OpsProvider({ children }: { children: ReactNode }) {
   const [returnPolicy, setReturnPolicy] = useState<ReturnPolicy>(DEFAULT_RETURN_POLICY);
   const [coupons, setCoupons] = useState<OpsCoupon[]>(liveMode ? [] : SEED_COUPONS);
   const [couponSettings, setCouponSettings] = useState<CouponSettings>(DEFAULT_COUPON_SETTINGS);
-  const [couriers, setCouriers] = useState<OpsCourier[]>(liveMode ? [] : SEED_COURIERS);
+  const [couriers, setCouriers] = useState<OpsCourier[]>(() =>
+    liveMode
+      ? []
+      : SEED_COURIERS.map((c) => ({
+          ...c,
+          storefrontStatus: c.storefrontStatus ?? "live",
+          deletedAt: null,
+          unpublishedChanges: null,
+        }))
+  );
   const [shippingRules, setShippingRules] = useState<ShippingRules>(DEFAULT_SHIPPING_RULES);
   const [defaultShoeBox, setDefaultShoeBox] = useState<DefaultShoeBox>(DEFAULT_SHOE_BOX);
   const [flashSales, setFlashSales] = useState<OpsFlashSale[]>(

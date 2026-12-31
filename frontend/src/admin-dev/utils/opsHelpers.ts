@@ -297,3 +297,96 @@ export function classifyProductImageUploadError(err: unknown): string {
     ? rawMsg
     : "Product image upload failed. Please try again.";
 }
+
+export type CourierLifecycleStatus = "pending_approval" | "live" | "paused" | "archived";
+
+export interface CourierLifecycleLike {
+  isActive: boolean;
+  storefrontStatus?: "pending_approval" | "live" | "paused";
+  deletedAt?: string | null;
+  unpublishedChanges?: Record<string, unknown> | null;
+}
+
+export function getCourierLifecycleStatus(c: CourierLifecycleLike): CourierLifecycleStatus {
+  if (c.deletedAt) return "archived";
+  if (c.storefrontStatus === "pending_approval") return "pending_approval";
+  if (c.storefrontStatus === "paused") return "paused";
+  if (c.storefrontStatus === "live") return c.isActive ? "live" : "paused";
+  return c.isActive ? "live" : "paused";
+}
+
+export function getCourierLifecycleMeta(status: CourierLifecycleStatus): {
+  label: string;
+  tone: "success" | "warning" | "neutral" | "danger";
+} {
+  switch (status) {
+    case "live":
+      return { label: "Live on Checkout", tone: "success" };
+    case "pending_approval":
+      return { label: "Pending Approval", tone: "warning" };
+    case "archived":
+      return { label: "Soft-Deleted", tone: "danger" };
+    default:
+      return { label: "Paused", tone: "neutral" };
+  }
+}
+
+export function hasUnpublishedCourierChanges(c: CourierLifecycleLike): boolean {
+  return Boolean(
+    !c.deletedAt &&
+      c.unpublishedChanges &&
+      typeof c.unpublishedChanges === "object" &&
+      Object.keys(c.unpublishedChanges).length > 0
+  );
+}
+
+export function countLiveCheckoutCouriers(list: CourierLifecycleLike[]): number {
+  return list.filter((c) => getCourierLifecycleStatus(c) === "live").length;
+}
+
+export function applyStagedCourierChanges<
+  T extends {
+    courierName: string;
+    trackingUrlTemplate?: string;
+    coverageRegion?: "nationwide" | "java_bali" | "jabodetabek";
+    trackingMode?: "auto_awb" | "manual_awb";
+    priority?: number;
+    notes?: string | null;
+    serviceTiers: Array<{
+      id: string;
+      tierName: string;
+      pricingMode: "flat_idr" | "per_kg_idr";
+      baseRateIdr: number;
+      etaMinDays: number;
+      etaMaxDays: number;
+      isActive: boolean;
+    }>;
+    unpublishedChanges?: Record<string, unknown> | null;
+  },
+>(courier: T): T {
+  const staged = courier.unpublishedChanges;
+  if (!staged || typeof staged !== "object") return courier;
+  return {
+    ...courier,
+    courierName:
+      typeof staged.courierName === "string" ? staged.courierName : courier.courierName,
+    trackingUrlTemplate:
+      "trackingUrlTemplate" in staged
+        ? ((staged.trackingUrlTemplate as string | undefined) ?? undefined)
+        : courier.trackingUrlTemplate,
+    coverageRegion:
+      typeof staged.coverageRegion === "string"
+        ? (staged.coverageRegion as T["coverageRegion"])
+        : courier.coverageRegion,
+    trackingMode:
+      typeof staged.trackingMode === "string"
+        ? (staged.trackingMode as T["trackingMode"])
+        : courier.trackingMode,
+    priority: typeof staged.priority === "number" ? staged.priority : courier.priority,
+    notes: "notes" in staged ? (staged.notes as string | null) : courier.notes,
+    serviceTiers: Array.isArray(staged.serviceTiers)
+      ? (staged.serviceTiers as T["serviceTiers"])
+      : courier.serviceTiers,
+    unpublishedChanges: null,
+  };
+}

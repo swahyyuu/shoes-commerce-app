@@ -627,6 +627,30 @@ export const opsLiveApi = {
       typedConfirmationToken,
       body: JSON.stringify({ ...payload, typedConfirmationToken }),
     }),
+  applyCourier: (courierId: string, typedConfirmationToken: string) =>
+    opsJson<{ courier: Record<string, unknown> }>(`/couriers/${encodeURIComponent(courierId)}/apply`, {
+      method: "POST",
+      typedConfirmationToken,
+      body: JSON.stringify({ typedConfirmationToken }),
+    }),
+  pauseCourier: (courierId: string, typedConfirmationToken: string) =>
+    opsJson<{ courier: Record<string, unknown> }>(`/couriers/${encodeURIComponent(courierId)}/pause`, {
+      method: "POST",
+      typedConfirmationToken,
+      body: JSON.stringify({ typedConfirmationToken }),
+    }),
+  deleteCourier: (courierId: string, typedConfirmationToken: string) =>
+    opsJson<{ courier: Record<string, unknown> }>(`/couriers/${encodeURIComponent(courierId)}`, {
+      method: "DELETE",
+      typedConfirmationToken,
+      body: JSON.stringify({ typedConfirmationToken }),
+    }),
+  restoreCourier: (courierId: string, typedConfirmationToken: string) =>
+    opsJson<{ courier: Record<string, unknown> }>(`/couriers/${encodeURIComponent(courierId)}/restore`, {
+      method: "POST",
+      typedConfirmationToken,
+      body: JSON.stringify({ typedConfirmationToken }),
+    }),
   bulkUpdateCourierRates: (
     updates: Array<{ tierId: string; baseRateIdr: number }>,
     typedConfirmationToken: string

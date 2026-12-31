@@ -48,9 +48,14 @@ import {
   downloadBlobFile,
 } from "../utils/reportExport";
 import {
+  countLiveCheckoutCouriers,
   formatShoeBoxLabel,
   getCouponStatus,
+  getCourierLifecycleMeta,
+  getCourierLifecycleStatus,
   getWibDaysLeft,
+  hasUnpublishedCourierChanges,
+  applyStagedCourierChanges,
 } from "../utils/opsHelpers";
 
 function toDatetimeLocalValue(iso: string): string {
@@ -1817,14 +1822,23 @@ export function AdminCouponsPage() {
   );
 }
 // ============================================================================
-// 3. INDONESIAN SHIPPING COURIERS — READ-ONLY OVERVIEW (v1.8.0 FR-180-07)
-//    All courier toggles, rates, tiers & Default Shoe Box live in /admin/settings?tab=couriers
+// 3. INDONESIAN SHIPPING COURIERS — ROLLOUT & DOUBLE-CONFIRMATION CONSOLE (v1.12.0 W5)
+//    Add/Edit/Soft-Delete live in /admin/settings?tab=couriers; rollout actions run here.
 // ============================================================================
-type CourierTab = "all" | "active" | "inactive" | "rates";
+type CourierTab = "all" | "active" | "pending" | "inactive" | "archived" | "rates";
 
 export function AdminCouriersPage() {
-  const { role, couriers, shippingRules, defaultShoeBox } = useOps();
-  const canManageInSettings = role === "admin_manager" || role === "developer";
+  const {
+    liveMode,
+    role,
+    staffUser,
+    couriers,
+    saveCourier,
+    refreshCouriers,
+    shippingRules,
+    defaultShoeBox,
+  } = useOps();
+  const canManageRollout = role === "admin_manager" || role === "developer";
   const boxLabel = formatShoeBoxLabel(defaultShoeBox);
 
   const [activeTab, setActiveTab] = useState<CourierTab>("all");
@@ -1839,45 +1853,69 @@ export function AdminCouriersPage() {
     statuses: string[];
     sort: "priority" | "name" | "cheapest";
   }>({ regions: [], trackings: [], statuses: [], sort: "priority" });
+  const [actionToast, setActionToast] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [rolloutConfirm, setRolloutConfirm] = useState<{
+    action: "apply" | "apply_changes" | "pause" | "restore";
+    courier: (typeof couriers)[number];
+  } | null>(null);
 
-  const counts = useMemo(
-    () => ({
-      all: couriers.length,
-      active: couriers.filter((c) => c.isActive).length,
-      inactive: couriers.filter((c) => !c.isActive).length,
-      rates: couriers.reduce((s, c) => s + c.serviceTiers.length, 0),
-    }),
+  const nonDeletedCouriers = useMemo(
+    () => couriers.filter((c) => getCourierLifecycleStatus(c) !== "archived"),
     [couriers]
   );
 
+  const counts = useMemo(
+    () => ({
+      all: nonDeletedCouriers.length,
+      active: nonDeletedCouriers.filter((c) => getCourierLifecycleStatus(c) === "live").length,
+      pending: nonDeletedCouriers.filter((c) => getCourierLifecycleStatus(c) === "pending_approval").length,
+      inactive: nonDeletedCouriers.filter((c) => getCourierLifecycleStatus(c) === "paused").length,
+      archived: couriers.filter((c) => getCourierLifecycleStatus(c) === "archived").length,
+      rates: nonDeletedCouriers.reduce((s, c) => s + c.serviceTiers.length, 0),
+    }),
+    [couriers, nonDeletedCouriers]
+  );
+
+  const liveCourierCount = useMemo(() => countLiveCheckoutCouriers(couriers), [couriers]);
+
   const kpis = useMemo(() => {
-    const activeTiers = couriers
-      .filter((c) => c.isActive)
+    const activeTiers = nonDeletedCouriers
+      .filter((c) => getCourierLifecycleStatus(c) === "live")
       .flatMap((c) => c.serviceTiers.filter((t) => t.isActive));
     const avgEta =
       activeTiers.length > 0
         ? activeTiers.reduce((s, t) => s + (t.etaMinDays + t.etaMaxDays) / 2, 0) /
           activeTiers.length
         : 0;
-    const autoAwbCount = couriers.filter(
+    const autoAwbCount = nonDeletedCouriers.filter(
       (c) => (c.trackingMode ?? "auto_awb") === "auto_awb"
     ).length;
     return {
       activeCouriers: counts.active,
       activeTiers: activeTiers.length,
       avgEta: avgEta.toFixed(1),
-      autoAwbLabel: `${autoAwbCount} / ${couriers.length}`,
+      autoAwbLabel: `${autoAwbCount} / ${nonDeletedCouriers.length}`,
     };
-  }, [couriers, counts.active]);
+  }, [nonDeletedCouriers, counts.active]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = couriers.filter((c) => {
-      if (activeTab === "active" && !c.isActive) return false;
-      if (activeTab === "inactive" && c.isActive) return false;
+      const lc = getCourierLifecycleStatus(c);
+      if (activeTab === "archived") {
+        if (lc !== "archived") return false;
+      } else {
+        if (lc === "archived") return false;
+        if (activeTab === "active" && lc !== "live") return false;
+        if (activeTab === "pending" && lc !== "pending_approval") return false;
+        if (activeTab === "inactive" && lc !== "paused") return false;
+      }
       if (courierStatusFilters.length > 0) {
-        const st = c.isActive ? "active" : "inactive";
-        if (!courierStatusFilters.includes(st)) return false;
+        const legacyMatch =
+          (courierStatusFilters.includes("active") && lc === "live") ||
+          (courierStatusFilters.includes("inactive") && lc !== "live");
+        if (!courierStatusFilters.includes(lc) && !legacyMatch) return false;
       }
       if (
         regionFilters.length > 0 &&
@@ -1919,11 +1957,11 @@ export function AdminCouriersPage() {
           Indonesian Shipping Couriers
         </h1>
         <p className="text-[13px] text-[var(--text-secondary)]">
-          Read-only overview of active shipping providers, service tiers, and baseline parcel settings for nationwide checkout.
-          {canManageInSettings && (
+          Approve, publish, pause, and restore shipping providers for nationwide checkout with typed double-confirmation.
+          {canManageRollout && (
             <>
               {" "}
-              To edit couriers, rates, or the default shoe box, go to{" "}
+              To add, edit, or soft-delete couriers, rates, or the default shoe box, go to{" "}
               <Link to="/admin/settings?tab=couriers" className="brand-link font-semibold hover:underline">
                 Management &amp; Audit → Shipping Courier
               </Link>
@@ -1932,6 +1970,17 @@ export function AdminCouriersPage() {
           )}
         </p>
       </div>
+
+      {actionToast && (
+        <p
+          role="status"
+          data-testid="couriers-action-toast"
+          className="rounded-[var(--radius-md)] border border-[var(--status-success-ink)]/30 bg-[var(--status-success-bg)] px-3.5 py-2 text-[12.5px] font-medium text-[var(--status-success-ink)]"
+        >
+          {actionToast}
+        </p>
+      )}
+      {actionError && <ValidationSummary errors={[actionError]} />}
 
       {/* Logistics Config Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3 text-[12.5px]">
@@ -2005,8 +2054,10 @@ export function AdminCouriersPage() {
           {(
             [
               { id: "all", label: `All Providers (${counts.all})` },
-              { id: "active", label: `Active (${counts.active})` },
-              { id: "inactive", label: `Inactive (${counts.inactive})` },
+              { id: "active", label: `Live on Checkout (${counts.active})` },
+              { id: "pending", label: `Pending Approval (${counts.pending})` },
+              { id: "inactive", label: `Paused (${counts.inactive})` },
+              { id: "archived", label: `Archived (${counts.archived})` },
               { id: "rates", label: "Service Rates" },
             ] as const
           ).map((tab) => {
@@ -2093,8 +2144,10 @@ export function AdminCouriersPage() {
               selected={draftCourierFilters.statuses}
               onChange={(statuses) => setDraftCourierFilters((d) => ({ ...d, statuses }))}
               options={[
-                { value: "active", label: "Active" },
-                { value: "inactive", label: "Inactive" },
+                { value: "live", label: "Live on Checkout" },
+                { value: "pending_approval", label: "Pending Approval" },
+                { value: "paused", label: "Paused" },
+                { value: "archived", label: "Archived" },
               ]}
             />
             <FilterChecklistGroup
@@ -2192,9 +2245,15 @@ export function AdminCouriersPage() {
               No couriers match your filters.
             </p>
           ) : (
-            filtered.map((c) => (
+            filtered.map((c) => {
+              const lifecycle = getCourierLifecycleStatus(c);
+              const meta = getCourierLifecycleMeta(lifecycle);
+              const hasUnpublished = hasUnpublishedCourierChanges(c);
+              const isLastLive = lifecycle === "live" && liveCourierCount <= 1;
+              return (
                 <article
                   key={c.id}
+                  data-testid={`courier-card-${c.courierCode}`}
                   className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 flex flex-col justify-between gap-4"
                 >
                   <div className="space-y-4">
@@ -2205,11 +2264,15 @@ export function AdminCouriersPage() {
                           {c.courierName} ({c.courierCode})
                         </h2>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <StatusBadge tone={c.isActive ? "success" : "neutral"}>
-                          {c.isActive ? "Active" : "Inactive"}
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <StatusBadge tone={meta.tone}>
+                          {meta.label}
                         </StatusBadge>
-                        <StatusBadge tone="info">API Connected</StatusBadge>
+                        {hasUnpublished && (
+                          <span data-testid={`courier-unpublished-badge-${c.courierCode}`}>
+                            <StatusBadge tone="warning">Unpublished changes</StatusBadge>
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -2228,8 +2291,8 @@ export function AdminCouriersPage() {
                             <span className="font-mono-num font-bold text-[var(--text-primary)]">
                               {formatIdr(t.baseRateIdr)}
                             </span>
-                            <StatusBadge tone={c.isActive && t.isActive ? "success" : "neutral"}>
-                              {c.isActive && t.isActive ? "On" : "Off"}
+                            <StatusBadge tone={lifecycle === "live" && t.isActive ? "success" : "neutral"}>
+                              {lifecycle === "live" && t.isActive ? "On" : "Off"}
                             </StatusBadge>
                           </div>
                         </div>
@@ -2237,19 +2300,86 @@ export function AdminCouriersPage() {
                     </div>
                   </div>
 
-                  <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-[12px]">
-                    <span className="text-[var(--text-muted)]">
-                      {(c.trackingMode ?? "auto_awb") === "auto_awb"
-                        ? "Auto-AWB active"
-                        : "Manual AWB"}{" "}
-                      · {c.notes ?? formatRegionLabel(c.coverageRegion)}
-                    </span>
-                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                      Priority #{c.priority ?? 10}
-                    </span>
+                  <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5 text-[12px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[var(--text-muted)]">
+                        {(c.trackingMode ?? "auto_awb") === "auto_awb"
+                          ? "Auto-AWB active"
+                          : "Manual AWB"}{" "}
+                        · {c.notes ?? formatRegionLabel(c.coverageRegion)}
+                      </span>
+                      <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                        Priority #{c.priority ?? 10}
+                      </span>
+                    </div>
+
+                    {canManageRollout && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {(lifecycle === "pending_approval" || lifecycle === "paused") && (
+                            <button
+                              type="button"
+                              data-testid={`courier-apply-btn-${c.courierCode}`}
+                              onClick={() => setRolloutConfirm({ action: "apply", courier: c })}
+                              className="h-8 px-3 rounded-[var(--radius-sm)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12px] font-semibold cursor-pointer transition-none"
+                            >
+                              Apply to Checkout
+                            </button>
+                          )}
+                          {lifecycle === "live" && hasUnpublished && (
+                            <button
+                              type="button"
+                              data-testid={`courier-apply-changes-btn-${c.courierCode}`}
+                              onClick={() => setRolloutConfirm({ action: "apply_changes", courier: c })}
+                              className="h-8 px-3 rounded-[var(--radius-sm)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12px] font-semibold cursor-pointer transition-none"
+                            >
+                              Apply Changes
+                            </button>
+                          )}
+                          {lifecycle === "live" && (
+                            <button
+                              type="button"
+                              data-testid={`courier-pause-btn-${c.courierCode}`}
+                              disabled={isLastLive}
+                              title={
+                                isLastLive
+                                  ? "At least one live courier must remain active for Customer Checkout."
+                                  : undefined
+                              }
+                              onClick={() => {
+                                if (isLastLive) return;
+                                setRolloutConfirm({ action: "pause", courier: c });
+                              }}
+                              className="h-8 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer transition-none"
+                            >
+                              Pause from Checkout
+                            </button>
+                          )}
+                          {lifecycle === "archived" && (
+                            <button
+                              type="button"
+                              data-testid={`courier-restore-btn-${c.courierCode}`}
+                              onClick={() => setRolloutConfirm({ action: "restore", courier: c })}
+                              className="h-8 px-3 rounded-[var(--radius-sm)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12px] font-semibold cursor-pointer transition-none"
+                            >
+                              Restore
+                            </button>
+                          )}
+                        </div>
+                        {isLastLive && (
+                          <span
+                            data-testid={`courier-min-one-hint-${c.courierCode}`}
+                            className="text-[11px] font-medium text-[var(--status-warning-ink)]"
+                          >
+                            Minimum 1 live courier required
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </article>
-            ))
+              );
+            })
           )}
         </div>
       )}
@@ -2268,7 +2398,7 @@ export function AdminCouriersPage() {
           </div>
           {(() => {
             const activeOptions = couriers
-              .filter((c) => c.isActive)
+              .filter((c) => getCourierLifecycleStatus(c) === "live")
               .flatMap((c) =>
                 c.serviceTiers
                   .filter((t) => t.isActive)
@@ -2310,6 +2440,138 @@ export function AdminCouriersPage() {
             );
           })()}
         </section>
+      )}
+
+      {rolloutConfirm && (
+        <TypedConfirmCrudModal
+          open
+          onClose={() => setRolloutConfirm(null)}
+          risk={rolloutConfirm.action === "pause" ? "destructive" : "standard"}
+          title={
+            rolloutConfirm.action === "apply"
+              ? `Apply to Checkout · ${rolloutConfirm.courier.courierName}`
+              : rolloutConfirm.action === "apply_changes"
+                ? `Apply Unpublished Changes · ${rolloutConfirm.courier.courierName}`
+                : rolloutConfirm.action === "pause"
+                  ? `Pause from Checkout · ${rolloutConfirm.courier.courierName}`
+                  : `Restore Courier · ${rolloutConfirm.courier.courierName}`
+          }
+          description={
+            rolloutConfirm.action === "restore"
+              ? "Restores this courier strictly to Pending Approval (not directly live on Customer Checkout)."
+              : rolloutConfirm.action === "pause"
+                ? "Removes this courier from Customer Checkout. Existing and in-flight orders keep their courier snapshot."
+                : rolloutConfirm.action === "apply_changes"
+                  ? "Publishes staged Unpublished changes to Customer Checkout and clears the staged snapshot."
+                  : "Publishes this courier to live Customer Checkout immediately."
+          }
+          expectedToken={
+            rolloutConfirm.action === "pause"
+              ? `PAUSE ${rolloutConfirm.courier.courierCode}`
+              : rolloutConfirm.action === "restore"
+                ? `RESTORE ${rolloutConfirm.courier.courierCode}`
+                : `APPLY ${rolloutConfirm.courier.courierCode}`
+          }
+          diffs={[
+            {
+              field: "storefrontStatus",
+              before: getCourierLifecycleStatus(rolloutConfirm.courier),
+              after:
+                rolloutConfirm.action === "pause"
+                  ? "paused"
+                  : rolloutConfirm.action === "restore"
+                    ? "pending_approval"
+                    : "live",
+            },
+          ]}
+          onConfirm={async (tok) => {
+            const { action, courier } = rolloutConfirm;
+            setActionError(null);
+            try {
+              if (liveMode) {
+                if (action === "apply" || action === "apply_changes") {
+                  await opsLiveApi.applyCourier(courier.id, tok);
+                } else if (action === "pause") {
+                  await opsLiveApi.pauseCourier(courier.id, tok);
+                } else {
+                  await opsLiveApi.restoreCourier(courier.id, tok);
+                }
+                await refreshCouriers();
+              } else if (staffUser) {
+                if (action === "apply" || action === "apply_changes") {
+                  const merged = applyStagedCourierChanges(courier);
+                  saveCourier(
+                    {
+                      ...merged,
+                      isActive: true,
+                      storefrontStatus: "live",
+                      deletedAt: null,
+                      unpublishedChanges: null,
+                      approvedByStaffId: staffUser.id,
+                      approvedAt: new Date().toISOString(),
+                    },
+                    createAuditEntry(
+                      "couriers",
+                      action === "apply_changes"
+                        ? "COURIER_CHANGES_APPLIED"
+                        : "COURIER_APPLIED_TO_CHECKOUT",
+                      staffUser,
+                      courier.courierCode,
+                      getCourierLifecycleStatus(courier),
+                      "live"
+                    )
+                  );
+                } else if (action === "pause") {
+                  if (countLiveCheckoutCouriers(couriers) <= 1) {
+                    setActionError(
+                      "At least one live courier must remain active for Customer Checkout (MIN_ONE_ACTIVE_COURIER)."
+                    );
+                    return;
+                  }
+                  saveCourier(
+                    { ...courier, isActive: false, storefrontStatus: "paused" },
+                    createAuditEntry(
+                      "couriers",
+                      "COURIER_PAUSED",
+                      staffUser,
+                      courier.courierCode,
+                      "live",
+                      "paused"
+                    )
+                  );
+                } else {
+                  saveCourier(
+                    {
+                      ...courier,
+                      isActive: true,
+                      deletedAt: null,
+                      storefrontStatus: "pending_approval",
+                    },
+                    createAuditEntry(
+                      "couriers",
+                      "COURIER_RESTORED",
+                      staffUser,
+                      courier.courierCode,
+                      "archived",
+                      "pending_approval"
+                    )
+                  );
+                }
+              }
+              setActionToast(
+                action === "restore"
+                  ? `${courier.courierName} restored to Pending Approval.`
+                  : action === "pause"
+                    ? `${courier.courierName} paused from Customer Checkout.`
+                    : action === "apply_changes"
+                      ? `Published updated settings for ${courier.courierName} to Customer Checkout.`
+                      : `${courier.courierName} is now Live on Checkout.`
+              );
+            } catch (err) {
+              setActionError(err instanceof Error ? err.message : "Courier action failed.");
+            }
+          }}
+        />
       )}
     </div>
   );

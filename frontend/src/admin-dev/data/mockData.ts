@@ -927,6 +927,12 @@ export interface OpsCourier extends Courier {
   trackingMode?: "auto_awb" | "manual_awb";
   priority?: number;
   notes?: string | null;
+  storefrontStatus?: "pending_approval" | "live" | "paused";
+  deletedAt?: string | null;
+  unpublishedChanges?: Record<string, unknown> | null;
+  approvedByStaffId?: string | null;
+  approvedAt?: string | null;
+  updatedAt?: string | null;
 }
 
 export interface ShippingRules {

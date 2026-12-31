@@ -68,6 +68,12 @@ interface CourierRow {
   courier_code: string;
   courier_name: string;
   is_active: boolean;
+  storefront_status: "pending_approval" | "live" | "paused";
+  deleted_at: Date | null;
+  unpublished_changes_json: Record<string, unknown> | null;
+  approved_by_staff_id: string | null;
+  approved_at: Date | null;
+  updated_at: Date | null;
   tracking_url_template: string | null;
 }
 
@@ -90,7 +96,7 @@ export class EditableDbCourierAdapter implements IShippingCourierAdapter {
     const activeOnly = opts.activeOnly ?? false;
     const crrRes = await this.pool.query<CourierRow>(
       activeOnly
-        ? "SELECT * FROM commerce.couriers WHERE is_active = TRUE ORDER BY courier_name ASC"
+        ? "SELECT * FROM commerce.couriers WHERE storefront_status = 'live' AND is_active = TRUE AND deleted_at IS NULL ORDER BY courier_name ASC"
         : "SELECT * FROM commerce.couriers ORDER BY courier_name ASC"
     );
     if (crrRes.rows.length === 0) return [];
@@ -127,6 +133,12 @@ export class EditableDbCourierAdapter implements IShippingCourierAdapter {
       courierCode: c.courier_code,
       courierName: c.courier_name,
       isActive: c.is_active,
+      storefrontStatus: c.storefront_status ?? (c.is_active ? "live" : "paused"),
+      deletedAt: c.deleted_at ? new Date(c.deleted_at).toISOString() : null,
+      unpublishedChanges: c.unpublished_changes_json ?? null,
+      approvedByStaffId: c.approved_by_staff_id ?? null,
+      approvedAt: c.approved_at ? new Date(c.approved_at).toISOString() : null,
+      updatedAt: c.updated_at ? new Date(c.updated_at).toISOString() : null,
       ...(c.tracking_url_template ? { trackingUrlTemplate: c.tracking_url_template } : {}),
       serviceTiers: tiersByCourier.get(c.id) ?? [],
     }));

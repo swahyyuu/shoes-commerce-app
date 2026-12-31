@@ -55,9 +55,9 @@ const ServiceTierInputSchema = z
     id: z.string().min(8).max(40).optional(),
     tierName: z.string().trim().min(1).max(40),
     pricingMode: z.enum(["flat_idr", "per_kg_idr"]),
-    baseRateIdr: z.number().int().nonnegative(),
-    etaMinDays: z.number().int().min(1),
-    etaMaxDays: z.number().int().min(1),
+    baseRateIdr: strictNumberSchema("Base rate (IDR)", { int: true, min: 0 }),
+    etaMinDays: strictNumberSchema("Min ETA days", { int: true, min: 1 }),
+    etaMaxDays: strictNumberSchema("Max ETA days", { int: true, min: 1 }),
     isActive: z.boolean().default(true),
   })
   .refine((t) => t.etaMaxDays >= t.etaMinDays, {
@@ -687,7 +687,18 @@ export async function registerOpsCatalogPromosRoutes(
         tracking_mode: string | null;
         priority: number | null;
         notes: string | null;
-      }>("SELECT id, coverage_region, tracking_mode, priority, notes FROM commerce.couriers"),
+        storefront_status: "pending_approval" | "live" | "paused";
+        deleted_at: Date | null;
+        unpublished_changes_json: Record<string, unknown> | null;
+        approved_by_staff_id: string | null;
+        approved_at: Date | null;
+        updated_at: Date | null;
+      }>(
+        `SELECT id, coverage_region, tracking_mode, priority, notes,
+                storefront_status, deleted_at, unpublished_changes_json,
+                approved_by_staff_id, approved_at, updated_at
+         FROM commerce.couriers`
+      ),
     ]);
     const metaById = new Map(metaRes.rows.map((r) => [r.id, r]));
     const enriched = couriers
@@ -699,17 +710,25 @@ export async function registerOpsCatalogPromosRoutes(
           trackingMode: meta?.tracking_mode ?? "auto_awb",
           priority: meta?.priority ?? 10,
           notes: meta?.notes ?? null,
+          storefrontStatus: meta?.storefront_status ?? c.storefrontStatus ?? "pending_approval",
+          deletedAt: meta?.deleted_at ? new Date(meta.deleted_at).toISOString() : null,
+          unpublishedChanges: meta?.unpublished_changes_json ?? null,
+          approvedByStaffId: meta?.approved_by_staff_id ?? null,
+          approvedAt: meta?.approved_at ? new Date(meta.approved_at).toISOString() : null,
+          updatedAt: meta?.updated_at ? new Date(meta.updated_at).toISOString() : null,
         };
       })
       .filter((c) => {
         if (regionFilter && !regionFilter.includes(c.coverageRegion)) return false;
         if (trackingFilter && !trackingFilter.includes(c.trackingMode)) return false;
         if (statusFilter) {
-          const isActive = Boolean((c as { isActive?: boolean }).isActive ?? true);
-          const wantedActive = statusFilter.includes("active");
-          const wantedInactive = statusFilter.includes("inactive");
-          if (wantedActive && !wantedInactive && !isActive) return false;
-          if (wantedInactive && !wantedActive && isActive) return false;
+          const isDeleted = Boolean(c.deletedAt);
+          const derived = isDeleted ? "archived" : c.storefrontStatus;
+          const legacyActive = !isDeleted && c.isActive && c.storefrontStatus === "live";
+          const matchesDerived = statusFilter.includes(derived);
+          const matchesLegacyActive = statusFilter.includes("active") && legacyActive;
+          const matchesLegacyInactive = statusFilter.includes("inactive") && !legacyActive;
+          if (!matchesDerived && !matchesLegacyActive && !matchesLegacyInactive) return false;
         }
         return true;
       })
@@ -801,15 +820,79 @@ export async function registerOpsCatalogPromosRoutes(
     try {
       await client.query("BEGIN");
       const updatedTierIds: string[] = [];
+      const stagedTierUpdates = new Map<string, Array<{ tierId: string; baseRateIdr: number }>>();
       for (const item of body.updates) {
-        const res = await client.query<{ id: string }>(
-          `UPDATE commerce.courier_service_tiers
-           SET base_rate_idr = $2
-           WHERE id = $1
-           RETURNING id`,
-          [item.tierId, item.baseRateIdr]
+        const tierLookup = await client.query<{
+          tier_id: string;
+          courier_id: string;
+          courier_code: string;
+          storefront_status: "pending_approval" | "live" | "paused";
+          deleted_at: Date | null;
+          unpublished_changes_json: Record<string, unknown> | null;
+        }>(
+          `SELECT t.id AS tier_id, c.id AS courier_id, c.courier_code,
+                  c.storefront_status, c.deleted_at, c.unpublished_changes_json
+           FROM commerce.courier_service_tiers t
+           JOIN commerce.couriers c ON c.id = t.courier_id
+           WHERE t.id = $1
+           FOR UPDATE OF c`,
+          [item.tierId]
         );
-        if (res.rows[0]) updatedTierIds.push(res.rows[0].id);
+        const row = tierLookup.rows[0];
+        if (!row) continue;
+        if (row.deleted_at) {
+          throw new AppError(409, "COURIER_SOFT_DELETED", `Courier "${row.courier_code}" is archived. Restore it before updating rates.`);
+        }
+        if (row.storefront_status === "live") {
+          const list = stagedTierUpdates.get(row.courier_id) ?? [];
+          list.push(item);
+          stagedTierUpdates.set(row.courier_id, list);
+          updatedTierIds.push(row.tier_id);
+        } else {
+          await client.query(
+            `UPDATE commerce.courier_service_tiers
+             SET base_rate_idr = $2
+             WHERE id = $1`,
+            [row.tier_id, item.baseRateIdr]
+          );
+          updatedTierIds.push(row.tier_id);
+        }
+      }
+      for (const [courierId, rateChanges] of stagedTierUpdates.entries()) {
+        const crrRes = await client.query<{
+          unpublished_changes_json: Record<string, unknown> | null;
+        }>("SELECT unpublished_changes_json FROM commerce.couriers WHERE id = $1 FOR UPDATE", [courierId]);
+        const tierRows = await client.query<{
+          id: string;
+          tier_name: string;
+          pricing_mode: "flat_idr" | "per_kg_idr";
+          base_rate_idr: string | number;
+          eta_min_days: number;
+          eta_max_days: number;
+          is_active: boolean;
+        }>("SELECT * FROM commerce.courier_service_tiers WHERE courier_id = $1 ORDER BY base_rate_idr ASC", [courierId]);
+        const prevStaged = crrRes.rows[0]?.unpublished_changes_json ?? {};
+        const prevStagedTiers = Array.isArray(prevStaged.serviceTiers)
+          ? (prevStaged.serviceTiers as Array<Record<string, unknown>>)
+          : tierRows.rows.map((t) => ({
+              id: t.id,
+              tierName: t.tier_name,
+              pricingMode: t.pricing_mode,
+              baseRateIdr: Number(t.base_rate_idr),
+              etaMinDays: t.eta_min_days,
+              etaMaxDays: t.eta_max_days,
+              isActive: t.is_active,
+            }));
+        const rateMap = new Map(rateChanges.map((r) => [r.tierId, r.baseRateIdr]));
+        const nextStagedTiers = prevStagedTiers.map((t) =>
+          typeof t.id === "string" && rateMap.has(t.id)
+            ? { ...t, baseRateIdr: rateMap.get(t.id)! }
+            : t
+        );
+        await client.query(
+          "UPDATE commerce.couriers SET unpublished_changes_json = $2::jsonb, updated_at = NOW() WHERE id = $1",
+          [courierId, JSON.stringify({ ...prevStaged, serviceTiers: nextStagedTiers })]
+        );
       }
       if (updatedTierIds.length === 0) {
         throw new AppError(404, "TIER_NOT_FOUND", "No matching courier service tiers found");
@@ -817,15 +900,15 @@ export async function registerOpsCatalogPromosRoutes(
       await appendAuditLog(client, {
         actorId: staff.id,
         actorRole: staff.role,
-        eventType: "COURIER_RATES_BULK_UPDATED",
+        eventType: stagedTierUpdates.size > 0 ? "COURIER_RATES_STAGED" : "COURIER_RATES_BULK_UPDATED",
         targetType: "courier_service_tiers",
         targetId: `BULK:${updatedTierIds.length}`,
         beforeJson: null,
-        afterJson: { updates: body.updates, updatedTierIds },
+        afterJson: { updates: body.updates, updatedTierIds, stagedCourierCount: stagedTierUpdates.size },
         ipSummary,
       });
       await client.query("COMMIT");
-      return { updatedCount: updatedTierIds.length, updatedTierIds };
+      return { updatedCount: updatedTierIds.length, updatedTierIds, stagedCourierCount: stagedTierUpdates.size };
     } catch (err) {
       await client.query("ROLLBACK");
       throw err;
@@ -865,16 +948,18 @@ export async function registerOpsCatalogPromosRoutes(
     const client = await deps.pool.connect();
     try {
       await client.query("BEGIN");
+      // v1.12.0 Wave 5 (C3A/C5A): newly created couriers ALWAYS enter pending_approval;
+      // never directly live on Customer Checkout until explicitly applied from /admin/couriers.
       await client.query(
         `INSERT INTO commerce.couriers (
-           id, courier_code, courier_name, is_active, tracking_url_template,
-           coverage_region, tracking_mode, priority, notes
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+           id, courier_code, courier_name, is_active, storefront_status,
+           deleted_at, unpublished_changes_json, approved_by_staff_id, approved_at,
+           tracking_url_template, coverage_region, tracking_mode, priority, notes
+         ) VALUES ($1,$2,$3,TRUE,'pending_approval',NULL,NULL,NULL,NULL,$4,$5,$6,$7,$8)`,
         [
           courierId,
           body.courierCode,
           body.courierName,
-          body.isActive,
           body.trackingUrlTemplate ?? null,
           body.coverageRegion,
           body.trackingMode,
@@ -908,7 +993,12 @@ export async function registerOpsCatalogPromosRoutes(
         id: courierId,
         courierCode: body.courierCode,
         courierName: body.courierName,
-        isActive: body.isActive,
+        isActive: true,
+        storefrontStatus: "pending_approval" as const,
+        deletedAt: null,
+        unpublishedChanges: null,
+        approvedByStaffId: null,
+        approvedAt: null,
         coverageRegion: body.coverageRegion,
         trackingMode: body.trackingMode,
         priority: body.priority,
@@ -950,6 +1040,9 @@ export async function registerOpsCatalogPromosRoutes(
         courier_code: string;
         courier_name: string;
         is_active: boolean;
+        storefront_status: "pending_approval" | "live" | "paused";
+        deleted_at: Date | null;
+        unpublished_changes_json: Record<string, unknown> | null;
         tracking_url_template: string | null;
         coverage_region: string | null;
         tracking_mode: string | null;
@@ -960,6 +1053,13 @@ export async function registerOpsCatalogPromosRoutes(
       if (!existing) {
         throw new AppError(404, "COURIER_NOT_FOUND", "Courier not found");
       }
+      if (existing.deleted_at) {
+        throw new AppError(
+          409,
+          "COURIER_SOFT_DELETED",
+          `Courier "${existing.courier_code}" is archived. Restore it before editing.`
+        );
+      }
 
       assertTypedConfirmation(extractTypedConfirmationToken(req), existing.courier_code);
       const body = parseOrThrow(UpdateCourierSchema, req.body);
@@ -968,34 +1068,248 @@ export async function registerOpsCatalogPromosRoutes(
       const client = await deps.pool.connect();
       try {
         await client.query("BEGIN");
+        if (existing.storefront_status === "live") {
+          // v1.12.0 Wave 5 (E1): edits to a live courier stage in unpublished_changes_json
+          // while Customer Checkout continues serving the approved live columns until re-confirmed.
+          const mergedStaged: Record<string, unknown> = {
+            ...(existing.unpublished_changes_json ?? {}),
+            ...(body.courierName !== undefined ? { courierName: body.courierName } : {}),
+            ...(body.trackingUrlTemplate !== undefined
+              ? { trackingUrlTemplate: body.trackingUrlTemplate }
+              : {}),
+            ...(body.coverageRegion !== undefined ? { coverageRegion: body.coverageRegion } : {}),
+            ...(body.trackingMode !== undefined ? { trackingMode: body.trackingMode } : {}),
+            ...(body.priority !== undefined ? { priority: body.priority } : {}),
+            ...(body.notes !== undefined ? { notes: body.notes } : {}),
+            ...(body.serviceTiers !== undefined ? { serviceTiers: body.serviceTiers } : {}),
+          };
+          await client.query(
+            `UPDATE commerce.couriers
+             SET unpublished_changes_json = $2::jsonb,
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [existing.id, JSON.stringify(mergedStaged)]
+          );
+          await appendAuditLog(client, {
+            actorId: staff.id,
+            actorRole: staff.role,
+            eventType: "COURIER_CHANGES_STAGED",
+            targetType: "courier",
+            targetId: existing.courier_code,
+            beforeJson: {
+              courierName: existing.courier_name,
+              unpublishedChanges: existing.unpublished_changes_json,
+            },
+            afterJson: { unpublishedChanges: mergedStaged },
+            ipSummary,
+          });
+        } else {
+          await client.query(
+            `UPDATE commerce.couriers
+             SET courier_name = $2,
+                 tracking_url_template = $3,
+                 coverage_region = $4,
+                 tracking_mode = $5,
+                 priority = $6,
+                 notes = $7,
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [
+              existing.id,
+              body.courierName ?? existing.courier_name,
+              body.trackingUrlTemplate !== undefined
+                ? body.trackingUrlTemplate
+                : existing.tracking_url_template,
+              body.coverageRegion ?? existing.coverage_region ?? "nationwide",
+              body.trackingMode ?? existing.tracking_mode ?? "auto_awb",
+              body.priority ?? existing.priority ?? 10,
+              body.notes !== undefined ? body.notes : existing.notes,
+            ]
+          );
+
+          if (body.serviceTiers) {
+            const keptIds: string[] = [];
+            for (const t of body.serviceTiers) {
+              const tierId = t.id ?? `ctr_${generateNonSequentialId(18)}`;
+              keptIds.push(tierId);
+              await client.query(
+                `INSERT INTO commerce.courier_service_tiers (
+                   id, courier_id, tier_name, pricing_mode, base_rate_idr, eta_min_days, eta_max_days, is_active
+                 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+                 ON CONFLICT (id) DO UPDATE SET
+                   tier_name = EXCLUDED.tier_name,
+                   pricing_mode = EXCLUDED.pricing_mode,
+                   base_rate_idr = EXCLUDED.base_rate_idr,
+                   eta_min_days = EXCLUDED.eta_min_days,
+                   eta_max_days = EXCLUDED.eta_max_days,
+                   is_active = EXCLUDED.is_active`,
+                [
+                  tierId,
+                  existing.id,
+                  t.tierName,
+                  t.pricingMode,
+                  t.baseRateIdr,
+                  t.etaMinDays,
+                  t.etaMaxDays,
+                  t.isActive,
+                ]
+              );
+            }
+            await client.query(
+              `UPDATE commerce.courier_service_tiers
+               SET is_active = FALSE
+               WHERE courier_id = $1 AND id <> ALL($2::text[])`,
+              [existing.id, keptIds]
+            );
+          }
+
+          await appendAuditLog(client, {
+            actorId: staff.id,
+            actorRole: staff.role,
+            eventType: "COURIER_UPDATED",
+            targetType: "courier",
+            targetId: existing.courier_code,
+            beforeJson: existing,
+            afterJson: body,
+            ipSummary,
+          });
+        }
+
+        await client.query("COMMIT");
+      } catch (err) {
+        await client.query("ROLLBACK");
+        throw err;
+      } finally {
+        client.release();
+      }
+
+      const all = await deps.shippingAdapter.listCouriers({ activeOnly: false });
+      const metaRes = await deps.pool.query<{
+        coverage_region: string | null;
+        tracking_mode: string | null;
+        priority: number | null;
+        notes: string | null;
+      }>(
+        "SELECT coverage_region, tracking_mode, priority, notes FROM commerce.couriers WHERE id = $1 LIMIT 1",
+        [existing.id]
+      );
+      const found = all.find((c) => c.id === existing.id);
+      const meta = metaRes.rows[0];
+      return {
+        courier: found
+          ? {
+              ...found,
+              coverageRegion: meta?.coverage_region ?? "nationwide",
+              trackingMode: meta?.tracking_mode ?? "auto_awb",
+              priority: meta?.priority ?? 10,
+              notes: meta?.notes ?? null,
+            }
+          : undefined,
+      };
+    }
+  );
+
+  // Apply to Checkout (pending_approval/paused -> live) OR Apply Staged E1 Changes (live w/ unpublishedChanges)
+  app.post<{ Params: { courierId: string } }>(
+    "/api/ops/couriers/:courierId/apply",
+    async (req, reply) => {
+      const { staff } = await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["admin_manager", "developer"],
+      });
+
+      const ipSummary = summarizeIp(req.ip);
+      const client = await deps.pool.connect();
+      let appliedCode = "";
+      try {
+        await client.query("BEGIN");
+        const existingRes = await client.query<{
+          id: string;
+          courier_code: string;
+          courier_name: string;
+          is_active: boolean;
+          storefront_status: "pending_approval" | "live" | "paused";
+          deleted_at: Date | null;
+          unpublished_changes_json: Record<string, unknown> | null;
+          tracking_url_template: string | null;
+          coverage_region: string | null;
+          tracking_mode: string | null;
+          priority: number | null;
+          notes: string | null;
+        }>("SELECT * FROM commerce.couriers WHERE id = $1 FOR UPDATE", [req.params.courierId]);
+        const existing = existingRes.rows[0];
+        if (!existing) {
+          throw new AppError(404, "COURIER_NOT_FOUND", "Courier not found");
+        }
+        if (existing.deleted_at) {
+          throw new AppError(
+            409,
+            "COURIER_SOFT_DELETED",
+            `Courier "${existing.courier_code}" is archived. Restore it before applying to Checkout.`
+          );
+        }
+        appliedCode = existing.courier_code;
+        assertTypedConfirmation(extractTypedConfirmationToken(req), `APPLY ${existing.courier_code}`);
+
+        const staged = existing.unpublished_changes_json;
+        const nextName =
+          staged && typeof staged.courierName === "string"
+            ? staged.courierName
+            : existing.courier_name;
+        const nextTrackingUrl =
+          staged && "trackingUrlTemplate" in staged
+            ? (staged.trackingUrlTemplate as string | null)
+            : existing.tracking_url_template;
+        const nextRegion =
+          staged && typeof staged.coverageRegion === "string"
+            ? staged.coverageRegion
+            : existing.coverage_region ?? "nationwide";
+        const nextTrackingMode =
+          staged && typeof staged.trackingMode === "string"
+            ? staged.trackingMode
+            : existing.tracking_mode ?? "auto_awb";
+        const nextPriority =
+          staged && typeof staged.priority === "number"
+            ? staged.priority
+            : existing.priority ?? 10;
+        const nextNotes =
+          staged && "notes" in staged
+            ? (staged.notes as string | null)
+            : existing.notes;
+
         await client.query(
           `UPDATE commerce.couriers
            SET courier_name = $2,
-               is_active = $3,
-               tracking_url_template = $4,
-               coverage_region = $5,
-               tracking_mode = $6,
-               priority = $7,
-               notes = $8,
+               tracking_url_template = $3,
+               coverage_region = $4,
+               tracking_mode = $5,
+               priority = $6,
+               notes = $7,
+               is_active = TRUE,
+               storefront_status = 'live',
+               unpublished_changes_json = NULL,
+               approved_by_staff_id = $8,
+               approved_at = NOW(),
                updated_at = NOW()
            WHERE id = $1`,
           [
             existing.id,
-            body.courierName ?? existing.courier_name,
-            body.isActive ?? existing.is_active,
-            body.trackingUrlTemplate !== undefined
-              ? body.trackingUrlTemplate
-              : existing.tracking_url_template,
-            body.coverageRegion ?? existing.coverage_region ?? "nationwide",
-            body.trackingMode ?? existing.tracking_mode ?? "auto_awb",
-            body.priority ?? existing.priority ?? 10,
-            body.notes !== undefined ? body.notes : existing.notes,
+            nextName,
+            nextTrackingUrl,
+            nextRegion,
+            nextTrackingMode,
+            nextPriority,
+            nextNotes,
+            staff.id,
           ]
         );
 
-        if (body.serviceTiers) {
+        if (staged && Array.isArray(staged.serviceTiers)) {
+          const parsedTiers = parseOrThrow(
+            z.array(ServiceTierInputSchema).min(1),
+            staged.serviceTiers
+          );
           const keptIds: string[] = [];
-          for (const t of body.serviceTiers) {
+          for (const t of parsedTiers) {
             const tierId = t.id ?? `ctr_${generateNonSequentialId(18)}`;
             keptIds.push(tierId);
             await client.query(
@@ -1032,11 +1346,22 @@ export async function registerOpsCatalogPromosRoutes(
         await appendAuditLog(client, {
           actorId: staff.id,
           actorRole: staff.role,
-          eventType: "COURIER_UPDATED",
+          eventType:
+            existing.storefront_status === "live"
+              ? "COURIER_CHANGES_APPLIED"
+              : "COURIER_APPLIED_TO_CHECKOUT",
           targetType: "courier",
           targetId: existing.courier_code,
-          beforeJson: existing,
-          afterJson: body,
+          beforeJson: {
+            storefrontStatus: existing.storefront_status,
+            courierName: existing.courier_name,
+            unpublishedChanges: staged,
+          },
+          afterJson: {
+            storefrontStatus: "live",
+            courierName: nextName,
+            approvedByStaffId: staff.id,
+          },
           ipSummary,
         });
 
@@ -1049,7 +1374,188 @@ export async function registerOpsCatalogPromosRoutes(
       }
 
       const all = await deps.shippingAdapter.listCouriers({ activeOnly: false });
-      return { courier: all.find((c) => c.id === existing.id) };
+      const metaRes = await deps.pool.query<{
+        coverage_region: string | null;
+        tracking_mode: string | null;
+        priority: number | null;
+        notes: string | null;
+      }>(
+        "SELECT coverage_region, tracking_mode, priority, notes FROM commerce.couriers WHERE courier_code = $1 LIMIT 1",
+        [appliedCode]
+      );
+      const found = all.find((c) => c.courierCode === appliedCode);
+      const meta = metaRes.rows[0];
+      return {
+        courier: found
+          ? {
+              ...found,
+              coverageRegion: meta?.coverage_region ?? "nationwide",
+              trackingMode: meta?.tracking_mode ?? "auto_awb",
+              priority: meta?.priority ?? 10,
+              notes: meta?.notes ?? null,
+            }
+          : undefined,
+      };
+    }
+  );
+
+  // Pause from Checkout (live -> paused) with atomic min-1 active checkout courier guard
+  app.post<{ Params: { courierId: string } }>(
+    "/api/ops/couriers/:courierId/pause",
+    async (req, reply) => {
+      const { staff } = await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["admin_manager", "developer"],
+      });
+
+      const ipSummary = summarizeIp(req.ip);
+      const client = await deps.pool.connect();
+      try {
+        await client.query("BEGIN");
+        const existingRes = await client.query<{
+          id: string;
+          courier_code: string;
+          is_active: boolean;
+          storefront_status: "pending_approval" | "live" | "paused";
+          deleted_at: Date | null;
+        }>(
+          "SELECT id, courier_code, is_active, storefront_status, deleted_at FROM commerce.couriers WHERE id = $1 FOR UPDATE",
+          [req.params.courierId]
+        );
+        const existing = existingRes.rows[0];
+        if (!existing) {
+          throw new AppError(404, "COURIER_NOT_FOUND", "Courier not found");
+        }
+        if (existing.deleted_at) {
+          throw new AppError(
+            409,
+            "COURIER_SOFT_DELETED",
+            `Courier "${existing.courier_code}" is archived. Restore it first.`
+          );
+        }
+        assertTypedConfirmation(extractTypedConfirmationToken(req), `PAUSE ${existing.courier_code}`);
+
+        const liveRows = await client.query<{ id: string }>(
+          `SELECT id FROM commerce.couriers
+           WHERE storefront_status = 'live' AND is_active = TRUE AND deleted_at IS NULL
+           FOR UPDATE`
+        );
+        if (
+          existing.storefront_status === "live" &&
+          existing.is_active &&
+          liveRows.rows.length <= 1
+        ) {
+          throw new AppError(
+            409,
+            "MIN_ONE_ACTIVE_COURIER",
+            "At least one live courier must remain active for Customer Checkout."
+          );
+        }
+
+        await client.query(
+          "UPDATE commerce.couriers SET storefront_status = 'paused', is_active = FALSE, updated_at = NOW() WHERE id = $1",
+          [existing.id]
+        );
+        await appendAuditLog(client, {
+          actorId: staff.id,
+          actorRole: staff.role,
+          eventType: "COURIER_PAUSED",
+          targetType: "courier",
+          targetId: existing.courier_code,
+          beforeJson: {
+            isActive: existing.is_active,
+            storefrontStatus: existing.storefront_status,
+          },
+          afterJson: { isActive: false, storefrontStatus: "paused" },
+          ipSummary,
+        });
+        await client.query("COMMIT");
+      } catch (err) {
+        await client.query("ROLLBACK");
+        throw err;
+      } finally {
+        client.release();
+      }
+
+      const all = await deps.shippingAdapter.listCouriers({ activeOnly: false });
+      return { courier: all.find((c) => c.id === req.params.courierId) };
+    }
+  );
+
+  // Restore soft-deleted courier strictly back to pending_approval (never directly live)
+  app.post<{ Params: { courierId: string } }>(
+    "/api/ops/couriers/:courierId/restore",
+    async (req, reply) => {
+      const { staff } = await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["admin_manager", "developer"],
+      });
+
+      const ipSummary = summarizeIp(req.ip);
+      const client = await deps.pool.connect();
+      try {
+        await client.query("BEGIN");
+        const existingRes = await client.query<{
+          id: string;
+          courier_code: string;
+          is_active: boolean;
+          storefront_status: "pending_approval" | "live" | "paused";
+          deleted_at: Date | null;
+        }>(
+          "SELECT id, courier_code, is_active, storefront_status, deleted_at FROM commerce.couriers WHERE id = $1 FOR UPDATE",
+          [req.params.courierId]
+        );
+        const existing = existingRes.rows[0];
+        if (!existing) {
+          throw new AppError(404, "COURIER_NOT_FOUND", "Courier not found");
+        }
+        if (!existing.deleted_at) {
+          throw new AppError(
+            409,
+            "COURIER_NOT_DELETED",
+            `Courier "${existing.courier_code}" is not archived.`
+          );
+        }
+        assertTypedConfirmation(
+          extractTypedConfirmationToken(req),
+          `RESTORE ${existing.courier_code}`
+        );
+
+        await client.query(
+          `UPDATE commerce.couriers
+           SET is_active = TRUE,
+               deleted_at = NULL,
+               storefront_status = 'pending_approval',
+               updated_at = NOW()
+           WHERE id = $1`,
+          [existing.id]
+        );
+        await appendAuditLog(client, {
+          actorId: staff.id,
+          actorRole: staff.role,
+          eventType: "COURIER_RESTORED",
+          targetType: "courier",
+          targetId: existing.courier_code,
+          beforeJson: {
+            isActive: existing.is_active,
+            deletedAt: new Date(existing.deleted_at).toISOString(),
+            storefrontStatus: existing.storefront_status,
+          },
+          afterJson: {
+            isActive: true,
+            deletedAt: null,
+            storefrontStatus: "pending_approval",
+          },
+          ipSummary,
+        });
+        await client.query("COMMIT");
+      } catch (err) {
+        await client.query("ROLLBACK");
+        throw err;
+      } finally {
+        client.release();
+      }
+
+      const all = await deps.shippingAdapter.listCouriers({ activeOnly: false });
+      return { courier: all.find((c) => c.id === req.params.courierId) };
     }
   );
 
@@ -1060,36 +1566,81 @@ export async function registerOpsCatalogPromosRoutes(
         allowedRoles: ["admin_manager", "developer"],
       });
 
-      const existingRes = await deps.pool.query<{
-        id: string;
-        courier_code: string;
-        is_active: boolean;
-      }>("SELECT id, courier_code, is_active FROM commerce.couriers WHERE id = $1 LIMIT 1", [
-        req.params.courierId,
-      ]);
-      const existing = existingRes.rows[0];
-      if (!existing) {
-        throw new AppError(404, "COURIER_NOT_FOUND", "Courier not found");
-      }
-
-      assertTypedConfirmation(extractTypedConfirmationToken(req), existing.courier_code);
       const ipSummary = summarizeIp(req.ip);
-
       const client = await deps.pool.connect();
       try {
         await client.query("BEGIN");
+        const existingRes = await client.query<{
+          id: string;
+          courier_code: string;
+          is_active: boolean;
+          storefront_status: "pending_approval" | "live" | "paused";
+          deleted_at: Date | null;
+        }>(
+          "SELECT id, courier_code, is_active, storefront_status, deleted_at FROM commerce.couriers WHERE id = $1 FOR UPDATE",
+          [req.params.courierId]
+        );
+        const existing = existingRes.rows[0];
+        if (!existing) {
+          throw new AppError(404, "COURIER_NOT_FOUND", "Courier not found");
+        }
+        if (existing.deleted_at) {
+          throw new AppError(
+            409,
+            "COURIER_SOFT_DELETED",
+            `Courier "${existing.courier_code}" is already archived.`
+          );
+        }
+
+        const providedToken = extractTypedConfirmationToken(req);
+        if (providedToken === `DELETE ${existing.courier_code}`) {
+          assertTypedConfirmation(providedToken, `DELETE ${existing.courier_code}`);
+        } else {
+          assertTypedConfirmation(providedToken, existing.courier_code);
+        }
+
+        const liveRows = await client.query<{ id: string }>(
+          `SELECT id FROM commerce.couriers
+           WHERE storefront_status = 'live' AND is_active = TRUE AND deleted_at IS NULL
+           FOR UPDATE`
+        );
+        if (
+          existing.storefront_status === "live" &&
+          existing.is_active &&
+          liveRows.rows.length <= 1
+        ) {
+          throw new AppError(
+            409,
+            "MIN_ONE_ACTIVE_COURIER",
+            "At least one live courier must remain active for Customer Checkout."
+          );
+        }
+
         await client.query(
-          "UPDATE commerce.couriers SET is_active = FALSE, updated_at = NOW() WHERE id = $1",
+          `UPDATE commerce.couriers
+           SET is_active = FALSE,
+               deleted_at = NOW(),
+               storefront_status = 'paused',
+               updated_at = NOW()
+           WHERE id = $1`,
           [existing.id]
         );
         await appendAuditLog(client, {
           actorId: staff.id,
           actorRole: staff.role,
-          eventType: "COURIER_DEACTIVATED",
+          eventType: "COURIER_SOFT_DELETED",
           targetType: "courier",
           targetId: existing.courier_code,
-          beforeJson: { isActive: existing.is_active },
-          afterJson: { isActive: false },
+          beforeJson: {
+            isActive: existing.is_active,
+            storefrontStatus: existing.storefront_status,
+            deletedAt: null,
+          },
+          afterJson: {
+            isActive: false,
+            storefrontStatus: "paused",
+            deletedAt: "SET_NOW",
+          },
           ipSummary,
         });
         await client.query("COMMIT");
@@ -1101,7 +1652,7 @@ export async function registerOpsCatalogPromosRoutes(
       }
 
       const all = await deps.shippingAdapter.listCouriers({ activeOnly: false });
-      return { courier: all.find((c) => c.id === existing.id) };
+      return { courier: all.find((c) => c.id === req.params.courierId) };
     }
   );
 

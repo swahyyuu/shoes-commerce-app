@@ -929,7 +929,7 @@ export async function registerCartCheckoutRoutes(
               t.eta_min_days, t.eta_max_days
        FROM commerce.couriers c
        JOIN commerce.courier_service_tiers t ON t.courier_id = c.id
-       WHERE c.is_active = TRUE AND t.is_active = TRUE
+       WHERE c.storefront_status = 'live' AND c.is_active = TRUE AND c.deleted_at IS NULL AND t.is_active = TRUE
        ORDER BY c.courier_name ASC, t.base_rate_idr ASC`
     );
 
@@ -1493,7 +1493,7 @@ export async function registerCartCheckoutRoutes(
                   c.courier_name, c.tracking_url_template
            FROM commerce.courier_service_tiers t
            JOIN commerce.couriers c ON c.id = t.courier_id
-           WHERE t.id = $1 AND t.is_active = TRUE AND c.is_active = TRUE
+           WHERE t.id = $1 AND t.is_active = TRUE AND c.storefront_status = 'live' AND c.is_active = TRUE AND c.deleted_at IS NULL
            LIMIT 1`,
           [payload.courierServiceId]
         );

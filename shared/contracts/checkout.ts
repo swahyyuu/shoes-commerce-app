@@ -58,11 +58,24 @@ export const CourierServiceTierSchema = z.object({
   isActive: z.boolean().default(true),
 });
 
+export const CourierStorefrontStatusSchema = z.enum([
+  "pending_approval",
+  "live",
+  "paused",
+]);
+export type CourierStorefrontStatus = z.infer<typeof CourierStorefrontStatusSchema>;
+
 export const CourierSchema = z.object({
   id: NonSequentialIdSchema,
   courierCode: z.string().trim().toUpperCase().min(2).max(16),
   courierName: z.string().trim().min(2).max(60),
   isActive: z.boolean().default(true),
+  storefrontStatus: CourierStorefrontStatusSchema.optional(),
+  deletedAt: z.string().nullable().optional(),
+  unpublishedChanges: z.record(z.string(), z.unknown()).nullable().optional(),
+  approvedByStaffId: z.string().nullable().optional(),
+  approvedAt: z.string().nullable().optional(),
+  updatedAt: z.string().nullable().optional(),
   trackingUrlTemplate: z.string().url().optional(),
   serviceTiers: z.array(CourierServiceTierSchema).min(1),
 });

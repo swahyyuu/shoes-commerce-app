@@ -20,6 +20,7 @@ import {
   StatusBadge,
   ValidationSummary,
 } from "@common/components/States";
+import { CourierLogo } from "@common/components/CourierLogo";
 import { formatDateWib, formatIdr } from "@common/format";
 import {
   alphaInputProps,
@@ -69,9 +70,13 @@ import {
   downloadBlobFile,
 } from "../utils/reportExport";
 import {
+  countLiveCheckoutCouriers,
   formatMinutesSeconds,
   formatStaffRoleLabel,
+  getCourierLifecycleMeta,
+  getCourierLifecycleStatus,
   getStaffInitials,
+  hasUnpublishedCourierChanges,
   maskEmailForVault,
   maskPhoneForVault,
   validateBulkRateUpdates,
@@ -233,8 +238,15 @@ const STATIC_AUDIT_EVENT_OPTIONS: Record<
   couriers: [
     { value: "COURIER_CREATED", label: "Courier Created" },
     { value: "COURIER_UPDATED", label: "Courier Updated" },
+    { value: "COURIER_CHANGES_STAGED", label: "Courier Changes Staged" },
+    { value: "COURIER_CHANGES_APPLIED", label: "Courier Changes Applied" },
+    { value: "COURIER_APPLIED_TO_CHECKOUT", label: "Courier Applied to Checkout" },
+    { value: "COURIER_PAUSED", label: "Courier Paused" },
+    { value: "COURIER_SOFT_DELETED", label: "Courier Soft-Deleted" },
+    { value: "COURIER_RESTORED", label: "Courier Restored" },
     { value: "COURIER_DEACTIVATED", label: "Courier Deactivated" },
     { value: "COURIER_RATES_BULK_UPDATED", label: "Rates Bulk Updated" },
+    { value: "COURIER_RATES_STAGED", label: "Rates Staged (E1)" },
     { value: "SHIPPING_RULES_UPDATED", label: "Shipping Rules Updated" },
   ],
   chats: [
@@ -360,17 +372,17 @@ function ModalShell({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useDialogFocusTrap(open, onClose, ref);
-  if (!open) return null;
-  return (
+  if (!open || typeof document === "undefined") return null;
+  return createPortal(
     <>
-      <div onClick={onClose} className="fixed inset-0 z-50 bg-[#15110F]/55" />
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-none">
+      <div onClick={onClose} className="fixed inset-0 z-[75] bg-[#15110F]/55 transition-none" />
+      <div className="fixed inset-0 z-[75] flex items-center justify-center p-4 pointer-events-none transition-none">
         <div
           ref={ref}
           role="dialog"
           aria-modal="true"
           aria-label={title}
-          className="pointer-events-auto w-full max-w-[520px] max-h-[90vh] overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)]"
+          className="pointer-events-auto w-full max-w-[520px] max-h-[90vh] overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] transition-none"
           style={{ boxShadow: "var(--shadow-modal)" }}
         >
           <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
@@ -379,7 +391,7 @@ function ModalShell({
               type="button"
               onClick={onClose}
               aria-label={`Close ${title}`}
-              className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer"
+              className="w-8 h-8 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center cursor-pointer transition-none"
             >
               <X className="w-4 h-4" aria-hidden="true" />
             </button>
@@ -387,7 +399,8 @@ function ModalShell({
           <div className="p-5 space-y-4 text-[13px]">{children}</div>
         </div>
       </div>
-    </>
+    </>,
+    document.body
   );
 }
 
@@ -2115,12 +2128,15 @@ export function AdminSettingsPage() {
   const [newCourierName, setNewCourierName] = useState("");
   const [newTierName, setNewTierName] = useState("REG");
   const [newTierRate, setNewTierRate] = useState("15000");
+  const [newEtaMin, setNewEtaMin] = useState("2");
+  const [newEtaMax, setNewEtaMax] = useState("4");
+  const [courierListFilter, setCourierListFilter] = useState<"active" | "archived">("active");
   const [manageTarget, setManageTarget] = useState<OpsCourier | null>(null);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkRates, setBulkRates] = useState<Record<string, string>>({});
   const [confirmBulk, setConfirmBulk] = useState(false);
   const [confirmCourier, setConfirmCourier] = useState<{
-    mode: "create" | "toggle" | "manage";
+    mode: "create" | "toggle" | "manage" | "delete" | "restore";
     courier?: OpsCourier;
   } | null>(null);
 
@@ -2491,67 +2507,189 @@ export function AdminSettingsPage() {
           </section>
 
           <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden">
-            <div className="px-4 py-3 border-b border-[var(--border-subtle)]">
-              <h2 className="text-[14.5px] font-bold">Connected Courier Service Tiers ({couriers.length})</h2>
-            </div>
-            <div tabIndex={0} role="region" aria-label="Settings courier tiers" className="overflow-x-auto">
-              <table className="w-full text-[13px]">
-                <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left text-[12px]">
-                  <tr>
-                    <th className="py-2.5 px-4 font-medium">Courier</th>
-                    <th className="py-2.5 px-4 font-medium">Code</th>
-                    <th className="py-2.5 px-4 font-medium">Active Tiers</th>
-                    <th className="py-2.5 px-4 font-medium">Status</th>
-                    <th className="py-2.5 px-4 font-medium text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-subtle)]">
-                  {couriers.map((c) => (
-                    <tr key={c.id} className="h-[56px]">
-                      <td className="px-4 font-semibold whitespace-nowrap">{c.courierName}</td>
-                      <td className="px-4 font-mono text-[12px] whitespace-nowrap">{c.courierCode}</td>
-                      <td className="px-4 text-[12px] text-[var(--text-secondary)]">
-                        {c.serviceTiers.map((t) => `${t.tierName} (${formatIdr(t.baseRateIdr)})`).join(" · ")}
-                      </td>
-                      <td className="px-4 whitespace-nowrap">
-                        <StatusBadge tone={c.isActive ? "success" : "warning"}>
-                          {c.isActive ? "Active" : "Paused"}
-                        </StatusBadge>
-                      </td>
-                      <td className="px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2">
-                          <button
-                            type="button"
-                            data-testid={`settings-manage-tiers-${c.courierCode}`}
-                            onClick={() => setManageTarget(c)}
-                            className="h-8 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold cursor-pointer"
-                          >
-                            Manage Tiers
-                          </button>
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={c.isActive}
-                            aria-label={`Toggle ${c.courierName} active status`}
-                            data-testid={`settings-toggle-courier-${c.courierCode}`}
-                            onClick={() => setConfirmCourier({ mode: "toggle", courier: c })}
-                            className={`relative w-10 h-6 rounded-full transition-colors cursor-pointer ${
-                              c.isActive ? "bg-[var(--brand-primary-aa)]" : "bg-[var(--border-strong)]"
-                            }`}
-                          >
-                            <span
-                              className={`block w-4 h-4 rounded-full bg-white transition-transform mx-1 ${
-                                c.isActive ? "translate-x-4" : "translate-x-0"
-                              }`}
-                            />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            {(() => {
+              const liveCount = countLiveCheckoutCouriers(couriers);
+              const nonDeleted = couriers.filter(
+                (c) => getCourierLifecycleStatus(c) !== "archived"
+              );
+              const archived = couriers.filter(
+                (c) => getCourierLifecycleStatus(c) === "archived"
+              );
+              const visibleCouriers = courierListFilter === "archived" ? archived : nonDeleted;
+              return (
+                <>
+                  <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-[14.5px] font-bold">
+                      Connected Courier Service Tiers ({nonDeleted.length})
+                    </h2>
+                    <div
+                      role="tablist"
+                      aria-label="Courier list filter"
+                      className="inline-flex items-center gap-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[12px]"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={courierListFilter === "active"}
+                        data-testid="settings-couriers-view-active"
+                        onClick={() => setCourierListFilter("active")}
+                        className={`h-7 px-2.5 rounded-[var(--radius-sm)] font-semibold cursor-pointer transition-none ${
+                          courierListFilter === "active"
+                            ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+                            : "text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        All Active / Pending ({nonDeleted.length})
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={courierListFilter === "archived"}
+                        data-testid="settings-couriers-view-archived"
+                        onClick={() => setCourierListFilter("archived")}
+                        className={`h-7 px-2.5 rounded-[var(--radius-sm)] font-semibold cursor-pointer transition-none ${
+                          courierListFilter === "archived"
+                            ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+                            : "text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        Archived / Deleted ({archived.length})
+                      </button>
+                    </div>
+                  </div>
+                  <div tabIndex={0} role="region" aria-label="Settings courier tiers" className="overflow-x-auto">
+                    <table className="w-full text-[13px]">
+                      <thead className="bg-[var(--bg-surface)] text-[var(--text-muted)] text-left text-[12px]">
+                        <tr>
+                          <th className="py-2.5 px-4 font-medium">Courier</th>
+                          <th className="py-2.5 px-4 font-medium">Code</th>
+                          <th className="py-2.5 px-4 font-medium">Service Tiers</th>
+                          <th className="py-2.5 px-4 font-medium">Status</th>
+                          <th className="py-2.5 px-4 font-medium text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border-subtle)]">
+                        {visibleCouriers.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="py-6 px-4 text-center text-[12.5px] text-[var(--text-muted)]">
+                              {courierListFilter === "archived"
+                                ? "No soft-deleted couriers in the archive."
+                                : "No couriers configured."}
+                            </td>
+                          </tr>
+                        ) : (
+                          visibleCouriers.map((c) => {
+                            const lc = getCourierLifecycleStatus(c);
+                            const meta = getCourierLifecycleMeta(lc);
+                            const isLastLive = lc === "live" && liveCount <= 1;
+                            const hasUnpublished = hasUnpublishedCourierChanges(c);
+                            return (
+                              <tr key={c.id} className="min-h-[56px]">
+                                <td className="px-4 py-3 font-semibold whitespace-nowrap">
+                                  <span className="inline-flex items-center gap-2.5">
+                                    <CourierLogo code={c.courierCode} name={c.courierName} size="sm" />
+                                    <span>{c.courierName}</span>
+                                  </span>
+                                </td>
+                                <td className="px-4 py-3 font-mono text-[12px] whitespace-nowrap">{c.courierCode}</td>
+                                <td className="px-4 py-3 text-[12px] text-[var(--text-secondary)]">
+                                  {c.serviceTiers.map((t) => `${t.tierName} (${formatIdr(t.baseRateIdr)})`).join(" · ")}
+                                </td>
+                                <td className="px-4 py-3 whitespace-nowrap">
+                                  <div className="inline-flex flex-wrap items-center gap-1.5">
+                                    <StatusBadge tone={meta.tone}>{meta.label}</StatusBadge>
+                                    {hasUnpublished && (
+                                      <StatusBadge tone="warning">Unpublished changes</StatusBadge>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="px-4 py-3 text-right whitespace-nowrap">
+                                  {lc === "archived" ? (
+                                    <button
+                                      type="button"
+                                      data-testid={`settings-restore-courier-${c.courierCode}`}
+                                      onClick={() => setConfirmCourier({ mode: "restore", courier: c })}
+                                      className="h-8 px-3 rounded-[var(--radius-sm)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12px] font-semibold cursor-pointer transition-none"
+                                    >
+                                      Restore
+                                    </button>
+                                  ) : (
+                                    <div className="inline-flex flex-wrap items-center justify-end gap-2">
+                                      <button
+                                        type="button"
+                                        data-testid={`settings-manage-tiers-${c.courierCode}`}
+                                        onClick={() => setManageTarget({
+                                          ...c,
+                                          serviceTiers: c.serviceTiers.map((t) => ({ ...t })),
+                                        })}
+                                        className="h-8 px-3 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold cursor-pointer transition-none"
+                                      >
+                                        Edit / Tiers
+                                      </button>
+                                      <button
+                                        type="button"
+                                        data-testid={`settings-delete-courier-${c.courierCode}`}
+                                        disabled={isLastLive}
+                                        title={
+                                          isLastLive
+                                            ? "At least one live courier must remain active for Customer Checkout."
+                                            : undefined
+                                        }
+                                        onClick={() => {
+                                          if (isLastLive) return;
+                                          setConfirmCourier({ mode: "delete", courier: c });
+                                        }}
+                                        className="h-8 px-2.5 rounded-[var(--radius-sm)] border border-[var(--status-danger-ink)]/40 text-[var(--status-danger-ink)] hover:bg-[var(--status-danger-bg)] text-[12px] font-semibold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-none"
+                                      >
+                                        Soft-Delete
+                                      </button>
+                                      <button
+                                        type="button"
+                                        role="switch"
+                                        aria-checked={lc === "live"}
+                                        aria-label={`Toggle ${c.courierName} checkout status`}
+                                        data-testid={`settings-toggle-courier-${c.courierCode}`}
+                                        disabled={isLastLive}
+                                        title={
+                                          isLastLive
+                                            ? "At least one live courier must remain active for Customer Checkout."
+                                            : undefined
+                                        }
+                                        onClick={() => {
+                                          if (isLastLive) return;
+                                          setConfirmCourier({ mode: "toggle", courier: c });
+                                        }}
+                                        className={`relative w-10 h-6 rounded-full transition-none cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                          lc === "live" ? "bg-[var(--brand-primary-aa)]" : "bg-[var(--border-strong)]"
+                                        }`}
+                                      >
+                                        <span
+                                          className={`block w-4 h-4 rounded-full bg-white mx-1 transition-none ${
+                                            lc === "live" ? "translate-x-4" : "translate-x-0"
+                                          }`}
+                                        />
+                                      </button>
+                                      {isLastLive && (
+                                        <span
+                                          data-testid={`settings-courier-min-one-hint-${c.courierCode}`}
+                                          className="block w-full text-[11px] font-medium text-[var(--status-warning-ink)] text-right"
+                                        >
+                                          Min. 1 live courier required
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              );
+            })()}
           </section>
         </div>
       )}
@@ -2842,24 +2980,36 @@ export function AdminSettingsPage() {
 
       <ModalShell
         open={connectCourierOpen}
-        title="Connect New Courier"
+        title="Add New Courier"
         onClose={() => setConnectCourierOpen(false)}
       >
         <div className="space-y-3">
+          <p
+            data-testid="settings-courier-pending-notice"
+            className="rounded-[var(--radius-md)] border border-[var(--status-warning-ink)]/30 bg-[var(--status-warning-bg)] px-3 py-2 text-[12px] font-medium text-[var(--status-warning-ink)]"
+          >
+            Added as Pending Approval — apply to Customer Checkout from Couriers page.
+          </p>
           <label className="block space-y-1">
-            <span className="font-medium">Courier Code</span>
+            <span className="font-medium">Courier Code (alphanumeric)</span>
             <input
+              data-testid="settings-courier-code-input"
               value={newCourierCode}
-              onChange={(e) => setNewCourierCode(e.target.value.toUpperCase())}
+              onChange={(e) =>
+                setNewCourierCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ""))
+              }
+              maxLength={16}
               placeholder="e.g., LION"
               className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono uppercase"
             />
           </label>
           <label className="block space-y-1">
-            <span className="font-medium">Courier Name</span>
+            <span className="font-medium">Display Name</span>
             <input
+              data-testid="settings-courier-name-input"
               value={newCourierName}
               onChange={(e) => setNewCourierName(e.target.value)}
+              maxLength={60}
               placeholder="e.g., Lion Parcel"
               className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
             />
@@ -2868,18 +3018,45 @@ export function AdminSettingsPage() {
             <label className="block space-y-1">
               <span className="font-medium">Service Tier</span>
               <input
+                data-testid="settings-courier-tier-input"
                 value={newTierName}
                 onChange={(e) => setNewTierName(e.target.value)}
+                maxLength={40}
                 className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
               />
             </label>
             <label className="block space-y-1">
               <span className="font-medium">Base Rate (IDR)</span>
               <input
-                type="number"
-                min={0}
+                data-testid="settings-courier-rate-input"
+                {...numericInputProps}
                 value={newTierRate}
-                onChange={(e) => setNewTierRate(e.target.value)}
+                onChange={(e) => setNewTierRate(sanitizeNumericInput(e.target.value))}
+                placeholder="15000"
+                className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+              />
+            </label>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block space-y-1">
+              <span className="font-medium">Min ETA (days)</span>
+              <input
+                data-testid="settings-courier-eta-min-input"
+                {...numericInputProps}
+                value={newEtaMin}
+                onChange={(e) => setNewEtaMin(sanitizeNumericInput(e.target.value))}
+                placeholder="2"
+                className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="font-medium">Max ETA (days)</span>
+              <input
+                data-testid="settings-courier-eta-max-input"
+                {...numericInputProps}
+                value={newEtaMax}
+                onChange={(e) => setNewEtaMax(sanitizeNumericInput(e.target.value))}
+                placeholder="4"
                 className="w-full h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
               />
             </label>
@@ -2888,21 +3065,34 @@ export function AdminSettingsPage() {
             <button
               type="button"
               onClick={() => setConnectCourierOpen(false)}
-              className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] cursor-pointer"
+              className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] cursor-pointer transition-none"
             >
               Cancel
             </button>
             <button
               type="button"
+              data-testid="settings-courier-continue-btn"
               onClick={() => {
+                const etaMin = Number(newEtaMin);
+                const etaMax = Number(newEtaMax);
+                const rate = Number(newTierRate);
                 if (newCourierCode.trim().length < 2 || newCourierName.trim().length < 2) {
-                  setErrorMsg("Enter a courier code and name.");
+                  setErrorMsg("Enter a courier code (min 2 chars) and display name.");
                   return;
                 }
+                if (!/^\d+$/.test(newTierRate) || rate < 0) {
+                  setErrorMsg("Base rate must be a non-negative whole number.");
+                  return;
+                }
+                if (!Number.isInteger(etaMin) || etaMin < 1 || !Number.isInteger(etaMax) || etaMax < etaMin) {
+                  setErrorMsg("ETA days must be whole numbers with Max ETA >= Min ETA >= 1.");
+                  return;
+                }
+                setErrorMsg(null);
                 setConnectCourierOpen(false);
                 setConfirmCourier({ mode: "create" });
               }}
-              className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold cursor-pointer"
+              className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold cursor-pointer transition-none"
             >
               Continue to Confirm
             </button>
@@ -2967,11 +3157,29 @@ export function AdminSettingsPage() {
 
       <ModalShell
         open={Boolean(manageTarget)}
-        title={`Manage Tiers · ${manageTarget?.courierName ?? ""}`}
+        title={`Edit Courier · ${manageTarget?.courierName ?? ""}`}
         onClose={() => setManageTarget(null)}
       >
         {manageTarget && (
           <div className="space-y-3">
+            {getCourierLifecycleStatus(manageTarget) === "live" && (
+              <p
+                data-testid="settings-courier-e1-notice"
+                className="rounded-[var(--radius-md)] border border-[var(--status-warning-ink)]/30 bg-[var(--status-warning-bg)] px-3 py-2 text-[12px] font-medium text-[var(--status-warning-ink)]"
+              >
+                Saved as Unpublished changes — Customer Checkout keeps the previous approved settings until re-confirmed on Couriers.
+              </p>
+            )}
+            <label className="block space-y-1">
+              <span className="font-medium">Display Name</span>
+              <input
+                data-testid="settings-edit-courier-name-input"
+                value={manageTarget.courierName}
+                onChange={(e) => setManageTarget({ ...manageTarget, courierName: e.target.value })}
+                maxLength={60}
+                className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+              />
+            </label>
             {manageTarget.serviceTiers.map((t, idx) => (
               <div
                 key={t.id}
@@ -2992,20 +3200,18 @@ export function AdminSettingsPage() {
                 />
                 <input
                   aria-label="Base rate IDR"
-                  type="number"
-                  min={0}
-                  step={500}
-                  value={t.baseRateIdr}
-                  onChange={(e) =>
+                  data-testid={`settings-edit-tier-rate-${idx}`}
+                  {...numericInputProps}
+                  value={String(t.baseRateIdr)}
+                  onChange={(e) => {
+                    const digits = sanitizeNumericInput(e.target.value);
                     setManageTarget({
                       ...manageTarget,
                       serviceTiers: manageTarget.serviceTiers.map((row, i) =>
-                        i === idx
-                          ? { ...row, baseRateIdr: Math.max(0, Math.round(Number(e.target.value) || 0)) }
-                          : row
+                        i === idx ? { ...row, baseRateIdr: digits ? Number(digits) : 0 } : row
                       ),
-                    })
-                  }
+                    });
+                  }}
                   className="col-span-4 h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono-num"
                 />
                 <label className="col-span-3 inline-flex items-center justify-end gap-1.5 text-[12px]">
@@ -3030,18 +3236,19 @@ export function AdminSettingsPage() {
               <button
                 type="button"
                 onClick={() => setManageTarget(null)}
-                className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] cursor-pointer"
+                className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] cursor-pointer transition-none"
               >
                 Cancel
               </button>
               <button
                 type="button"
+                data-testid="settings-edit-courier-continue-btn"
                 onClick={() => {
                   const target = manageTarget;
                   setManageTarget(null);
                   setConfirmCourier({ mode: "manage", courier: target });
                 }}
-                className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold cursor-pointer"
+                className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] font-semibold cursor-pointer transition-none"
               >
                 Continue to Confirm
               </button>
@@ -3101,86 +3308,259 @@ export function AdminSettingsPage() {
         <TypedConfirmCrudModal
           open
           onClose={() => setConfirmCourier(null)}
+          risk={confirmCourier.mode === "delete" ? "destructive" : "standard"}
           title={
             confirmCourier.mode === "create"
-              ? `Connect Courier · ${newCourierCode}`
+              ? `Add Courier (Pending Approval) · ${newCourierCode}`
               : confirmCourier.mode === "manage"
-                ? `Update Service Tiers · ${confirmCourier.courier?.courierCode}`
-                : `${confirmCourier.courier?.isActive ? "Pause" : "Enable"} Courier · ${confirmCourier.courier?.courierCode}`
+                ? getCourierLifecycleStatus(confirmCourier.courier!) === "live"
+                  ? `Stage Unpublished Changes · ${confirmCourier.courier?.courierCode}`
+                  : `Update Courier · ${confirmCourier.courier?.courierCode}`
+                : confirmCourier.mode === "delete"
+                  ? `Soft-Delete Courier · ${confirmCourier.courier?.courierCode}`
+                  : confirmCourier.mode === "restore"
+                    ? `Restore Courier (Pending Approval) · ${confirmCourier.courier?.courierCode}`
+                    : `${getCourierLifecycleStatus(confirmCourier.courier!) === "live" ? "Pause" : "Apply to Checkout"} · ${confirmCourier.courier?.courierCode}`
           }
-          description="Courier configuration changes update checkout shipping options and write to ops.audit_logs."
-          expectedToken={confirmCourier.mode === "create" ? newCourierCode : confirmCourier.courier!.courierCode}
+          description={
+            confirmCourier.mode === "create"
+              ? "New couriers are saved as Pending Approval — apply to Customer Checkout from the Couriers page."
+              : confirmCourier.mode === "manage" && getCourierLifecycleStatus(confirmCourier.courier!) === "live"
+                ? "Live edits are saved as Unpublished changes — Customer Checkout keeps the previous approved settings until re-confirmed on Couriers."
+                : confirmCourier.mode === "delete"
+                  ? "Archives this courier (soft-delete). Historical and in-flight orders keep their courier snapshot."
+                  : confirmCourier.mode === "restore"
+                    ? "Restores strictly to Pending Approval (NOT directly live on Customer Checkout)."
+                    : "Courier configuration changes write structured diffs to ops.audit_logs."
+          }
+          expectedToken={
+            confirmCourier.mode === "create"
+              ? newCourierCode
+              : confirmCourier.mode === "delete"
+                ? `DELETE ${confirmCourier.courier!.courierCode}`
+                : confirmCourier.mode === "restore"
+                  ? `RESTORE ${confirmCourier.courier!.courierCode}`
+                  : confirmCourier.mode === "toggle"
+                    ? getCourierLifecycleStatus(confirmCourier.courier!) === "live"
+                      ? `PAUSE ${confirmCourier.courier!.courierCode}`
+                      : `APPLY ${confirmCourier.courier!.courierCode}`
+                    : confirmCourier.courier!.courierCode
+          }
           diffs={
             confirmCourier.mode === "create"
-              ? [{ field: "courier", before: "—", after: `${newCourierName} (${newTierName} ${formatIdr(Number(newTierRate))})` }]
+              ? [
+                  {
+                    field: "courier",
+                    before: "—",
+                    after: `${newCourierName} (${newTierName} ${formatIdr(Number(newTierRate))}, ${newEtaMin}-${newEtaMax}d)`,
+                  },
+                  { field: "storefrontStatus", before: "—", after: "pending_approval" },
+                ]
               : confirmCourier.mode === "manage"
-                ? [{ field: "serviceTiers", before: "previous tiers", after: `${confirmCourier.courier!.serviceTiers.length} tier(s) updated` }]
-                : [
+                ? [
                     {
-                      field: "isActive",
-                      before: String(confirmCourier.courier!.isActive),
-                      after: String(!confirmCourier.courier!.isActive),
+                      field: "delivery",
+                      before:
+                        getCourierLifecycleStatus(confirmCourier.courier!) === "live"
+                          ? "live snapshot"
+                          : "draft/paused",
+                      after:
+                        getCourierLifecycleStatus(confirmCourier.courier!) === "live"
+                          ? "Unpublished changes (pending re-confirm)"
+                          : `${confirmCourier.courier!.serviceTiers.length} tier(s) updated`,
                     },
                   ]
+                : confirmCourier.mode === "delete"
+                  ? [
+                      {
+                        field: "status",
+                        before: getCourierLifecycleStatus(confirmCourier.courier!),
+                        after: "archived (soft-deleted)",
+                      },
+                    ]
+                  : confirmCourier.mode === "restore"
+                    ? [{ field: "storefrontStatus", before: "archived", after: "pending_approval" }]
+                    : [
+                        {
+                          field: "storefrontStatus",
+                          before: getCourierLifecycleStatus(confirmCourier.courier!),
+                          after:
+                            getCourierLifecycleStatus(confirmCourier.courier!) === "live"
+                              ? "paused"
+                              : "live",
+                        },
+                      ]
           }
           onConfirm={async (tok) => {
             try {
+              const mode = confirmCourier.mode;
+              const target = confirmCourier.courier;
               if (liveMode) {
-                if (confirmCourier.mode === "create") {
+                if (mode === "create") {
                   await opsLiveApi.createCourier(
                     {
                       courierCode: newCourierCode,
                       courierName: newCourierName,
-                      isActive: true,
                       serviceTiers: [
                         {
                           tierName: newTierName || "REG",
                           pricingMode: "flat_idr",
                           baseRateIdr: Math.max(0, Number(newTierRate) || 15000),
-                          etaMinDays: 2,
-                          etaMaxDays: 4,
+                          etaMinDays: Math.max(1, Number(newEtaMin) || 2),
+                          etaMaxDays: Math.max(Math.max(1, Number(newEtaMin) || 2), Number(newEtaMax) || 4),
                           isActive: true,
                         },
                       ],
                     },
                     tok
                   );
-                } else if (confirmCourier.mode === "manage" && confirmCourier.courier) {
+                } else if (mode === "manage" && target) {
                   await opsLiveApi.updateCourier(
-                    confirmCourier.courier.id,
+                    target.id,
                     {
-                      courierName: confirmCourier.courier.courierName,
-                      isActive: confirmCourier.courier.isActive,
-                      serviceTiers: confirmCourier.courier.serviceTiers,
+                      courierName: target.courierName,
+                      serviceTiers: target.serviceTiers,
                     },
                     tok
                   );
-                } else if (confirmCourier.courier) {
-                  await opsLiveApi.updateCourier(
-                    confirmCourier.courier.id,
-                    { isActive: !confirmCourier.courier.isActive },
-                    tok
-                  );
+                } else if (mode === "delete" && target) {
+                  await opsLiveApi.deleteCourier(target.id, tok);
+                } else if (mode === "restore" && target) {
+                  await opsLiveApi.restoreCourier(target.id, tok);
+                } else if (target) {
+                  if (getCourierLifecycleStatus(target) === "live") {
+                    await opsLiveApi.pauseCourier(target.id, tok);
+                  } else {
+                    await opsLiveApi.applyCourier(target.id, tok);
+                  }
                 }
                 await refreshCouriers();
-              } else if (staffUser && confirmCourier.courier) {
-                const updated =
-                  confirmCourier.mode === "manage"
-                    ? confirmCourier.courier
-                    : { ...confirmCourier.courier, isActive: !confirmCourier.courier.isActive };
-                saveCourier(
-                  updated,
-                  createAuditEntry(
-                    "governance",
-                    "COURIER_UPDATED",
-                    staffUser,
-                    updated.courierCode,
-                    confirmCourier.mode === "manage" ? "previous tiers" : String(confirmCourier.courier.isActive),
-                    confirmCourier.mode === "manage" ? "tiers updated" : String(updated.isActive)
-                  )
-                );
+              } else if (staffUser) {
+                if (mode === "create") {
+                  const etaMin = Math.max(1, Number(newEtaMin) || 2);
+                  const etaMax = Math.max(etaMin, Number(newEtaMax) || 4);
+                  const created: OpsCourier = {
+                    id: `crr_mock_${newCourierCode.toLowerCase()}_${Date.now()}`,
+                    courierCode: newCourierCode,
+                    courierName: newCourierName,
+                    isActive: true,
+                    storefrontStatus: "pending_approval",
+                    deletedAt: null,
+                    unpublishedChanges: null,
+                    coverageRegion: "nationwide",
+                    trackingMode: "auto_awb",
+                    priority: couriers.length + 1,
+                    serviceTiers: [
+                      {
+                        id: `ctr_mock_${newCourierCode.toLowerCase()}_${Date.now()}`,
+                        tierName: newTierName || "REG",
+                        pricingMode: "flat_idr",
+                        baseRateIdr: Math.max(0, Number(newTierRate) || 15000),
+                        etaMinDays: etaMin,
+                        etaMaxDays: etaMax,
+                        isActive: true,
+                      },
+                    ],
+                  };
+                  saveCourier(
+                    created,
+                    createAuditEntry("couriers", "COURIER_CREATED", staffUser, created.courierCode, "—", "pending_approval")
+                  );
+                } else if (mode === "manage" && target) {
+                  if (getCourierLifecycleStatus(target) === "live") {
+                    const liveOriginal = couriers.find((c) => c.id === target.id) ?? target;
+                    saveCourier(
+                      {
+                        ...liveOriginal,
+                        unpublishedChanges: {
+                          ...(liveOriginal.unpublishedChanges ?? {}),
+                          courierName: target.courierName,
+                          serviceTiers: target.serviceTiers,
+                        },
+                      },
+                      createAuditEntry(
+                        "couriers",
+                        "COURIER_CHANGES_STAGED",
+                        staffUser,
+                        target.courierCode,
+                        "live snapshot",
+                        "Unpublished changes staged"
+                      )
+                    );
+                  } else {
+                    saveCourier(
+                      target,
+                      createAuditEntry("couriers", "COURIER_UPDATED", staffUser, target.courierCode, "previous tiers", "tiers updated")
+                    );
+                  }
+                } else if (mode === "delete" && target) {
+                  if (
+                    getCourierLifecycleStatus(target) === "live" &&
+                    countLiveCheckoutCouriers(couriers) <= 1
+                  ) {
+                    setErrorMsg("At least one live courier must remain active for Customer Checkout (MIN_ONE_ACTIVE_COURIER).");
+                    return;
+                  }
+                  saveCourier(
+                    {
+                      ...target,
+                      isActive: false,
+                      storefrontStatus: "paused",
+                      deletedAt: new Date().toISOString(),
+                    },
+                    createAuditEntry("couriers", "COURIER_SOFT_DELETED", staffUser, target.courierCode, "active", "archived")
+                  );
+                } else if (mode === "restore" && target) {
+                  saveCourier(
+                    {
+                      ...target,
+                      isActive: true,
+                      deletedAt: null,
+                      storefrontStatus: "pending_approval",
+                    },
+                    createAuditEntry("couriers", "COURIER_RESTORED", staffUser, target.courierCode, "archived", "pending_approval")
+                  );
+                } else if (target) {
+                  const isCurrentlyLive = getCourierLifecycleStatus(target) === "live";
+                  if (isCurrentlyLive && countLiveCheckoutCouriers(couriers) <= 1) {
+                    setErrorMsg("At least one live courier must remain active for Customer Checkout (MIN_ONE_ACTIVE_COURIER).");
+                    return;
+                  }
+                  saveCourier(
+                    {
+                      ...target,
+                      isActive: !isCurrentlyLive,
+                      storefrontStatus: isCurrentlyLive ? "paused" : "live",
+                    },
+                    createAuditEntry(
+                      "couriers",
+                      isCurrentlyLive ? "COURIER_PAUSED" : "COURIER_APPLIED_TO_CHECKOUT",
+                      staffUser,
+                      target.courierCode,
+                      isCurrentlyLive ? "live" : "paused",
+                      isCurrentlyLive ? "paused" : "live"
+                    )
+                  );
+                }
               }
-              setToast("Courier configuration updated.");
+              setErrorMsg(null);
+              if (mode === "create") {
+                setNewCourierCode("");
+                setNewCourierName("");
+                setNewTierName("REG");
+                setNewTierRate("15000");
+                setNewEtaMin("2");
+                setNewEtaMax("4");
+                setToast("Added as Pending Approval — apply to Customer Checkout from Couriers page.");
+              } else if (mode === "manage" && target && getCourierLifecycleStatus(target) === "live") {
+                setToast("Saved as Unpublished changes — Customer Checkout keeps the previous approved settings until re-confirmed on Couriers.");
+              } else if (mode === "delete") {
+                setToast(`${target?.courierName ?? "Courier"} moved to Archived / Deleted.`);
+              } else if (mode === "restore") {
+                setToast(`${target?.courierName ?? "Courier"} restored to Pending Approval.`);
+              } else {
+                setToast("Courier configuration updated.");
+              }
             } catch (err) {
               setErrorMsg(err instanceof Error ? err.message : "Courier update failed.");
             }

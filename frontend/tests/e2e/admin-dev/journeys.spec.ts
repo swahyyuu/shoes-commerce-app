@@ -5735,4 +5735,250 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("J-47 @mock v1.12.0 Wave 5: Courier pending_approval create, Apply to Checkout double-confirm, E1 Unpublished changes staging, soft-delete/restore, min-1 guard & Basic Admin read-only (FR-1200-08)", async ({
+    page,
+  }, testInfo) => {
+    const shell = new StaffAuthAndShellPage(page);
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+    const opsBase = ADMIN_BASE_URL;
+    const isDesktop = testInfo.project.name.includes("desktop");
+
+    const setThemeSettled = async (target: "light" | "dark") => {
+      await page.evaluate((t) => {
+        const root = document.documentElement;
+        root.classList.add("theme-switching");
+        root.setAttribute("data-theme", t);
+        void root.offsetHeight;
+        requestAnimationFrame(() => root.classList.remove("theme-switching"));
+      }, target);
+      await page.waitForTimeout(80);
+    };
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await setThemeSettled(theme);
+      const report = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+        .analyze();
+      const blocking = report.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(blocking, `axe ${label} (${theme})`).toEqual([]);
+    };
+
+    const confirmTyped = async (phrase: string, verifyJ27 = false) => {
+      const modal = page.getByTestId("typed-confirm-modal");
+      await expect(modal).toBeVisible();
+      if (verifyJ27) {
+        const rect0 = await modal.boundingBox();
+        const tp = await modal.evaluate((el) => getComputedStyle(el).transitionProperty);
+        await page.waitForTimeout(60);
+        const rect1 = await modal.boundingBox();
+        const dx = Math.abs((rect1?.x ?? 0) - (rect0?.x ?? 0));
+        const dy = Math.abs((rect1?.y ?? 0) - (rect0?.y ?? 0));
+        const d = Math.max(dx, dy);
+        console.log(
+          `J-27[W5:${testInfo.project.name}]: TypedConfirmCrudModal d=${d}px tp=${tp}`
+        );
+        expect(d, "TypedConfirmCrudModal instant mount delta").toBe(0);
+        expect(tp, "TypedConfirmCrudModal transitionProperty").toBe("none");
+      }
+      const input = page.getByTestId("typed-confirm-input");
+      await input.fill(phrase.toLowerCase());
+      await expect(input).toHaveValue(phrase.toUpperCase());
+      await expect(page.getByTestId("typed-confirm-submit")).toBeEnabled();
+      await page.getByTestId("typed-confirm-submit").click();
+      await expect(modal).toBeHidden();
+    };
+
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${opsBase}/admin/dashboard`);
+
+    // 1. Add new courier in Settings -> Shipping Courier -> lands in Pending Approval
+    await page.goto(`${opsBase}/admin/settings?tab=couriers`, { waitUntil: "domcontentloaded" });
+    await page.getByTestId("settings-connect-courier-btn").click();
+    await expect(page.getByTestId("settings-courier-pending-notice")).toContainText(
+      /Added as Pending Approval/i
+    );
+    await page.getByTestId("settings-courier-code-input").fill("lion");
+    await page.getByTestId("settings-courier-name-input").fill("Lion Parcel");
+    await page.getByTestId("settings-courier-tier-input").fill("REGPACK");
+    await page.getByTestId("settings-courier-rate-input").fill("19000");
+    await page.getByTestId("settings-courier-eta-min-input").fill("2");
+    await page.getByTestId("settings-courier-eta-max-input").fill("4");
+    await page.getByTestId("settings-courier-continue-btn").click();
+    await confirmTyped("LION");
+    await expect(page.getByRole("status")).toContainText(/Added as Pending Approval/i);
+
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w5/ops-settings-courier-pending.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:settings-courier-pending", "light");
+    }
+
+    // 2. Navigate via SPA sidebar to /admin/couriers (preserves @mock context state on desktop & mobile)
+    await navigateViaSidebar(page, "Couriers");
+    await expect(page.getByTestId("ops-couriers-overview")).toBeVisible();
+    await expect(page.getByTestId("courier-card-LION")).toContainText("Pending Approval");
+    const checkoutPreview = page.getByRole("region", { name: "Customer Checkout Preview" });
+    await expect(checkoutPreview).not.toContainText("Lion Parcel");
+
+    // 3. Apply to Checkout with auto-CAPSLOCK modal + J-27 d=0px tp=none + screenshot
+    await page.getByTestId("courier-apply-btn-LION").click();
+    await expect(page.getByTestId("typed-confirm-modal")).toBeVisible();
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w5/ops-couriers-capslock-modal.png",
+        fullPage: false,
+      });
+    }
+    await confirmTyped("APPLY LION", true);
+    await expect(page.getByTestId("courier-card-LION")).toContainText("Live on Checkout");
+    await expect(checkoutPreview).toContainText("Lion Parcel");
+
+    // 4. Edit LIVE courier in Settings -> E1 Unpublished changes badge while Checkout keeps Rp 19.000
+    await page.getByRole("link", { name: /Shipping Courier/i }).click();
+    await page.getByTestId("settings-manage-tiers-LION").click();
+    await expect(page.getByTestId("settings-courier-e1-notice")).toContainText(
+      /Saved as Unpublished changes/i
+    );
+    await page.getByTestId("settings-edit-courier-name-input").fill("Lion Parcel Express");
+    await page.getByTestId("settings-edit-tier-rate-0").fill("25000");
+    await page.getByTestId("settings-edit-courier-continue-btn").click();
+    await confirmTyped("LION");
+
+    await navigateViaSidebar(page, "Couriers");
+    await expect(page.getByTestId("courier-unpublished-badge-LION")).toBeVisible();
+    await expect(checkoutPreview).toContainText("19.000");
+    await expect(checkoutPreview).not.toContainText("25.000");
+
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w5/ops-couriers-unpublished-changes-badge.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:couriers-unpublished-badge", "light");
+      await assertCleanAxe("ops:couriers-unpublished-badge", "dark");
+      await setThemeSettled("light");
+    } else {
+      const ov = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      );
+      expect(ov, "mobile /admin/couriers overflow").toBeLessThanOrEqual(0);
+      await page.screenshot({
+        path: "../tmp/v1120-w5/ops-w5-mobile.png",
+        fullPage: false,
+      });
+    }
+
+    // Apply Changes merges staged E1 update onto Checkout Preview
+    await page.getByTestId("courier-apply-changes-btn-LION").click();
+    await confirmTyped("APPLY LION");
+    await expect(page.getByTestId("courier-unpublished-badge-LION")).toHaveCount(0);
+    await expect(checkoutPreview).toContainText("Lion Parcel Express");
+    await expect(checkoutPreview).toContainText("25.000");
+
+    // 5. Pause -> Soft-Delete -> Archived tab -> Restore to Pending Approval (absent from Checkout)
+    await page.getByTestId("courier-pause-btn-LION").click();
+    await confirmTyped("PAUSE LION");
+    await expect(page.getByTestId("courier-card-LION")).toContainText("Paused");
+    await expect(checkoutPreview).not.toContainText("Lion Parcel");
+
+    await page.getByRole("link", { name: /Shipping Courier/i }).click();
+    await page.getByTestId("settings-delete-courier-LION").click();
+    await confirmTyped("DELETE LION");
+    await page.getByTestId("settings-couriers-view-archived").click();
+    await expect(page.getByTestId("settings-restore-courier-LION")).toBeVisible();
+
+    await navigateViaSidebar(page, "Couriers");
+    await page.getByTestId("couriers-tab-archived").click();
+    await expect(page.getByTestId("courier-card-LION")).toContainText("Soft-Deleted");
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w5/ops-couriers-archived-restore.png",
+        fullPage: false,
+      });
+    }
+    await page.getByTestId("courier-restore-btn-LION").click();
+    await confirmTyped("RESTORE LION");
+    await page.getByTestId("couriers-tab-pending").click();
+    await expect(page.getByTestId("courier-card-LION")).toContainText("Pending Approval");
+    await expect(checkoutPreview).not.toContainText("Lion Parcel");
+
+    // 6. Min-1 live courier block UX
+    await page.getByTestId("couriers-tab-active").click();
+    for (const code of ["JNT", "SICEPAT", "ANTERAJA"]) {
+      const pauseBtn = page.getByTestId(`courier-pause-btn-${code}`);
+      if ((await pauseBtn.count()) > 0 && (await pauseBtn.isEnabled())) {
+        await pauseBtn.click();
+        await confirmTyped(`PAUSE ${code}`);
+      }
+    }
+    await expect(page.getByTestId("courier-pause-btn-JNE")).toBeDisabled();
+    await expect(page.getByTestId("courier-min-one-hint-JNE")).toContainText(
+      /Minimum 1 live courier required/i
+    );
+
+    // CDP leak check on TypedConfirmCrudModal open/close cycles (desktop)
+    if (isDesktop) {
+      await page.getByTestId("couriers-tab-inactive").click();
+      const cdp = await page.context().newCDPSession(page);
+      const getCounts = async () => {
+        const metrics = await cdp.send("Performance.getMetrics");
+        const map = new Map(metrics.metrics.map((m) => [m.name, m.value]));
+        return {
+          nodes: map.get("Nodes") ?? 0,
+          listeners: map.get("JSEventListeners") ?? 0,
+        };
+      };
+      const before = await getCounts();
+      for (let i = 0; i < 3; i++) {
+        await page.getByTestId("courier-apply-btn-JNT").click();
+        await expect(page.getByTestId("typed-confirm-modal")).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(page.getByTestId("typed-confirm-modal")).toBeHidden();
+      }
+      const after = await getCounts();
+      console.log(
+        `CDP[W5:${testInfo.project.name}]: nodesDelta=${after.nodes - before.nodes} listenersDelta=${after.listeners - before.listeners}`
+      );
+      expect(after.nodes - before.nodes, "CDP nodesDelta").toBeLessThanOrEqual(0);
+      expect(after.listeners - before.listeners, "CDP listenersDelta").toBeLessThanOrEqual(0);
+      await cdp.detach();
+    }
+
+    // 7. Basic Admin read-only view (mutation controls hidden)
+    const menuBtn = page.getByRole("button", { name: /Open navigation/i });
+    if (await menuBtn.isVisible().catch(() => false)) {
+      await menuBtn.click();
+    }
+    const logoutBtn = page.getByRole("button", { name: /Logout|Sign Out/i }).first();
+    if (await logoutBtn.isVisible().catch(() => false)) {
+      await logoutBtn.click();
+    }
+    await shell.gotoLogin();
+    await shell.loginAs("staff1@aus.local", "482917");
+    await page.goto(`${opsBase}/admin/couriers`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByTestId("ops-couriers-overview")).toBeVisible();
+    await expect(page.locator('[data-testid^="courier-apply-btn-"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid^="courier-pause-btn-"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid^="courier-apply-changes-btn-"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid^="courier-restore-btn-"]')).toHaveCount(0);
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });
