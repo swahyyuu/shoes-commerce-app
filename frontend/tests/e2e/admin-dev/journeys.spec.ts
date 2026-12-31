@@ -5339,4 +5339,201 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("J-45 @mock v1.12.0 Wave 3: OR case-insensitive unique Product Name & SKU Base Code inline 409 errors, Edit self-exclusion, and variant SKU persistence (FR-1200-05)", async ({
+    page,
+  }, testInfo) => {
+    const shell = new StaffAuthAndShellPage(page);
+    const isDesktop = testInfo.project.name.includes("desktop");
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+    const setThemeSettled = async (target: "light" | "dark") => {
+      await page.evaluate((t) => {
+        const root = document.documentElement;
+        root.classList.add("theme-switching");
+        root.setAttribute("data-theme", t);
+        void root.offsetHeight;
+        requestAnimationFrame(() => root.classList.remove("theme-switching"));
+      }, target);
+      await page.waitForTimeout(80);
+    };
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await setThemeSettled(theme);
+      const results = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze();
+      const blocking = results.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(blocking, `${label} (${theme}) axe violations`).toEqual([]);
+    };
+
+    const fillValidAddBase = async (name: string, sku: string) => {
+      await page.getByTestId("product-draft-name").fill(name);
+      await page.getByTestId("product-draft-sku").fill(sku);
+      await page.getByTestId("product-draft-brand").selectOption({ index: 1 });
+      await page.getByTestId("product-draft-origin").selectOption("imported");
+      await page.getByTestId("product-draft-fit").selectOption("unisex");
+      await page.getByTestId("product-draft-category").selectOption("running");
+      await page.getByTestId("product-draft-status").selectOption("active");
+      await page.getByTestId("product-draft-weight").fill("920");
+      await page.getByTestId("product-draft-lowstock").selectOption("5");
+      await page.locator("#prod-desc").fill("Uniqueness regression sneaker with crisp court upper.");
+      await page.getByTestId("product-variant-colorway-0").fill("Chalk White");
+      await page.getByTestId("product-variant-size-0").fill("42");
+      await page.getByTestId("product-variant-price-0").fill("1499000");
+      await page.getByTestId("product-variant-stock-0").fill("12");
+      await page.getByTestId("product-variant-threshold-0").fill("4");
+      await page.getByTestId("product-variant-sku-0").fill("W3-E2E-CHK-42");
+    };
+
+    const confirmTypedToken = async (token: string) => {
+      const dialog = page.getByTestId("typed-confirm-modal");
+      await expect(dialog).toBeVisible();
+      await page.getByTestId("typed-confirm-input").fill(token);
+      await page.getByTestId("typed-confirm-submit").click();
+      await expect(dialog).toBeHidden();
+    };
+
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+    await navigateViaSidebar(page, "Products");
+
+    // 1. Open Add Product and verify J-27 instant mount (tp=none, d=0px)
+    await page.getByTestId("products-add-link").click();
+    const editor = page.getByTestId("admin-product-new-modal");
+    await expect(editor).toBeVisible();
+    const modalTp = await editor.evaluate((el) => getComputedStyle(el).transitionProperty);
+    const modalBoxBefore = await editor.boundingBox();
+    await page.waitForTimeout(80);
+    const modalBoxAfter = await editor.boundingBox();
+    const modalDelta = Math.abs((modalBoxAfter?.x ?? 0) - (modalBoxBefore?.x ?? 0));
+    expect(modalTp).toBe("none");
+    expect(modalDelta).toBe(0);
+
+    // 2. Duplicate Product Name (case/space variant) + unique SKU Base Code -> inline 409 error, fields preserved
+    const dupNameInput = "  air force 1 low style — triple white  ";
+    const uniqueSku = "AUS-W3E-9901";
+    await fillValidAddBase(dupNameInput, uniqueSku);
+    await page.getByTestId("product-new-save-btn").click();
+    await confirmTypedToken(uniqueSku);
+
+    await expect(page.getByTestId("product-err-name")).toHaveText("Product name already exists");
+    await expect(page.getByTestId("product-err-sku")).toHaveCount(0);
+    await expect(page.getByTestId("product-draft-sku")).toHaveValue(uniqueSku);
+    await expect(page.getByTestId("product-variant-sku-0")).toHaveValue("W3-E2E-CHK-42");
+
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.getByTestId("product-draft-name").scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: "../tmp/v1120-w3/ops-add-product-duplicate-name-409.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:add-product-dup-name-409", "light");
+      await assertCleanAxe("ops:add-product-dup-name-409", "dark");
+    }
+
+    // 3. Duplicate SKU Base Code (case/space variant) + unique Product Name -> inline 409 error, fields preserved
+    const uniqueName = "Wave 3 E2E Distinct Runner";
+    const dupSkuInput = "  nke-af1-lw-tw  ";
+    await page.getByTestId("product-draft-name").fill(uniqueName);
+    await page.getByTestId("product-draft-sku").fill(dupSkuInput);
+    await page.getByTestId("product-new-save-btn").click();
+    await confirmTypedToken("NKE-AF1-LW-TW");
+
+    await expect(page.getByTestId("product-err-sku")).toHaveText("SKU base code already exists");
+    await expect(page.getByTestId("product-err-name")).toHaveCount(0);
+    await expect(page.getByTestId("product-draft-name")).toHaveValue(uniqueName);
+    await expect(page.getByTestId("product-variant-sku-0")).toHaveValue("W3-E2E-CHK-42");
+
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w3/ops-add-product-duplicate-sku-409.png",
+        fullPage: false,
+      });
+    } else {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w3/ops-w3-mobile.png",
+        fullPage: false,
+      });
+    }
+
+    await page.getByRole("button", { name: "Close product modal" }).click();
+    await expect(editor).toBeHidden();
+
+    // 4. Edit Product saving unchanged own name & SKU Base Code succeeds, and per-row variant SKU persists across close/reopen
+    const af1Sku = "NKE-AF1-LW-TW";
+    await page.getByTestId(`product-actions-${af1Sku}`).click();
+    await page.getByTestId(`product-edit-${af1Sku}`).click();
+    await expect(editor).toBeVisible();
+
+    const persistedSku = "AF1-WHT-E2E-42";
+    await page.getByTestId("product-variant-sku-0").fill(persistedSku);
+    await page.getByTestId("product-new-save-btn").click();
+    await confirmTypedToken(af1Sku);
+    await expect(editor).toBeHidden();
+
+    // Reopen Edit Product and confirm variant SKU persisted
+    await page.getByTestId(`product-actions-${af1Sku}`).click();
+    await page.getByTestId(`product-edit-${af1Sku}`).click();
+    await expect(editor).toBeVisible();
+    await expect(page.getByTestId("product-variant-sku-0")).toHaveValue(persistedSku);
+
+    if (isDesktop) {
+      await page.getByTestId("product-color-accordion-0").scrollIntoViewIfNeeded();
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w3/ops-edit-product-variant-sku-persisted.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:edit-product-variant-sku-persisted", "light");
+      await assertCleanAxe("ops:edit-product-variant-sku-persisted", "dark");
+
+      // CDP node/listener leak check on modal open/close cycles
+      await page.getByRole("button", { name: "Close product modal" }).click();
+      await expect(editor).toBeHidden();
+      const cdp = await page.context().newCDPSession(page);
+      const getCounts = async () => {
+        const metrics = await cdp.send("Performance.getMetrics");
+        const map = new Map(metrics.metrics.map((m) => [m.name, m.value]));
+        return {
+          nodes: map.get("Nodes") ?? 0,
+          listeners: map.get("JSEventListeners") ?? 0,
+        };
+      };
+      const before = await getCounts();
+      for (let i = 0; i < 3; i++) {
+        await page.getByTestId("products-add-link").click();
+        await expect(editor).toBeVisible();
+        await page.getByRole("button", { name: "Close product modal" }).click();
+        await expect(editor).toBeHidden();
+      }
+      const after = await getCounts();
+      const nodesDelta = after.nodes - before.nodes;
+      const listenersDelta = after.listeners - before.listeners;
+      expect(nodesDelta, "CDP nodesDelta").toBeLessThanOrEqual(0);
+      expect(listenersDelta, "CDP listenersDelta").toBeLessThanOrEqual(0);
+      await cdp.detach();
+    } else {
+      await page.getByRole("button", { name: "Close product modal" }).click();
+      await expect(editor).toBeHidden();
+    }
+
+    const overflowOps = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflowOps, `${testInfo.project.name} ops horizontal overflow`).toBeLessThanOrEqual(0);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

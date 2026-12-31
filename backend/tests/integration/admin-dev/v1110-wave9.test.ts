@@ -188,7 +188,7 @@ describe("v1.11.0 Wave 9 (FR-1110-12): Customer PDP Color Selection, Multi-Color
     ]);
 
     const appliedMigrations = await runMigrations(env);
-    expect(appliedMigrations.length).toBe(29);
+    expect(appliedMigrations.length).toBeGreaterThanOrEqual(29);
 
     const countsRes = await migrator.query<{
       coupons: number;

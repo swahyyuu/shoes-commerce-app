@@ -75,6 +75,7 @@ interface VariantRow {
   stock_available: number;
   stock_reserved: number;
   low_stock_threshold: number;
+  sku?: string | null;
   is_active?: boolean;
 }
 
@@ -100,11 +101,11 @@ const VariantInputSchema = z.object({
   salePriceIdr: strictNumberSchema("Sale Price (IDR)", { int: true, min: 1 }).nullable().optional(),
   stockAvailable: strictNumberSchema("Stock Available", { int: true, min: 0 }),
   lowStockThreshold: strictNumberSchema("Low-Stock Threshold", { int: true, min: 0 }).default(5),
-  sku: z.string().trim().max(60).optional(),
+  sku: z.string().trim().max(60).nullable().optional(),
 });
 
 function checkVariantDuplicates(
-  variants: Array<{ colorway: string; sizeEu: number; sku?: string }> | undefined,
+  variants: Array<{ colorway: string; sizeEu: number; sku?: string | null }> | undefined,
   ctx: z.RefinementCtx
 ): void {
   if (!variants) return;
@@ -164,6 +165,14 @@ const CreateProductSchema = z.object({
 });
 
 const UpdateProductSchema = z.object({
+  skuBaseCode: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .min(3)
+    .max(40)
+    .regex(/^[A-Z0-9-]+$/, "SKU Base Code must be uppercase alphanumeric/hyphens")
+    .optional(),
   name: z.string().trim().min(2).max(120).optional(),
   brand: z.string().trim().min(2).max(60).optional(),
   brandOrigin: BrandOriginSchema.optional(),
@@ -248,6 +257,143 @@ function deriveSizes(sizeEu: number, input?: { sizeUs?: string; sizeUk?: string;
   };
 }
 
+interface FieldConflictIssue {
+  path: string;
+  code: string;
+  message: string;
+}
+
+function normalizeVariantSku(raw: string | null | undefined): string | null {
+  const trimmed = (raw ?? "").trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function throwProductFieldConflicts(issues: FieldConflictIssue[]): never {
+  const code =
+    issues.length > 1 ? "DUPLICATE_PRODUCT_FIELDS" : issues[0]!.code;
+  const message = issues.map((i) => i.message).join("; ");
+  throw new AppError(409, code, message, { issues });
+}
+
+/**
+ * Checks OR case-insensitive trimmed uniqueness on name and sku_base_code across ALL rows
+ * (including archived/draft/deleted), excluding the current product ID on edit.
+ */
+async function assertUniqueProductFields(
+  db: Pick<Pool, "query">,
+  input: { name?: string; skuBaseCode?: string; excludeProductId?: string | null }
+): Promise<void> {
+  const name = input.name?.trim() || null;
+  const skuBaseCode = input.skuBaseCode?.trim().toUpperCase() || null;
+  if (!name && !skuBaseCode) return;
+  const excludeId = input.excludeProductId ?? null;
+
+  const res = await db.query<{ name: string; sku_base_code: string }>(
+    `SELECT name, sku_base_code
+     FROM commerce.products
+     WHERE ($3::text IS NULL OR id <> $3)
+       AND (
+         ($1::text IS NOT NULL AND LOWER(TRIM(name)) = LOWER(TRIM($1)))
+         OR ($2::text IS NOT NULL AND UPPER(TRIM(sku_base_code)) = UPPER(TRIM($2)))
+       )`,
+    [name, skuBaseCode, excludeId]
+  );
+  if (res.rows.length === 0) return;
+
+  const issues: FieldConflictIssue[] = [];
+  if (
+    name &&
+    res.rows.some((r) => r.name.trim().toLowerCase() === name.toLowerCase())
+  ) {
+    issues.push({
+      path: "name",
+      code: "DUPLICATE_PRODUCT_NAME",
+      message: "Product name already exists",
+    });
+  }
+  if (
+    skuBaseCode &&
+    res.rows.some((r) => r.sku_base_code.trim().toUpperCase() === skuBaseCode)
+  ) {
+    issues.push({
+      path: "skuBaseCode",
+      code: "DUPLICATE_SKU_BASE_CODE",
+      message: "SKU base code already exists",
+    });
+  }
+  if (issues.length > 0) throwProductFieldConflicts(issues);
+}
+
+/**
+ * Checks cross-product case-insensitive trimmed uniqueness on variant SKUs (NULLs ignored).
+ * Excludes rows belonging to excludeProductId on Edit so same-product edits never self-collide.
+ */
+async function assertUniqueVariantSkus(
+  db: Pick<Pool, "query">,
+  input: {
+    variants: Array<{ sku?: string | null }>;
+    excludeProductId?: string | null;
+  }
+): Promise<void> {
+  const entries = input.variants
+    .map((v, idx) => ({ idx, sku: normalizeVariantSku(v.sku) }))
+    .filter((e): e is { idx: number; sku: string } => e.sku !== null);
+  if (entries.length === 0) return;
+
+  const upperSkus = entries.map((e) => e.sku.toUpperCase());
+  const excludeId = input.excludeProductId ?? null;
+  const res = await db.query<{ sku_upper: string }>(
+    `SELECT UPPER(TRIM(sku)) AS sku_upper
+     FROM commerce.product_variants
+     WHERE sku IS NOT NULL
+       AND TRIM(sku) <> ''
+       AND ($2::text IS NULL OR product_id <> $2)
+       AND UPPER(TRIM(sku)) = ANY($1::text[])`,
+    [upperSkus, excludeId]
+  );
+  if (res.rows.length === 0) return;
+
+  const taken = new Set(res.rows.map((r) => r.sku_upper));
+  const issues: FieldConflictIssue[] = [];
+  for (const e of entries) {
+    if (taken.has(e.sku.toUpperCase())) {
+      issues.push({
+        path: `variants.${e.idx}.sku`,
+        code: "DUPLICATE_VARIANT_SKU",
+        message: `Variant SKU "${e.sku}" already exists`,
+      });
+    }
+  }
+  if (issues.length > 0) {
+    throw new AppError(409, "DUPLICATE_VARIANT_SKU", issues[0]!.message, { issues });
+  }
+}
+
+function mapProductPgUniqueError(
+  err: unknown,
+  variantIdx = 0
+): AppError | null {
+  const pgErr = err as { code?: string; constraint?: string };
+  if (pgErr?.code !== "23505") return null;
+  switch (pgErr.constraint) {
+    case "idx_products_name_lower_unique":
+      return new AppError(409, "DUPLICATE_PRODUCT_NAME", "Product name already exists", {
+        issues: [{ path: "name", code: "DUPLICATE_PRODUCT_NAME", message: "Product name already exists" }],
+      });
+    case "idx_products_sku_base_upper_unique":
+    case "products_sku_base_code_key":
+      return new AppError(409, "DUPLICATE_SKU_BASE_CODE", "SKU base code already exists", {
+        issues: [{ path: "skuBaseCode", code: "DUPLICATE_SKU_BASE_CODE", message: "SKU base code already exists" }],
+      });
+    case "idx_product_variants_sku_upper_unique":
+      return new AppError(409, "DUPLICATE_VARIANT_SKU", "Variant SKU already exists", {
+        issues: [{ path: `variants.${variantIdx}.sku`, code: "DUPLICATE_VARIANT_SKU", message: "Variant SKU already exists" }],
+      });
+    default:
+      return null;
+  }
+}
+
 function formatProductWithVariants(p: ProductRow, variants: VariantRow[]) {
   const formattedVariants = variants.map((v) => {
     const isLowStock = v.stock_available <= v.low_stock_threshold;
@@ -264,6 +410,7 @@ function formatProductWithVariants(p: ProductRow, variants: VariantRow[]) {
       stockReserved: v.stock_reserved,
       lowStockThreshold: v.low_stock_threshold,
       isLowStock,
+      ...(v.sku ? { sku: v.sku } : {}),
     };
   });
   return {
@@ -687,7 +834,7 @@ export async function registerProductsRoutes(
           category: body.activityCategory,
         });
         const exists = await deps.pool.query<{ id: string }>(
-          "SELECT id FROM commerce.products WHERE UPPER(sku_base_code) = $1 LIMIT 1",
+          "SELECT id FROM commerce.products WHERE UPPER(TRIM(sku_base_code)) = $1 LIMIT 1",
           [candidate]
         );
         if (!exists.rows[0]) {
@@ -702,13 +849,11 @@ export async function registerProductsRoutes(
 
     assertTypedConfirmation(extractTypedConfirmationToken(req), resolvedSku);
 
-    const dup = await deps.pool.query<{ id: string }>(
-      "SELECT id FROM commerce.products WHERE UPPER(sku_base_code) = $1 LIMIT 1",
-      [resolvedSku]
-    );
-    if (dup.rows[0]) {
-      throw new AppError(409, "DUPLICATE_SKU", `SKU Base Code "${resolvedSku}" already exists`);
-    }
+    await assertUniqueProductFields(deps.pool, {
+      name: body.name,
+      skuBaseCode: resolvedSku,
+    });
+    await assertUniqueVariantSkus(deps.pool, { variants: body.variants });
 
     const productId = `prd_${generateNonSequentialId(18)}`;
     const publicIds = generatePublicProductIdPair();
@@ -747,30 +892,38 @@ export async function registerProductsRoutes(
       );
 
       const insertedVariants: VariantRow[] = [];
-      for (const v of body.variants) {
+      for (let vIdx = 0; vIdx < body.variants.length; vIdx++) {
+        const v = body.variants[vIdx]!;
         const sizes = deriveSizes(v.sizeEu, v);
         // Preserve each variant row's independent low-stock threshold (fallback to product-level only if unset).
         const varLowStock = v.lowStockThreshold ?? body.lowStockThreshold ?? 5;
-        const varRes = await client.query<VariantRow>(
-          `INSERT INTO commerce.product_variants (
-             id, product_id, colorway, size_eu, size_us, size_uk, size_cm,
-             price_idr, sale_price_idr, stock_available, stock_reserved, low_stock_threshold
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$11)
-           RETURNING *`,
-          [
-            `var_${generateNonSequentialId(18)}`,
-            productId,
-            v.colorway,
-            v.sizeEu,
-            sizes.sizeUs,
-            sizes.sizeUk,
-            sizes.sizeCm,
-            v.priceIdr,
-            v.salePriceIdr ?? null,
-            v.stockAvailable,
-            varLowStock,
-          ]
-        );
+        const varSku = normalizeVariantSku(v.sku);
+        let varRes;
+        try {
+          varRes = await client.query<VariantRow>(
+            `INSERT INTO commerce.product_variants (
+               id, product_id, colorway, size_eu, size_us, size_uk, size_cm,
+               price_idr, sale_price_idr, stock_available, stock_reserved, low_stock_threshold, sku
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$11,$12)
+             RETURNING *`,
+            [
+              `var_${generateNonSequentialId(18)}`,
+              productId,
+              v.colorway,
+              v.sizeEu,
+              sizes.sizeUs,
+              sizes.sizeUk,
+              sizes.sizeCm,
+              v.priceIdr,
+              v.salePriceIdr ?? null,
+              v.stockAvailable,
+              varLowStock,
+              varSku,
+            ]
+          );
+        } catch (err) {
+          throw mapProductPgUniqueError(err, vIdx) ?? err;
+        }
         const row = varRes.rows[0]!;
         insertedVariants.push(row);
 
@@ -814,7 +967,7 @@ export async function registerProductsRoutes(
       return reply.status(201).send({ product: formatted });
     } catch (err) {
       await client.query("ROLLBACK");
-      throw err;
+      throw mapProductPgUniqueError(err) ?? err;
     } finally {
       client.release();
     }
@@ -909,6 +1062,20 @@ async function softDeleteColorwaysTx(
       assertTypedConfirmation(extractTypedConfirmationToken(req), existing.sku_base_code);
       const body = parseOrThrow(UpdateProductSchema, req.body, "Invalid product payload", true);
 
+      const nextName = body.name ?? existing.name;
+      const nextSkuBaseCode = body.skuBaseCode ?? existing.sku_base_code;
+      await assertUniqueProductFields(deps.pool, {
+        name: body.name !== undefined ? nextName : undefined,
+        skuBaseCode: body.skuBaseCode !== undefined ? nextSkuBaseCode : undefined,
+        excludeProductId: existing.id,
+      });
+      if (body.variants) {
+        await assertUniqueVariantSkus(deps.pool, {
+          variants: body.variants,
+          excludeProductId: existing.id,
+        });
+      }
+
       const existingVarsRes = await deps.pool.query<VariantRow>(
         "SELECT * FROM commerce.product_variants WHERE product_id = $1 AND is_active = TRUE ORDER BY created_at ASC, colorway ASC, size_eu ASC",
         [existing.id]
@@ -920,11 +1087,11 @@ async function softDeleteColorwaysTx(
       try {
         await client.query("BEGIN");
 
-        const nextName = body.name ?? existing.name;
         const prodUpd = await client.query<ProductRow>(
           `UPDATE commerce.products
            SET name = $2,
                seo_slug = $3,
+               sku_base_code = $14,
                brand = $4,
                brand_origin = $5,
                gender = $6,
@@ -957,6 +1124,7 @@ async function softDeleteColorwaysTx(
                 ? body.isDraft
                 : Boolean(existing.is_draft),
             body.lowStockThreshold !== undefined ? body.lowStockThreshold : null,
+            nextSkuBaseCode,
           ]
         );
 
@@ -969,8 +1137,11 @@ async function softDeleteColorwaysTx(
         }
 
         if (body.variants) {
-          for (const v of body.variants) {
+          for (let vIdx = 0; vIdx < body.variants.length; vIdx++) {
+            const v = body.variants[vIdx]!;
             const sizes = deriveSizes(v.sizeEu, v);
+            const hasSkuField = v.sku !== undefined;
+            const nextVarSku = normalizeVariantSku(v.sku);
             if (v.id) {
               try {
                 const updVar = await client.query(
@@ -984,6 +1155,7 @@ async function softDeleteColorwaysTx(
                        sale_price_idr = $9,
                        stock_available = $10,
                        low_stock_threshold = $11,
+                       sku = CASE WHEN $12::boolean THEN $13 ELSE sku END,
                        updated_at = NOW()
                    WHERE id = $1 AND product_id = $2`,
                   [
@@ -998,12 +1170,16 @@ async function softDeleteColorwaysTx(
                     v.salePriceIdr ?? null,
                     v.stockAvailable,
                     v.lowStockThreshold,
+                    hasSkuField,
+                    nextVarSku,
                   ]
                 );
                 if ((updVar.rowCount ?? 0) === 0) {
                   throw new AppError(404, "VARIANT_NOT_FOUND", `Variant ${v.id} does not belong to product`);
                 }
               } catch (err) {
+                const mapped = mapProductPgUniqueError(err, vIdx);
+                if (mapped) throw mapped;
                 if ((err as { code?: string }).code === "23505") {
                   throw new AppError(
                     409,
@@ -1029,32 +1205,39 @@ async function softDeleteColorwaysTx(
                   );
                 }
                 // Soft-deleted row exists for this colorway + size: cleanly reactivate & preserve ID
-                await client.query(
-                  `UPDATE commerce.product_variants
-                   SET colorway = $3,
-                       size_us = $4,
-                       size_uk = $5,
-                       size_cm = $6,
-                       price_idr = $7,
-                       sale_price_idr = $8,
-                       stock_available = $9,
-                       low_stock_threshold = $10,
-                       is_active = TRUE,
-                       updated_at = NOW()
-                   WHERE id = $1 AND product_id = $2`,
-                  [
-                    dupVar.rows[0].id,
-                    existing.id,
-                    v.colorway,
-                    sizes.sizeUs,
-                    sizes.sizeUk,
-                    sizes.sizeCm,
-                    v.priceIdr,
-                    v.salePriceIdr ?? null,
-                    v.stockAvailable,
-                    v.lowStockThreshold,
-                  ]
-                );
+                try {
+                  await client.query(
+                    `UPDATE commerce.product_variants
+                     SET colorway = $3,
+                         size_us = $4,
+                         size_uk = $5,
+                         size_cm = $6,
+                         price_idr = $7,
+                         sale_price_idr = $8,
+                         stock_available = $9,
+                         low_stock_threshold = $10,
+                         sku = CASE WHEN $11::boolean THEN $12 ELSE sku END,
+                         is_active = TRUE,
+                         updated_at = NOW()
+                     WHERE id = $1 AND product_id = $2`,
+                    [
+                      dupVar.rows[0].id,
+                      existing.id,
+                      v.colorway,
+                      sizes.sizeUs,
+                      sizes.sizeUk,
+                      sizes.sizeCm,
+                      v.priceIdr,
+                      v.salePriceIdr ?? null,
+                      v.stockAvailable,
+                      v.lowStockThreshold,
+                      hasSkuField,
+                      nextVarSku,
+                    ]
+                  );
+                } catch (err) {
+                  throw mapProductPgUniqueError(err, vIdx) ?? err;
+                }
                 await appendAuditLog(client, {
                   actorId: staff.id,
                   actorRole: staff.role,
@@ -1073,25 +1256,30 @@ async function softDeleteColorwaysTx(
                   ipSummary,
                 });
               } else {
-                await client.query(
-                  `INSERT INTO commerce.product_variants (
-                     id, product_id, colorway, size_eu, size_us, size_uk, size_cm,
-                     price_idr, sale_price_idr, stock_available, stock_reserved, low_stock_threshold, is_active
-                   ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$11,TRUE)`,
-                  [
-                    `var_${generateNonSequentialId(18)}`,
-                    existing.id,
-                    v.colorway,
-                    v.sizeEu,
-                    sizes.sizeUs,
-                    sizes.sizeUk,
-                    sizes.sizeCm,
-                    v.priceIdr,
-                    v.salePriceIdr ?? null,
-                    v.stockAvailable,
-                    v.lowStockThreshold,
-                  ]
-                );
+                try {
+                  await client.query(
+                    `INSERT INTO commerce.product_variants (
+                       id, product_id, colorway, size_eu, size_us, size_uk, size_cm,
+                       price_idr, sale_price_idr, stock_available, stock_reserved, low_stock_threshold, sku, is_active
+                     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$11,$12,TRUE)`,
+                    [
+                      `var_${generateNonSequentialId(18)}`,
+                      existing.id,
+                      v.colorway,
+                      v.sizeEu,
+                      sizes.sizeUs,
+                      sizes.sizeUk,
+                      sizes.sizeCm,
+                      v.priceIdr,
+                      v.salePriceIdr ?? null,
+                      v.stockAvailable,
+                      v.lowStockThreshold,
+                      nextVarSku,
+                    ]
+                  );
+                } catch (err) {
+                  throw mapProductPgUniqueError(err, vIdx) ?? err;
+                }
               }
             }
           }
@@ -1151,7 +1339,7 @@ async function softDeleteColorwaysTx(
         return { product: afterSnapshot };
       } catch (err) {
         await client.query("ROLLBACK");
-        throw err;
+        throw mapProductPgUniqueError(err) ?? err;
       } finally {
         client.release();
       }
@@ -1411,7 +1599,7 @@ async function softDeleteColorwaysTx(
       });
     } catch (err) {
       await client.query("ROLLBACK");
-      throw err;
+      throw mapProductPgUniqueError(err) ?? err;
     } finally {
       client.release();
     }

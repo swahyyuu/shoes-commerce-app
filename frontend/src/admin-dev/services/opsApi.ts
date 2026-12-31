@@ -421,11 +421,18 @@ export function transitionOrderStatusMock(input: {
 export function upsertProductMock(input: {
   draft: ProductFormDraft;
   existing?: Product;
+  existingProducts?: Product[];
   typedConfirmationToken: string;
   actor: OpsStaffMember;
 }):
   | { ok: true; product: Product; audit: AuditLogEntry }
-  | { ok: false; status: 422; error: string } {
+  | {
+      ok: false;
+      status: 409 | 422;
+      code?: string;
+      error: string;
+      issues?: Array<{ path: string; code?: string; message: string }>;
+    } {
   const sku = input.draft.skuBaseCode.trim().toUpperCase();
   if (sku.length < 3) {
     return {
@@ -436,6 +443,68 @@ export function upsertProductMock(input: {
   }
   const tokenCheck = verifyTypedConfirmation(input.typedConfirmationToken, sku);
   if (!tokenCheck.ok) return tokenCheck;
+
+  // OR case-insensitive trimmed uniqueness across ALL products (incl. archived; self-excluded on Edit)
+  if (input.existingProducts && input.existingProducts.length > 0) {
+    const others = input.existingProducts.filter((p) => p.id !== input.existing?.id);
+    const normName = input.draft.name.trim().toLowerCase();
+    const conflictIssues: Array<{ path: string; code: string; message: string }> = [];
+    if (normName && others.some((p) => p.name.trim().toLowerCase() === normName)) {
+      conflictIssues.push({
+        path: "name",
+        code: "DUPLICATE_PRODUCT_NAME",
+        message: "Product name already exists",
+      });
+    }
+    if (others.some((p) => p.skuBaseCode.trim().toUpperCase() === sku)) {
+      conflictIssues.push({
+        path: "skuBaseCode",
+        code: "DUPLICATE_SKU_BASE_CODE",
+        message: "SKU base code already exists",
+      });
+    }
+    if (conflictIssues.length > 0) {
+      return {
+        ok: false,
+        status: 409,
+        code: conflictIssues.length > 1 ? "DUPLICATE_PRODUCT_FIELDS" : conflictIssues[0]!.code,
+        error: conflictIssues.map((i) => i.message).join("; "),
+        issues: conflictIssues,
+      };
+    }
+
+    const draftVariantRows =
+      input.draft.variants && input.draft.variants.length > 0 ? input.draft.variants : [];
+    if (draftVariantRows.length > 0) {
+      const takenVarSkus = new Set<string>();
+      for (const p of others) {
+        for (const v of p.variants) {
+          const vs = ((v as { sku?: string }).sku ?? "").trim().toUpperCase();
+          if (vs) takenVarSkus.add(vs);
+        }
+      }
+      const varIssues: Array<{ path: string; code: string; message: string }> = [];
+      draftVariantRows.forEach((v, idx) => {
+        const vs = (v.sku ?? "").trim();
+        if (vs && takenVarSkus.has(vs.toUpperCase())) {
+          varIssues.push({
+            path: `variants.${idx}.sku`,
+            code: "DUPLICATE_VARIANT_SKU",
+            message: `Variant SKU "${vs}" already exists`,
+          });
+        }
+      });
+      if (varIssues.length > 0) {
+        return {
+          ok: false,
+          status: 409,
+          code: "DUPLICATE_VARIANT_SKU",
+          error: varIssues[0]!.message,
+          issues: varIssues,
+        };
+      }
+    }
+  }
 
   const sizeEu = Number(input.draft.sizeEu) || 42;
   const priceIdr = Number(input.draft.priceIdr);

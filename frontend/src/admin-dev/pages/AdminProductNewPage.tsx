@@ -24,7 +24,7 @@ import {
 import type { ProductVariantDraft } from "../data/mockData";
 import { useOps } from "../context/OpsContext";
 import { createAuditEntry, upsertProductMock } from "../services/opsApi";
-import { opsLiveApi } from "../services/liveClient";
+import { opsLiveApi, OpsApiError } from "../services/liveClient";
 import {
   classifyProductImageUploadError,
   toOpsPreviewImageUrl,
@@ -117,6 +117,7 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
   const [skuSeed, setSkuSeed] = useState(() =>
     Math.random().toString(36).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4).padEnd(4, "2")
   );
+  const [customSkuEdited, setCustomSkuEdited] = useState(false);
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
 
@@ -157,6 +158,7 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
     setUploadNotice(null);
     setShowSubmitVariantErrors(false);
     setExpandedGroups({});
+    setCustomSkuEdited(false);
     lastUploadFileRef.current = null;
   }, [activeEditingProduct?.id]);
 
@@ -184,13 +186,18 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
     [productDraft.brand, productDraft.activityCategory, skuSeed]
   );
 
-  const effectiveSku = activeEditingProduct ? activeEditingProduct.skuBaseCode : autoSku;
+  const effectiveSku = activeEditingProduct
+    ? activeEditingProduct.skuBaseCode
+    : customSkuEdited
+      ? productDraft.skuBaseCode
+      : autoSku;
+  const normalizedConfirmSku = effectiveSku.trim().toUpperCase();
 
   useEffect(() => {
-    if (!activeEditingProduct && productDraft.skuBaseCode !== autoSku) {
+    if (!activeEditingProduct && !customSkuEdited && productDraft.skuBaseCode !== autoSku) {
       updateProductDraft({ skuBaseCode: autoSku });
     }
-  }, [activeEditingProduct, productDraft.skuBaseCode, autoSku, updateProductDraft]);
+  }, [activeEditingProduct, customSkuEdited, productDraft.skuBaseCode, autoSku, updateProductDraft]);
 
   const handleClose = () => {
     resetProductDraft();
@@ -200,6 +207,7 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
     setUploadNotice(null);
     setShowSubmitVariantErrors(false);
     setExpandedGroups({});
+    setCustomSkuEdited(false);
     setSelectedImageUrl("");
     setPreviewImageUrl("");
     lastUploadFileRef.current = null;
@@ -383,8 +391,59 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
     });
   };
 
+  const applyProductFieldIssues = (
+    issues: Array<{ path: string; code?: string; message: string }> | undefined,
+    fallbackMessage: string,
+    code?: string
+  ) => {
+    const nextErrors: Record<string, string> = {};
+    const expandKeys = new Set<string>();
+    for (const issue of issues ?? []) {
+      if (issue.path === "name") {
+        nextErrors.name = issue.message;
+      } else if (issue.path === "skuBaseCode") {
+        nextErrors.skuBaseCode = issue.message;
+      } else {
+        const match = /^variants\.(\d+)\.sku$/.exec(issue.path);
+        if (match) {
+          const idx = Number(match[1]);
+          nextErrors[`variantSku:${idx}`] = issue.message;
+          const targetRow = variantRows[idx];
+          if (targetRow) expandKeys.add(getRowGroupKey(targetRow, idx));
+        }
+      }
+    }
+    if (Object.keys(nextErrors).length === 0) {
+      if (code === "DUPLICATE_PRODUCT_NAME") {
+        nextErrors.name = fallbackMessage || "Product name already exists";
+      } else if (code === "DUPLICATE_SKU_BASE_CODE") {
+        nextErrors.skuBaseCode = fallbackMessage || "SKU base code already exists";
+      }
+    }
+    setFieldErrors((prev) => {
+      const cleaned = { ...prev };
+      for (const k of Object.keys(cleaned)) {
+        if (k === "name" || k === "skuBaseCode" || k.startsWith("variantSku:")) {
+          delete cleaned[k];
+        }
+      }
+      return { ...cleaned, ...nextErrors };
+    });
+    if (expandKeys.size > 0) {
+      setExpandedGroups((prev) => {
+        const next = { ...prev };
+        for (const k of expandKeys) next[k] = true;
+        return next;
+      });
+    }
+    setErrorMsg(fallbackMessage);
+  };
+
   const handleVariantChange = (idx: number, patch: Partial<ProductVariantDraft>) => {
     const next = variantRows.map((row, i) => (i === idx ? { ...row, ...patch } : row));
+    if ("sku" in patch) {
+      clearFieldError(`variantSku:${idx}`);
+    }
     syncVariants(next);
   };
 
@@ -999,17 +1058,19 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
           <div>
             <div className="flex items-center justify-between mb-1">
               <label htmlFor="prod-sku" className="block text-[12px] font-medium">
-                SKU Base Code (Auto)
+                {activeEditingProduct ? "SKU Base Code" : "SKU Base Code (Auto)"}
               </label>
               {!activeEditingProduct && (
                 <button
                   type="button"
                   data-testid="product-sku-regenerate"
-                  onClick={() =>
+                  onClick={() => {
+                    setCustomSkuEdited(false);
+                    clearFieldError("skuBaseCode");
                     setSkuSeed(
                       Math.random().toString(36).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4).padEnd(4, "2")
-                    )
-                  }
+                    );
+                  }}
                   className="text-[11px] font-semibold text-[var(--brand-link-aa)] hover:underline inline-flex items-center gap-1 cursor-pointer"
                 >
                   <RefreshCw className="w-3 h-3" aria-hidden="true" />
@@ -1020,10 +1081,27 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
             <input
               id="prod-sku"
               data-testid="product-draft-sku"
-              readOnly
+              readOnly={Boolean(activeEditingProduct)}
+              aria-invalid={Boolean(fieldErrors.skuBaseCode)}
               value={effectiveSku}
-              className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] font-mono text-[12px] text-[var(--text-secondary)]"
+              onChange={(e) => {
+                if (activeEditingProduct) return;
+                setCustomSkuEdited(true);
+                updateProductDraft({ skuBaseCode: e.target.value });
+                clearFieldError("skuBaseCode");
+              }}
+              placeholder="e.g., AUS-NKE-RUN-01"
+              className={`w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] font-mono text-[12px] ${
+                activeEditingProduct
+                  ? "bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                  : "bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+              }`}
             />
+            {fieldErrors.skuBaseCode && (
+              <p role="alert" data-testid="product-err-sku" className="mt-1 text-[11px] font-medium text-[var(--status-danger-ink)]">
+                {fieldErrors.skuBaseCode}
+              </p>
+            )}
           </div>
 
           <div>
@@ -1315,8 +1393,9 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
                           const rErr = variantValidation.rowErrors[flatIdx];
                           const sizeDupMsg =
                             rErr?.sizeEu === "EU size already exists for this color" ? rErr.sizeEu : undefined;
+                          const serverSkuErr = fieldErrors[`variantSku:${flatIdx}`];
                           const skuDupMsg =
-                            rErr?.sku === "Duplicate SKU across rows" ? rErr.sku : undefined;
+                            (rErr?.sku === "Duplicate SKU across rows" ? rErr.sku : undefined) ?? serverSkuErr;
                           const sizeErr = sizeDupMsg ?? (showSubmitVariantErrors ? rErr?.sizeEu : undefined);
                           const priceErr = showSubmitVariantErrors ? rErr?.priceIdr : undefined;
                           const stockErr = showSubmitVariantErrors ? rErr?.stockAvailable : undefined;
@@ -1525,6 +1604,9 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
           if (!productDraft.name.trim() || productDraft.name.trim().length < 2) {
             nextFieldErrors.name = "Product Name is required (min 2 characters).";
           }
+          if (!activeEditingProduct && normalizedConfirmSku.length < 3) {
+            nextFieldErrors.skuBaseCode = "SKU Base Code must be at least 3 characters.";
+          }
           if (!productDraft.brand.trim()) {
             nextFieldErrors.brand = "Select a brand.";
           }
@@ -1583,12 +1665,12 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
       onClose={() => setConfirmOpen(false)}
       title="Confirm Product Save"
       description="Requires exact SKU Base Code before committing catalog mutation."
-      expectedToken={effectiveSku}
+      expectedToken={normalizedConfirmSku}
       diffs={[
         {
           field: "skuBaseCode",
           before: activeEditingProduct?.skuBaseCode ?? "—",
-          after: effectiveSku,
+          after: normalizedConfirmSku,
         },
         {
           field: "name",
@@ -1608,7 +1690,7 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
         if (liveMode) {
           try {
             const payload = {
-              skuBaseCode: effectiveSku,
+              skuBaseCode: normalizedConfirmSku,
               name: productDraft.name.trim(),
               brand: productDraft.brand.trim(),
               brandOrigin: productDraft.brandOrigin,
@@ -1630,7 +1712,7 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
                   v.lowStockThreshold.trim() !== ""
                     ? Number(v.lowStockThreshold)
                     : Number(productDraft.lowStockThreshold) || 5,
-                ...(v.sku?.trim() ? { sku: v.sku.trim() } : {}),
+                sku: v.sku?.trim() ?? "",
               })),
             };
             if (activeEditingProduct) {
@@ -1643,19 +1725,34 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
             if (onSaved) onSaved();
             else navigate("/admin/products");
           } catch (err) {
-            setErrorMsg(err instanceof Error ? err.message : "Product save failed.");
+            if (err instanceof OpsApiError && (err.status === 409 || err.issues?.length)) {
+              applyProductFieldIssues(err.issues, err.message, err.code);
+            } else {
+              setErrorMsg(err instanceof Error ? err.message : "Product save failed.");
+            }
           }
           return;
         }
         if (!staffUser) return;
         const res = upsertProductMock({
-          draft: { ...productDraft, skuBaseCode: effectiveSku, variants: variantRows, status: finalStatus, isDraft: finalIsDraft },
+          draft: {
+            ...productDraft,
+            skuBaseCode: normalizedConfirmSku,
+            variants: variantRows,
+            status: finalStatus,
+            isDraft: finalIsDraft,
+          },
           existing: activeEditingProduct,
+          existingProducts: products,
           typedConfirmationToken: typedToken,
           actor: staffUser,
         });
         if (!res.ok) {
-          setErrorMsg(res.error);
+          if (res.status === 409 || res.issues?.length) {
+            applyProductFieldIssues(res.issues, res.error, res.code);
+          } else {
+            setErrorMsg(res.error);
+          }
           return;
         }
         upsertProduct(

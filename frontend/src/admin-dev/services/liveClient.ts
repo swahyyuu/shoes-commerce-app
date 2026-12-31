@@ -12,15 +12,23 @@ export function getOpsApiBase(): string {
   return (configured && configured.trim().length > 0 ? configured : DEFAULT_OPS_BASE).replace(/\/$/, "");
 }
 
+export interface OpsApiIssue {
+  path: string;
+  code?: string;
+  message: string;
+}
+
 export class OpsApiError extends Error {
   status: number;
   code?: string;
+  issues?: OpsApiIssue[];
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, issues?: OpsApiIssue[]) {
     super(message);
     this.name = "OpsApiError";
     this.status = status;
     this.code = code;
+    this.issues = issues;
   }
 }
 
@@ -52,11 +60,13 @@ async function opsJson<T>(
       const errBody = (await res.json().catch(() => null)) as {
         message?: string;
         error?: string;
+        issues?: OpsApiIssue[];
       } | null;
       throw new OpsApiError(
         errBody?.message ?? `Request failed (${res.status})`,
         res.status,
-        errBody?.error
+        errBody?.error,
+        Array.isArray(errBody?.issues) ? errBody.issues : undefined
       );
     }
     return (await res.json()) as T;
