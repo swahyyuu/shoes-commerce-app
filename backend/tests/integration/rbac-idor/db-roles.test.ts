@@ -70,6 +70,11 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
          id, return_request_id, from_status, to_status, event_type, actor_name, actor_role
        ) VALUES ('rsh_deny_cust', 'ret_deny', NULL, 'pending_review', 'created', 'Customer', 'Customer')`
     );
+    await expectPgDenied(customer, "SELECT * FROM commerce.courier_api_configs LIMIT 1");
+    await expectPgDenied(
+      customer,
+      "INSERT INTO commerce.courier_api_configs (courier_id) VALUES ('crr_jne_K4mP9xLqR2vN7wTz')"
+    );
   });
 
   it("keeps auth_customer.users strictly read-only for aus_ops_db_role", async () => {

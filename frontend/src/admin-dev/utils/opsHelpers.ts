@@ -331,6 +331,21 @@ export function getCourierLifecycleMeta(status: CourierLifecycleStatus): {
   }
 }
 
+export function formatShippingProviderLabel(
+  provider: "biteship" | "rajaongkir_v2" | "direct_carrier" | null | undefined
+): string {
+  switch (provider) {
+    case "biteship":
+      return "Biteship";
+    case "rajaongkir_v2":
+      return "RajaOngkir V2";
+    case "direct_carrier":
+      return "Direct Carrier";
+    default:
+      return "Unselected";
+  }
+}
+
 export function hasUnpublishedCourierChanges(c: CourierLifecycleLike): boolean {
   return Boolean(
     !c.deletedAt &&

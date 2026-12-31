@@ -50,6 +50,7 @@ import {
 import {
   countLiveCheckoutCouriers,
   formatShoeBoxLabel,
+  formatShippingProviderLabel,
   getCouponStatus,
   getCourierLifecycleMeta,
   getCourierLifecycleStatus,
@@ -2268,6 +2269,15 @@ export function AdminCouriersPage() {
                         <StatusBadge tone={meta.tone}>
                           {meta.label}
                         </StatusBadge>
+                        <span data-testid={`courier-api-status-badge-${c.courierCode}`}>
+                          <StatusBadge
+                            tone={c.externalApiSummary?.apiEnabled ? "info" : "neutral"}
+                          >
+                            {c.externalApiSummary?.apiEnabled
+                              ? `API Enabled · ${formatShippingProviderLabel(c.externalApiSummary.provider)}`
+                              : "Flat Rate"}
+                          </StatusBadge>
+                        </span>
                         {hasUnpublished && (
                           <span data-testid={`courier-unpublished-badge-${c.courierCode}`}>
                             <StatusBadge tone="warning">Unpublished changes</StatusBadge>

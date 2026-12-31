@@ -33,6 +33,7 @@ import {
   type AuditLogEntry,
   type CatalogAttribute,
   type CouponSettings,
+  type CourierApiConfigDto,
   type DefaultShoeBox,
   type OpsChatThread,
   type OpsCoupon,
@@ -245,6 +246,8 @@ interface OpsContextValue {
 
   couriers: OpsCourier[];
   saveCourier: (courier: OpsCourier, audit: AuditLogEntry) => void;
+  courierApiConfigs: Record<string, CourierApiConfigDto>;
+  saveCourierApiConfig: (config: CourierApiConfigDto, audit: AuditLogEntry) => void;
   shippingRules: ShippingRules;
   saveShippingRules: (settings: ShippingRules, audit: AuditLogEntry) => void;
   defaultShoeBox: DefaultShoeBox;
@@ -382,7 +385,15 @@ export function OpsProvider({ children }: { children: ReactNode }) {
           storefrontStatus: c.storefrontStatus ?? "live",
           deletedAt: null,
           unpublishedChanges: null,
+          externalApiSummary: {
+            apiEnabled: false,
+            provider: null,
+            lastTestStatus: null,
+          },
         }))
+  );
+  const [courierApiConfigs, setCourierApiConfigs] = useState<Record<string, CourierApiConfigDto>>(
+    {}
   );
   const [shippingRules, setShippingRules] = useState<ShippingRules>(DEFAULT_SHIPPING_RULES);
   const [defaultShoeBox, setDefaultShoeBox] = useState<DefaultShoeBox>(DEFAULT_SHOE_BOX);
@@ -1242,6 +1253,28 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     [appendAudit]
   );
 
+  const saveCourierApiConfig = useCallback(
+    (config: CourierApiConfigDto, audit: AuditLogEntry) => {
+      setCourierApiConfigs((prev) => ({ ...prev, [config.courierId]: config }));
+      setCouriers((prev) =>
+        prev.map((c) =>
+          c.id === config.courierId
+            ? {
+                ...c,
+                externalApiSummary: {
+                  apiEnabled: config.apiEnabled,
+                  provider: config.provider,
+                  lastTestStatus: config.lastTestStatus,
+                },
+              }
+            : c
+        )
+      );
+      appendAudit(audit);
+    },
+    [appendAudit]
+  );
+
   const saveShippingRules = useCallback(
     (settings: ShippingRules, audit: AuditLogEntry) => {
       setShippingRules(settings);
@@ -1661,6 +1694,8 @@ export function OpsProvider({ children }: { children: ReactNode }) {
     saveCouponSettings,
     couriers,
     saveCourier,
+    courierApiConfigs,
+    saveCourierApiConfig,
     shippingRules,
     saveShippingRules,
     defaultShoeBox,

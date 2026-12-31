@@ -21,6 +21,7 @@ import {
   ValidationSummary,
 } from "@common/components/States";
 import { CourierLogo } from "@common/components/CourierLogo";
+import { CourierExternalApiSection } from "../components/CourierExternalApiSection";
 import { formatDateWib, formatIdr } from "@common/format";
 import {
   alphaInputProps,
@@ -2691,6 +2692,12 @@ export function AdminSettingsPage() {
               );
             })()}
           </section>
+
+          <CourierExternalApiSection
+            couriers={couriers}
+            onToast={(msg) => setToast(msg)}
+            onError={(msg) => setErrorMsg(msg)}
+          />
         </div>
       )}
 

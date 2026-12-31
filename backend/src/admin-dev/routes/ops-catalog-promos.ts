@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import type { Redis } from "ioredis";
 import type { Pool } from "pg";
 import PDFDocument from "pdfkit";
 import { z } from "zod";
@@ -19,17 +20,28 @@ import { formatDateWib, formatIdr } from "@aus/shared/utils/format";
 import { strictNumberSchema } from "@aus/shared/utils/inputGuards";
 import {
   AppError,
+  clampCacheTtlSeconds,
+  clampTimeoutMs,
   decryptPii,
+  encryptPii,
+  extractLast4,
+  fetchExternalTracking,
   generateNonSequentialId,
+  maskSecretPreview,
   parseMultiQueryParam,
   parseOrThrow,
   readPrivateWebp,
+  resolveCourierRatesWithCacheAndFallback,
   savePromoBannerWebp,
   summarizeIp,
+  testCourierApiConnection,
   type AppEnv,
   type INotificationDeliveryAdapter,
   type IShippingCourierAdapter,
   type IStorageAdapter,
+  type NormalizedRateQuote,
+  type ShippingApiProvider,
+  type ShippingFetchFn,
 } from "../../common/index.js";
 import { appendAuditLog } from "../audit.js";
 import { emitOpsNotification } from "../notifications.js";
@@ -44,8 +56,10 @@ import {
 export interface OpsCatalogPromosDeps {
   env?: AppEnv;
   pool: Pool;
+  redis?: Redis;
   realm: StaffAuthRealm;
   shippingAdapter: IShippingCourierAdapter;
+  shippingFetchFn?: ShippingFetchFn;
   storage?: IStorageAdapter;
   notifications?: INotificationDeliveryAdapter;
 }
@@ -679,7 +693,7 @@ export async function registerOpsCatalogPromosRoutes(
     const regionFilter = parseMultiQueryParam(rawQ.region);
     const trackingFilter = parseMultiQueryParam(rawQ.tracking);
     const statusFilter = parseMultiQueryParam(rawQ.status);
-    const [couriers, metaRes] = await Promise.all([
+    const [couriers, metaRes, apiSummaryRes] = await Promise.all([
       deps.shippingAdapter.listCouriers({ activeOnly: false }),
       deps.pool.query<{
         id: string;
@@ -699,11 +713,22 @@ export async function registerOpsCatalogPromosRoutes(
                 approved_by_staff_id, approved_at, updated_at
          FROM commerce.couriers`
       ),
+      deps.pool.query<{
+        courier_id: string;
+        api_enabled: boolean;
+        provider: ShippingApiProvider | null;
+        last_test_status: string | null;
+      }>(
+        `SELECT courier_id, api_enabled, provider, last_test_status
+         FROM commerce.courier_api_configs`
+      ),
     ]);
     const metaById = new Map(metaRes.rows.map((r) => [r.id, r]));
+    const apiById = new Map(apiSummaryRes.rows.map((r) => [r.courier_id, r]));
     const enriched = couriers
       .map((c) => {
         const meta = metaById.get(c.id);
+        const api = apiById.get(c.id);
         return {
           ...c,
           coverageRegion: meta?.coverage_region ?? "nationwide",
@@ -716,6 +741,11 @@ export async function registerOpsCatalogPromosRoutes(
           approvedByStaffId: meta?.approved_by_staff_id ?? null,
           approvedAt: meta?.approved_at ? new Date(meta.approved_at).toISOString() : null,
           updatedAt: meta?.updated_at ? new Date(meta.updated_at).toISOString() : null,
+          externalApiSummary: {
+            apiEnabled: Boolean(api?.api_enabled),
+            provider: api?.provider ?? null,
+            lastTestStatus: api?.last_test_status ?? null,
+          },
         };
       })
       .filter((c) => {
@@ -1653,6 +1683,710 @@ export async function registerOpsCatalogPromosRoutes(
 
       const all = await deps.shippingAdapter.listCouriers({ activeOnly: false });
       return { courier: all.find((c) => c.id === req.params.courierId) };
+    }
+  );
+
+  // =========================================================
+  // 1B. OPTIONAL EXTERNAL SHIPPING COURIER API CONFIG (v1.12.0 Wave 6)
+  // =========================================================
+  const ShippingApiProviderSchema = z.enum(["biteship", "rajaongkir_v2", "direct_carrier"]);
+
+  const UpsertCourierApiConfigSchema = z
+    .object({
+      apiEnabled: z.boolean().optional(),
+      provider: ShippingApiProviderSchema.nullable().optional(),
+      apiKey: z.string().max(512).optional(),
+      clearApiKey: z.boolean().optional(),
+      usernameCode: z.string().max(256).optional(),
+      clearUsernameCode: z.boolean().optional(),
+      secondarySecret: z.string().max(512).optional(),
+      clearSecondarySecret: z.boolean().optional(),
+      providerCourierCode: z.string().trim().max(40).nullable().optional(),
+      allowedServiceCodes: z.string().trim().max(240).nullable().optional(),
+      originPostalCode: z
+        .string()
+        .trim()
+        .refine((v) => v === "" || /^\d{5}$/.test(v), "Origin postal code must be 5 numeric digits")
+        .nullable()
+        .optional(),
+      originAreaId: z.string().trim().max(80).nullable().optional(),
+      originLatitude: z.number().min(-90).max(90).nullable().optional(),
+      originLongitude: z.number().min(-180).max(180).nullable().optional(),
+      defaultWeightGrams: strictNumberSchema("Default parcel weight (g)", {
+        int: true,
+        min: 1,
+        max: 500_000,
+      }).optional(),
+      defaultLengthCm: strictNumberSchema("Length (cm)", { int: true, min: 1, max: 500 })
+        .nullable()
+        .optional(),
+      defaultWidthCm: strictNumberSchema("Width (cm)", { int: true, min: 1, max: 500 })
+        .nullable()
+        .optional(),
+      defaultHeightCm: strictNumberSchema("Height (cm)", { int: true, min: 1, max: 500 })
+        .nullable()
+        .optional(),
+      requestTimeoutMs: strictNumberSchema("Request timeout (ms)", {
+        int: true,
+        min: 500,
+        max: 15_000,
+      }).optional(),
+      rateCacheTtlSeconds: strictNumberSchema("Rate cache TTL (s)", {
+        int: true,
+        min: 0,
+        max: 86_400,
+      }).optional(),
+      requireTrackingPhoneLast5: z.boolean().optional(),
+      fallbackToFlatRate: z.boolean().optional(),
+    })
+    .strict();
+
+  const RateLookupBodySchema = z.object({
+    destinationPostalCode: z
+      .string()
+      .trim()
+      .regex(/^\d{5}$/, "Destination postal code must be 5 numeric digits")
+      .optional(),
+    destinationAreaId: z.string().trim().min(1).max(80).optional(),
+    weightGrams: strictNumberSchema("Weight (g)", { int: true, min: 1, max: 500_000 }).optional(),
+  });
+
+  const TrackingLookupBodySchema = z.object({
+    waybillId: z.string().trim().min(4).max(64),
+    recipientPhoneLast5: z.string().trim().max(10).nullable().optional(),
+  });
+
+  interface CourierApiConfigRow {
+    courier_id: string;
+    api_enabled: boolean;
+    provider: ShippingApiProvider | null;
+    api_key_enc: string | null;
+    api_key_last4: string | null;
+    username_code_enc: string | null;
+    username_code_last4: string | null;
+    secondary_secret_enc: string | null;
+    secondary_secret_last4: string | null;
+    provider_courier_code: string | null;
+    allowed_service_codes: string | null;
+    origin_postal_code: string | null;
+    origin_area_id: string | null;
+    origin_latitude: string | number | null;
+    origin_longitude: string | number | null;
+    default_weight_grams: number;
+    default_length_cm: number | null;
+    default_width_cm: number | null;
+    default_height_cm: number | null;
+    request_timeout_ms: number;
+    rate_cache_ttl_seconds: number;
+    require_tracking_phone_last5: boolean;
+    fallback_to_flat_rate: boolean;
+    last_test_status: string | null;
+    last_test_latency_ms: number | null;
+    last_test_at: Date | null;
+    last_test_summary: string | null;
+    updated_by_staff_id: string | null;
+    updated_at: Date | null;
+  }
+
+  const formatCourierApiConfig = (courierId: string, row: CourierApiConfigRow | undefined) => ({
+    courierId,
+    apiEnabled: Boolean(row?.api_enabled ?? false),
+    provider: row?.provider ?? null,
+    hasApiKey: Boolean(row?.api_key_enc),
+    apiKeyMasked: row?.api_key_enc ? maskSecretPreview(row.api_key_last4) : null,
+    hasUsernameCode: Boolean(row?.username_code_enc),
+    usernameCodeMasked: row?.username_code_enc ? maskSecretPreview(row.username_code_last4) : null,
+    hasSecondarySecret: Boolean(row?.secondary_secret_enc),
+    secondarySecretMasked: row?.secondary_secret_enc
+      ? maskSecretPreview(row.secondary_secret_last4)
+      : null,
+    providerCourierCode: row?.provider_courier_code ?? "",
+    allowedServiceCodes: row?.allowed_service_codes ?? "",
+    originPostalCode: row?.origin_postal_code ?? "",
+    originAreaId: row?.origin_area_id ?? "",
+    originLatitude:
+      row?.origin_latitude !== null && row?.origin_latitude !== undefined
+        ? Number(row.origin_latitude)
+        : null,
+    originLongitude:
+      row?.origin_longitude !== null && row?.origin_longitude !== undefined
+        ? Number(row.origin_longitude)
+        : null,
+    defaultWeightGrams: row?.default_weight_grams ?? 1000,
+    defaultLengthCm: row?.default_length_cm ?? null,
+    defaultWidthCm: row?.default_width_cm ?? null,
+    defaultHeightCm: row?.default_height_cm ?? null,
+    requestTimeoutMs: row?.request_timeout_ms ?? 4000,
+    rateCacheTtlSeconds: row?.rate_cache_ttl_seconds ?? 600,
+    requireTrackingPhoneLast5: Boolean(row?.require_tracking_phone_last5 ?? false),
+    fallbackToFlatRate: row?.fallback_to_flat_rate ?? true,
+    lastTestStatus: row?.last_test_status ?? null,
+    lastTestLatencyMs: row?.last_test_latency_ms ?? null,
+    lastTestAt: row?.last_test_at ? new Date(row.last_test_at).toISOString() : null,
+    lastTestSummary: row?.last_test_summary ?? null,
+    updatedAt: row?.updated_at ? new Date(row.updated_at).toISOString() : null,
+  });
+
+  app.get("/api/ops/couriers/api-configs", async (req, reply) => {
+    await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["admin_manager", "developer"],
+    });
+    const res = await deps.pool.query<CourierApiConfigRow>(
+      "SELECT * FROM commerce.courier_api_configs"
+    );
+    return {
+      configs: res.rows.map((r) => formatCourierApiConfig(r.courier_id, r)),
+    };
+  });
+
+  app.get<{ Params: { courierId: string } }>(
+    "/api/ops/couriers/:courierId/api-config",
+    async (req, reply) => {
+      await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["admin_manager", "developer"],
+      });
+      const courierCheck = await deps.pool.query<{ id: string }>(
+        "SELECT id FROM commerce.couriers WHERE id = $1 LIMIT 1",
+        [req.params.courierId]
+      );
+      if (!courierCheck.rows[0]) {
+        throw new AppError(404, "COURIER_NOT_FOUND", "Courier not found");
+      }
+      const cfgRes = await deps.pool.query<CourierApiConfigRow>(
+        "SELECT * FROM commerce.courier_api_configs WHERE courier_id = $1 LIMIT 1",
+        [req.params.courierId]
+      );
+      return { config: formatCourierApiConfig(req.params.courierId, cfgRes.rows[0]) };
+    }
+  );
+
+  app.put<{ Params: { courierId: string } }>(
+    "/api/ops/couriers/:courierId/api-config",
+    async (req, reply) => {
+      const { staff } = await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["admin_manager", "developer"],
+      });
+      const body = parseOrThrow(UpsertCourierApiConfigSchema, req.body);
+
+      const hasSecretMutation =
+        (typeof body.apiKey === "string" && body.apiKey.trim().length > 0) ||
+        body.clearApiKey === true ||
+        (typeof body.usernameCode === "string" && body.usernameCode.trim().length > 0) ||
+        body.clearUsernameCode === true ||
+        (typeof body.secondarySecret === "string" && body.secondarySecret.trim().length > 0) ||
+        body.clearSecondarySecret === true;
+
+      if (hasSecretMutation && staff.role !== "developer") {
+        throw new AppError(
+          403,
+          "CREDENTIAL_MUTATION_FORBIDDEN",
+          "Only Developer role can save, replace, or clear external shipping API credentials."
+        );
+      }
+
+      if (hasSecretMutation && !deps.env?.PII_ENCRYPTION_KEY_HEX) {
+        throw new AppError(500, "ENCRYPTION_KEY_MISSING", "Encryption key unavailable.");
+      }
+
+      const keyHex = deps.env?.PII_ENCRYPTION_KEY_HEX ?? "";
+      const ipSummary = summarizeIp(req.ip);
+      const client = await deps.pool.connect();
+      let savedRow: CourierApiConfigRow | undefined;
+
+      try {
+        await client.query("BEGIN");
+        const crrRes = await client.query<{
+          id: string;
+          courier_code: string;
+          storefront_status: "pending_approval" | "live" | "paused";
+          deleted_at: Date | null;
+          unpublished_changes_json: Record<string, unknown> | null;
+        }>(
+          `SELECT id, courier_code, storefront_status, deleted_at, unpublished_changes_json
+           FROM commerce.couriers WHERE id = $1 FOR UPDATE`,
+          [req.params.courierId]
+        );
+        const courier = crrRes.rows[0];
+        if (!courier) {
+          throw new AppError(404, "COURIER_NOT_FOUND", "Courier not found");
+        }
+
+        const prevRes = await client.query<CourierApiConfigRow>(
+          "SELECT * FROM commerce.courier_api_configs WHERE courier_id = $1 FOR UPDATE",
+          [courier.id]
+        );
+        const prev = prevRes.rows[0];
+
+        let apiKeyEnc = prev?.api_key_enc ?? null;
+        let apiKeyLast4 = prev?.api_key_last4 ?? null;
+        let usernameEnc = prev?.username_code_enc ?? null;
+        let usernameLast4 = prev?.username_code_last4 ?? null;
+        let secondaryEnc = prev?.secondary_secret_enc ?? null;
+        let secondaryLast4 = prev?.secondary_secret_last4 ?? null;
+        const secretFieldsChanged: string[] = [];
+
+        if (body.clearApiKey) {
+          apiKeyEnc = null;
+          apiKeyLast4 = null;
+          secretFieldsChanged.push("apiKey:cleared");
+        } else if (typeof body.apiKey === "string" && body.apiKey.trim().length > 0) {
+          const clean = body.apiKey.trim();
+          apiKeyEnc = encryptPii(clean, keyHex);
+          apiKeyLast4 = extractLast4(clean);
+          secretFieldsChanged.push("apiKey:replaced");
+        }
+
+        if (body.clearUsernameCode) {
+          usernameEnc = null;
+          usernameLast4 = null;
+          secretFieldsChanged.push("usernameCode:cleared");
+        } else if (typeof body.usernameCode === "string" && body.usernameCode.trim().length > 0) {
+          const clean = body.usernameCode.trim();
+          usernameEnc = encryptPii(clean, keyHex);
+          usernameLast4 = extractLast4(clean);
+          secretFieldsChanged.push("usernameCode:replaced");
+        }
+
+        if (body.clearSecondarySecret) {
+          secondaryEnc = null;
+          secondaryLast4 = null;
+          secretFieldsChanged.push("secondarySecret:cleared");
+        } else if (
+          typeof body.secondarySecret === "string" &&
+          body.secondarySecret.trim().length > 0
+        ) {
+          const clean = body.secondarySecret.trim();
+          secondaryEnc = encryptPii(clean, keyHex);
+          secondaryLast4 = extractLast4(clean);
+          secretFieldsChanged.push("secondarySecret:replaced");
+        }
+
+        const nextApiEnabled = body.apiEnabled ?? prev?.api_enabled ?? false;
+        const nextProvider = body.provider !== undefined ? body.provider : (prev?.provider ?? null);
+        const nextProviderCode =
+          body.providerCourierCode !== undefined
+            ? body.providerCourierCode || null
+            : (prev?.provider_courier_code ?? courier.courier_code.toLowerCase());
+        const nextAllowedServices =
+          body.allowedServiceCodes !== undefined
+            ? body.allowedServiceCodes || null
+            : (prev?.allowed_service_codes ?? null);
+        const nextOriginPostal =
+          body.originPostalCode !== undefined
+            ? body.originPostalCode || null
+            : (prev?.origin_postal_code ?? null);
+        const nextOriginAreaId =
+          body.originAreaId !== undefined
+            ? body.originAreaId || null
+            : (prev?.origin_area_id ?? null);
+        const nextOriginLat =
+          body.originLatitude !== undefined
+            ? body.originLatitude
+            : prev?.origin_latitude !== null && prev?.origin_latitude !== undefined
+              ? Number(prev.origin_latitude)
+              : null;
+        const nextOriginLng =
+          body.originLongitude !== undefined
+            ? body.originLongitude
+            : prev?.origin_longitude !== null && prev?.origin_longitude !== undefined
+              ? Number(prev.origin_longitude)
+              : null;
+        const nextWeight = body.defaultWeightGrams ?? prev?.default_weight_grams ?? 1000;
+        const nextLength =
+          body.defaultLengthCm !== undefined
+            ? body.defaultLengthCm
+            : (prev?.default_length_cm ?? null);
+        const nextWidth =
+          body.defaultWidthCm !== undefined ? body.defaultWidthCm : (prev?.default_width_cm ?? null);
+        const nextHeight =
+          body.defaultHeightCm !== undefined
+            ? body.defaultHeightCm
+            : (prev?.default_height_cm ?? null);
+        const nextTimeout = clampTimeoutMs(body.requestTimeoutMs ?? prev?.request_timeout_ms ?? 4000);
+        const nextTtl = clampCacheTtlSeconds(
+          body.rateCacheTtlSeconds ?? prev?.rate_cache_ttl_seconds ?? 600
+        );
+        const nextRequirePhone5 =
+          body.requireTrackingPhoneLast5 ?? prev?.require_tracking_phone_last5 ?? false;
+        const nextFallback = body.fallbackToFlatRate ?? prev?.fallback_to_flat_rate ?? true;
+
+        const upsertRes = await client.query<CourierApiConfigRow>(
+          `INSERT INTO commerce.courier_api_configs (
+             courier_id, api_enabled, provider,
+             api_key_enc, api_key_last4,
+             username_code_enc, username_code_last4,
+             secondary_secret_enc, secondary_secret_last4,
+             provider_courier_code, allowed_service_codes,
+             origin_postal_code, origin_area_id, origin_latitude, origin_longitude,
+             default_weight_grams, default_length_cm, default_width_cm, default_height_cm,
+             request_timeout_ms, rate_cache_ttl_seconds,
+             require_tracking_phone_last5, fallback_to_flat_rate,
+             updated_by_staff_id, updated_at
+           ) VALUES (
+             $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,NOW()
+           )
+           ON CONFLICT (courier_id) DO UPDATE SET
+             api_enabled = EXCLUDED.api_enabled,
+             provider = EXCLUDED.provider,
+             api_key_enc = EXCLUDED.api_key_enc,
+             api_key_last4 = EXCLUDED.api_key_last4,
+             username_code_enc = EXCLUDED.username_code_enc,
+             username_code_last4 = EXCLUDED.username_code_last4,
+             secondary_secret_enc = EXCLUDED.secondary_secret_enc,
+             secondary_secret_last4 = EXCLUDED.secondary_secret_last4,
+             provider_courier_code = EXCLUDED.provider_courier_code,
+             allowed_service_codes = EXCLUDED.allowed_service_codes,
+             origin_postal_code = EXCLUDED.origin_postal_code,
+             origin_area_id = EXCLUDED.origin_area_id,
+             origin_latitude = EXCLUDED.origin_latitude,
+             origin_longitude = EXCLUDED.origin_longitude,
+             default_weight_grams = EXCLUDED.default_weight_grams,
+             default_length_cm = EXCLUDED.default_length_cm,
+             default_width_cm = EXCLUDED.default_width_cm,
+             default_height_cm = EXCLUDED.default_height_cm,
+             request_timeout_ms = EXCLUDED.request_timeout_ms,
+             rate_cache_ttl_seconds = EXCLUDED.rate_cache_ttl_seconds,
+             require_tracking_phone_last5 = EXCLUDED.require_tracking_phone_last5,
+             fallback_to_flat_rate = EXCLUDED.fallback_to_flat_rate,
+             updated_by_staff_id = EXCLUDED.updated_by_staff_id,
+             updated_at = NOW()
+           RETURNING *`,
+          [
+            courier.id,
+            nextApiEnabled,
+            nextProvider,
+            apiKeyEnc,
+            apiKeyLast4,
+            usernameEnc,
+            usernameLast4,
+            secondaryEnc,
+            secondaryLast4,
+            nextProviderCode,
+            nextAllowedServices,
+            nextOriginPostal,
+            nextOriginAreaId,
+            nextOriginLat,
+            nextOriginLng,
+            nextWeight,
+            nextLength,
+            nextWidth,
+            nextHeight,
+            nextTimeout,
+            nextTtl,
+            nextRequirePhone5,
+            nextFallback,
+            staff.id,
+          ]
+        );
+        savedRow = upsertRes.rows[0]!;
+
+        // E1 integration: non-secret external API routing edits on a live courier
+        // stage ONLY non-secret metadata in unpublished_changes_json (never credentials or ciphertext).
+        const nonSecretChanged =
+          body.apiEnabled !== undefined ||
+          body.provider !== undefined ||
+          body.providerCourierCode !== undefined ||
+          body.allowedServiceCodes !== undefined ||
+          body.originPostalCode !== undefined ||
+          body.originAreaId !== undefined ||
+          body.defaultWeightGrams !== undefined ||
+          body.requestTimeoutMs !== undefined ||
+          body.rateCacheTtlSeconds !== undefined ||
+          body.requireTrackingPhoneLast5 !== undefined ||
+          body.fallbackToFlatRate !== undefined;
+
+        if (courier.storefront_status === "live" && !courier.deleted_at && nonSecretChanged) {
+          const prevStaged = courier.unpublished_changes_json ?? {};
+          const nextStaged = {
+            ...prevStaged,
+            externalApi: {
+              apiEnabled: nextApiEnabled,
+              provider: nextProvider,
+              providerCourierCode: nextProviderCode,
+              allowedServiceCodes: nextAllowedServices,
+              originPostalCode: nextOriginPostal,
+              originAreaId: nextOriginAreaId,
+              defaultWeightGrams: nextWeight,
+              requestTimeoutMs: nextTimeout,
+              rateCacheTtlSeconds: nextTtl,
+              requireTrackingPhoneLast5: nextRequirePhone5,
+              fallbackToFlatRate: nextFallback,
+            },
+          };
+          await client.query(
+            "UPDATE commerce.couriers SET unpublished_changes_json = $2::jsonb, updated_at = NOW() WHERE id = $1",
+            [courier.id, JSON.stringify(nextStaged)]
+          );
+        }
+
+        await appendAuditLog(client, {
+          actorId: staff.id,
+          actorRole: staff.role,
+          eventType: "COURIER_API_CONFIG_UPDATED",
+          targetType: "courier",
+          targetId: courier.courier_code,
+          beforeJson: prev
+            ? {
+                apiEnabled: prev.api_enabled,
+                provider: prev.provider,
+                hasApiKey: Boolean(prev.api_key_enc),
+                apiKeyMasked: prev.api_key_enc ? maskSecretPreview(prev.api_key_last4) : null,
+              }
+            : null,
+          afterJson: {
+            apiEnabled: nextApiEnabled,
+            provider: nextProvider,
+            providerCourierCode: nextProviderCode,
+            allowedServiceCodes: nextAllowedServices,
+            hasApiKey: Boolean(apiKeyEnc),
+            apiKeyMasked: apiKeyEnc ? maskSecretPreview(apiKeyLast4) : null,
+            hasUsernameCode: Boolean(usernameEnc),
+            hasSecondarySecret: Boolean(secondaryEnc),
+            secretFieldsChanged,
+            requestTimeoutMs: nextTimeout,
+            rateCacheTtlSeconds: nextTtl,
+            fallbackToFlatRate: nextFallback,
+          },
+          ipSummary,
+        });
+
+        await client.query("COMMIT");
+      } catch (err) {
+        await client.query("ROLLBACK");
+        throw err;
+      } finally {
+        client.release();
+      }
+
+      return { config: formatCourierApiConfig(req.params.courierId, savedRow) };
+    }
+  );
+
+  app.post<{ Params: { courierId: string } }>(
+    "/api/ops/couriers/:courierId/api-config/test",
+    async (req, reply) => {
+      const { staff } = await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["admin_manager", "developer"],
+      });
+
+      const crrRes = await deps.pool.query<{ id: string; courier_code: string }>(
+        "SELECT id, courier_code FROM commerce.couriers WHERE id = $1 LIMIT 1",
+        [req.params.courierId]
+      );
+      const courier = crrRes.rows[0];
+      if (!courier) {
+        throw new AppError(404, "COURIER_NOT_FOUND", "Courier not found");
+      }
+
+      const cfgRes = await deps.pool.query<CourierApiConfigRow>(
+        "SELECT * FROM commerce.courier_api_configs WHERE courier_id = $1 LIMIT 1",
+        [courier.id]
+      );
+      const cfg = cfgRes.rows[0];
+
+      let decryptedKey: string | null = null;
+      if (cfg?.api_key_enc && deps.env?.PII_ENCRYPTION_KEY_HEX) {
+        try {
+          decryptedKey = decryptPii(cfg.api_key_enc, deps.env.PII_ENCRYPTION_KEY_HEX);
+        } catch {
+          decryptedKey = null;
+        }
+      }
+
+      const result = await testCourierApiConnection({
+        apiEnabled: Boolean(cfg?.api_enabled ?? false),
+        provider: cfg?.provider ?? null,
+        apiKey: decryptedKey,
+        providerCourierCode: cfg?.provider_courier_code ?? courier.courier_code.toLowerCase(),
+        originPostalCode: cfg?.origin_postal_code ?? null,
+        originAreaId: cfg?.origin_area_id ?? null,
+        weightGrams: cfg?.default_weight_grams ?? 1000,
+        timeoutMs: cfg?.request_timeout_ms ?? 4000,
+        fetchFn: deps.shippingFetchFn,
+      });
+
+      const checkedAt = new Date().toISOString();
+      await deps.pool.query(
+        `INSERT INTO commerce.courier_api_configs (
+           courier_id, last_test_status, last_test_latency_ms, last_test_at, last_test_summary, updated_at
+         ) VALUES ($1,$2,$3,NOW(),$4,NOW())
+         ON CONFLICT (courier_id) DO UPDATE SET
+           last_test_status = EXCLUDED.last_test_status,
+           last_test_latency_ms = EXCLUDED.last_test_latency_ms,
+           last_test_at = EXCLUDED.last_test_at,
+           last_test_summary = EXCLUDED.last_test_summary,
+           updated_at = NOW()`,
+        [courier.id, result.status, result.latencyMs, result.message]
+      );
+
+      await appendAuditLog(deps.pool, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "COURIER_API_TESTED",
+        targetType: "courier",
+        targetId: courier.courier_code,
+        beforeJson: null,
+        afterJson: {
+          provider: cfg?.provider ?? null,
+          ok: result.ok,
+          status: result.status,
+          latencyMs: result.latencyMs,
+          summary: result.message,
+        },
+        ipSummary: summarizeIp(req.ip),
+      });
+
+      return {
+        ok: result.ok,
+        status: result.status,
+        latencyMs: result.latencyMs,
+        message: result.message,
+        provider: cfg?.provider ?? null,
+        checkedAt,
+      };
+    }
+  );
+
+  app.post<{ Params: { courierId: string } }>(
+    "/api/ops/couriers/:courierId/api-config/rates",
+    async (req, reply) => {
+      await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["admin_manager", "developer"],
+      });
+      const body = parseOrThrow(RateLookupBodySchema, req.body ?? {});
+
+      const [crrRes, tiersRes, cfgRes] = await Promise.all([
+        deps.pool.query<{ id: string; courier_code: string }>(
+          "SELECT id, courier_code FROM commerce.couriers WHERE id = $1 LIMIT 1",
+          [req.params.courierId]
+        ),
+        deps.pool.query<{
+          tier_name: string;
+          base_rate_idr: string | number;
+          eta_min_days: number;
+          eta_max_days: number;
+        }>(
+          `SELECT tier_name, base_rate_idr, eta_min_days, eta_max_days
+           FROM commerce.courier_service_tiers
+           WHERE courier_id = $1 AND is_active = TRUE
+           ORDER BY base_rate_idr ASC`,
+          [req.params.courierId]
+        ),
+        deps.pool.query<CourierApiConfigRow>(
+          "SELECT * FROM commerce.courier_api_configs WHERE courier_id = $1 LIMIT 1",
+          [req.params.courierId]
+        ),
+      ]);
+      const courier = crrRes.rows[0];
+      if (!courier) {
+        throw new AppError(404, "COURIER_NOT_FOUND", "Courier not found");
+      }
+      const cfg = cfgRes.rows[0];
+      let decryptedKey: string | null = null;
+      if (cfg?.api_key_enc && deps.env?.PII_ENCRYPTION_KEY_HEX) {
+        try {
+          decryptedKey = decryptPii(cfg.api_key_enc, deps.env.PII_ENCRYPTION_KEY_HEX);
+        } catch {
+          decryptedKey = null;
+        }
+      }
+
+      const flatRateFallbackQuotes: NormalizedRateQuote[] = tiersRes.rows.map((t) => ({
+        courierCode: courier.courier_code.toLowerCase(),
+        serviceCode: t.tier_name.toLowerCase(),
+        serviceName: t.tier_name,
+        priceIdr: Number(t.base_rate_idr),
+        etd: `${t.eta_min_days}-${t.eta_max_days} days`,
+        source: "flat_rate",
+      }));
+
+      return resolveCourierRatesWithCacheAndFallback({
+        courierId: courier.id,
+        courierCode: courier.courier_code,
+        apiEnabled: Boolean(cfg?.api_enabled ?? false),
+        provider: cfg?.provider ?? null,
+        apiKey: decryptedKey,
+        providerCourierCode: cfg?.provider_courier_code ?? courier.courier_code.toLowerCase(),
+        allowedServiceCodes: cfg?.allowed_service_codes ?? null,
+        originPostalCode: cfg?.origin_postal_code ?? null,
+        originAreaId: cfg?.origin_area_id ?? null,
+        originLatitude:
+          cfg?.origin_latitude !== null && cfg?.origin_latitude !== undefined
+            ? Number(cfg.origin_latitude)
+            : null,
+        originLongitude:
+          cfg?.origin_longitude !== null && cfg?.origin_longitude !== undefined
+            ? Number(cfg.origin_longitude)
+            : null,
+        destinationPostalCode: body.destinationPostalCode ?? null,
+        destinationAreaId: body.destinationAreaId ?? null,
+        weightGrams: body.weightGrams ?? cfg?.default_weight_grams ?? 1000,
+        lengthCm: cfg?.default_length_cm ?? null,
+        widthCm: cfg?.default_width_cm ?? null,
+        heightCm: cfg?.default_height_cm ?? null,
+        timeoutMs: cfg?.request_timeout_ms ?? 4000,
+        rateCacheTtlSeconds: cfg?.rate_cache_ttl_seconds ?? 600,
+        fallbackToFlatRate: cfg?.fallback_to_flat_rate ?? true,
+        flatRateFallbackQuotes,
+        redis: deps.redis ?? null,
+        fetchFn: deps.shippingFetchFn,
+      });
+    }
+  );
+
+  app.post<{ Params: { courierId: string } }>(
+    "/api/ops/couriers/:courierId/api-config/track",
+    async (req, reply) => {
+      await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["admin_manager", "developer"],
+      });
+      const body = parseOrThrow(TrackingLookupBodySchema, req.body ?? {});
+
+      const [crrRes, cfgRes] = await Promise.all([
+        deps.pool.query<{ id: string; courier_code: string }>(
+          "SELECT id, courier_code FROM commerce.couriers WHERE id = $1 LIMIT 1",
+          [req.params.courierId]
+        ),
+        deps.pool.query<CourierApiConfigRow>(
+          "SELECT * FROM commerce.courier_api_configs WHERE courier_id = $1 LIMIT 1",
+          [req.params.courierId]
+        ),
+      ]);
+      const courier = crrRes.rows[0];
+      if (!courier) {
+        throw new AppError(404, "COURIER_NOT_FOUND", "Courier not found");
+      }
+      const cfg = cfgRes.rows[0];
+      if (!cfg?.api_enabled || !cfg.provider) {
+        return {
+          ok: false,
+          status: "disabled",
+          latencyMs: 0,
+          message: "External API is turned off for this courier",
+          trackingStatus: null,
+          rawSummary: null,
+        };
+      }
+
+      let decryptedKey: string | null = null;
+      if (cfg.api_key_enc && deps.env?.PII_ENCRYPTION_KEY_HEX) {
+        try {
+          decryptedKey = decryptPii(cfg.api_key_enc, deps.env.PII_ENCRYPTION_KEY_HEX);
+        } catch {
+          decryptedKey = null;
+        }
+      }
+
+      return fetchExternalTracking({
+        provider: cfg.provider,
+        apiKey: decryptedKey,
+        providerCourierCode: cfg.provider_courier_code ?? courier.courier_code.toLowerCase(),
+        waybillId: body.waybillId,
+        requireTrackingPhoneLast5: cfg.require_tracking_phone_last5,
+        recipientPhoneLast5: body.recipientPhoneLast5 ?? null,
+        timeoutMs: cfg.request_timeout_ms,
+        fetchFn: deps.shippingFetchFn,
+      });
     }
   );
 

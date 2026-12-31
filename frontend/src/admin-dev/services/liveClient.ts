@@ -651,6 +651,31 @@ export const opsLiveApi = {
       typedConfirmationToken,
       body: JSON.stringify({ typedConfirmationToken }),
     }),
+  listCourierApiConfigs: () =>
+    opsJson<{ configs: Array<Record<string, unknown>> }>("/couriers/api-configs"),
+  getCourierApiConfig: (courierId: string) =>
+    opsJson<{ config: Record<string, unknown> }>(
+      `/couriers/${encodeURIComponent(courierId)}/api-config`
+    ),
+  saveCourierApiConfig: (courierId: string, payload: Record<string, unknown>) =>
+    opsJson<{ config: Record<string, unknown> }>(
+      `/couriers/${encodeURIComponent(courierId)}/api-config`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      }
+    ),
+  testCourierApiConnection: (courierId: string) =>
+    opsJson<{
+      ok: boolean;
+      status: string;
+      latencyMs: number;
+      message: string;
+      provider: string | null;
+      checkedAt: string;
+    }>(`/couriers/${encodeURIComponent(courierId)}/api-config/test`, {
+      method: "POST",
+    }),
   bulkUpdateCourierRates: (
     updates: Array<{ tierId: string; baseRateIdr: number }>,
     typedConfirmationToken: string

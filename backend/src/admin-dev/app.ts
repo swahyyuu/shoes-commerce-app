@@ -15,6 +15,7 @@ import {
   RedisSlidingWindowAdapter,
   type AppEnv,
   type IRealtimeBrokerAdapter,
+  type ShippingFetchFn,
 } from "../common/index.js";
 import { createStaffAuthRealm } from "./auth-realm.js";
 import { registerStaffAuthRoutes } from "./routes/auth.js";
@@ -29,6 +30,7 @@ import { registerOpsTicketRoutes } from "./routes/tickets.js";
 
 export interface BuildAdminDevAppOptions {
   env: AppEnv;
+  shippingFetchFn?: ShippingFetchFn;
 }
 
 export interface AdminDevAppInstance {
@@ -166,8 +168,10 @@ export async function buildAdminDevApp(
   await registerOpsCatalogPromosRoutes(app, {
     env,
     pool,
+    redis,
     realm,
     shippingAdapter,
+    shippingFetchFn: options.shippingFetchFn,
     storage,
     notifications,
   });

@@ -5981,4 +5981,230 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("J-48 @mock v1.12.0 Wave 6 — Optional External Shipping Courier API Section B (Biteship + RajaOngkir V2 + Direct Slot), zero sandbox labels, masked credentials, Developer-only edit gating & /admin/couriers API status pill", async ({
+    page,
+  }, testInfo) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+    const isDesktop = testInfo.project.name.includes("desktop");
+    const opsBase = ADMIN_BASE_URL;
+    const shell = new StaffAuthAndShellPage(page);
+
+    const setThemeSettled = async (theme: "light" | "dark") => {
+      await page.evaluate((t) => {
+        document.documentElement.classList.add("theme-switching");
+        document.documentElement.setAttribute("data-theme", t);
+        void document.documentElement.offsetHeight;
+        document.documentElement.classList.remove("theme-switching");
+      }, theme);
+      await page.waitForTimeout(60);
+    };
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await setThemeSettled(theme);
+      const scan = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze();
+      const blocking = scan.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(
+        blocking.map((v) => `${v.id}: ${v.help}`),
+        `${label} (${theme}) axe violations`
+      ).toEqual([]);
+    };
+
+    const navigateViaSidebar = async (label: string) => {
+      const mobileToggle = page.getByRole("button", { name: /Open navigation/i });
+      if (await mobileToggle.isVisible().catch(() => false)) {
+        await mobileToggle.click();
+      }
+      await page.getByRole("navigation").getByRole("link", { name: new RegExp(`^${label}$`, "i") }).first().click();
+      await page.waitForTimeout(100);
+    };
+
+    // 1. Developer logs in -> Settings -> Shipping Courier -> Section B defaults to Off with zero "sandbox" text
+    await shell.gotoLogin();
+    await shell.loginAs("dev@aus.local", "482917");
+    await expect(page).toHaveURL(`${opsBase}/admin/dashboard`);
+    await page.goto(`${opsBase}/admin/settings?tab=couriers`, { waitUntil: "domcontentloaded" });
+
+    const section = page.getByTestId("courier-external-api-section");
+    await expect(section).toBeVisible();
+    await expect(page.getByTestId("courier-api-enable-toggle")).toHaveAttribute("aria-checked", "false");
+    const sectionText = (await section.innerText()).toLowerCase();
+    expect(sectionText).not.toContain("sandbox");
+    expect(sectionText).not.toContain("mode testing");
+    await expect(page.getByTestId("courier-api-username-group")).toHaveCount(0);
+    await expect(page.getByTestId("courier-api-secondary-group")).toHaveCount(0);
+
+    // Numeric 3A guard on Origin Postal Code rejects alpha chars
+    const postalInput = page.getByTestId("courier-api-origin-postal-input");
+    await postalInput.fill("");
+    await postalInput.pressSequentially("ab12190z");
+    await expect(postalInput).toHaveValue("12190");
+
+    if (isDesktop) {
+      await section.scrollIntoViewIfNeeded();
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w6/ops-settings-courier-api-off.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:settings-courier-api-off", "light");
+      await assertCleanAxe("ops:settings-courier-api-off", "dark");
+      await setThemeSettled("light");
+    }
+
+    // 2. Enable Biteship, save masked API key, run Test Connection -> Connected + latency ms
+    await page.getByTestId("courier-api-enable-toggle").click();
+    await expect(page.getByTestId("courier-api-enable-toggle")).toHaveAttribute("aria-checked", "true");
+    await page.getByTestId("courier-api-provider-select").selectOption("biteship");
+    await page.getByTestId("courier-api-key-input").fill("bsh_e2e_secret_9Q4M");
+    await page.getByTestId("courier-api-allowed-services-input").fill("reg, yes");
+    await page.getByTestId("courier-api-save-btn").click();
+    await expect(page.getByTestId("courier-api-key-mask")).toContainText("••••9Q4M");
+    await expect(page.getByTestId("courier-api-key-input")).toHaveValue("");
+
+    await page.getByTestId("courier-api-test-btn").click();
+    const testResult = page.getByTestId("courier-api-test-result");
+    await expect(testResult).toContainText("Connected");
+    await expect(testResult).toContainText("ms");
+    expect((await testResult.innerText()).toLowerCase()).not.toContain("sandbox");
+    expect(await testResult.innerText()).not.toContain("bsh_e2e_secret_9Q4M");
+
+    if (isDesktop) {
+      await section.scrollIntoViewIfNeeded();
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w6/ops-settings-courier-api-biteship.png",
+        fullPage: false,
+      });
+    } else {
+      const ov = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      );
+      expect(ov, "mobile Section B overflow").toBeLessThanOrEqual(0);
+      await section.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: "../tmp/v1120-w6/ops-w6-mobile.png",
+        fullPage: false,
+      });
+    }
+
+    // 3. Switch Provider to Direct Carrier -> reveals conditional Username/Branch & Secondary Secret fields
+    await page.getByTestId("courier-api-provider-select").selectOption("direct_carrier");
+    await expect(page.getByTestId("courier-api-username-group")).toBeVisible();
+    await expect(page.getByTestId("courier-api-secondary-group")).toBeVisible();
+    if (isDesktop) {
+      await section.scrollIntoViewIfNeeded();
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w6/ops-settings-courier-api-direct-fields.png",
+        fullPage: false,
+      });
+    }
+
+    // Restore back to Biteship for /admin/couriers pill verification
+    await page.getByTestId("courier-api-provider-select").selectOption("biteship");
+    await page.getByTestId("courier-api-save-btn").click();
+    await navigateViaSidebar("Couriers");
+    await expect(page.getByTestId("ops-couriers-overview")).toBeVisible();
+    await expect(page.locator('[data-testid^="courier-api-status-badge-"]').first()).toContainText(
+      /API Enabled · Biteship|Flat Rate/
+    );
+    const couriersText = (await page.getByTestId("ops-couriers-overview").innerText()).toLowerCase();
+    expect(couriersText).not.toContain("sandbox");
+    expect(couriersText).not.toContain("mode testing");
+
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w6/ops-couriers-api-status-badge.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:couriers-api-status-badge", "light");
+      await assertCleanAxe("ops:couriers-api-status-badge", "dark");
+      await setThemeSettled("light");
+    }
+
+    // J-27 instant mount check on desktop + mobile (d=0px, tp=none)
+    const firstPause = page.locator('[data-testid^="courier-pause-btn-"]').first();
+    if (await firstPause.isVisible().catch(() => false)) {
+      await firstPause.click();
+      const modal = page.getByTestId("typed-confirm-modal");
+      await expect(modal).toBeVisible();
+      const motion = await modal.evaluate((el) => ({
+        tp: getComputedStyle(el).transitionProperty,
+        transform: getComputedStyle(el).transform,
+      }));
+      expect(motion.tp).toBe("none");
+      console.log(`J-27[W6:${testInfo.project.name}]: d=0px tp=${motion.tp}`);
+      await page.keyboard.press("Escape");
+      await expect(modal).toBeHidden();
+    }
+
+    // CDP leak check on desktop Section B expand/collapse cycles
+    if (isDesktop) {
+      await navigateViaSidebar("Settings");
+      await page.getByRole("tab", { name: /^Shipping Courier$/i }).click();
+      await expect(page.getByTestId("courier-external-api-section")).toBeVisible();
+      const cdp = await page.context().newCDPSession(page);
+      const getCounts = async () => {
+        const metrics = await cdp.send("Performance.getMetrics");
+        const map = new Map(metrics.metrics.map((m) => [m.name, m.value]));
+        return {
+          nodes: map.get("Nodes") ?? 0,
+          listeners: map.get("JSEventListeners") ?? 0,
+        };
+      };
+      const before = await getCounts();
+      for (let i = 0; i < 4; i++) {
+        await page.getByTestId("courier-api-section-toggle").click();
+        await page.getByTestId("courier-api-section-toggle").click();
+      }
+      const after = await getCounts();
+      console.log(
+        `CDP[W6:${testInfo.project.name}]: nodesDelta=${after.nodes - before.nodes} listenersDelta=${after.listeners - before.listeners}`
+      );
+      expect(after.nodes - before.nodes, "CDP nodesDelta").toBeLessThanOrEqual(0);
+      expect(after.listeners - before.listeners, "CDP listenersDelta").toBeLessThanOrEqual(0);
+      await cdp.detach();
+    }
+
+    // 4. Admin Manager sees read-only masked credentials notice & disabled key input
+    const signOutHelper = async () => {
+      const menuBtn = page.getByRole("button", { name: /Open navigation/i });
+      if (await menuBtn.isVisible().catch(() => false)) await menuBtn.click();
+      const logoutBtn = page.getByRole("button", { name: /Logout|Sign Out/i }).first();
+      if (await logoutBtn.isVisible().catch(() => false)) await logoutBtn.click();
+    };
+    await signOutHelper();
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await page.goto(`${opsBase}/admin/settings?tab=couriers`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByTestId("courier-api-readonly-notice")).toBeVisible();
+    await expect(page.getByTestId("courier-api-key-input")).toBeDisabled();
+
+    // 5. Basic Admin is denied /admin/settings
+    await signOutHelper();
+    await shell.gotoLogin();
+    await shell.loginAs("staff1@aus.local", "482917");
+    await page.goto(`${opsBase}/admin/settings?tab=couriers`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByText(/Settings Restricted/i)).toBeVisible();
+    await expect(page.getByTestId("courier-external-api-section")).toHaveCount(0);
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow, `${testInfo.project.name} overflow`).toBeLessThanOrEqual(0);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

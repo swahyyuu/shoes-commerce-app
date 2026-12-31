@@ -922,6 +922,81 @@ export const DEFAULT_COUPON_SETTINGS: CouponSettings = {
   defaultMinOrderIdr: 0,
 };
 
+export type ShippingApiProvider = "biteship" | "rajaongkir_v2" | "direct_carrier";
+
+export interface CourierApiSummary {
+  apiEnabled: boolean;
+  provider: ShippingApiProvider | null;
+  lastTestStatus: string | null;
+}
+
+export interface CourierApiConfigDto {
+  courierId: string;
+  apiEnabled: boolean;
+  provider: ShippingApiProvider | null;
+  hasApiKey: boolean;
+  apiKeyMasked: string | null;
+  hasUsernameCode: boolean;
+  usernameCodeMasked: string | null;
+  hasSecondarySecret: boolean;
+  secondarySecretMasked: string | null;
+  providerCourierCode: string;
+  allowedServiceCodes: string;
+  originPostalCode: string;
+  originAreaId: string;
+  originLatitude: number | null;
+  originLongitude: number | null;
+  defaultWeightGrams: number;
+  defaultLengthCm: number | null;
+  defaultWidthCm: number | null;
+  defaultHeightCm: number | null;
+  requestTimeoutMs: number;
+  rateCacheTtlSeconds: number;
+  requireTrackingPhoneLast5: boolean;
+  fallbackToFlatRate: boolean;
+  lastTestStatus: string | null;
+  lastTestLatencyMs: number | null;
+  lastTestAt: string | null;
+  lastTestSummary: string | null;
+  updatedAt: string | null;
+}
+
+export function createDefaultCourierApiConfig(
+  courierId: string,
+  courierCode = ""
+): CourierApiConfigDto {
+  return {
+    courierId,
+    apiEnabled: false,
+    provider: "biteship",
+    hasApiKey: false,
+    apiKeyMasked: null,
+    hasUsernameCode: false,
+    usernameCodeMasked: null,
+    hasSecondarySecret: false,
+    secondarySecretMasked: null,
+    providerCourierCode: courierCode.toLowerCase(),
+    allowedServiceCodes: "",
+    originPostalCode: "12190",
+    originAreaId: "",
+    originLatitude: null,
+    originLongitude: null,
+    defaultWeightGrams: 1000,
+    defaultLengthCm: 33,
+    defaultWidthCm: 23,
+    defaultHeightCm: 13,
+    requestTimeoutMs: 4000,
+    rateCacheTtlSeconds: 600,
+    requireTrackingPhoneLast5: false,
+    fallbackToFlatRate: true,
+    lastTestStatus: null,
+    lastTestLatencyMs: null,
+    lastTestAt: null,
+    lastTestSummary: null,
+    updatedAt: null,
+  };
+}
+
 export interface OpsCourier extends Courier {
   coverageRegion?: "nationwide" | "java_bali" | "jabodetabek";
   trackingMode?: "auto_awb" | "manual_awb";
@@ -933,6 +1008,7 @@ export interface OpsCourier extends Courier {
   approvedByStaffId?: string | null;
   approvedAt?: string | null;
   updatedAt?: string | null;
+  externalApiSummary?: CourierApiSummary;
 }
 
 export interface ShippingRules {
