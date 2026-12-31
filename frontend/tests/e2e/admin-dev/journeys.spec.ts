@@ -4874,4 +4874,235 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("J-43 @mock v1.12.0 Wave 1: Blank Add Product defaults, removed hero dropdown on Add/Edit, real PNG upload, and inline error isolation (FR-1200-01..03)", async ({
+    page,
+  }, testInfo) => {
+    const shell = new StaffAuthAndShellPage(page);
+    const isDesktop = testInfo.project.name.includes("desktop");
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+    const setThemeSettled = async (target: "light" | "dark") => {
+      await page.evaluate((t) => {
+        const root = document.documentElement;
+        root.classList.add("theme-switching");
+        root.setAttribute("data-theme", t);
+        void root.offsetHeight;
+        requestAnimationFrame(() => root.classList.remove("theme-switching"));
+      }, target);
+      await page.waitForTimeout(80);
+    };
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await setThemeSettled(theme);
+      const results = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze();
+      const blocking = results.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(blocking, `${label} (${theme}) axe violations`).toEqual([]);
+    };
+
+    // Valid 1x1 PNG bytes (real PNG magic header + IHDR + IDAT + IEND)
+    const validPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64"
+    );
+
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+    await navigateViaSidebar(page, "Products");
+
+    // 1. Open Edit Product -> assert pre-filled + removed hero image dropdown absent
+    const firstTrigger = page.locator('[data-testid^="product-actions-"]').first();
+    await expect(firstTrigger).toBeVisible();
+    const firstTestId = await firstTrigger.getAttribute("data-testid");
+    const sku = (firstTestId ?? "").replace("product-actions-", "");
+    await firstTrigger.click();
+    await page.getByTestId(`product-edit-${sku}`).click();
+
+    const editor = page.getByTestId("admin-product-new-modal");
+    await expect(editor).toBeVisible();
+    expect(await editor.evaluate((el) => getComputedStyle(el).transitionProperty)).toBe("none");
+    await expect(page.getByTestId("product-draft-name")).not.toHaveValue("");
+    await expect(page.getByTestId("product-draft-brand")).not.toHaveValue("");
+    await expect(page.getByTestId("product-draft-status")).not.toHaveValue("");
+    await expect(editor.locator('select[aria-label="Select WebP preset image"]')).toHaveCount(0);
+    await expect(
+      page.getByTestId("product-hero-image-card").locator("select")
+    ).toHaveCount(0);
+
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w1/ops-edit-product-no-dropdown.png",
+        fullPage: false,
+      });
+    }
+
+    await page.getByRole("button", { name: "Close product modal" }).click();
+    await expect(editor).toBeHidden();
+
+    // 2. Open Add Product right after Edit -> assert EVERY input blank & EVERY dropdown unselected ""
+    await page.getByTestId("products-add-link").click();
+    await expect(editor).toBeVisible();
+    expect(await editor.evaluate((el) => getComputedStyle(el).transitionProperty)).toBe("none");
+    await expect(editor.locator('select[aria-label="Select WebP preset image"]')).toHaveCount(0);
+    await expect(
+      page.getByTestId("product-hero-image-card").locator("select")
+    ).toHaveCount(0);
+
+    for (const tid of [
+      "product-draft-name",
+      "product-draft-price",
+      "product-draft-weight",
+      "product-variant-colorway-0",
+      "product-variant-size-0",
+      "product-variant-price-0",
+      "product-variant-stock-0",
+    ]) {
+      await expect(page.getByTestId(tid), `Add Product input ${tid} must be blank`).toHaveValue("");
+    }
+    for (const tid of [
+      "product-draft-brand",
+      "product-draft-origin",
+      "product-draft-fit",
+      "product-draft-category",
+      "product-draft-status",
+      "product-draft-lowstock",
+    ]) {
+      await expect(
+        page.getByTestId(tid),
+        `Add Product select ${tid} must be unselected`
+      ).toHaveValue("");
+    }
+
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w1/ops-add-product-blank-defaults.png",
+        fullPage: false,
+      });
+    }
+
+    // 3. Submit blank Add Product -> blocked inline per-field
+    await page.getByTestId("product-new-save-btn").click();
+    for (const errTid of [
+      "product-err-brand",
+      "product-err-origin",
+      "product-err-gender",
+      "product-err-category",
+      "product-err-status",
+      "product-err-name",
+      "product-err-lowstock",
+      "product-err-description",
+      "product-err-weight",
+    ]) {
+      await expect(page.getByTestId(errTid)).toBeVisible();
+    }
+    await expect(page.getByTestId("typed-confirm-modal")).toHaveCount(0);
+
+    // 4. Fill product name + upload real PNG (< 5MB) -> preview populated cleanly
+    await page.getByTestId("product-draft-name").fill("Wave 1 Test Sneaker");
+    const autoSku = await page.getByTestId("product-draft-sku").inputValue();
+    await page.getByTestId("product-webp-upload").setInputFiles({
+      name: "hero-sneaker.png",
+      mimeType: "image/png",
+      buffer: validPng,
+    });
+    await expect(page.getByTestId("product-hero-preview-img")).toBeVisible();
+    await expect(page.getByTestId("product-hero-remove-btn")).toBeVisible();
+    await expect(page.getByTestId("product-hero-upload-error")).toHaveCount(0);
+
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w1/ops-add-product-no-dropdown-hero-uploaded.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:add-product-w1", "light");
+      await assertCleanAxe("ops:add-product-w1", "dark");
+    } else {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w1/ops-w1-mobile.png",
+        fullPage: false,
+      });
+    }
+
+    // 5. Spoofed non-image bytes -> inline error inside Hero Image card (NOT ValidationSummary), preserving typed fields
+    const validationBannerBefore = await editor
+      .locator('[role="alert"]')
+      .filter({ hasText: /Please review/i })
+      .count();
+    await page.getByTestId("product-webp-upload").setInputFiles({
+      name: "spoofed.png",
+      mimeType: "image/png",
+      buffer: Buffer.from("<html>not a valid image</html>"),
+    });
+    const heroErr = page.getByTestId("product-hero-upload-error");
+    await expect(heroErr).toBeVisible();
+    await expect(heroErr).toContainText(/Unsupported file type/i);
+    await expect(page.getByTestId("product-hero-upload-retry")).toBeVisible();
+    await expect(page.getByTestId("product-draft-name")).toHaveValue("Wave 1 Test Sneaker");
+    await expect(page.getByTestId("product-draft-sku")).toHaveValue(autoSku);
+    const validationBannerAfterSpoof = await editor
+      .locator('[role="alert"]')
+      .filter({ hasText: /Please review/i })
+      .count();
+    expect(validationBannerAfterSpoof).toBe(validationBannerBefore);
+
+    // 6. Oversize > 5MB file -> inline 5 MB limit error inside Hero Image card, preserving typed fields
+    const oversized = Buffer.alloc(5 * 1024 * 1024 + 1024, 0x41);
+    await page.getByTestId("product-webp-upload").setInputFiles({
+      name: "too-big.png",
+      mimeType: "image/png",
+      buffer: oversized,
+    });
+    await expect(heroErr).toContainText(/5 MB limit/i);
+    await expect(page.getByTestId("product-draft-name")).toHaveValue("Wave 1 Test Sneaker");
+    await expect(page.getByTestId("product-draft-sku")).toHaveValue(autoSku);
+
+    await page.getByRole("button", { name: "Close product modal" }).click();
+    await expect(editor).toBeHidden();
+
+    // 7. CDP node/listener hygiene on Add Product modal open/close cycles (desktop)
+    if (isDesktop) {
+      const cdp = await page.context().newCDPSession(page);
+      const getCounts = async () => {
+        const metrics = await cdp.send("Performance.getMetrics");
+        const map = new Map(metrics.metrics.map((m) => [m.name, m.value]));
+        return {
+          nodes: map.get("Nodes") ?? 0,
+          listeners: map.get("JSEventListeners") ?? 0,
+        };
+      };
+      await page.getByTestId("products-add-link").click();
+      await page.keyboard.press("Escape");
+      const before = await getCounts();
+      for (let i = 0; i < 5; i++) {
+        await page.getByTestId("products-add-link").click();
+        await page.keyboard.press("Escape");
+      }
+      const after = await getCounts();
+      expect(after.nodes - before.nodes, "CDP DOM nodes delta").toBeLessThanOrEqual(0);
+      expect(after.listeners - before.listeners, "CDP event listeners delta").toBeLessThanOrEqual(0);
+      await cdp.detach();
+    }
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow, `${testInfo.project.name} products overflow`).toBeLessThanOrEqual(0);
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

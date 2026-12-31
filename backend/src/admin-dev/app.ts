@@ -106,6 +106,12 @@ export async function buildAdminDevApp(
       typeof (err as { statusCode?: number }).statusCode === "number"
         ? (err as { statusCode: number }).statusCode
         : 500;
+    if (statusCode === 413) {
+      return reply.status(413).send({
+        error: "FILE_TOO_LARGE",
+        message: "Uploaded file exceeds the 5 MB maximum size.",
+      });
+    }
     if (statusCode >= 400 && statusCode < 500) {
       return reply.status(statusCode).send({
         error: "REQUEST_ERROR",

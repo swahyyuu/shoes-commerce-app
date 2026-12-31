@@ -120,6 +120,7 @@ const CreateProductSchema = z.object({
   weightGrams: strictNumberSchema("Weight (grams)", { int: true, min: 100, max: 5000 }).default(950),
   lowStockThreshold: strictNumberSchema("Low-Stock Threshold", { int: true, min: 0, max: 500 }).nullable().optional(),
   images: z.array(z.string().min(1)).max(6).default(["/shoes-catalog/nike-air-force-1-low/01-hero.webp"]),
+  status: z.enum(["active", "draft"]).optional(),
   isDraft: z.boolean().default(false),
   variants: z.array(VariantInputSchema).min(1),
 });
@@ -134,6 +135,7 @@ const UpdateProductSchema = z.object({
   weightGrams: strictNumberSchema("Weight (grams)", { int: true, min: 100, max: 5000 }).optional(),
   lowStockThreshold: strictNumberSchema("Low-Stock Threshold", { int: true, min: 0, max: 500 }).nullable().optional(),
   images: z.array(z.string().min(1)).max(6).optional(),
+  status: z.enum(["active", "draft"]).optional(),
   isDraft: z.boolean().optional(),
   restore: z.boolean().optional(),
   variants: z.array(VariantInputSchema).min(1).optional(),
@@ -713,7 +715,7 @@ export async function registerProductsRoutes(
           body.weightGrams,
           productLowStock,
           JSON.stringify(body.images),
-          Boolean(body.isDraft),
+          body.status ? body.status === "draft" : Boolean(body.isDraft),
         ]
       );
 
@@ -921,7 +923,11 @@ async function softDeleteColorwaysTx(
             body.weightGrams ?? existing.weight_grams,
             JSON.stringify(body.images ?? existing.images_json),
             Boolean(body.restore),
-            body.isDraft !== undefined ? body.isDraft : Boolean(existing.is_draft),
+            body.status !== undefined
+              ? body.status === "draft"
+              : body.isDraft !== undefined
+                ? body.isDraft
+                : Boolean(existing.is_draft),
             body.lowStockThreshold !== undefined ? body.lowStockThreshold : null,
           ]
         );
@@ -1405,7 +1411,11 @@ async function softDeleteColorwaysTx(
   );
 
   // Option 1B Product image upload (JPG/PNG/WebP -> EXIF-stripped .webp)
-  app.post("/api/ops/products/image", async (req, reply) => {
+  // bodyLimit 9 MB accommodates a 5 MB binary PNG after +33% base64 JSON encoding; decoded bytes remain capped at 5 MB.
+  app.post(
+    "/api/ops/products/image",
+    { bodyLimit: 9 * 1024 * 1024 },
+    async (req, reply) => {
     const { staff } = await deps.realm.requireStaffSession(req, reply, {
       allowedRoles: ["admin_manager", "developer"],
     });

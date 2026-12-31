@@ -33,7 +33,7 @@ import {
 } from "../components/FilterChecklistGroup";
 import { AdminSearchAutocomplete, type AutocompleteSuggestion } from "../components/AdminSearchAutocomplete";
 import { ProductEditorModal } from "./AdminProductNewPage";
-import { getProductStockSummary } from "../utils/opsHelpers";
+import { getProductStockSummary, toOpsPreviewImageUrl } from "../utils/opsHelpers";
 
 type ProductTab = "all" | "low" | "out" | "drafts";
 
@@ -43,7 +43,9 @@ export function AdminProductsPage() {
     staffUser,
     products,
     upsertProduct,
+    productDraft,
     updateProductDraft,
+    resetProductDraft,
     liveMode,
     refreshProducts,
   } = useOps();
@@ -258,6 +260,7 @@ export function AdminProductsPage() {
       priceIdr: String(v0?.priceIdr ?? ""),
       stockAvailable: String(v0?.stockAvailable ?? 0),
       lowStockThreshold: String(v0?.lowStockThreshold ?? 5),
+      status: p.isDraft ? "draft" : "active",
       isDraft: Boolean(p.isDraft),
       variants: p.variants.map((v) => ({
         id: v.id,
@@ -328,7 +331,9 @@ export function AdminProductsPage() {
               type="button"
               data-testid="products-add-link"
               onClick={() => {
-                updateProductDraft({ editingProductId: null, variants: undefined });
+                if (productDraft.editingProductId !== null) {
+                  resetProductDraft();
+                }
                 setProductModalOpen(true);
               }}
               className="h-9 px-3.5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-none"
@@ -551,7 +556,7 @@ export function AdminProductsPage() {
                       <td className="px-4">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <img
-                            src={p.images[0]}
+                            src={toOpsPreviewImageUrl(p.images[0])}
                             alt=""
                             width={36}
                             height={36}
@@ -776,6 +781,7 @@ export function AdminProductsPage() {
         open={productModalOpen}
         onClose={() => {
           setProductModalOpen(false);
+          resetProductDraft();
           addTriggerRef.current?.focus();
         }}
         onSaved={() => {

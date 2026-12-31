@@ -1484,9 +1484,9 @@ export interface ProductFormDraft {
   editingProductId: string | null;
   name: string;
   brand: string;
-  brandOrigin: BrandOrigin;
-  gender: Gender;
-  activityCategory: ActivityCategory;
+  brandOrigin: BrandOrigin | "";
+  gender: Gender | "";
+  activityCategory: ActivityCategory | "";
   skuBaseCode: string;
   description: string;
   weightGrams: string;
@@ -1495,6 +1495,7 @@ export interface ProductFormDraft {
   priceIdr: string;
   stockAvailable: string;
   lowStockThreshold: string;
+  status?: "" | "active" | "draft";
   isDraft?: boolean;
   variants?: ProductVariantDraft[];
 }
@@ -1503,17 +1504,18 @@ export const EMPTY_PRODUCT_DRAFT: ProductFormDraft = {
   editingProductId: null,
   name: "",
   brand: "",
-  brandOrigin: "local",
-  gender: "unisex",
-  activityCategory: "casual_lifestyle",
+  brandOrigin: "",
+  gender: "",
+  activityCategory: "",
   skuBaseCode: "",
   description: "",
   weightGrams: "",
   colorway: "",
-  sizeEu: "42",
+  sizeEu: "",
   priceIdr: "",
   stockAvailable: "",
-  lowStockThreshold: "5",
+  lowStockThreshold: "",
+  status: "",
   isDraft: false,
   variants: undefined,
 };

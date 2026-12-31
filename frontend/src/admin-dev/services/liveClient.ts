@@ -60,6 +60,19 @@ async function opsJson<T>(
       );
     }
     return (await res.json()) as T;
+  } catch (err) {
+    if (err instanceof OpsApiError) throw err;
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new OpsApiError("Request timed out. Please try again.", 0, "TIMEOUT");
+    }
+    if (err instanceof TypeError) {
+      throw new OpsApiError(
+        "Could not reach the server. Check your connection and try again.",
+        0,
+        "NETWORK_ERROR"
+      );
+    }
+    throw err;
   } finally {
     window.clearTimeout(timer);
     if (externalSignal) {

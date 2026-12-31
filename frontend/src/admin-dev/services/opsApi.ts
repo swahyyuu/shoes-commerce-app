@@ -515,7 +515,7 @@ export function upsertProductMock(input: {
     ];
   }
 
-  const candidate: Product = input.existing
+  const candidate = input.existing
     ? {
         ...input.existing,
         skuBaseCode: sku,

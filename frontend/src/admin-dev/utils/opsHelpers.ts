@@ -240,3 +240,60 @@ export function formatShoeBoxLabel(box: {
   const kg = (box.weightGrams / 1000).toFixed(box.weightGrams % 100 === 0 ? 1 : 2);
   return `${kg} kg · ${box.lengthCm}×${box.widthCm}×${box.heightCm} cm`;
 }
+
+/**
+ * Maps storefront uploaded product image URLs to the admin-dev origin route.
+ * ops.localhost only proxies /api/ops* (not /api/store*), so previewing /api/store/products/images/*
+ * on ops would hit the SPA HTML fallback instead of serving image/webp.
+ */
+export function toOpsPreviewImageUrl(url: string | null | undefined): string {
+  if (!url) return "";
+  if (url.startsWith("/api/store/products/images/")) {
+    return url.replace("/api/store/products/images/", "/api/ops/products/images/");
+  }
+  return url;
+}
+
+/**
+ * Converts hero image upload failures into specific, actionable inline messages
+ * for the Product Hero Image card (never generic "unexpected error" or form validation noise).
+ */
+export function classifyProductImageUploadError(err: unknown): string {
+  const status =
+    typeof err === "object" && err !== null && "status" in err
+      ? Number((err as { status?: unknown }).status)
+      : undefined;
+  const code =
+    typeof err === "object" && err !== null && "code" in err
+      ? String((err as { code?: unknown }).code ?? "")
+      : "";
+  const rawMsg = err instanceof Error ? err.message : String(err ?? "");
+
+  if (code === "UNSUPPORTED_FILE_TYPE" || code === "CORRUPT_IMAGE" || status === 415) {
+    return "Unsupported file type. Upload a valid JPG, JPEG, PNG, or WebP image.";
+  }
+  if (code === "FILE_TOO_LARGE" || status === 413) {
+    return "Image exceeds the 5 MB limit. Choose a smaller JPG, PNG, or WebP file.";
+  }
+  if (status === 401) {
+    return "Session expired (401). Sign in again before uploading images.";
+  }
+  if (status === 403) {
+    return "Permission denied (403). Only Admin Manager and Developer can upload product images.";
+  }
+  if (code === "STORAGE_UNAVAILABLE" || (typeof status === "number" && status >= 500)) {
+    return `Server storage write error (${status ?? 500}). Please try uploading again or contact your administrator.`;
+  }
+  if (
+    code === "NETWORK_ERROR" ||
+    code === "TIMEOUT" ||
+    status === 0 ||
+    err instanceof TypeError ||
+    /failed to fetch|networkerror|timed out/i.test(rawMsg)
+  ) {
+    return "Network unreachable — could not reach the upload server. Check your connection and retry.";
+  }
+  return rawMsg.trim() && !/unexpected error/i.test(rawMsg)
+    ? rawMsg
+    : "Product image upload failed. Please try again.";
+}

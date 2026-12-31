@@ -162,7 +162,7 @@ services:
       <<: *backend-env
       HEALTH_PORT: ${ADMIN_DEV_API_PORT:-3002}
     volumes:
-      - aus_uploads:/var/lib/aus/uploads:ro
+      - aus_uploads:/var/lib/aus/uploads
     depends_on:
       postgres:
         condition: service_healthy

@@ -3332,7 +3332,11 @@ export async function registerOpsCatalogPromosRoutes(
   });
 
   // Separate 16:9 WebP Promo Banner upload strictly for /promo/<slug>
-  app.post("/api/ops/flash-sales/banner", async (req, reply) => {
+  // bodyLimit 9 MB accommodates a 5 MB binary image after +33% base64 JSON encoding; decoded bytes remain capped at 5 MB.
+  app.post(
+    "/api/ops/flash-sales/banner",
+    { bodyLimit: 9 * 1024 * 1024 },
+    async (req, reply) => {
     const { staff } = await deps.realm.requireStaffSession(req, reply, {
       allowedRoles: ["admin_manager", "developer"],
     });

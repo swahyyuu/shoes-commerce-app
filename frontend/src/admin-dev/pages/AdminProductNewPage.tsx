@@ -1,4 +1,4 @@
-import { ArrowLeft, Plus, RefreshCw, ShieldAlert, Trash2, Upload, X } from "lucide-react";
+import { ArrowLeft, ImageIcon, Plus, RefreshCw, ShieldAlert, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, useNavigate } from "react-router-dom";
@@ -24,14 +24,47 @@ import type { ProductVariantDraft } from "../data/mockData";
 import { useOps } from "../context/OpsContext";
 import { createAuditEntry, upsertProductMock } from "../services/opsApi";
 import { opsLiveApi } from "../services/liveClient";
+import {
+  classifyProductImageUploadError,
+  toOpsPreviewImageUrl,
+} from "../utils/opsHelpers";
 import { TypedConfirmCrudModal } from "../components/TypedConfirmCrudModal";
 
-const PRODUCT_IMAGE_PRESETS = [
-  { label: "Air Force 1 Low", url: "/shoes-catalog/nike-air-force-1-low/01-hero.webp" },
-  { label: "Adidas Superstar", url: "/shoes-catalog/adidas-superstar/01-hero.webp" },
-  { label: "Vans Old Skool", url: "/shoes-catalog/vans-old-skool/01-hero.webp" },
-  { label: "ASICS GEL-Kayano", url: "/shoes-catalog/asics-gel-kayano/01-hero.webp" },
-];
+const MAX_HERO_IMAGE_BYTES = 5 * 1024 * 1024;
+const DEFAULT_MOCK_FALLBACK_IMAGE = "/shoes-catalog/nike-air-force-1-low/01-hero.webp";
+
+async function hasValidImageMagicBytes(file: File): Promise<boolean> {
+  try {
+    const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+    const isJpeg = header.length >= 3 && header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff;
+    const isPng =
+      header.length >= 8 &&
+      header[0] === 0x89 &&
+      header[1] === 0x50 &&
+      header[2] === 0x4e &&
+      header[3] === 0x47 &&
+      header[4] === 0x0d &&
+      header[5] === 0x0a &&
+      header[6] === 0x1a &&
+      header[7] === 0x0a;
+    const isWebp =
+      header.length >= 12 &&
+      String.fromCharCode(header[0]!, header[1]!, header[2]!, header[3]!) === "RIFF" &&
+      String.fromCharCode(header[8]!, header[9]!, header[10]!, header[11]!) === "WEBP";
+    return isJpeg || isPng || isWebp;
+  } catch {
+    return false;
+  }
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onerror = () => reject(new Error("Failed to read the selected image file."));
+    reader.readAsDataURL(file);
+  });
+}
 
 interface ProductSplitFormProps {
   mode: "page" | "modal";
@@ -59,9 +92,15 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
   } = useOps();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [variantNotice, setVariantNotice] = useState<string | null>(null);
-  const [selectedImageUrl, setSelectedImageUrl] = useState(PRODUCT_IMAGE_PRESETS[0]!.url);
+  const [selectedImageUrl, setSelectedImageUrl] = useState<string>("");
+  const [previewImageUrl, setPreviewImageUrl] = useState<string>("");
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const lastUploadFileRef = useRef<File | null>(null);
   const [removeTarget, setRemoveTarget] = useState<{
     idx: number;
     colorway: string;
@@ -105,26 +144,41 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
   useEffect(() => {
     if (activeEditingProduct?.images[0]) {
       setSelectedImageUrl(activeEditingProduct.images[0]);
+      setPreviewImageUrl(toOpsPreviewImageUrl(activeEditingProduct.images[0]));
+    } else if (!activeEditingProduct) {
+      setSelectedImageUrl("");
+      setPreviewImageUrl("");
     }
-  }, [activeEditingProduct]);
+    setUploadError(null);
+    setUploadNotice(null);
+    lastUploadFileRef.current = null;
+  }, [activeEditingProduct?.id]);
+
+  const resolvedStatus: "" | "active" | "draft" = activeEditingProduct
+    ? (productDraft.status || (productDraft.isDraft ? "draft" : "active"))
+    : (productDraft.status ?? "");
+
+  const clearFieldError = (key: string) => {
+    setFieldErrors((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setErrorMsg(null);
+  };
 
   const autoSku = useMemo(
     () =>
       generateAutoSkuBaseCode({
-        brand: productDraft.brand || brandOptions[0]?.label || "AUS",
-        category: productDraft.activityCategory || categoryOptions[0]?.code || "casual_lifestyle",
+        brand: productDraft.brand || "AUS",
+        category: productDraft.activityCategory || "casual_lifestyle",
         suffix: skuSeed,
       }),
-    [productDraft.brand, productDraft.activityCategory, brandOptions, categoryOptions, skuSeed]
+    [productDraft.brand, productDraft.activityCategory, skuSeed]
   );
 
   const effectiveSku = activeEditingProduct ? activeEditingProduct.skuBaseCode : autoSku;
-
-  useEffect(() => {
-    if (!activeEditingProduct && !productDraft.brand && brandOptions[0]?.label) {
-      updateProductDraft({ brand: brandOptions[0].label });
-    }
-  }, [activeEditingProduct, productDraft.brand, brandOptions, updateProductDraft]);
 
   useEffect(() => {
     if (!activeEditingProduct && productDraft.skuBaseCode !== autoSku) {
@@ -133,59 +187,90 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
   }, [activeEditingProduct, productDraft.skuBaseCode, autoSku, updateProductDraft]);
 
   const handleClose = () => {
+    resetProductDraft();
+    setFieldErrors({});
+    setErrorMsg(null);
+    setUploadError(null);
+    setUploadNotice(null);
+    setSelectedImageUrl("");
+    setPreviewImageUrl("");
+    lastUploadFileRef.current = null;
     if (onClose) onClose();
     else navigate("/admin/products");
   };
 
   const handleCancelAndClear = () => {
-    resetProductDraft();
     handleClose();
   };
 
-  const handleWebpFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const processHeroImageFile = async (file: File) => {
+    lastUploadFileRef.current = file;
     const allowedMime = ["image/jpeg", "image/jpg", "image/png", "image/webp"].includes(file.type);
     const allowedExt = /\.(jpe?g|png|webp)$/i.test(file.name);
     if (!allowedMime && !allowedExt) {
-      setErrorMsg("Only JPG, PNG, or WebP product images are allowed.");
+      setUploadError("Unsupported file type. Upload a valid JPG, JPEG, PNG, or WebP image.");
       setUploadNotice(null);
-      e.target.value = "";
+      if (uploadInputRef.current) uploadInputRef.current.value = "";
       return;
     }
-    if (file.size > 5 * 1024 * 1024) {
-      setErrorMsg("Product image must be 5 MB or smaller.");
+    if (file.size > MAX_HERO_IMAGE_BYTES) {
+      setUploadError("Image exceeds the 5 MB limit. Choose a smaller JPG, PNG, or WebP file.");
       setUploadNotice(null);
-      e.target.value = "";
+      if (uploadInputRef.current) uploadInputRef.current.value = "";
       return;
     }
-    setErrorMsg(null);
-    if (liveMode) {
-      try {
-        const dataBase64 = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result ?? ""));
-          reader.onerror = () => reject(new Error("Failed to read file"));
-          reader.readAsDataURL(file);
-        });
+    setUploadError(null);
+    setUploadNotice(null);
+    setUploadingImage(true);
+    try {
+      if (liveMode) {
+        const dataBase64 = await readFileAsDataUrl(file);
         const uploaded = await opsLiveApi.uploadProductImage({
           filename: file.name,
           mimeType: file.type || undefined,
           dataBase64,
         });
         setSelectedImageUrl(uploaded.publicUrl);
+        setPreviewImageUrl(uploaded.url || toOpsPreviewImageUrl(uploaded.publicUrl));
         setUploadNotice(
           `Converted & uploaded ${uploaded.width}×${uploaded.height} WebP (${Math.round(uploaded.sizeBytes / 1024)} KB)`
         );
-      } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : "Product image upload failed.");
-        setUploadNotice(null);
+      } else {
+        const validMagic = await hasValidImageMagicBytes(file);
+        if (!validMagic) {
+          setUploadError("Unsupported file type. Upload a valid JPG, JPEG, PNG, or WebP image.");
+          setUploadNotice(null);
+          return;
+        }
+        const dataUrl = await readFileAsDataUrl(file);
+        setSelectedImageUrl(DEFAULT_MOCK_FALLBACK_IMAGE);
+        setPreviewImageUrl(dataUrl);
+        setUploadNotice(
+          `Loaded ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB) — optimized WebP preview ready`
+        );
       }
-      return;
+    } catch (err) {
+      setUploadError(classifyProductImageUploadError(err));
+      setUploadNotice(null);
+    } finally {
+      setUploadingImage(false);
+      if (uploadInputRef.current) uploadInputRef.current.value = "";
     }
-    setUploadNotice(
-      `Selected ${file.name} (${Math.round(file.size / 1024)} KB) — auto-converted to optimized WebP`
-    );
+  };
+
+  const handleWebpFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    void processHeroImageFile(file);
+  };
+
+  const handleRemoveHeroImage = () => {
+    setSelectedImageUrl("");
+    setPreviewImageUrl("");
+    setUploadNotice(null);
+    setUploadError(null);
+    lastUploadFileRef.current = null;
+    if (uploadInputRef.current) uploadInputRef.current.value = "";
   };
 
   const pricePreview = Number(productDraft.priceIdr) || 0;
@@ -385,15 +470,28 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
     <div className="flex flex-col lg:flex-row gap-5 min-h-0 flex-1 overflow-hidden">
       {/* Left Column: Media Upload (Option 1B), Quick Selectors, Visibility & Live Summary */}
       <aside className="lg:w-[340px] shrink-0 space-y-4 lg:overflow-y-auto pr-0.5">
-        <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3">
+        <div
+          data-testid="product-hero-image-card"
+          className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3"
+        >
           <div className="flex items-center gap-3">
-            <img
-              src={selectedImageUrl}
-              alt="Product hero preview"
-              width={72}
-              height={72}
-              className="w-[72px] h-[72px] rounded-[var(--radius-md)] shoe-mat object-contain p-1 border border-[var(--border-subtle)] shrink-0"
-            />
+            {previewImageUrl ? (
+              <img
+                src={previewImageUrl}
+                alt="Product hero preview"
+                data-testid="product-hero-preview-img"
+                width={72}
+                height={72}
+                className="w-[72px] h-[72px] rounded-[var(--radius-md)] shoe-mat object-contain p-1 border border-[var(--border-subtle)] shrink-0"
+              />
+            ) : (
+              <div
+                data-testid="product-hero-preview-placeholder"
+                className="w-[72px] h-[72px] rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] flex flex-col items-center justify-center text-[var(--text-muted)] shrink-0"
+              >
+                <ImageIcon className="w-5 h-5" aria-hidden="true" />
+              </div>
+            )}
             <div className="min-w-0 space-y-0.5 text-[12px]">
               <p className="font-semibold text-[var(--text-primary)]">Product Hero Image</p>
               <p className="text-[var(--text-muted)] leading-snug">
@@ -401,29 +499,76 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
               </p>
             </div>
           </div>
-          <div className="flex flex-col gap-2">
-            <select
-              aria-label="Select WebP preset image"
-              value={selectedImageUrl}
-              onChange={(e) => setSelectedImageUrl(e.target.value)}
-              className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[12.5px]"
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              className={`flex-1 min-w-[140px] h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-canvas)] text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-none ${
+                uploadingImage ? "opacity-60 pointer-events-none" : ""
+              }`}
             >
-              {PRODUCT_IMAGE_PRESETS.map((p) => (
-                <option key={p.url} value={p.url}>{p.label}</option>
-              ))}
-            </select>
-            <label className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-canvas)] text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-none">
               <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-              Upload Image
+              {uploadingImage ? "Uploading..." : previewImageUrl ? "Replace Image" : "Upload Image"}
               <input
+                ref={uploadInputRef}
                 type="file"
                 accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
                 data-testid="product-webp-upload"
-                onChange={(e) => void handleWebpFileChange(e)}
+                disabled={uploadingImage}
+                onChange={handleWebpFileChange}
                 className="sr-only"
               />
             </label>
+            {previewImageUrl && (
+              <button
+                type="button"
+                data-testid="product-hero-remove-btn"
+                onClick={handleRemoveHeroImage}
+                className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--status-danger-bg)] text-[12px] font-semibold text-[var(--status-danger-ink)] inline-flex items-center gap-1 cursor-pointer transition-none"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                Remove
+              </button>
+            )}
           </div>
+          {uploadNotice && (
+            <p
+              data-testid="product-hero-upload-notice"
+              className="rounded-[var(--radius-md)] bg-[var(--status-success-bg)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--status-success-ink)] leading-snug break-words"
+            >
+              {uploadNotice}
+            </p>
+          )}
+          {uploadError && (
+            <div
+              role="alert"
+              data-testid="product-hero-upload-error"
+              className="rounded-[var(--radius-md)] border border-[var(--status-danger-ink)]/30 bg-[var(--status-danger-bg)] px-3 py-2 text-[12px] text-[var(--status-danger-ink)] space-y-1.5"
+            >
+              <p className="font-medium leading-snug">{uploadError}</p>
+              <div className="flex items-center gap-2">
+                {lastUploadFileRef.current && (
+                  <button
+                    type="button"
+                    data-testid="product-hero-upload-retry"
+                    onClick={() => {
+                      if (lastUploadFileRef.current) {
+                        void processHeroImageFile(lastUploadFileRef.current);
+                      }
+                    }}
+                    className="font-semibold underline underline-offset-2 cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => uploadInputRef.current?.click()}
+                  className="font-semibold underline underline-offset-2 cursor-pointer"
+                >
+                  Upload again
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 grid grid-cols-2 gap-2.5 text-[12.5px]">
@@ -443,14 +588,24 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
             <select
               id="prod-brand"
               data-testid="product-draft-brand"
-              value={productDraft.brand || brandOptions[0]?.label || ""}
-              onChange={(e) => updateProductDraft({ brand: e.target.value })}
+              aria-invalid={Boolean(fieldErrors.brand)}
+              value={productDraft.brand}
+              onChange={(e) => {
+                updateProductDraft({ brand: e.target.value });
+                clearFieldError("brand");
+              }}
               className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
             >
+              <option value="">Select brand...</option>
               {brandOptions.map((b) => (
                 <option key={b.id} value={b.label}>{b.label}</option>
               ))}
             </select>
+            {fieldErrors.brand && (
+              <p role="alert" data-testid="product-err-brand" className="mt-1 text-[11px] font-medium text-[var(--status-danger-ink)]">
+                {fieldErrors.brand}
+              </p>
+            )}
           </div>
           <div>
             <label htmlFor="prod-origin" className="block text-[11.5px] font-medium mb-1">
@@ -459,30 +614,50 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
             <select
               id="prod-origin"
               data-testid="product-draft-origin"
+              aria-invalid={Boolean(fieldErrors.brandOrigin)}
               value={productDraft.brandOrigin}
-              onChange={(e) => updateProductDraft({ brandOrigin: e.target.value as BrandOrigin })}
+              onChange={(e) => {
+                updateProductDraft({ brandOrigin: e.target.value as BrandOrigin | "" });
+                clearFieldError("brandOrigin");
+              }}
               className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
             >
+              <option value="">Select origin...</option>
               {originOptions.map((o) => (
                 <option key={o.id} value={o.code}>{o.label}</option>
               ))}
             </select>
+            {fieldErrors.brandOrigin && (
+              <p role="alert" data-testid="product-err-origin" className="mt-1 text-[11px] font-medium text-[var(--status-danger-ink)]">
+                {fieldErrors.brandOrigin}
+              </p>
+            )}
           </div>
           <div>
             <label htmlFor="prod-gender" className="block text-[11.5px] font-medium mb-1">
-              Fit
+              Fit / Gender
             </label>
             <select
               id="prod-gender"
               data-testid="product-draft-fit"
+              aria-invalid={Boolean(fieldErrors.gender)}
               value={productDraft.gender}
-              onChange={(e) => updateProductDraft({ gender: e.target.value as Gender })}
+              onChange={(e) => {
+                updateProductDraft({ gender: e.target.value as Gender | "" });
+                clearFieldError("gender");
+              }}
               className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
             >
+              <option value="">Select gender...</option>
               {fitOptions.map((f) => (
                 <option key={f.id} value={f.code}>{f.label}</option>
               ))}
             </select>
+            {fieldErrors.gender && (
+              <p role="alert" data-testid="product-err-gender" className="mt-1 text-[11px] font-medium text-[var(--status-danger-ink)]">
+                {fieldErrors.gender}
+              </p>
+            )}
           </div>
           <div className="col-span-2">
             <label htmlFor="prod-activity" className="block text-[11.5px] font-medium mb-1">
@@ -491,28 +666,55 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
             <select
               id="prod-activity"
               data-testid="product-draft-category"
+              aria-invalid={Boolean(fieldErrors.activityCategory)}
               value={productDraft.activityCategory}
-              onChange={(e) =>
-                updateProductDraft({ activityCategory: e.target.value as ActivityCategory })
-              }
+              onChange={(e) => {
+                updateProductDraft({ activityCategory: e.target.value as ActivityCategory | "" });
+                clearFieldError("activityCategory");
+              }}
               className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
             >
+              <option value="">Select category...</option>
               {categoryOptions.map((c) => (
                 <option key={c.id} value={c.code}>{c.label}</option>
               ))}
             </select>
+            {fieldErrors.activityCategory && (
+              <p role="alert" data-testid="product-err-category" className="mt-1 text-[11px] font-medium text-[var(--status-danger-ink)]">
+                {fieldErrors.activityCategory}
+              </p>
+            )}
+          </div>
+          <div className="col-span-2">
+            <label htmlFor="prod-status" className="block text-[11.5px] font-medium mb-1">
+              Status
+            </label>
+            <select
+              id="prod-status"
+              data-testid="product-draft-status"
+              aria-invalid={Boolean(fieldErrors.status)}
+              value={resolvedStatus}
+              onChange={(e) => {
+                const next = e.target.value as "" | "active" | "draft";
+                updateProductDraft({
+                  status: next,
+                  isDraft: next === "draft",
+                });
+                clearFieldError("status");
+              }}
+              className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+            >
+              <option value="">Select status...</option>
+              <option value="active">Active (Published)</option>
+              <option value="draft">Draft (Hidden)</option>
+            </select>
+            {fieldErrors.status && (
+              <p role="alert" data-testid="product-err-status" className="mt-1 text-[11px] font-medium text-[var(--status-danger-ink)]">
+                {fieldErrors.status}
+              </p>
+            )}
           </div>
         </div>
-
-        <label className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 flex items-center gap-2.5 text-[12.5px] font-medium cursor-pointer">
-          <input
-            type="checkbox"
-            checked={Boolean(productDraft.isDraft)}
-            onChange={(e) => updateProductDraft({ isDraft: e.target.checked })}
-            className="w-4 h-4 accent-[var(--brand-primary-aa)] shrink-0"
-          />
-          <span>Save as Draft (hidden until published)</span>
-        </label>
 
         {/* Live Summary Card */}
         <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-[12px] space-y-1.5">
@@ -529,7 +731,7 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
             </span>
           </div>
           <div className="flex items-center justify-between gap-2 text-[var(--text-secondary)]">
-            <span>EU {productDraft.sizeEu || "42"} · {productDraft.colorway || "Colorway"}</span>
+            <span>EU {productDraft.sizeEu || "—"} · {productDraft.colorway || "Colorway"}</span>
             <span className="font-mono-num">{stockPreview} pairs</span>
           </div>
         </div>
@@ -539,7 +741,6 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
       <div className="flex-1 min-w-0 lg:overflow-y-auto space-y-4 pr-0.5">
         {errorMsg && <ValidationSummary errors={[errorMsg]} />}
         {variantNotice && <StatusBadge tone="success">{variantNotice}</StatusBadge>}
-        {uploadNotice && <StatusBadge tone="success">{uploadNotice}</StatusBadge>}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 text-[13px]">
           <div className="sm:col-span-2">
@@ -549,11 +750,20 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
             <input
               id="prod-name"
               data-testid="product-draft-name"
+              aria-invalid={Boolean(fieldErrors.name)}
               value={productDraft.name}
-              onChange={(e) => updateProductDraft({ name: e.target.value })}
+              onChange={(e) => {
+                updateProductDraft({ name: e.target.value });
+                clearFieldError("name");
+              }}
               placeholder="e.g., Compass Gazelle Low Black White"
               className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
             />
+            {fieldErrors.name && (
+              <p role="alert" data-testid="product-err-name" className="mt-1 text-[11px] font-medium text-[var(--status-danger-ink)]">
+                {fieldErrors.name}
+              </p>
+            )}
           </div>
           <div>
             <div className="flex items-center justify-between mb-1">
@@ -619,14 +829,24 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
             <input
               id="prod-weight"
               data-testid="product-draft-weight"
-              {...numericInputProps((next) => updateProductDraft({ weightGrams: next }), 5)}
+              aria-invalid={Boolean(fieldErrors.weightGrams)}
+              {...numericInputProps((next) => {
+                updateProductDraft({ weightGrams: next });
+                clearFieldError("weightGrams");
+              }, 5)}
               value={productDraft.weightGrams}
-              onChange={(e) =>
-                updateProductDraft({ weightGrams: sanitizeNumericInput(e.target.value).slice(0, 5) })
-              }
+              onChange={(e) => {
+                updateProductDraft({ weightGrams: sanitizeNumericInput(e.target.value).slice(0, 5) });
+                clearFieldError("weightGrams");
+              }}
               placeholder="e.g., 950"
               className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
             />
+            {fieldErrors.weightGrams && (
+              <p role="alert" data-testid="product-err-weight" className="mt-1 text-[11px] font-medium text-[var(--status-danger-ink)]">
+                {fieldErrors.weightGrams}
+              </p>
+            )}
           </div>
           <div>
             <label htmlFor="prod-lowstock" className="block text-[12px] font-medium mb-1">
@@ -635,16 +855,26 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
             <select
               id="prod-lowstock"
               data-testid="product-draft-lowstock"
-              value={productDraft.lowStockThreshold || "5"}
-              onChange={(e) => updateProductDraft({ lowStockThreshold: e.target.value })}
+              aria-invalid={Boolean(fieldErrors.lowStockThreshold)}
+              value={productDraft.lowStockThreshold}
+              onChange={(e) => {
+                updateProductDraft({ lowStockThreshold: e.target.value });
+                clearFieldError("lowStockThreshold");
+              }}
               className="w-full h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
             >
+              <option value="">Select threshold...</option>
               {thresholdOptions.map((t) => (
                 <option key={t.id} value={String(t.numericValue ?? t.code)}>
                   {t.label}
                 </option>
               ))}
             </select>
+            {fieldErrors.lowStockThreshold && (
+              <p role="alert" data-testid="product-err-lowstock" className="mt-1 text-[11px] font-medium text-[var(--status-danger-ink)]">
+                {fieldErrors.lowStockThreshold}
+              </p>
+            )}
           </div>
 
           <div className="sm:col-span-2 lg:col-span-3">
@@ -654,11 +884,20 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
             <textarea
               id="prod-desc"
               rows={3}
+              aria-invalid={Boolean(fieldErrors.description)}
               value={productDraft.description}
-              onChange={(e) => updateProductDraft({ description: e.target.value })}
+              onChange={(e) => {
+                updateProductDraft({ description: e.target.value });
+                clearFieldError("description");
+              }}
               placeholder="Material, sole type, fit guidance, box contents..."
               className="w-full p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
             />
+            {fieldErrors.description && (
+              <p role="alert" data-testid="product-err-description" className="mt-1 text-[11px] font-medium text-[var(--status-danger-ink)]">
+                {fieldErrors.description}
+              </p>
+            )}
           </div>
         </div>
 
@@ -856,33 +1095,69 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
         type="button"
         data-testid="product-new-save-btn"
         onClick={() => {
-          if (!productDraft.name.trim()) {
-            setErrorMsg("Enter a Product Name before saving.");
-            return;
+          const nextFieldErrors: Record<string, string> = {};
+          if (!productDraft.name.trim() || productDraft.name.trim().length < 2) {
+            nextFieldErrors.name = "Product Name is required (min 2 characters).";
+          }
+          if (!productDraft.brand.trim()) {
+            nextFieldErrors.brand = "Select a brand.";
+          }
+          if (!productDraft.brandOrigin) {
+            nextFieldErrors.brandOrigin = "Select a brand origin.";
+          }
+          if (!productDraft.gender) {
+            nextFieldErrors.gender = "Select a fit / gender.";
+          }
+          if (!productDraft.activityCategory) {
+            nextFieldErrors.activityCategory = "Select a category.";
+          }
+          if (!resolvedStatus) {
+            nextFieldErrors.status = "Select a product status.";
+          }
+          if (!productDraft.lowStockThreshold) {
+            nextFieldErrors.lowStockThreshold = "Select a low-stock threshold.";
+          }
+          if (!productDraft.description.trim() || productDraft.description.trim().length < 10) {
+            nextFieldErrors.description = "Description is required (min 10 characters).";
+          }
+          const wt = Number(productDraft.weightGrams);
+          if (!productDraft.weightGrams.trim() || !Number.isInteger(wt) || wt < 100 || wt > 5000) {
+            nextFieldErrors.weightGrams = "Weight must be between 100 and 5000 grams.";
           }
           const seenKeys = new Set<string>();
+          let variantError: string | null = null;
           for (const [idx, v] of variantRows.entries()) {
             const cw = v.colorway.trim();
             if (!cw) {
-              setErrorMsg(`Enter a colorway label for option ${idx + 1}.`);
-              return;
+              variantError = `Enter a colorway label for option ${idx + 1}.`;
+              break;
             }
             const sz = Number(v.sizeEu);
-            if (!Number.isFinite(sz) || sz < 35 || sz > 48) {
-              setErrorMsg(`EU size for "${cw}" must be between 35 and 48.`);
-              return;
+            if (!v.sizeEu.trim() || !Number.isFinite(sz) || sz < 35 || sz > 48) {
+              variantError = `EU size for "${cw}" must be between 35 and 48.`;
+              break;
             }
             const pr = Number(v.priceIdr);
-            if (!Number.isInteger(pr) || pr <= 0) {
-              setErrorMsg(`Price (IDR) for "${cw}" must be a positive whole number.`);
-              return;
+            if (!v.priceIdr.trim() || !Number.isInteger(pr) || pr <= 0) {
+              variantError = `Price (IDR) for "${cw}" must be a positive whole number.`;
+              break;
+            }
+            if (!v.stockAvailable.trim() || !Number.isInteger(Number(v.stockAvailable)) || Number(v.stockAvailable) < 0) {
+              variantError = `Stock Available for "${cw}" must be 0 or greater.`;
+              break;
             }
             const key = `${cw.toLowerCase()}::${sz}`;
             if (seenKeys.has(key)) {
-              setErrorMsg(`Duplicate variant option for "${cw}" EU ${sz}.`);
-              return;
+              variantError = `Duplicate variant option for "${cw}" EU ${sz}.`;
+              break;
             }
             seenKeys.add(key);
+          }
+          setFieldErrors(nextFieldErrors);
+          const allErrors = [...Object.values(nextFieldErrors), ...(variantError ? [variantError] : [])];
+          if (allErrors.length > 0) {
+            setErrorMsg(allErrors[0]!);
+            return;
           }
           setErrorMsg(null);
           setConfirmOpen(true);
@@ -919,6 +1194,9 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
         },
       ]}
       onConfirm={async (typedToken) => {
+        const finalStatus = resolvedStatus || "active";
+        const finalIsDraft = finalStatus === "draft";
+        const finalImageUrl = selectedImageUrl || DEFAULT_MOCK_FALLBACK_IMAGE;
         if (liveMode) {
           try {
             const payload = {
@@ -931,8 +1209,9 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
               description: productDraft.description.trim(),
               weightGrams: Number(productDraft.weightGrams) || 700,
               lowStockThreshold: Number(productDraft.lowStockThreshold) || 5,
-              images: [selectedImageUrl],
-              isDraft: Boolean(productDraft.isDraft),
+              images: [finalImageUrl],
+              status: finalStatus,
+              isDraft: finalIsDraft,
               variants: variantRows.map((v) => ({
                 ...(v.id ? { id: v.id } : {}),
                 colorway: v.colorway.trim() || "Default",
@@ -958,7 +1237,7 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
         }
         if (!staffUser) return;
         const res = upsertProductMock({
-          draft: { ...productDraft, skuBaseCode: effectiveSku, variants: variantRows },
+          draft: { ...productDraft, skuBaseCode: effectiveSku, variants: variantRows, status: finalStatus, isDraft: finalIsDraft },
           existing: activeEditingProduct,
           typedConfirmationToken: typedToken,
           actor: staffUser,
@@ -968,7 +1247,7 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
           return;
         }
         upsertProduct(
-          { ...res.product, images: [selectedImageUrl], isDraft: Boolean(productDraft.isDraft) },
+          { ...res.product, images: [finalImageUrl], isDraft: finalIsDraft },
           res.audit
         );
         resetProductDraft();
@@ -1172,7 +1451,12 @@ export function ProductEditorModal({
 }
 
 export function AdminProductNewPage() {
-  const { role } = useOps();
+  const { role, productDraft, resetProductDraft } = useOps();
+  useEffect(() => {
+    if (productDraft.editingProductId !== null) {
+      resetProductDraft();
+    }
+  }, [productDraft.editingProductId, resetProductDraft]);
   if (role === "ordinary_admin") {
     return (
       <PermissionGuardCard
