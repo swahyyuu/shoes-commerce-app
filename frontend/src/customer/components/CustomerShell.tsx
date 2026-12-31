@@ -16,6 +16,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ACTIVITY_CATEGORIES } from "@aus/shared/contracts/common";
 import { buildProductPath, formatIdr } from "@common/format";
+import { getProductPriceRange } from "@aus/shared/utils/format";
 import { getQuickSearchSuggestions } from "../data/catalogHelpers";
 import { SEED_PRODUCTS } from "../data/mockData";
 import {
@@ -240,7 +241,7 @@ export function CustomerShell({
         brand: p.brand,
         brandOrigin: p.brandOrigin,
         gender: p.gender,
-        minPriceIdr: p.variants[0]?.salePriceIdr ?? p.variants[0]?.priceIdr ?? 0,
+        minPriceIdr: getProductPriceRange(p.variants).minPriceIdr,
         image: p.images[0] ?? null,
         path: buildProductPath(p.brandOrigin, p.seoSlug, p.publicIds.idA, p.publicIds.idB),
       })),

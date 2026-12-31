@@ -21,7 +21,7 @@ import {
   PiiBreakGlassRequestSchema,
   TypedConfirmationHeaderSchema,
 } from "@aus/shared/contracts/governance";
-import { slugify } from "@aus/shared/utils/format";
+import { normalizeColorKey, slugify } from "@aus/shared/utils/format";
 import {
   generateNonSequentialId,
   generatePublicProductIdPair,
@@ -447,13 +447,24 @@ export function upsertProductMock(input: {
     input.draft.variants && input.draft.variants.length > 0 ? input.draft.variants : null;
 
   const buildVariant = (
-    v: { id?: string; colorway: string; sizeEu: string; priceIdr: string; stockAvailable: string; lowStockThreshold: string },
+    v: {
+      id?: string;
+      colorway: string;
+      sizeEu: string;
+      priceIdr: string;
+      stockAvailable: string;
+      lowStockThreshold: string;
+      sku?: string;
+    },
     existingVar?: Product["variants"][number]
   ) => {
     const vSizeEu = Number(v.sizeEu) || 42;
     const vPrice = Number(v.priceIdr);
     const vStock = Number(v.stockAvailable);
-    const vLow = Number(v.lowStockThreshold || input.draft.lowStockThreshold || "5");
+    const vLow =
+      v.lowStockThreshold.trim() !== ""
+        ? Number(v.lowStockThreshold)
+        : Number(input.draft.lowStockThreshold || "5");
     return {
       id: existingVar?.id ?? v.id ?? `var_${generateNonSequentialId(18)}`,
       colorway: v.colorway.trim() || existingVar?.colorway || "Core/White",
@@ -466,22 +477,36 @@ export function upsertProductMock(input: {
       stockAvailable: vStock,
       stockReserved: existingVar?.stockReserved ?? 0,
       lowStockThreshold: vLow,
+      ...(v.sku?.trim() ? { sku: v.sku.trim() } : {}),
     };
   };
 
   let nextVariants: Product["variants"];
   if (draftVariants) {
     const seen = new Set<string>();
+    const seenSkus = new Set<string>();
     for (const v of draftVariants) {
-      const key = `${(v.colorway.trim() || "core/white").toLowerCase()}::${Number(v.sizeEu) || 42}`;
+      const colorKey = normalizeColorKey(v.colorway || "core/white");
+      const key = `${colorKey}::${Number(v.sizeEu) || 42}`;
       if (seen.has(key)) {
         return {
           ok: false,
           status: 422,
-          error: `Duplicate variant option for "${v.colorway.trim()}" EU ${v.sizeEu}.`,
+          error: `EU size ${v.sizeEu} already exists for "${v.colorway.trim()}".`,
         };
       }
       seen.add(key);
+      const skuKey = (v.sku ?? "").trim().toLowerCase();
+      if (skuKey) {
+        if (seenSkus.has(skuKey)) {
+          return {
+            ok: false,
+            status: 422,
+            error: `Duplicate variant SKU "${v.sku!.trim()}".`,
+          };
+        }
+        seenSkus.add(skuKey);
+      }
     }
     const existingById = new Map((input.existing?.variants ?? []).map((ev) => [ev.id, ev]));
     nextVariants = draftVariants.map((v) => buildVariant(v, v.id ? existingById.get(v.id) : undefined));

@@ -15,6 +15,7 @@ import {
 } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { buildProductPath, formatIdr } from "@common/format";
+import { getProductPriceRange } from "@aus/shared/utils/format";
 import { numericInputProps, sanitizeNumericInput } from "@common/utils/inputGuards";
 import { filterCatalogProducts } from "../data/catalogHelpers";
 import { SEED_PRODUCTS } from "../data/mockData";
@@ -715,7 +716,7 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
                 <div className="space-y-3">
                   {filtered.map((p) => {
                     const path = buildProductPath(p.brandOrigin, p.seoSlug, p.publicIds.idA, p.publicIds.idB);
-                    const minPrice = Math.min(...p.variants.map((v) => v.salePriceIdr ?? v.priceIdr));
+                    const { minPriceIdr: minPrice, hasPriceRange } = getProductPriceRange(p.variants);
                     return (
                       <article
                         key={p.id}
@@ -738,8 +739,11 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
                           </p>
                         </div>
                         <div className="text-right shrink-0 space-y-1.5">
-                          <p className="font-mono-num text-[15px] font-bold text-[var(--text-primary)]">
-                            {formatIdr(minPrice)}
+                          <p
+                            data-testid="catalog-list-price"
+                            className="font-mono-num text-[15px] font-bold text-[var(--text-primary)]"
+                          >
+                            {hasPriceRange ? `From ${formatIdr(minPrice)}` : formatIdr(minPrice)}
                           </p>
                           <Link
                             to={path}

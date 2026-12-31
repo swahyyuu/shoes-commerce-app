@@ -4195,10 +4195,12 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await nameInput.fill("Air Jordan 1 Retro Low");
     await expect(nameInput).toHaveValue("Air Jordan 1 Retro Low");
 
-    const initialVariantCount = await editor.locator('[data-testid^="product-variant-row-"]').count();
     await page.getByTestId("product-add-variant-option-btn").click();
-    const newRowIdx = initialVariantCount;
-    await expect(page.getByTestId(`product-variant-row-${newRowIdx}`)).toBeVisible();
+    const addedRow = editor.locator('[data-testid^="product-variant-row-"]').last();
+    await expect(addedRow).toBeVisible();
+    const newRowIdx = Number(
+      ((await addedRow.getAttribute("data-testid")) ?? "").replace("product-variant-row-", "")
+    );
 
     const newColorway = page.getByTestId(`product-variant-colorway-${newRowIdx}`);
     await newColorway.fill("Sail / Crimson");
@@ -4233,13 +4235,15 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(confirmModal).toBeHidden();
     await expect(editor).toBeHidden();
 
-    // Reopen Edit modal and assert newly added color option persisted
+    // Reopen Edit modal, expand secondary color accordion (collapsed by default in W2 4A), and assert persisted values
     await page.getByTestId(`product-actions-${sku}`).click();
     await page.getByTestId(`product-edit-${sku}`).click();
     await expect(editor).toBeVisible();
-    await expect(page.getByTestId(`product-variant-colorway-${newRowIdx}`)).toHaveValue(
-      "Sail / Crimson"
-    );
+    const addedColorInput = page.getByTestId(`product-variant-colorway-${newRowIdx}`);
+    if (!(await addedColorInput.isVisible().catch(() => false))) {
+      await page.locator('[data-testid^="product-color-accordion-toggle-"]').last().click();
+    }
+    await expect(addedColorInput).toHaveValue("Sail / Crimson");
     await expect(page.getByTestId(`product-variant-price-${newRowIdx}`)).toHaveValue("1899000");
     await expect(page.getByTestId(`product-variant-stock-${newRowIdx}`)).toHaveValue("15");
     await page.getByRole("button", { name: "Close product modal" }).click();
@@ -4584,13 +4588,15 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     await expect(typedModal).toBeHidden();
     await expect(editor).toBeHidden();
 
-    // 3. Reopen Edit modal (now 2 persisted color options) and exercise Cancel/Confirm double-confirm modal
+    // 3. Reopen Edit modal (now 2 persisted color options; expand secondary accordion to verify value) and exercise Cancel/Confirm modal
     await page.getByTestId(`product-actions-${sku}`).click();
     await page.getByTestId(`product-edit-${sku}`).click();
     await expect(editor).toBeVisible();
-    await expect(page.getByTestId(`product-variant-colorway-${addedIdx}`)).toHaveValue(
-      "Sail / Crimson"
-    );
+    const addedColorInputW5 = page.getByTestId(`product-variant-colorway-${addedIdx}`);
+    if (!(await addedColorInputW5.isVisible().catch(() => false))) {
+      await page.locator('[data-testid^="product-color-accordion-toggle-"]').last().click();
+    }
+    await expect(addedColorInputW5).toHaveValue("Sail / Crimson");
 
     const removeAddedBtn = page.getByTestId(`product-variant-remove-${addedIdx}`);
     await expect(removeAddedBtn).toBeEnabled();
@@ -5102,6 +5108,234 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     );
     expect(overflow, `${testInfo.project.name} products overflow`).toBeLessThanOrEqual(0);
 
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("J-44 @mock v1.12.0 Wave 2: Collapsible Color accordions, + Add Size, independent variant fields, duplicate guards, and storefront From Rp price rollup (FR-1200-04)", async ({
+    page,
+  }, testInfo) => {
+    const shell = new StaffAuthAndShellPage(page);
+    const isDesktop = testInfo.project.name.includes("desktop");
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+    const setThemeSettled = async (target: "light" | "dark") => {
+      await page.evaluate((t) => {
+        const root = document.documentElement;
+        root.classList.add("theme-switching");
+        root.setAttribute("data-theme", t);
+        void root.offsetHeight;
+        requestAnimationFrame(() => root.classList.remove("theme-switching"));
+      }, target);
+      await page.waitForTimeout(80);
+    };
+
+    const assertCleanAxe = async (label: string, theme: "light" | "dark") => {
+      await setThemeSettled(theme);
+      const results = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze();
+      const blocking = results.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(blocking, `${label} (${theme}) axe violations`).toEqual([]);
+    };
+
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${ADMIN_BASE_URL}/admin/dashboard`);
+    await navigateViaSidebar(page, "Products");
+
+    // 1. Blank Add Product renders 1 expanded Color accordion with empty independent fields (W1 1A & 2A parity)
+    await page.getByTestId("products-add-link").click();
+    const editor = page.getByTestId("admin-product-new-modal");
+    await expect(editor).toBeVisible();
+    const modalTp = await editor.evaluate((el) => getComputedStyle(el).transitionProperty);
+    expect(modalTp).toBe("none");
+    await expect(page.getByTestId("product-hero-image-card").locator("select")).toHaveCount(0);
+
+    const toggle0 = page.getByTestId("product-color-accordion-toggle-0");
+    await expect(toggle0).toHaveAttribute("aria-expanded", "true");
+    for (const tid of [
+      "product-variant-colorway-0",
+      "product-variant-size-0",
+      "product-variant-price-0",
+      "product-variant-stock-0",
+      "product-variant-threshold-0",
+      "product-variant-sku-0",
+    ]) {
+      await expect(page.getByTestId(tid)).toHaveValue("");
+    }
+
+    // Fill Color 1 + Row 0
+    await page.getByTestId("product-variant-colorway-0").fill("Triple White");
+    await page.getByTestId("product-variant-size-0").fill("41");
+    await page.getByTestId("product-variant-price-0").fill("1500000");
+    await page.getByTestId("product-variant-stock-0").fill("10");
+    await page.getByTestId("product-variant-threshold-0").fill("3");
+    await page.getByTestId("product-variant-sku-0").fill("AF1-WHT-41");
+
+    // + Add Size appends Row 1 inside Color 1 with blank independent fields
+    await page.getByTestId("product-color-add-size-0").click();
+    await expect(page.getByTestId("product-variant-row-1")).toBeVisible();
+    await expect(page.getByTestId("product-variant-price-1")).toHaveValue("");
+    await expect(page.getByTestId("product-variant-stock-1")).toHaveValue("");
+
+    // Test duplicate EU size inside Color 1 -> inline error & blocked submit
+    await page.getByTestId("product-variant-size-1").fill("41");
+    await expect(page.getByTestId("product-variant-err-size-1")).toContainText(
+      "EU size already exists for this color"
+    );
+    await page.getByTestId("product-variant-price-1").fill("1650000");
+    await page.getByTestId("product-variant-stock-1").fill("6");
+    await page.getByTestId("product-variant-threshold-1").fill("4");
+    await page.getByTestId("product-variant-sku-1").fill("AF1-WHT-42");
+
+    // + Add Option appends Color 2 accordion (expanded); test case-insensitive duplicate colorway blocking
+    await page.getByTestId("product-add-variant-option-btn").click();
+    const toggle1 = page.getByTestId("product-color-accordion-toggle-1");
+    await expect(toggle1).toHaveAttribute("aria-expanded", "true");
+    await page.getByTestId("product-variant-colorway-2").fill("  triple   white ");
+    await expect(page.getByTestId("product-color-err-1")).toContainText("Colorway already added");
+
+    // Save blocked while duplicates exist
+    await page.getByTestId("product-new-save-btn").click();
+    await expect(page.getByTestId("typed-confirm-modal")).toHaveCount(0);
+
+    if (isDesktop) {
+      await page.getByTestId("product-color-accordion-0").scrollIntoViewIfNeeded();
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w2/ops-variant-duplicate-error.png",
+        fullPage: false,
+      });
+    }
+
+    // Fix duplicates -> distinct Color 2 + EU 42 + distinct SKU
+    await page.getByTestId("product-variant-size-1").fill("42");
+    await expect(page.getByTestId("product-variant-err-size-1")).toHaveCount(0);
+    await page.getByTestId("product-variant-colorway-2").fill("Obsidian Black");
+    await expect(page.getByTestId("product-color-err-1")).toHaveCount(0);
+    await page.getByTestId("product-variant-size-2").fill("42");
+    await page.getByTestId("product-variant-price-2").fill("1400000");
+    await page.getByTestId("product-variant-stock-2").fill("5");
+    await page.getByTestId("product-variant-threshold-2").fill("2");
+    await page.getByTestId("product-variant-sku-2").fill("AF1-BLK-42");
+
+    // Toggle collapse/expand accessibility cleanly
+    await toggle1.click();
+    await expect(toggle1).toHaveAttribute("aria-expanded", "false");
+    await toggle1.click();
+    await expect(toggle1).toHaveAttribute("aria-expanded", "true");
+
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w2/ops-add-product-color-accordions.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:add-product-accordions-w2", "light");
+      await assertCleanAxe("ops:add-product-accordions-w2", "dark");
+    } else {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w2/ops-w2-mobile.png",
+        fullPage: false,
+      });
+    }
+
+    // CDP leak check on accordion toggle cycles (desktop)
+    if (isDesktop) {
+      const cdp = await page.context().newCDPSession(page);
+      const getCounts = async () => {
+        const metrics = await cdp.send("Performance.getMetrics");
+        const map = new Map(metrics.metrics.map((m) => [m.name, m.value]));
+        return {
+          nodes: map.get("Nodes") ?? 0,
+          listeners: map.get("JSEventListeners") ?? 0,
+        };
+      };
+      await toggle1.click();
+      await toggle1.click();
+      const before = await getCounts();
+      for (let i = 0; i < 5; i++) {
+        await toggle1.click();
+        await toggle1.click();
+      }
+      const after = await getCounts();
+      const nodesDelta = after.nodes - before.nodes;
+      const listenersDelta = after.listeners - before.listeners;
+      expect(nodesDelta, "CDP nodesDelta").toBeLessThanOrEqual(0);
+      expect(listenersDelta, "CDP listenersDelta").toBeLessThanOrEqual(0);
+      await cdp.detach();
+    }
+
+    // Instant local removal on Add Product when >1 unsaved option
+    await page.getByTestId("product-variant-remove-2").click();
+    await expect(page.getByTestId("variant-remove-confirm-modal")).toHaveCount(0);
+    await expect(page.getByTestId("product-color-accordion-1")).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Close product modal" }).click();
+    await expect(editor).toBeHidden();
+
+    // 2. Edit Product (multi-color AF1): Primary expanded, secondary colors collapsed; W5 modal intact
+    const af1Sku = "NKE-AF1-LW-TW";
+    await page.getByTestId(`product-actions-${af1Sku}`).click();
+    await page.getByTestId(`product-edit-${af1Sku}`).click();
+    await expect(editor).toBeVisible();
+    await expect(page.getByTestId("product-color-accordion-toggle-0")).toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
+    await expect(page.getByTestId("product-color-accordion-toggle-1")).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+
+    if (isDesktop) {
+      await page.getByTestId("product-color-accordion-0").scrollIntoViewIfNeeded();
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w2/ops-edit-product-color-accordions.png",
+        fullPage: false,
+      });
+    }
+
+    const overflowOps = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflowOps, `${testInfo.project.name} ops horizontal overflow`).toBeLessThanOrEqual(0);
+
+    // 3. Customer Catalog "From Rp ..." rollup for multi-price AF1 vs plain "Rp ..." for uniform Adidas Superstar
+    await page.goto(`${CUSTOMER_BASE_URL}/catalog`);
+    await expect(page.getByRole("heading", { name: /All Sneakers|Catalog/i }).first()).toBeVisible();
+    const af1Card = page.locator("article", { hasText: "Air Force 1 Low Style" }).first();
+    await expect(af1Card).toBeVisible();
+    await expect(af1Card.getByTestId("product-card-price")).toHaveText("From Rp 1.316.000");
+
+    const supCard = page.locator("article", { hasText: "Superstar Shell-Toe Style" }).first();
+    await expect(supCard).toBeVisible();
+    await expect(supCard.getByTestId("product-card-price")).toHaveText("Rp 1.359.000");
+
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w2/shop-catalog-from-price.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("shop:catalog-from-price-w2", "light");
+      await assertCleanAxe("shop:catalog-from-price-w2", "dark");
+    }
+
+    const overflowShop = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflowShop, `${testInfo.project.name} shop horizontal overflow`).toBeLessThanOrEqual(0);
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });

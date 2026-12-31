@@ -1473,11 +1473,13 @@ export const OPS_CUSTOMER_PII_DETAILS: OpsCustomerPiiDetail[] =
 
 export interface ProductVariantDraft {
   id?: string;
+  groupKey?: string;
   colorway: string;
   sizeEu: string;
   priceIdr: string;
   stockAvailable: string;
   lowStockThreshold: string;
+  sku?: string;
 }
 
 export interface ProductFormDraft {

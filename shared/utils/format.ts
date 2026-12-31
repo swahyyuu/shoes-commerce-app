@@ -160,3 +160,36 @@ export function getPriceDisplay(input: {
     hasDiscount: discountPercent > 0,
   };
 }
+
+/** Normalize colorway text for duplicate detection (trim, collapse inner spaces, lowercase). */
+export function normalizeColorKey(raw: string): string {
+  return raw.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+export interface ProductPriceRange {
+  minPriceIdr: number;
+  maxPriceIdr: number;
+  hasPriceRange: boolean;
+}
+
+/** Compute min/max effective integer IDR prices strictly across active variants. */
+export function getProductPriceRange(
+  variants: Array<{ priceIdr: number; salePriceIdr?: number | null; isActive?: boolean }>
+): ProductPriceRange {
+  const active = variants.filter((v) => v.isActive !== false);
+  if (active.length === 0) {
+    return { minPriceIdr: 0, maxPriceIdr: 0, hasPriceRange: false };
+  }
+  const effective = active.map((v) =>
+    v.salePriceIdr != null && v.salePriceIdr > 0 && v.salePriceIdr < v.priceIdr
+      ? v.salePriceIdr
+      : v.priceIdr
+  );
+  const minPriceIdr = Math.min(...effective);
+  const maxPriceIdr = Math.max(...effective);
+  return {
+    minPriceIdr,
+    maxPriceIdr,
+    hasPriceRange: minPriceIdr < maxPriceIdr,
+  };
+}

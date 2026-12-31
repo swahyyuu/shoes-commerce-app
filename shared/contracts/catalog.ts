@@ -20,6 +20,7 @@ export const ProductVariantSchema = z.object({
   stockAvailable: z.number().int().nonnegative(),
   stockReserved: z.number().int().nonnegative().default(0),
   lowStockThreshold: z.number().int().nonnegative().default(5),
+  sku: z.string().trim().max(60).optional(),
 });
 
 export const ProductSchema = z.object({
@@ -38,6 +39,9 @@ export const ProductSchema = z.object({
   compareAtPriceIdr: IdrIntSchema.positive().nullable().optional(),
   ratingAvg: z.number().min(0).max(5).default(0),
   ratingCount: z.number().int().nonnegative().default(0),
+  minPriceIdr: IdrIntSchema.nonnegative().optional(),
+  maxPriceIdr: IdrIntSchema.nonnegative().optional(),
+  hasPriceRange: z.boolean().optional(),
   variants: z.array(ProductVariantSchema).min(1),
   archivedAt: z.string().datetime().nullable().optional(),
 });

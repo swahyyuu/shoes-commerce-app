@@ -1,4 +1,4 @@
-import { ArrowLeft, ImageIcon, Plus, RefreshCw, ShieldAlert, Trash2, Upload, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronRight, ImageIcon, Plus, RefreshCw, ShieldAlert, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, useNavigate } from "react-router-dom";
@@ -13,6 +13,7 @@ import {
   StatusBadge,
   ValidationSummary,
 } from "@common/components/States";
+import { getProductPriceRange, normalizeColorKey } from "@aus/shared/utils/format";
 import { formatIdr } from "@common/format";
 import {
   decimalInputProps,
@@ -94,6 +95,9 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [variantNotice, setVariantNotice] = useState<string | null>(null);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [showSubmitVariantErrors, setShowSubmitVariantErrors] = useState(false);
+  const groupSeqRef = useRef(1);
   const [selectedImageUrl, setSelectedImageUrl] = useState<string>("");
   const [previewImageUrl, setPreviewImageUrl] = useState<string>("");
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
@@ -151,6 +155,8 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
     }
     setUploadError(null);
     setUploadNotice(null);
+    setShowSubmitVariantErrors(false);
+    setExpandedGroups({});
     lastUploadFileRef.current = null;
   }, [activeEditingProduct?.id]);
 
@@ -192,6 +198,8 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
     setErrorMsg(null);
     setUploadError(null);
     setUploadNotice(null);
+    setShowSubmitVariantErrors(false);
+    setExpandedGroups({});
     setSelectedImageUrl("");
     setPreviewImageUrl("");
     lastUploadFileRef.current = null;
@@ -273,20 +281,91 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
     if (uploadInputRef.current) uploadInputRef.current.value = "";
   };
 
-  const pricePreview = Number(productDraft.priceIdr) || 0;
   const variantRows: ProductVariantDraft[] =
     productDraft.variants && productDraft.variants.length > 0
       ? productDraft.variants
       : [
           {
+            groupKey: "grp_0",
             colorway: productDraft.colorway,
             sizeEu: productDraft.sizeEu,
             priceIdr: productDraft.priceIdr,
             stockAvailable: productDraft.stockAvailable,
-            lowStockThreshold: productDraft.lowStockThreshold || "5",
+            lowStockThreshold: productDraft.lowStockThreshold,
+            sku: "",
           },
         ];
+
+  const getRowGroupKey = (row: ProductVariantDraft, idx: number): string => {
+    if (row.groupKey) return row.groupKey;
+    const norm = normalizeColorKey(row.colorway);
+    return norm ? `norm:${norm}` : `grp_${idx}`;
+  };
+
+  const colorGroups = useMemo(() => {
+    const order: string[] = [];
+    const map = new Map<
+      string,
+      {
+        groupKey: string;
+        firstIdx: number;
+        colorway: string;
+        normalizedColor: string;
+        rows: Array<{ row: ProductVariantDraft; flatIdx: number }>;
+        totalStock: number;
+        hasPersisted: boolean;
+      }
+    >();
+    variantRows.forEach((row, flatIdx) => {
+      const groupKey = getRowGroupKey(row, flatIdx);
+      const norm = normalizeColorKey(row.colorway);
+      const cur = map.get(groupKey);
+      if (cur) {
+        cur.rows.push({ row, flatIdx });
+        cur.totalStock += Number(row.stockAvailable) || 0;
+        if (row.id) cur.hasPersisted = true;
+      } else {
+        order.push(groupKey);
+        map.set(groupKey, {
+          groupKey,
+          firstIdx: flatIdx,
+          colorway: row.colorway,
+          normalizedColor: norm,
+          rows: [{ row, flatIdx }],
+          totalStock: Number(row.stockAvailable) || 0,
+          hasPersisted: Boolean(row.id),
+        });
+      }
+    });
+    return order.map((k, idx) => ({
+      ...map.get(k)!,
+      groupIdx: idx,
+      isPrimary: idx === 0,
+    }));
+  }, [variantRows]);
+
+  const draftPriceRange = useMemo(
+    () =>
+      getProductPriceRange(
+        variantRows
+          .filter((v) => Number(v.priceIdr) > 0)
+          .map((v) => ({ priceIdr: Number(v.priceIdr) }))
+      ),
+    [variantRows]
+  );
+  const pricePreview = draftPriceRange.minPriceIdr || Number(productDraft.priceIdr) || 0;
   const stockPreview = variantRows.reduce((sum, v) => sum + (Number(v.stockAvailable) || 0), 0);
+
+  const isGroupExpanded = (groupKey: string, isPrimary: boolean): boolean => {
+    if (groupKey in expandedGroups) return Boolean(expandedGroups[groupKey]);
+    // Add Product: single blank accordion expanded; Edit Product: primary expanded, secondary collapsed.
+    return isPrimary;
+  };
+
+  const toggleGroupExpanded = (groupKey: string, isPrimary: boolean) => {
+    const current = isGroupExpanded(groupKey, isPrimary);
+    setExpandedGroups((prev) => ({ ...prev, [groupKey]: !current }));
+  };
 
   const syncVariants = (next: ProductVariantDraft[]) => {
     const first = next[0];
@@ -309,48 +388,192 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
     syncVariants(next);
   };
 
+  const handleGroupColorwayChange = (groupKey: string, nextColorway: string) => {
+    const next = variantRows.map((row, idx) =>
+      getRowGroupKey(row, idx) === groupKey ? { ...row, colorway: nextColorway } : row
+    );
+    syncVariants(next);
+    setErrorMsg(null);
+  };
+
   const handleAddVariantOption = () => {
-    const base = variantRows[0];
+    const newGroupKey = `grp_opt_${groupSeqRef.current++}_${variantRows.length}`;
     setVariantNotice(null);
+    setExpandedGroups((prev) => ({ ...prev, [newGroupKey]: true }));
     syncVariants([
-      ...variantRows,
+      ...variantRows.map((r, idx) => (r.groupKey ? r : { ...r, groupKey: getRowGroupKey(r, idx) })),
       {
+        groupKey: newGroupKey,
         colorway: "",
-        sizeEu: base?.sizeEu || "42",
-        priceIdr: base?.priceIdr || productDraft.priceIdr || "",
-        stockAvailable: "0",
-        lowStockThreshold: productDraft.lowStockThreshold || "5",
+        // Keep Add Product blank (1A); default EU 42 on Edit Product so quick add options stay valid.
+        sizeEu: activeEditingProduct ? "42" : "",
+        priceIdr: "",
+        stockAvailable: "",
+        lowStockThreshold: activeEditingProduct ? productDraft.lowStockThreshold || "5" : "",
+        sku: "",
       },
     ]);
   };
 
-  const colorwayGroups = useMemo(() => {
-    const map = new Map<string, { label: string; count: number; hasPersisted: boolean }>();
-    for (const row of variantRows) {
-      const raw = row.colorway.trim();
-      const key = raw.toLowerCase() || "__blank__";
-      const cur = map.get(key);
-      if (cur) {
-        cur.count += 1;
-        if (row.id) cur.hasPersisted = true;
-      } else {
-        map.set(key, { label: raw || "Untitled Option", count: 1, hasPersisted: Boolean(row.id) });
+  const handleAddSizeToGroup = (groupKey: string, colorway: string) => {
+    setVariantNotice(null);
+    setExpandedGroups((prev) => ({ ...prev, [groupKey]: true }));
+    const normalizedRows = variantRows.map((r, idx) =>
+      r.groupKey ? r : { ...r, groupKey: getRowGroupKey(r, idx) }
+    );
+    let insertAt = normalizedRows.length;
+    for (let i = normalizedRows.length - 1; i >= 0; i--) {
+      if (normalizedRows[i]!.groupKey === groupKey) {
+        insertAt = i + 1;
+        break;
       }
     }
-    return map;
-  }, [variantRows]);
+    const newRow: ProductVariantDraft = {
+      groupKey,
+      colorway,
+      sizeEu: "",
+      priceIdr: "",
+      stockAvailable: "",
+      lowStockThreshold: "",
+      sku: "",
+    };
+    const next = [...normalizedRows.slice(0, insertAt), newRow, ...normalizedRows.slice(insertAt)];
+    syncVariants(next);
+  };
 
-  const activeColorOptionCount = colorwayGroups.size;
+  const handleRemoveUnsavedSizeRow = (flatIdx: number) => {
+    const row = variantRows[flatIdx];
+    if (!row || row.id) return;
+    const gKey = getRowGroupKey(row, flatIdx);
+    const siblings = variantRows.filter((r, i) => getRowGroupKey(r, i) === gKey);
+    if (siblings.length <= 1) return;
+    syncVariants(variantRows.filter((_, i) => i !== flatIdx));
+    setErrorMsg(null);
+  };
+
+  const variantValidation = useMemo(() => {
+    const duplicateColorByGroup: Record<string, string> = {};
+    const seenColors = new Map<string, string>();
+    for (const g of colorGroups) {
+      if (!g.normalizedColor) continue;
+      if (seenColors.has(g.normalizedColor)) {
+        duplicateColorByGroup[g.groupKey] = "Colorway already added";
+      } else {
+        seenColors.set(g.normalizedColor, g.groupKey);
+      }
+    }
+
+    const rowErrors: Record<number, { sizeEu?: string; priceIdr?: string; stockAvailable?: string; lowStockThreshold?: string; sku?: string }> = {};
+    const setRowErr = (idx: number, field: keyof (typeof rowErrors)[number], msg: string) => {
+      rowErrors[idx] = { ...rowErrors[idx], [field]: msg };
+    };
+
+    const seenSku = new Map<string, number>();
+    const seenPairInGroup = new Map<string, Set<number>>();
+    for (const g of colorGroups) {
+      const seenSizes = seenPairInGroup.get(g.groupKey) ?? new Set<number>();
+      seenPairInGroup.set(g.groupKey, seenSizes);
+      for (const { row, flatIdx } of g.rows) {
+        const trimmedSize = row.sizeEu.trim();
+        const sz = Number(trimmedSize);
+        if (trimmedSize && Number.isFinite(sz) && sz >= 35 && sz <= 48) {
+          if (seenSizes.has(sz)) {
+            setRowErr(flatIdx, "sizeEu", "EU size already exists for this color");
+          } else {
+            seenSizes.add(sz);
+          }
+        }
+        const skuNorm = (row.sku ?? "").trim().toLowerCase();
+        if (skuNorm) {
+          if (seenSku.has(skuNorm)) {
+            setRowErr(flatIdx, "sku", "Duplicate SKU across rows");
+          } else {
+            seenSku.set(skuNorm, flatIdx);
+          }
+        }
+      }
+    }
+
+    const errorGroupKeys = new Set<string>(Object.keys(duplicateColorByGroup));
+    const submitMessages: string[] = [];
+
+    for (const g of colorGroups) {
+      if (duplicateColorByGroup[g.groupKey]) {
+        submitMessages.push(`Colorway "${g.colorway.trim()}" already added.`);
+      }
+      if (!g.colorway.trim()) {
+        errorGroupKeys.add(g.groupKey);
+        submitMessages.push(`Enter a colorway label for option ${g.groupIdx + 1}.`);
+      }
+      for (const { row, flatIdx } of g.rows) {
+        const label = g.colorway.trim() || `Option ${g.groupIdx + 1}`;
+        const existingErr = rowErrors[flatIdx];
+        if (existingErr?.sizeEu) {
+          errorGroupKeys.add(g.groupKey);
+          submitMessages.push(`${existingErr.sizeEu} (${label} EU ${row.sizeEu}).`);
+        } else {
+          const sz = Number(row.sizeEu);
+          if (!row.sizeEu.trim() || !Number.isFinite(sz) || sz < 35 || sz > 48) {
+            errorGroupKeys.add(g.groupKey);
+            setRowErr(flatIdx, "sizeEu", "Enter EU size 35–48");
+            submitMessages.push(`EU size for "${label}" must be between 35 and 48.`);
+          }
+        }
+        const pr = Number(row.priceIdr);
+        if (!row.priceIdr.trim() || !Number.isInteger(pr) || pr <= 0) {
+          errorGroupKeys.add(g.groupKey);
+          setRowErr(flatIdx, "priceIdr", "Positive whole IDR");
+          submitMessages.push(`Price (IDR) for "${label}" must be a positive whole number.`);
+        }
+        const st = Number(row.stockAvailable);
+        if (!row.stockAvailable.trim() || !Number.isInteger(st) || st < 0) {
+          errorGroupKeys.add(g.groupKey);
+          setRowErr(flatIdx, "stockAvailable", "Must be 0 or more");
+          submitMessages.push(`Stock Available for "${label}" must be 0 or greater.`);
+        }
+        if (row.lowStockThreshold.trim() !== "") {
+          const lt = Number(row.lowStockThreshold);
+          if (!Number.isInteger(lt) || lt < 0) {
+            errorGroupKeys.add(g.groupKey);
+            setRowErr(flatIdx, "lowStockThreshold", "Must be 0 or more");
+            submitMessages.push(`Low-Stock Threshold for "${label}" must be 0 or greater.`);
+          }
+        }
+        if (existingErr?.sku) {
+          errorGroupKeys.add(g.groupKey);
+          submitMessages.push(`Duplicate variant SKU "${row.sku?.trim()}".`);
+        }
+      }
+    }
+
+    const liveDuplicateKeys = new Set<string>(Object.keys(duplicateColorByGroup));
+    for (const g of colorGroups) {
+      if (g.rows.some(({ flatIdx }) => {
+        const e = rowErrors[flatIdx];
+        return e?.sizeEu === "EU size already exists for this color" || e?.sku === "Duplicate SKU across rows";
+      })) {
+        liveDuplicateKeys.add(g.groupKey);
+      }
+    }
+
+    return {
+      duplicateColorByGroup,
+      rowErrors,
+      errorGroupKeys,
+      liveDuplicateKeys,
+      submitMessages,
+    };
+  }, [colorGroups]);
+
+  const activeColorOptionCount = colorGroups.length;
   const persistedColorwayCount = useMemo(() => {
     const set = new Set<string>();
     for (const row of variantRows) {
-      if (row.id && row.colorway.trim()) {
-        set.add(row.colorway.trim().toLowerCase());
-      }
+      const norm = normalizeColorKey(row.colorway);
+      if (row.id && norm) set.add(norm);
     }
     return set.size;
   }, [variantRows]);
-  const primaryColorKey = variantRows[0]?.colorway.trim().toLowerCase() || "__blank__";
 
   const closeRemoveModal = () => {
     if (removingColorway) return;
@@ -376,7 +599,9 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
     setErrorMsg(null);
 
     if (!target.isPersisted) {
-      const next = variantRows.filter((_, i) => i !== target.idx);
+      const targetRow = variantRows[target.idx];
+      const targetGroupKey = targetRow ? getRowGroupKey(targetRow, target.idx) : "";
+      const next = variantRows.filter((r, i) => getRowGroupKey(r, i) !== targetGroupKey);
       if (next.length === 0) {
         setErrorMsg("At least 1 primary color variant must remain active.");
         setRemoveTarget(null);
@@ -389,11 +614,11 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
       return;
     }
 
-    const normalizedKey = target.colorway.trim().toLowerCase();
+    const normalizedKey = normalizeColorKey(target.colorway);
     const remainingPersisted = new Set(
       variantRows
-        .filter((r) => r.id && r.colorway.trim().toLowerCase() !== normalizedKey)
-        .map((r) => r.colorway.trim().toLowerCase())
+        .filter((r) => r.id && normalizeColorKey(r.colorway) !== normalizedKey)
+        .map((r) => normalizeColorKey(r.colorway))
     );
     if (remainingPersisted.size === 0) {
       setErrorMsg("At least 1 primary color variant must remain active.");
@@ -413,13 +638,15 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
         const nextDraftRows: ProductVariantDraft[] = Array.isArray(refreshed)
           ? refreshed.map((rv) => ({
               id: String(rv.id ?? ""),
+              groupKey: `norm:${normalizeColorKey(String(rv.colorway ?? "")) || "blank"}`,
               colorway: String(rv.colorway ?? ""),
               sizeEu: String(rv.sizeEu ?? 42),
               priceIdr: String(rv.priceIdr ?? ""),
               stockAvailable: String(rv.stockAvailable ?? 0),
               lowStockThreshold: String(rv.lowStockThreshold ?? 5),
+              sku: String(rv.sku ?? ""),
             }))
-          : variantRows.filter((r) => r.colorway.trim().toLowerCase() !== normalizedKey);
+          : variantRows.filter((r) => normalizeColorKey(r.colorway) !== normalizedKey);
         syncVariants(nextDraftRows);
         setVariantNotice(
           `Removed "${target.colorway}" (${res.deactivatedCount} ${res.deactivatedCount === 1 ? "size" : "sizes"}) — hidden from storefront, order history preserved.`
@@ -438,14 +665,14 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
 
     // Mock mode: commit immediately to active product state so reopening/navigating reflects removal
     const nextRows = variantRows.filter(
-      (r) => !(r.id && r.colorway.trim().toLowerCase() === normalizedKey)
+      (r) => !(r.id && normalizeColorKey(r.colorway) === normalizedKey)
     );
     if (activeEditingProduct && staffUser) {
       const removedVars = activeEditingProduct.variants.filter(
-        (v) => v.colorway.trim().toLowerCase() === normalizedKey
+        (v) => normalizeColorKey(v.colorway) === normalizedKey
       );
       const remainingVars = activeEditingProduct.variants.filter(
-        (v) => v.colorway.trim().toLowerCase() !== normalizedKey
+        (v) => normalizeColorKey(v.colorway) !== normalizedKey
       );
       upsertProduct(
         { ...activeEditingProduct, variants: remainingVars },
@@ -727,7 +954,11 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
           <div className="flex items-center justify-between gap-2 font-mono-num">
             <span className="text-[var(--text-muted)]">{effectiveSku}</span>
             <span className="font-bold text-[var(--brand-link-aa)]">
-              {pricePreview > 0 ? formatIdr(pricePreview) : "Rp 0"}
+              {pricePreview > 0
+                ? draftPriceRange.hasPriceRange
+                  ? `From ${formatIdr(pricePreview)}`
+                  : formatIdr(pricePreview)
+                : "Rp 0"}
             </span>
           </div>
           <div className="flex items-center justify-between gap-2 text-[var(--text-secondary)]">
@@ -901,7 +1132,7 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
           </div>
         </div>
 
-        {/* Multi-Color Variant & Stock Table (FR-1110-05) */}
+        {/* Collapsible Color Accordions & Independent Per-Variant Stock (FR-1200-04, 4A) */}
         <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
           <div className="px-3.5 py-2.5 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -930,66 +1161,93 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
               At least 1 primary color variant must remain active.
             </div>
           )}
-          <div className="divide-y divide-[var(--border-subtle)]">
-            {variantRows.map((v, idx) => {
-              const isPrimary = idx === 0;
-              const isPersisted = Boolean(v.id);
-              const colorKey = v.colorway.trim().toLowerCase() || "__blank__";
-              const isPrimaryColorGroup = colorKey === primaryColorKey;
-              const groupInfo = colorwayGroups.get(colorKey);
-              const displayColor = v.colorway.trim() || `Option ${idx + 1}`;
-              const label = isPrimary
-                ? "Primary Color Option"
-                : v.colorway.trim()
-                  ? `Color Option · ${v.colorway.trim()}`
-                  : `Color Option ${idx + 1}`;
-              const canRemove = isPersisted
+          <div className="p-3 space-y-2.5">
+            {colorGroups.map((group) => {
+              const expanded = isGroupExpanded(group.groupKey, group.isPrimary);
+              const dupColorMsg = variantValidation.duplicateColorByGroup[group.groupKey];
+              const hasLiveErr = variantValidation.liveDuplicateKeys.has(group.groupKey);
+              const hasSubmitErr =
+                showSubmitVariantErrors && variantValidation.errorGroupKeys.has(group.groupKey);
+              const displayColor = group.colorway.trim() || "New Color Option";
+              const canRemoveColor = group.hasPersisted
                 ? persistedColorwayCount > 1
-                : variantRows.length > 1;
+                : colorGroups.length > 1;
+              const panelId = `color-accordion-panel-${group.groupIdx}`;
+              const headerBtnId = `color-accordion-btn-${group.groupIdx}`;
+
               return (
                 <div
-                  key={v.id ?? `new-var-${idx}`}
-                  data-testid={`product-variant-row-${idx}`}
-                  className="p-3.5 space-y-2.5 text-[12.5px]"
+                  key={group.groupKey}
+                  data-testid={`product-color-accordion-${group.groupIdx}`}
+                  className={`rounded-[var(--radius-md)] border overflow-hidden ${
+                    hasLiveErr || hasSubmitErr
+                      ? "border-[var(--status-danger-ink)]/60"
+                      : "border-[var(--border-strong)]"
+                  } bg-[var(--bg-elevated)]`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[11.5px] font-semibold text-[var(--text-secondary)]">
-                        {label}
-                      </span>
-                      {(isPrimary || isPrimaryColorGroup) && idx === 0 && (
-                        <StatusBadge tone="info">Primary</StatusBadge>
+                  <div className="flex items-center justify-between gap-2 px-3 py-2.5 bg-[var(--bg-surface)]">
+                    <button
+                      id={headerBtnId}
+                      type="button"
+                      data-testid={`product-color-accordion-toggle-${group.groupIdx}`}
+                      aria-expanded={expanded}
+                      aria-controls={panelId}
+                      onClick={() => toggleGroupExpanded(group.groupKey, group.isPrimary)}
+                      className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
+                    >
+                      {expanded ? (
+                        <ChevronDown className="w-4 h-4 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
+                      ) : (
+                        <ChevronRight className="w-4 h-4 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
                       )}
-                      {isPersisted && (
-                        <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                          ID preserved
+                      <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                        <span className="font-semibold text-[13px] text-[var(--text-primary)] truncate max-w-full">
+                          {displayColor}
                         </span>
-                      )}
-                    </div>
+                        {group.isPrimary && <StatusBadge tone="info">Primary</StatusBadge>}
+                        <span className="text-[11px] text-[var(--text-muted)] font-mono-num tabular-nums shrink-0">
+                          {group.rows.length} {group.rows.length === 1 ? "size" : "sizes"} · {group.totalStock} pairs
+                        </span>
+                        {(hasLiveErr || hasSubmitErr) && !expanded && (
+                          <span className="text-[11px] font-semibold text-[var(--status-danger-ink)] shrink-0">
+                            Fix errors
+                          </span>
+                        )}
+                      </span>
+                    </button>
                     <button
                       type="button"
-                      data-testid={`product-variant-remove-${idx}`}
-                      disabled={!canRemove}
-                      aria-disabled={!canRemove}
+                      data-testid={`product-variant-remove-${group.firstIdx}`}
+                      disabled={!canRemoveColor}
+                      aria-disabled={!canRemoveColor}
                       aria-label={`Remove ${displayColor} color option`}
                       title={
-                        canRemove
+                        canRemoveColor
                           ? `Remove ${displayColor} color option`
                           : "At least 1 primary color variant must remain active."
                       }
                       onClick={(e) => {
-                        if (!canRemove) return;
+                        if (!canRemoveColor) return;
+                        // Instant local removal before save on Add Product only; Edit Product keeps W5 double-confirm modal.
+                        if (!activeEditingProduct && !group.hasPersisted && colorGroups.length > 1) {
+                          const next = variantRows.filter(
+                            (r, i) => getRowGroupKey(r, i) !== group.groupKey
+                          );
+                          syncVariants(next);
+                          setVariantNotice(`Removed unsaved option "${displayColor}".`);
+                          return;
+                        }
                         removeTriggerRef.current = e.currentTarget;
                         setRemoveTarget({
-                          idx,
-                          colorway: v.colorway.trim() || `Option ${idx + 1}`,
-                          sizeCount: isPersisted ? (groupInfo?.count ?? 1) : 1,
-                          isPersisted,
+                          idx: group.firstIdx,
+                          colorway: group.colorway.trim() || `Option ${group.groupIdx + 1}`,
+                          sizeCount: group.rows.length,
+                          isPersisted: group.hasPersisted,
                         });
                       }}
-                      className={`inline-flex items-center gap-1 h-7 px-2 rounded-[var(--radius-sm)] border text-[11px] font-semibold transition-none ${
-                        canRemove
-                          ? "border-[var(--status-danger-border,var(--border-strong))] text-[var(--status-danger-ink)] hover:bg-[var(--status-danger-bg)] cursor-pointer"
+                      className={`inline-flex items-center gap-1 h-7 px-2 rounded-[var(--radius-sm)] border text-[11px] font-semibold shrink-0 transition-none ${
+                        canRemoveColor
+                          ? "border-[var(--border-strong)] text-[var(--status-danger-ink)] hover:bg-[var(--status-danger-bg)] cursor-pointer"
                           : "border-[var(--border-subtle)] text-[var(--text-muted)] opacity-50 cursor-not-allowed"
                       }`}
                     >
@@ -997,82 +1255,250 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
                       Remove
                     </button>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                    <div>
-                      <label htmlFor={`prod-colorway-${idx}`} className="block text-[11.5px] font-medium mb-1">
-                        Colorway / Label
-                      </label>
-                      <input
-                        id={isPrimary ? "prod-colorway" : `prod-colorway-${idx}`}
-                        data-testid={`product-variant-colorway-${idx}`}
-                        value={v.colorway}
-                        onChange={(e) => handleVariantChange(idx, { colorway: e.target.value })}
-                        placeholder="e.g., Sail / Crimson"
-                        className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)]"
-                      />
+
+                  {expanded && (
+                    <div
+                      id={panelId}
+                      role="region"
+                      aria-labelledby={headerBtnId}
+                      data-testid={`product-color-accordion-panel-${group.groupIdx}`}
+                      className="border-t border-[var(--border-subtle)]"
+                    >
+                      <div className="p-3 flex flex-wrap items-end justify-between gap-2.5 bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)]">
+                        <div className="flex-1 min-w-[200px]">
+                          <label
+                            htmlFor={group.firstIdx === 0 ? "prod-colorway" : `prod-colorway-${group.firstIdx}`}
+                            className="block text-[11.5px] font-medium mb-1"
+                          >
+                            Colorway / Label
+                          </label>
+                          <input
+                            id={group.firstIdx === 0 ? "prod-colorway" : `prod-colorway-${group.firstIdx}`}
+                            data-testid={`product-variant-colorway-${group.firstIdx}`}
+                            aria-invalid={Boolean(dupColorMsg || (showSubmitVariantErrors && !group.colorway.trim()))}
+                            value={group.colorway}
+                            onChange={(e) => handleGroupColorwayChange(group.groupKey, e.target.value)}
+                            placeholder="e.g., Sail / Crimson"
+                            className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[12.5px]"
+                          />
+                          {dupColorMsg ? (
+                            <p
+                              role="alert"
+                              data-testid={`product-color-err-${group.groupIdx}`}
+                              className="mt-1 text-[11px] font-medium text-[var(--status-danger-ink)]"
+                            >
+                              {dupColorMsg}
+                            </p>
+                          ) : showSubmitVariantErrors && !group.colorway.trim() ? (
+                            <p
+                              role="alert"
+                              data-testid={`product-color-err-${group.groupIdx}`}
+                              className="mt-1 text-[11px] font-medium text-[var(--status-danger-ink)]"
+                            >
+                              Colorway is required.
+                            </p>
+                          ) : null}
+                        </div>
+                        <button
+                          type="button"
+                          data-testid={`product-color-add-size-${group.groupIdx}`}
+                          onClick={() => handleAddSizeToGroup(group.groupKey, group.colorway)}
+                          className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[12px] font-semibold text-[var(--brand-link-aa)] inline-flex items-center gap-1 cursor-pointer transition-none"
+                        >
+                          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                          Add Size
+                        </button>
+                      </div>
+
+                      <div className="divide-y divide-[var(--border-subtle)]">
+                        {group.rows.map(({ row: v, flatIdx }) => {
+                          const rErr = variantValidation.rowErrors[flatIdx];
+                          const sizeDupMsg =
+                            rErr?.sizeEu === "EU size already exists for this color" ? rErr.sizeEu : undefined;
+                          const skuDupMsg =
+                            rErr?.sku === "Duplicate SKU across rows" ? rErr.sku : undefined;
+                          const sizeErr = sizeDupMsg ?? (showSubmitVariantErrors ? rErr?.sizeEu : undefined);
+                          const priceErr = showSubmitVariantErrors ? rErr?.priceIdr : undefined;
+                          const stockErr = showSubmitVariantErrors ? rErr?.stockAvailable : undefined;
+                          const thresholdErr = showSubmitVariantErrors ? rErr?.lowStockThreshold : undefined;
+                          const canRemoveSizeRow = !v.id && group.rows.length > 1;
+                          return (
+                            <div
+                              key={v.id ?? `new-var-${flatIdx}`}
+                              data-testid={`product-variant-row-${flatIdx}`}
+                              className="p-3 text-[12px]"
+                            >
+                              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-[minmax(80px,0.75fr)_minmax(112px,1fr)_minmax(88px,0.8fr)_minmax(84px,0.75fr)_minmax(130px,1.2fr)_auto] gap-2.5 items-start">
+                                <div>
+                                  <label
+                                    htmlFor={flatIdx === 0 ? "prod-size" : `prod-size-${flatIdx}`}
+                                    className="block text-[11px] font-medium mb-1"
+                                  >
+                                    EU Size
+                                  </label>
+                                  <input
+                                    id={flatIdx === 0 ? "prod-size" : `prod-size-${flatIdx}`}
+                                    data-testid={`product-variant-size-${flatIdx}`}
+                                    aria-invalid={Boolean(sizeErr)}
+                                    {...decimalInputProps(
+                                      (next) => handleVariantChange(flatIdx, { sizeEu: next }),
+                                      1
+                                    )}
+                                    value={v.sizeEu}
+                                    onChange={(e) =>
+                                      handleVariantChange(flatIdx, {
+                                        sizeEu: sanitizeDecimalInput(e.target.value, 1),
+                                      })
+                                    }
+                                    placeholder="e.g., 42"
+                                    className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+                                  />
+                                  {sizeErr && (
+                                    <p
+                                      role="alert"
+                                      data-testid={`product-variant-err-size-${flatIdx}`}
+                                      className="mt-1 text-[10.5px] font-medium text-[var(--status-danger-ink)] leading-snug"
+                                    >
+                                      {sizeErr}
+                                    </p>
+                                  )}
+                                </div>
+                                <div>
+                                  <label htmlFor={`prod-var-price-${flatIdx}`} className="block text-[11px] font-medium mb-1">
+                                    Price (IDR)
+                                  </label>
+                                  <input
+                                    id={`prod-var-price-${flatIdx}`}
+                                    data-testid={`product-variant-price-${flatIdx}`}
+                                    aria-invalid={Boolean(priceErr)}
+                                    {...numericInputProps((next) =>
+                                      handleVariantChange(flatIdx, { priceIdr: next })
+                                    )}
+                                    value={v.priceIdr}
+                                    onChange={(e) =>
+                                      handleVariantChange(flatIdx, {
+                                        priceIdr: sanitizeNumericInput(e.target.value),
+                                      })
+                                    }
+                                    placeholder="e.g., 438000"
+                                    className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+                                  />
+                                  {priceErr && (
+                                    <p role="alert" className="mt-1 text-[10.5px] font-medium text-[var(--status-danger-ink)] leading-snug">
+                                      {priceErr}
+                                    </p>
+                                  )}
+                                </div>
+                                <div>
+                                  <label
+                                    htmlFor={flatIdx === 0 ? "prod-stock" : `prod-stock-${flatIdx}`}
+                                    className="block text-[11px] font-medium mb-1"
+                                  >
+                                    Stock
+                                  </label>
+                                  <input
+                                    id={flatIdx === 0 ? "prod-stock" : `prod-stock-${flatIdx}`}
+                                    data-testid={`product-variant-stock-${flatIdx}`}
+                                    aria-invalid={Boolean(stockErr)}
+                                    {...numericInputProps((next) =>
+                                      handleVariantChange(flatIdx, { stockAvailable: next })
+                                    )}
+                                    value={v.stockAvailable}
+                                    onChange={(e) =>
+                                      handleVariantChange(flatIdx, {
+                                        stockAvailable: sanitizeNumericInput(e.target.value),
+                                      })
+                                    }
+                                    placeholder="e.g., 25"
+                                    className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+                                  />
+                                  {stockErr && (
+                                    <p role="alert" className="mt-1 text-[10.5px] font-medium text-[var(--status-danger-ink)] leading-snug">
+                                      {stockErr}
+                                    </p>
+                                  )}
+                                </div>
+                                <div>
+                                  <label htmlFor={`prod-var-threshold-${flatIdx}`} className="block text-[11px] font-medium mb-1">
+                                    Threshold
+                                  </label>
+                                  <input
+                                    id={`prod-var-threshold-${flatIdx}`}
+                                    data-testid={`product-variant-threshold-${flatIdx}`}
+                                    aria-invalid={Boolean(thresholdErr)}
+                                    {...numericInputProps((next) =>
+                                      handleVariantChange(flatIdx, { lowStockThreshold: next })
+                                    )}
+                                    value={v.lowStockThreshold}
+                                    onChange={(e) =>
+                                      handleVariantChange(flatIdx, {
+                                        lowStockThreshold: sanitizeNumericInput(e.target.value),
+                                      })
+                                    }
+                                    placeholder="e.g., 5"
+                                    className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
+                                  />
+                                  {thresholdErr && (
+                                    <p role="alert" className="mt-1 text-[10.5px] font-medium text-[var(--status-danger-ink)] leading-snug">
+                                      {thresholdErr}
+                                    </p>
+                                  )}
+                                </div>
+                                <div>
+                                  <label htmlFor={`prod-var-sku-${flatIdx}`} className="block text-[11px] font-medium mb-1">
+                                    SKU
+                                  </label>
+                                  <input
+                                    id={`prod-var-sku-${flatIdx}`}
+                                    data-testid={`product-variant-sku-${flatIdx}`}
+                                    aria-invalid={Boolean(skuDupMsg)}
+                                    value={v.sku ?? ""}
+                                    onChange={(e) =>
+                                      handleVariantChange(flatIdx, { sku: e.target.value })
+                                    }
+                                    placeholder={`${effectiveSku}-${v.sizeEu.trim() || "42"}`}
+                                    className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono text-[11.5px]"
+                                  />
+                                  {skuDupMsg && (
+                                    <p
+                                      role="alert"
+                                      data-testid={`product-variant-err-sku-${flatIdx}`}
+                                      className="mt-1 text-[10.5px] font-medium text-[var(--status-danger-ink)] leading-snug"
+                                    >
+                                      {skuDupMsg}
+                                    </p>
+                                  )}
+                                </div>
+                                <div className="pt-[21px]">
+                                  <button
+                                    type="button"
+                                    data-testid={`product-variant-size-remove-${flatIdx}`}
+                                    disabled={!canRemoveSizeRow}
+                                    aria-label={`Remove EU ${v.sizeEu || "blank"} row`}
+                                    title={
+                                      canRemoveSizeRow
+                                        ? "Remove unsaved size row"
+                                        : v.id
+                                          ? "Use Remove on the color header to soft-delete saved variants."
+                                          : "Each color option needs at least 1 size row."
+                                    }
+                                    onClick={() => handleRemoveUnsavedSizeRow(flatIdx)}
+                                    className={`w-9 h-9 rounded-[var(--radius-md)] border inline-flex items-center justify-center transition-none ${
+                                      canRemoveSizeRow
+                                        ? "border-[var(--border-strong)] text-[var(--status-danger-ink)] hover:bg-[var(--status-danger-bg)] cursor-pointer"
+                                        : "border-[var(--border-subtle)] text-[var(--text-muted)] opacity-45 cursor-not-allowed"
+                                    }`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
-                    <div>
-                      <label htmlFor={`prod-size-${idx}`} className="block text-[11.5px] font-medium mb-1">
-                        EU Size
-                      </label>
-                      <input
-                        id={isPrimary ? "prod-size" : `prod-size-${idx}`}
-                        data-testid={`product-variant-size-${idx}`}
-                        {...decimalInputProps(
-                          (next) => handleVariantChange(idx, { sizeEu: next }),
-                          1
-                        )}
-                        value={v.sizeEu}
-                        onChange={(e) =>
-                          handleVariantChange(idx, {
-                            sizeEu: sanitizeDecimalInput(e.target.value, 1),
-                          })
-                        }
-                        placeholder="e.g., 42"
-                        className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor={`prod-var-price-${idx}`} className="block text-[11.5px] font-medium mb-1">
-                        Price (IDR)
-                      </label>
-                      <input
-                        id={`prod-var-price-${idx}`}
-                        data-testid={`product-variant-price-${idx}`}
-                        {...numericInputProps((next) =>
-                          handleVariantChange(idx, { priceIdr: next })
-                        )}
-                        value={v.priceIdr}
-                        onChange={(e) =>
-                          handleVariantChange(idx, {
-                            priceIdr: sanitizeNumericInput(e.target.value),
-                          })
-                        }
-                        placeholder="e.g., 438000"
-                        className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor={`prod-stock-${idx}`} className="block text-[11.5px] font-medium mb-1">
-                        Stock Available
-                      </label>
-                      <input
-                        id={isPrimary ? "prod-stock" : `prod-stock-${idx}`}
-                        data-testid={`product-variant-stock-${idx}`}
-                        {...numericInputProps((next) =>
-                          handleVariantChange(idx, { stockAvailable: next })
-                        )}
-                        value={v.stockAvailable}
-                        onChange={(e) =>
-                          handleVariantChange(idx, {
-                            stockAvailable: sanitizeNumericInput(e.target.value),
-                          })
-                        }
-                        placeholder="e.g., 25"
-                        className="w-full h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-mono-num"
-                      />
-                    </div>
-                  </div>
+                  )}
                 </div>
               );
             })}
@@ -1124,37 +1550,19 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
           if (!productDraft.weightGrams.trim() || !Number.isInteger(wt) || wt < 100 || wt > 5000) {
             nextFieldErrors.weightGrams = "Weight must be between 100 and 5000 grams.";
           }
-          const seenKeys = new Set<string>();
-          let variantError: string | null = null;
-          for (const [idx, v] of variantRows.entries()) {
-            const cw = v.colorway.trim();
-            if (!cw) {
-              variantError = `Enter a colorway label for option ${idx + 1}.`;
-              break;
-            }
-            const sz = Number(v.sizeEu);
-            if (!v.sizeEu.trim() || !Number.isFinite(sz) || sz < 35 || sz > 48) {
-              variantError = `EU size for "${cw}" must be between 35 and 48.`;
-              break;
-            }
-            const pr = Number(v.priceIdr);
-            if (!v.priceIdr.trim() || !Number.isInteger(pr) || pr <= 0) {
-              variantError = `Price (IDR) for "${cw}" must be a positive whole number.`;
-              break;
-            }
-            if (!v.stockAvailable.trim() || !Number.isInteger(Number(v.stockAvailable)) || Number(v.stockAvailable) < 0) {
-              variantError = `Stock Available for "${cw}" must be 0 or greater.`;
-              break;
-            }
-            const key = `${cw.toLowerCase()}::${sz}`;
-            if (seenKeys.has(key)) {
-              variantError = `Duplicate variant option for "${cw}" EU ${sz}.`;
-              break;
-            }
-            seenKeys.add(key);
-          }
+          setShowSubmitVariantErrors(true);
           setFieldErrors(nextFieldErrors);
-          const allErrors = [...Object.values(nextFieldErrors), ...(variantError ? [variantError] : [])];
+          if (variantValidation.errorGroupKeys.size > 0) {
+            setExpandedGroups((prev) => {
+              const next = { ...prev };
+              for (const k of variantValidation.errorGroupKeys) next[k] = true;
+              return next;
+            });
+          }
+          const allErrors = [
+            ...Object.values(nextFieldErrors),
+            ...variantValidation.submitMessages,
+          ];
           if (allErrors.length > 0) {
             setErrorMsg(allErrors[0]!);
             return;
@@ -1218,7 +1626,11 @@ export function ProductSplitForm({ mode, onClose, onSaved }: ProductSplitFormPro
                 sizeEu: Number(v.sizeEu) || 42,
                 priceIdr: Number(v.priceIdr) || 499000,
                 stockAvailable: Number(v.stockAvailable) || 0,
-                lowStockThreshold: Number(v.lowStockThreshold || productDraft.lowStockThreshold) || 5,
+                lowStockThreshold:
+                  v.lowStockThreshold.trim() !== ""
+                    ? Number(v.lowStockThreshold)
+                    : Number(productDraft.lowStockThreshold) || 5,
+                ...(v.sku?.trim() ? { sku: v.sku.trim() } : {}),
               })),
             };
             if (activeEditingProduct) {

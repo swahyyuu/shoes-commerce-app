@@ -3,7 +3,7 @@ import { motion } from "motion/react";
 import { Link } from "react-router-dom";
 import type { Product } from "@aus/shared/contracts/catalog";
 import { buildProductPath, formatIdr } from "@common/format";
-import { getPriceDisplay } from "@aus/shared/utils/format";
+import { getPriceDisplay, getProductPriceRange } from "@aus/shared/utils/format";
 
 export type EditorialBadgeKind = "limited" | "trending" | "new" | "restocked";
 
@@ -61,11 +61,9 @@ export function ProductCard({
   compact = false,
 }: ProductCardProps) {
   const firstVariant = product.variants[0];
-  const minPrice =
-    product.variants.length > 0
-      ? Math.min(...product.variants.map((v) => v.salePriceIdr ?? v.priceIdr))
-      : 0;
-  const matchingVariant = product.variants.find((v) => (v.salePriceIdr ?? v.priceIdr) === minPrice) ?? firstVariant;
+  const { minPriceIdr: minPrice, hasPriceRange } = getProductPriceRange(product.variants);
+  const matchingVariant =
+    product.variants.find((v) => (v.salePriceIdr ?? v.priceIdr) === minPrice) ?? firstVariant;
   const priceDisplay = getPriceDisplay({
     priceIdr: matchingVariant?.priceIdr ?? minPrice,
     salePriceIdr: matchingVariant?.salePriceIdr ?? null,
@@ -148,8 +146,11 @@ export function ProductCard({
 
         <div className="mt-auto flex items-end justify-between gap-2 pt-0.5">
           <div className="flex flex-col leading-tight min-w-0">
-            <span className="font-mono-num text-[14px] font-bold text-[var(--text-primary)] tabular-nums">
-              {formatIdr(priceDisplay.currentPriceIdr)}
+            <span
+              data-testid="product-card-price"
+              className="font-mono-num text-[14px] font-bold text-[var(--text-primary)] tabular-nums"
+            >
+              {hasPriceRange ? `From ${formatIdr(priceDisplay.currentPriceIdr)}` : formatIdr(priceDisplay.currentPriceIdr)}
             </span>
             <span className="inline-flex items-center gap-1.5 mt-0.5 min-h-[1.125rem]">
               {priceDisplay.hasDiscount && priceDisplay.originalPriceIdr !== null && (

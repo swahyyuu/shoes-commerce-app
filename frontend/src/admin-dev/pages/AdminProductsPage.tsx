@@ -20,6 +20,7 @@ import { StatusBadge, ValidationSummary } from "@common/components/States";
 import { SneakerEmptyState } from "@common/components/SneakerEmptyState";
 import { InfoTooltip } from "@common/components/InfoTooltip";
 import { formatIdr } from "@common/format";
+import { normalizeColorKey } from "@aus/shared/utils/format";
 import type { OpsProduct } from "../data/mockData";
 import { useOps } from "../context/OpsContext";
 import { archiveProductMock, createAuditEntry } from "../services/opsApi";
@@ -264,11 +265,13 @@ export function AdminProductsPage() {
       isDraft: Boolean(p.isDraft),
       variants: p.variants.map((v) => ({
         id: v.id,
+        groupKey: `norm:${normalizeColorKey(v.colorway) || "blank"}`,
         colorway: v.colorway,
         sizeEu: String(v.sizeEu),
         priceIdr: String(v.priceIdr),
         stockAvailable: String(v.stockAvailable),
         lowStockThreshold: String(v.lowStockThreshold ?? 5),
+        sku: (v as { sku?: string }).sku ?? "",
       })),
     });
     setProductModalOpen(true);

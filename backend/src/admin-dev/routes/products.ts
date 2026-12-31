@@ -7,7 +7,7 @@ import {
   GenderSchema,
   type ActivityCategory,
 } from "@aus/shared/contracts/common";
-import { slugify } from "@aus/shared/utils/format";
+import { normalizeColorKey, slugify } from "@aus/shared/utils/format";
 import { strictNumberSchema } from "@aus/shared/utils/inputGuards";
 import {
   AppError,
@@ -100,7 +100,43 @@ const VariantInputSchema = z.object({
   salePriceIdr: strictNumberSchema("Sale Price (IDR)", { int: true, min: 1 }).nullable().optional(),
   stockAvailable: strictNumberSchema("Stock Available", { int: true, min: 0 }),
   lowStockThreshold: strictNumberSchema("Low-Stock Threshold", { int: true, min: 0 }).default(5),
+  sku: z.string().trim().max(60).optional(),
 });
+
+function checkVariantDuplicates(
+  variants: Array<{ colorway: string; sizeEu: number; sku?: string }> | undefined,
+  ctx: z.RefinementCtx
+): void {
+  if (!variants) return;
+  const seenColorSize = new Set<string>();
+  const seenSku = new Set<string>();
+  for (let i = 0; i < variants.length; i++) {
+    const v = variants[i]!;
+    const colorKey = normalizeColorKey(v.colorway);
+    const pairKey = `${colorKey}::${v.sizeEu}`;
+    if (colorKey && seenColorSize.has(pairKey)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["variants", i, "sizeEu"],
+        message: `EU size ${v.sizeEu} already exists for "${v.colorway.trim()}".`,
+      });
+    } else if (colorKey) {
+      seenColorSize.add(pairKey);
+    }
+    const skuKey = (v.sku ?? "").trim().toLowerCase();
+    if (skuKey) {
+      if (seenSku.has(skuKey)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["variants", i, "sku"],
+          message: `Variant SKU "${v.sku!.trim()}" is duplicated across rows.`,
+        });
+      } else {
+        seenSku.add(skuKey);
+      }
+    }
+  }
+}
 
 const CreateProductSchema = z.object({
   skuBaseCode: z
@@ -123,6 +159,8 @@ const CreateProductSchema = z.object({
   status: z.enum(["active", "draft"]).optional(),
   isDraft: z.boolean().default(false),
   variants: z.array(VariantInputSchema).min(1),
+}).superRefine((data, ctx) => {
+  checkVariantDuplicates(data.variants, ctx);
 });
 
 const UpdateProductSchema = z.object({
@@ -140,6 +178,8 @@ const UpdateProductSchema = z.object({
   restore: z.boolean().optional(),
   variants: z.array(VariantInputSchema).min(1).optional(),
   removedColorways: z.array(z.string().trim().min(1).max(60)).max(50).optional(),
+}).superRefine((data, ctx) => {
+  checkVariantDuplicates(data.variants, ctx);
 });
 
 const DeactivateColorwaySchema = z.object({
@@ -670,19 +710,6 @@ export async function registerProductsRoutes(
       throw new AppError(409, "DUPLICATE_SKU", `SKU Base Code "${resolvedSku}" already exists`);
     }
 
-    const createVariantKeys = new Set<string>();
-    for (const v of body.variants) {
-      const key = `${v.colorway.trim().toLowerCase()}::${v.sizeEu}`;
-      if (createVariantKeys.has(key)) {
-        throw new AppError(
-          409,
-          "DUPLICATE_VARIANT",
-          `Duplicate variant option for "${v.colorway}" EU ${v.sizeEu}`
-        );
-      }
-      createVariantKeys.add(key);
-    }
-
     const productId = `prd_${generateNonSequentialId(18)}`;
     const publicIds = generatePublicProductIdPair();
     const seoSlug = slugify(body.name);
@@ -722,7 +749,8 @@ export async function registerProductsRoutes(
       const insertedVariants: VariantRow[] = [];
       for (const v of body.variants) {
         const sizes = deriveSizes(v.sizeEu, v);
-        const varLowStock = body.lowStockThreshold ?? v.lowStockThreshold ?? 5;
+        // Preserve each variant row's independent low-stock threshold (fallback to product-level only if unset).
+        const varLowStock = v.lowStockThreshold ?? body.lowStockThreshold ?? 5;
         const varRes = await client.query<VariantRow>(
           `INSERT INTO commerce.product_variants (
              id, product_id, colorway, size_eu, size_us, size_uk, size_cm,
@@ -813,18 +841,18 @@ async function softDeleteColorwaysTx(
     [params.productId]
   );
 
-  const normalizedTargets = new Set(params.colorways.map((c) => c.trim().toLowerCase()).filter(Boolean));
+  const normalizedTargets = new Set(params.colorways.map((c) => normalizeColorKey(c)).filter(Boolean));
   if (normalizedTargets.size === 0) {
     return { deactivatedCount: 0, deactivatedColorways: [] };
   }
 
   const activeRows = lockedRes.rows.filter((r) => r.is_active);
-  const toDeactivate = activeRows.filter((r) => normalizedTargets.has(r.colorway.trim().toLowerCase()));
+  const toDeactivate = activeRows.filter((r) => normalizedTargets.has(normalizeColorKey(r.colorway)));
   if (toDeactivate.length === 0) {
     return { deactivatedCount: 0, deactivatedColorways: [] };
   }
 
-  const remainingActive = activeRows.filter((r) => !normalizedTargets.has(r.colorway.trim().toLowerCase()));
+  const remainingActive = activeRows.filter((r) => !normalizedTargets.has(normalizeColorKey(r.colorway)));
   if (remainingActive.length === 0) {
     throw new AppError(
       409,
@@ -941,19 +969,6 @@ async function softDeleteColorwaysTx(
         }
 
         if (body.variants) {
-          const seenKeys = new Set<string>();
-          for (const v of body.variants) {
-            const key = `${v.colorway.trim().toLowerCase()}::${v.sizeEu}`;
-            if (seenKeys.has(key)) {
-              throw new AppError(
-                409,
-                "DUPLICATE_VARIANT",
-                `Duplicate variant option for "${v.colorway}" EU ${v.sizeEu}`
-              );
-            }
-            seenKeys.add(key);
-          }
-
           for (const v of body.variants) {
             const sizes = deriveSizes(v.sizeEu, v);
             if (v.id) {
@@ -1001,9 +1016,9 @@ async function softDeleteColorwaysTx(
             } else {
               const dupVar = await client.query<{ id: string; is_active: boolean }>(
                 `SELECT id, is_active FROM commerce.product_variants
-                 WHERE product_id = $1 AND LOWER(colorway) = LOWER($2) AND size_eu = $3
+                 WHERE product_id = $1 AND LOWER(REGEXP_REPLACE(TRIM(colorway), '\\s+', ' ', 'g')) = $2 AND size_eu = $3
                  LIMIT 1`,
-                [existing.id, v.colorway, v.sizeEu]
+                [existing.id, normalizeColorKey(v.colorway), v.sizeEu]
               );
               if (dupVar.rows[0]) {
                 if (dupVar.rows[0].is_active) {

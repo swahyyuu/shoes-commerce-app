@@ -8,6 +8,7 @@ import {
   GenderSchema,
   ReviewTopicSchema,
 } from "@aus/shared/contracts";
+import { getProductPriceRange } from "@aus/shared/utils/format";
 import {
   AppError,
   buildProductPath,
@@ -116,7 +117,7 @@ function formatVariant(v: VariantRow) {
 
 function formatProduct(p: ProductRow, variants: VariantRow[]) {
   const formattedVariants = variants.map(formatVariant);
-  const prices = formattedVariants.map((v) => v.salePriceIdr ?? v.priceIdr);
+  const { minPriceIdr, maxPriceIdr, hasPriceRange } = getProductPriceRange(formattedVariants);
   return {
     id: p.id,
     publicIds: { idA: p.public_id_a, idB: p.public_id_b },
@@ -137,8 +138,9 @@ function formatProduct(p: ProductRow, variants: VariantRow[]) {
         : null,
     ratingAvg: Number(p.rating_avg),
     ratingCount: p.rating_count,
-    minPriceIdr: prices.length > 0 ? Math.min(...prices) : 0,
-    maxPriceIdr: prices.length > 0 ? Math.max(...prices) : 0,
+    minPriceIdr,
+    maxPriceIdr,
+    hasPriceRange,
     archivedAt: p.archived_at ? p.archived_at.toISOString() : null,
     variants: formattedVariants,
   };

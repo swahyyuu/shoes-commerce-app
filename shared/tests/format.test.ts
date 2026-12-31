@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatDateWib, formatIdr, getPriceDisplay } from "../utils/index.js";
+import { formatDateWib, formatIdr, getPriceDisplay, getProductPriceRange } from "../utils/index.js";
 
 describe("shared/utils/format", () => {
   it("formats integer IDR amounts with dot separators", () => {
@@ -71,6 +71,36 @@ describe("shared/utils/format", () => {
       discountPercent: 0,
       savingsIdr: 0,
       hasDiscount: false,
+    });
+  });
+
+  it("computes min/max active variant price range and excludes soft-deleted variants", () => {
+    expect(
+      getProductPriceRange([
+        { priceIdr: 1549000, salePriceIdr: 1316000 },
+        { priceIdr: 1599000, salePriceIdr: null },
+        { priceIdr: 999000, salePriceIdr: null, isActive: false },
+      ])
+    ).toEqual({
+      minPriceIdr: 1316000,
+      maxPriceIdr: 1599000,
+      hasPriceRange: true,
+    });
+    expect(
+      getProductPriceRange([
+        { priceIdr: 1699000, salePriceIdr: 1359000 },
+        { priceIdr: 1699000, salePriceIdr: 1359000 },
+        { priceIdr: 500000, salePriceIdr: null, isActive: false },
+      ])
+    ).toEqual({
+      minPriceIdr: 1359000,
+      maxPriceIdr: 1359000,
+      hasPriceRange: false,
+    });
+    expect(getProductPriceRange([])).toEqual({
+      minPriceIdr: 0,
+      maxPriceIdr: 0,
+      hasPriceRange: false,
     });
   });
 });
