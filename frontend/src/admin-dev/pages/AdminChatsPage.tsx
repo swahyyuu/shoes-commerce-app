@@ -1,4 +1,5 @@
 import {
+  Bot,
   Crosshair,
   ExternalLink,
   Info,
@@ -42,9 +43,10 @@ interface DisplayThread {
   lastMessageAt: string;
   messages: Array<{
     id: string;
-    senderRole: "customer" | "staff";
+    senderRole: "customer" | "staff" | "auto_reply";
     senderName: string;
     roleLabel?: string | null;
+    isAutoReply?: boolean;
     text: string;
     at: string;
   }>;
@@ -221,9 +223,10 @@ export function AdminChatsPage({ section = "general" }: { section?: "general" | 
             t.id === selectedId
               ? liveMessages.map((m) => ({
                   id: m.id,
-                  senderRole: m.senderType,
-                  senderName: m.senderDisplayName,
-                  roleLabel: m.senderRoleLabel,
+                  senderRole: m.isAutoReply ? "auto_reply" : m.senderType,
+                  senderName: m.isAutoReply || m.senderType === "auto_reply" ? "Auto-Reply" : m.senderDisplayName,
+                  roleLabel: m.isAutoReply || m.senderType === "auto_reply" ? "Automated" : m.senderRoleLabel,
+                  isAutoReply: Boolean(m.isAutoReply || m.senderType === "auto_reply"),
                   text: m.body,
                   at: m.createdAt,
                 }))
@@ -255,7 +258,9 @@ export function AdminChatsPage({ section = "general" }: { section?: "general" | 
       const isUnanswered =
         !isResolved &&
         !mockRepliedIds[t.id] &&
-        (last ? last.senderRole === "customer" : t.unreadCount > 0 || t.status === "open");
+        (last
+          ? last.senderRole === "customer" || last.senderRole === "auto_reply" || Boolean(last.isAutoReply)
+          : t.unreadCount > 0 || t.status === "open");
       return {
         id: t.id,
         customerName: t.customerName,
@@ -276,9 +281,10 @@ export function AdminChatsPage({ section = "general" }: { section?: "general" | 
         lastMessageAt: last?.at ?? "2026-12-20T11:19:00.000Z",
         messages: t.messages.map((m) => ({
           id: m.id,
-          senderRole: m.senderRole,
-          senderName: m.senderName,
-          roleLabel: m.roleLabel,
+          senderRole: m.isAutoReply ? "auto_reply" : m.senderRole,
+          senderName: m.isAutoReply || m.senderRole === "auto_reply" ? "Auto-Reply" : m.senderName,
+          roleLabel: m.isAutoReply || m.senderRole === "auto_reply" ? "Automated" : m.roleLabel,
+          isAutoReply: Boolean(m.isAutoReply || m.senderRole === "auto_reply"),
           text: m.text,
           at: m.at,
         })),
@@ -864,28 +870,45 @@ export function AdminChatsPage({ section = "general" }: { section?: "general" | 
                     No messages in this thread yet.
                   </p>
                 ) : (
-                  activeThread.messages.map((m) => (
-                    <div
-                      key={m.id}
-                      className={`max-w-[85%] ${m.senderRole === "staff" ? "ml-auto" : "mr-auto"}`}
-                    >
-                      <div className="flex items-center justify-between gap-3 text-[11px] text-[var(--text-muted)] mb-1 px-1">
-                        <span className="font-semibold text-[var(--text-secondary)]">
-                          {m.senderName} · {m.senderRole === "staff" ? (m.roleLabel || "Staff") : "Customer"}
-                        </span>
-                        <span className="font-mono">{formatDateWib(m.at, true)}</span>
-                      </div>
+                  activeThread.messages.map((m) => {
+                    const isAuto = m.senderRole === "auto_reply" || Boolean(m.isAutoReply);
+                    const isStaff = m.senderRole === "staff" && !isAuto;
+                    return (
                       <div
-                        className={`rounded-[var(--radius-lg)] px-4 py-3 text-[13px] leading-relaxed border ${
-                          m.senderRole === "staff"
-                            ? "bg-[var(--bg-peach-soft)] border-[var(--border-strong)] text-[var(--text-primary)]"
-                            : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-primary)]"
-                        }`}
+                        key={m.id}
+                        data-testid={isAuto ? "ops-chat-auto-reply-bubble" : undefined}
+                        className={`max-w-[85%] ${isStaff ? "ml-auto" : "mr-auto"}`}
                       >
-                        {m.text}
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] mb-1 px-1">
+                          {isAuto ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[10.5px] font-semibold text-[var(--text-primary)]">
+                                <Bot className="w-3 h-3" aria-hidden="true" />
+                                Auto-Reply
+                              </span>
+                              <span className="text-[var(--text-muted)]">Automated</span>
+                            </span>
+                          ) : (
+                            <span className="font-semibold text-[var(--text-secondary)]">
+                              {m.senderName} · {isStaff ? (m.roleLabel || "Staff") : "Customer"}
+                            </span>
+                          )}
+                          <span className="font-mono">{formatDateWib(m.at, true)}</span>
+                        </div>
+                        <div
+                          className={`rounded-[var(--radius-lg)] px-4 py-3 text-[13px] leading-relaxed border whitespace-pre-wrap break-words ${
+                            isStaff
+                              ? "bg-[var(--bg-peach-soft)] border-[var(--border-strong)] text-[var(--text-primary)]"
+                              : isAuto
+                                ? "bg-[var(--bg-surface)] border-[var(--border-strong)] text-[var(--text-primary)]"
+                                : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {m.text}
+                        </div>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
 

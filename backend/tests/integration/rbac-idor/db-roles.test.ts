@@ -75,6 +75,22 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
       customer,
       "INSERT INTO commerce.courier_api_configs (courier_id) VALUES ('crr_jne_K4mP9xLqR2vN7wTz')"
     );
+    // v1.12.0 Wave 7: customer role can SELECT chat_auto_reply_templates but CANNOT mutate them
+    const autoTplRead = await customer.query("SELECT COUNT(*)::int AS count FROM commerce.chat_auto_reply_templates");
+    expect(autoTplRead.rows[0]?.count).toBeGreaterThanOrEqual(0);
+    await expectPgDenied(
+      customer,
+      `INSERT INTO commerce.chat_auto_reply_templates (id, scope, body_template)
+       VALUES ('cat_deny_cust', 'global', 'tampered')`
+    );
+    await expectPgDenied(
+      customer,
+      "UPDATE commerce.chat_auto_reply_templates SET enabled = FALSE"
+    );
+    await expectPgDenied(
+      customer,
+      "DELETE FROM commerce.chat_auto_reply_templates WHERE id = 'cat_deny_cust'"
+    );
   });
 
   it("keeps auth_customer.users strictly read-only for aus_ops_db_role", async () => {

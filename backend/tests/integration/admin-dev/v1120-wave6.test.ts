@@ -184,12 +184,12 @@ describe("v1.12.0 Wave 6: Migration 032, Optional External Shipping Courier APIs
     return { id, code };
   }
 
-  it("applies Migration 032 2x idempotently (count:32) and enforces zero access for aus_customer_db_role & no DELETE for aus_ops_db_role", async () => {
+  it("applies Migration 032 2x idempotently (count:33) and enforces zero access for aus_customer_db_role & no DELETE for aus_ops_db_role", async () => {
     const first = await runMigrations(env);
     const second = await runMigrations(env);
     expect(first).toContain("032_v1120_courier_external_api.sql");
-    expect(first.length).toBe(32);
-    expect(second.length).toBe(32);
+    expect(first.length).toBe(33);
+    expect(second.length).toBe(33);
 
     await expect(
       customerDb.query("SELECT * FROM commerce.courier_api_configs LIMIT 1")

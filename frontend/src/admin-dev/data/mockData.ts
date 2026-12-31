@@ -1224,9 +1224,10 @@ export const INITIAL_OPS_FLASH_SALES: OpsFlashSale[] = [
 
 export interface OpsChatMessage {
   id: string;
-  senderRole: "customer" | "staff";
+  senderRole: "customer" | "staff" | "auto_reply";
   senderName: string;
   roleLabel?: string;
+  isAutoReply?: boolean;
   at: string;
   text: string;
 }
@@ -1328,6 +1329,45 @@ export const INITIAL_OPS_CHAT_THREADS: OpsChatThread[] = [
         roleLabel: "Staff",
         at: "2026-12-20T09:28:00.000Z",
         text: "It is queued at our Jakarta hub for today's 16:00 WIB pickup batch.",
+      },
+    ],
+  },
+  {
+    id: "cht_3_A9rP4kLmQ2vN8wTx",
+    customerName: "Budi Hartono",
+    topic: "product_inquiry",
+    subject: "Samba OG stock status",
+    status: "open",
+    unreadCount: 1,
+    productContext: SEED_PRODUCTS[2]?.name ?? SEED_PRODUCTS[0]!.name,
+    productBrand: SEED_PRODUCTS[2]?.brand ?? SEED_PRODUCTS[0]!.brand,
+    productImage:
+      SEED_PRODUCTS[2]?.images[0] ?? "/shoes-catalog/adidas-samba-og/01-hero.webp",
+    productPriceIdr:
+      SEED_PRODUCTS[2]?.variants[0]?.salePriceIdr ??
+      SEED_PRODUCTS[2]?.variants[0]?.priceIdr ??
+      1899000,
+    productPath: SEED_PRODUCTS[2]
+      ? `/${SEED_PRODUCTS[2].brandOrigin}/${SEED_PRODUCTS[2].seoSlug}-${SEED_PRODUCTS[2].publicIds.idA}-${SEED_PRODUCTS[2].publicIds.idB}`
+      : undefined,
+    focusStaffId: null,
+    focusStaffName: null,
+    messages: [
+      {
+        id: "cmsg_6_N2tY8pQw",
+        senderRole: "customer",
+        senderName: "Budi Hartono",
+        at: "2026-12-20T12:02:00.000Z",
+        text: "Hi, is EU 42 still available to ship today?",
+      },
+      {
+        id: "cmsg_7_A4rP9kLm",
+        senderRole: "auto_reply",
+        senderName: "Auto-Reply",
+        roleLabel: "Automated",
+        isAutoReply: true,
+        at: "2026-12-20T12:02:01.000Z",
+        text: `Hi Budi Hartono, thanks for asking about ${SEED_PRODUCTS[2]?.name ?? SEED_PRODUCTS[0]!.name} (${SEED_PRODUCTS[2]?.variants[0]?.colorway ?? "Core White"}). Current status: In Stock. Our team will reply shortly.`,
       },
     ],
   },

@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, MessageCircle, Send, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bot, MessageCircle, Send, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
@@ -373,21 +373,35 @@ export function ChatDrawer({
                 ) : (
                   visibleMessages.map((m) => {
                     const isMe = m.senderRole === "customer";
+                    const isAuto = m.senderRole === "auto_reply" || Boolean(m.isAutoReply);
                     return (
                       <div
                         key={m.id}
+                        data-testid={isAuto ? "shop-chat-auto-reply-bubble" : undefined}
                         className={`flex flex-col ${isMe ? "items-end" : "items-start"}`}
                       >
-                        <span className="text-[11px] text-[var(--text-muted)] mb-1">
-                          {isMe
-                            ? `You · ${formatDateWib(m.at, true)}`
-                            : `${m.senderName} · ${m.roleLabel ?? "Staff"} · ${formatDateWib(m.at, true)}`}
-                        </span>
+                        {isAuto ? (
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)] mb-1">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[10.5px] font-semibold text-[var(--text-primary)]">
+                              <Bot className="w-3 h-3" aria-hidden="true" />
+                              Auto-Reply
+                            </span>
+                            <span>Automated · {formatDateWib(m.at, true)}</span>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-[var(--text-muted)] mb-1">
+                            {isMe
+                              ? `You · ${formatDateWib(m.at, true)}`
+                              : `${m.senderName} · ${m.roleLabel ?? "Staff"} · ${formatDateWib(m.at, true)}`}
+                          </span>
+                        )}
                         <div
-                          className={`max-w-[85%] rounded-[var(--radius-lg)] px-3.5 py-2.5 text-[13px] leading-relaxed ${
+                          className={`max-w-[85%] rounded-[var(--radius-lg)] px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words ${
                             isMe
                               ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
-                              : "bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
+                              : isAuto
+                                ? "bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--text-primary)]"
+                                : "bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
                           }`}
                         >
                           {m.text}

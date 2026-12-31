@@ -93,9 +93,10 @@ export interface LiveCustomerNotification {
 export interface LiveCustomerChatMessage {
   id: string;
   threadId?: string;
-  senderType: "customer" | "staff";
+  senderType: "customer" | "staff" | "auto_reply";
   senderDisplayName: string;
-  senderRoleLabel: "Staff" | "Manager" | null;
+  senderRoleLabel: "Staff" | "Manager" | "Automated" | null;
+  isAutoReply?: boolean;
   body: string;
   createdAt: string;
   createdAtWib: string;
@@ -1155,7 +1156,11 @@ export const customerLiveApi = {
     body: string,
     productId: string
   ) =>
-    apiJson<{ thread: LiveCustomerChatThread; message: LiveCustomerChatMessage }>("/chats", {
+    apiJson<{
+      thread: LiveCustomerChatThread;
+      message: LiveCustomerChatMessage;
+      autoReplyMessage?: LiveCustomerChatMessage | null;
+    }>("/chats", {
       method: "POST",
       body: JSON.stringify({ topic: "product_inquiry", productId, body }),
     }),

@@ -4,6 +4,11 @@ import type { Redis } from "ioredis";
 import { z } from "zod";
 import { formatDateWib } from "@aus/shared/utils/format";
 import {
+  computeChatStockStatus,
+  renderChatAutoReplyTemplate,
+  validateChatAutoReplyTemplate,
+} from "@aus/shared/utils/chatAutoReply";
+import {
   MarkNotificationReadSchema,
   NonSequentialIdSchema,
 } from "@aus/shared/contracts/common";
@@ -181,13 +186,14 @@ export async function registerCustomerChatAndNotificationRoutes(
 
     const msgRes = await deps.pool.query<{
       id: string;
-      sender_type: "customer" | "staff";
+      sender_type: "customer" | "staff" | "auto_reply";
       sender_display_name: string;
       sender_role_label: string | null;
+      is_auto_reply: boolean;
       body: string;
       created_at: Date;
     }>(
-      `SELECT id, sender_type, sender_display_name, sender_role_label, body, created_at
+      `SELECT id, sender_type, sender_display_name, sender_role_label, is_auto_reply, body, created_at
        FROM commerce.chat_messages
        WHERE thread_id = $1
        ORDER BY created_at ASC`,
@@ -217,20 +223,25 @@ export async function registerCustomerChatAndNotificationRoutes(
         lastMessageAtWib: formatDateWib(thread.last_message_at, true),
         createdAt: new Date(thread.created_at).toISOString(),
       },
-      messages: msgRes.rows.map((m) => ({
-        id: m.id,
-        senderType: m.sender_type,
-        senderDisplayName: m.sender_display_name,
-        senderRoleLabel:
-          m.sender_type === "staff"
-            ? m.sender_role_label === "Manager"
-              ? "Manager"
-              : "Staff"
-            : null,
-        body: m.body,
-        createdAt: new Date(m.created_at).toISOString(),
-        createdAtWib: formatDateWib(m.created_at, true),
-      })),
+      messages: msgRes.rows.map((m) => {
+        const isAutoReply = Boolean(m.is_auto_reply || m.sender_type === "auto_reply");
+        return {
+          id: m.id,
+          senderType: isAutoReply ? "auto_reply" : m.sender_type,
+          senderDisplayName: isAutoReply ? "Auto-Reply" : m.sender_display_name,
+          senderRoleLabel: isAutoReply
+            ? "Automated"
+            : m.sender_type === "staff"
+              ? m.sender_role_label === "Manager"
+                ? "Manager"
+                : "Staff"
+              : null,
+          isAutoReply,
+          body: m.body,
+          createdAt: new Date(m.created_at).toISOString(),
+          createdAtWib: formatDateWib(m.created_at, true),
+        };
+      }),
     };
   });
 
@@ -273,6 +284,17 @@ export async function registerCustomerChatAndNotificationRoutes(
 
     const client = await deps.pool.connect();
     let createdAt: Date;
+    let autoReplyPayload: {
+      id: string;
+      threadId: string;
+      senderType: "auto_reply";
+      senderDisplayName: "Auto-Reply";
+      senderRoleLabel: "Automated";
+      isAutoReply: true;
+      body: string;
+      createdAt: string;
+      createdAtWib: string;
+    } | null = null;
     try {
       await client.query("BEGIN");
       const tIns = await client.query<{ created_at: Date }>(
@@ -286,10 +308,78 @@ export async function registerCustomerChatAndNotificationRoutes(
 
       await client.query(
         `INSERT INTO commerce.chat_messages (
-           id, thread_id, sender_type, sender_id, sender_display_name, sender_role_label, body
-         ) VALUES ($1,$2,'customer',$3,$4,NULL,$5)`,
+           id, thread_id, sender_type, sender_id, sender_display_name, sender_role_label,
+           is_auto_reply, staff_id, body, created_at
+         ) VALUES ($1,$2,'customer',$3,$4,NULL,FALSE,NULL,$5,clock_timestamp())`,
         [msgId, threadId, user.id, user.full_name, body.body]
       );
+
+      // v1.12.0 Wave 7 (FR-1200-10): Fire once-per-thread Auto-Reply (product override > global default).
+      // Does NOT clear unanswered_since or impersonate human staff.
+      const tplRes = await client.query<{
+        scope: "global" | "product";
+        enabled: boolean;
+        body_template: string;
+      }>(
+        `SELECT scope, enabled, body_template
+         FROM commerce.chat_auto_reply_templates
+         WHERE (scope = 'product' AND product_id = $1) OR scope = 'global'
+         ORDER BY CASE WHEN scope = 'product' THEN 0 ELSE 1 END
+         LIMIT 1`,
+        [linkedProduct.id]
+      );
+      const matchedTpl = tplRes.rows[0];
+      if (matchedTpl && matchedTpl.enabled) {
+        const validated = validateChatAutoReplyTemplate(matchedTpl.body_template, true);
+        if (validated.ok) {
+          const vRes = await client.query<{
+            colorway: string;
+            stock_available: number;
+            low_stock_threshold: number;
+            is_active: boolean;
+          }>(
+            `SELECT colorway, stock_available, low_stock_threshold, is_active
+             FROM commerce.product_variants
+             WHERE product_id = $1 AND is_active = TRUE
+             ORDER BY id ASC`,
+            [linkedProduct.id]
+          );
+          const stockStatus = computeChatStockStatus(
+            vRes.rows.map((v) => ({
+              stockAvailable: Number(v.stock_available),
+              lowStockThreshold: Number(v.low_stock_threshold),
+              isActive: v.is_active,
+            }))
+          );
+          const rendered = renderChatAutoReplyTemplate(validated.normalized, {
+            customerName: user.full_name,
+            productName: linkedProduct.name,
+            colorway: vRes.rows[0]?.colorway ?? null,
+            stockStatus,
+          });
+          const autoMsgId = `chm_${generateNonSequentialId(16)}`;
+          const aIns = await client.query<{ created_at: Date }>(
+            `INSERT INTO commerce.chat_messages (
+               id, thread_id, sender_type, sender_id, sender_display_name, sender_role_label,
+               is_auto_reply, staff_id, body, created_at
+             ) VALUES ($1,$2,'auto_reply','system:auto_reply','Auto-Reply','Automated',TRUE,NULL,$3,clock_timestamp() + INTERVAL '1 millisecond')
+             RETURNING created_at`,
+            [autoMsgId, threadId, rendered]
+          );
+          const autoCreatedAt = aIns.rows[0]!.created_at;
+          autoReplyPayload = {
+            id: autoMsgId,
+            threadId,
+            senderType: "auto_reply",
+            senderDisplayName: "Auto-Reply",
+            senderRoleLabel: "Automated",
+            isAutoReply: true,
+            body: rendered,
+            createdAt: autoCreatedAt.toISOString(),
+            createdAtWib: formatDateWib(autoCreatedAt, true),
+          };
+        }
+      }
 
       await client.query(
         `INSERT INTO commerce.notifications (
@@ -312,12 +402,13 @@ export async function registerCustomerChatAndNotificationRoutes(
       senderType: "customer",
       senderDisplayName: user.full_name,
       senderRoleLabel: null,
+      isAutoReply: false,
       body: body.body,
       createdAt: createdAt.toISOString(),
       createdAtWib: formatDateWib(createdAt, true),
     };
 
-    await Promise.all([
+    const publishJobs: Array<Promise<unknown>> = [
       deps.realtimeBroker.publish(RealtimeChannels.staffChatInbox(), {
         type: "chat_message",
         payload: { threadId, message: messagePayload },
@@ -334,7 +425,22 @@ export async function registerCustomerChatAndNotificationRoutes(
         },
         occurredAt: createdAt.toISOString(),
       }),
-    ]).catch(() => undefined);
+    ];
+    if (autoReplyPayload) {
+      publishJobs.push(
+        deps.realtimeBroker.publish(RealtimeChannels.customerChat(user.id), {
+          type: "chat_message",
+          payload: { threadId, message: autoReplyPayload },
+          occurredAt: autoReplyPayload.createdAt,
+        }),
+        deps.realtimeBroker.publish(RealtimeChannels.staffChatInbox(), {
+          type: "chat_message",
+          payload: { threadId, message: autoReplyPayload },
+          occurredAt: autoReplyPayload.createdAt,
+        })
+      );
+    }
+    await Promise.all(publishJobs).catch(() => undefined);
 
     return reply.status(201).send({
       thread: {
@@ -359,6 +465,7 @@ export async function registerCustomerChatAndNotificationRoutes(
         lastMessageAtWib: formatDateWib(createdAt, true),
       },
       message: messagePayload,
+      autoReplyMessage: autoReplyPayload,
     });
   });
 

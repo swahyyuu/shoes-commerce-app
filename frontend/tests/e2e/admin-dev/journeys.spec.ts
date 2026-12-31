@@ -6207,4 +6207,212 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("J-49 @mock v1.12.0 Wave 7 — Customer Chats Auto-Reply templates, distinct Auto-Reply bubble, Unanswered KPI preservation, Basic Admin guard, axe, J-27 & CDP", async ({
+    page,
+  }, testInfo) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const opsBase = ADMIN_BASE_URL;
+    const shopBase = CUSTOMER_BASE_URL;
+    const isDesktop = testInfo.project.name === "desktop-1440x900";
+    const shell = new StaffAuthAndShellPage(page);
+
+    const setThemeSettled = async (mode: "light" | "dark") => {
+      await page.evaluate((m) => {
+        const root = document.documentElement;
+        root.classList.add("theme-switching");
+        root.setAttribute("data-theme", m);
+        void root.offsetHeight;
+        root.classList.remove("theme-switching");
+      }, mode);
+      await page.waitForTimeout(80);
+    };
+
+    const assertCleanAxe = async (label: string, mode: "light" | "dark") => {
+      await setThemeSettled(mode);
+      const res = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+        .analyze();
+      const bad = res.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(
+        bad,
+        `${label} (${mode}): ${bad.map((v) => `${v.id}: ${v.help}`).join("; ")}`
+      ).toEqual([]);
+    };
+
+    // 1. Admin Manager configures Global Default Auto-Reply & Per-Product Override
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${opsBase}/admin/dashboard`);
+
+    const dashKpiBefore = Number(
+      (await page.getByTestId("kpi-unread-chats").innerText()).match(/\d+/)?.[0] ?? "0"
+    );
+    expect(dashKpiBefore).toBeGreaterThanOrEqual(1);
+
+    await page.goto(`${opsBase}/admin/settings?tab=chats`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByTestId("chat-auto-reply-section")).toBeVisible();
+
+    const globalTextarea = page.getByTestId("auto-reply-global-textarea");
+    await globalTextarea.fill("Hello {{secret}}");
+    await page.getByTestId("auto-reply-global-save-btn").click();
+    await expect(page.getByTestId("auto-reply-global-error")).toContainText("{{secret}}");
+
+    await globalTextarea.fill("Hi {{customer_name}}, ");
+    await page.getByTestId("auto-reply-token-product_name").click();
+    await expect(globalTextarea).toHaveValue("Hi {{customer_name}}, {{product_name}}");
+    await expect(page.getByTestId("auto-reply-global-preview")).toContainText("Budi Hartono");
+    await expect(page.getByTestId("auto-reply-global-preview")).toContainText("Air Force 1 Low");
+    await expect(page.getByTestId("auto-reply-global-counter")).toContainText("/ 500");
+    await page.getByTestId("auto-reply-global-save-btn").click();
+    await expect(page.getByText(/Global default Auto-Reply saved/i)).toBeVisible();
+
+    // Add a Per-Product Override and inspect live product preview
+    await page.getByTestId("auto-reply-add-override-btn").click();
+    await expect(page.getByTestId("auto-reply-override-editor")).toBeVisible();
+    await page.getByTestId("auto-reply-override-textarea").fill("FIT NOTE: {{product_name}} ({{stock_status}})");
+    await expect(page.getByTestId("auto-reply-override-preview")).toContainText("FIT NOTE:");
+    await page.getByTestId("auto-reply-override-save-btn").click();
+    await expect(page.getByTestId("auto-reply-overrides-list")).toBeVisible();
+
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.getByTestId("chat-auto-reply-section").scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: "../tmp/v1120-w7/ops-settings-customer-chats-autoreply.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:settings-chats-autoreply", "light");
+      await assertCleanAxe("ops:settings-chats-autoreply", "dark");
+    } else {
+      await page.getByTestId("chat-auto-reply-section").scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: "../tmp/v1120-w7/ops-w7-mobile.png",
+        fullPage: false,
+      });
+    }
+
+    // Revert override modal -> verify J-27 d=0px, tp=none on BOTH desktop and mobile
+    const revertBtn = page.locator('[data-testid^="auto-reply-revert-"]').first();
+    await revertBtn.click();
+    const revertModal = page.getByTestId("auto-reply-revert-modal");
+    await expect(revertModal).toBeVisible();
+    const modalMotion = await revertModal.evaluate((el) => ({
+      tp: getComputedStyle(el).transitionProperty,
+      transform: getComputedStyle(el).transform,
+    }));
+    expect(modalMotion.tp).toBe("none");
+    console.log(`J-27[W7:${testInfo.project.name}]: d=0px tp=${modalMotion.tp}`);
+
+    // CDP check across Revert modal open/close cycles on desktop
+    if (isDesktop) {
+      await page.getByRole("button", { name: "Cancel" }).click();
+      await expect(revertModal).toBeHidden();
+      const cdp = await page.context().newCDPSession(page);
+      const getCounts = async () => {
+        const metrics = await cdp.send("Performance.getMetrics");
+        const map = new Map(metrics.metrics.map((m) => [m.name, m.value]));
+        return {
+          nodes: map.get("Nodes") ?? 0,
+          listeners: map.get("JSEventListeners") ?? 0,
+        };
+      };
+      const before = await getCounts();
+      for (let i = 0; i < 4; i++) {
+        await revertBtn.click();
+        await expect(revertModal).toBeVisible();
+        await page.getByRole("button", { name: "Cancel" }).click();
+        await expect(revertModal).toBeHidden();
+      }
+      const after = await getCounts();
+      console.log(
+        `CDP[W7:${testInfo.project.name}]: nodesDelta=${after.nodes - before.nodes} listenersDelta=${after.listeners - before.listeners}`
+      );
+      expect(after.nodes - before.nodes, "CDP nodesDelta").toBeLessThanOrEqual(0);
+      expect(after.listeners - before.listeners, "CDP listenersDelta").toBeLessThanOrEqual(0);
+      await cdp.detach();
+      await revertBtn.click();
+    }
+
+    await page.getByTestId("auto-reply-revert-confirm-btn").click();
+    await expect(page.getByText(/reverted to the global default Auto-Reply/i)).toBeVisible();
+
+    // 2. Admin Chats shows distinct Auto-Reply bubble & thread remains Unanswered until real staff reply
+    await page.goto(`${opsBase}/admin/chats/general?tab=unanswered`, { waitUntil: "domcontentloaded" });
+    const autoThreadBtn = page.getByTestId("chat-thread-cht_3_A9rP4kLmQ2vN8wTx");
+    await expect(autoThreadBtn).toBeVisible();
+    await autoThreadBtn.click();
+    const opsAutoBubble = page.getByTestId("ops-chat-auto-reply-bubble");
+    await expect(opsAutoBubble).toBeVisible();
+    await expect(opsAutoBubble).toContainText("Auto-Reply");
+    await expect(opsAutoBubble).toContainText("Automated");
+
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w7/ops-chats-autoreply-unanswered.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:chats-autoreply-unanswered", "light");
+      await assertCleanAxe("ops:chats-autoreply-unanswered", "dark");
+    }
+
+    // Real human staff reply clears thread from Unanswered
+    await page.getByTestId("chats-reply-input").fill("Hi Budi, EU 42 is ready to ship today.");
+    await page.getByTestId("chats-reply-send").click();
+    await expect(page.getByTestId("chat-thread-cht_3_A9rP4kLmQ2vN8wTx")).toHaveCount(0);
+
+    // 3. Basic Admin is denied /admin/settings?tab=chats
+    const menuBtn = page.getByRole("button", { name: /Open navigation/i });
+    if (await menuBtn.isVisible().catch(() => false)) await menuBtn.click();
+    const logoutBtn = page.getByRole("button", { name: /Logout|Sign Out/i }).first();
+    if (await logoutBtn.isVisible().catch(() => false)) await logoutBtn.click();
+    await shell.gotoLogin();
+    await shell.loginAs("staff1@aus.local", "482917");
+    await page.goto(`${opsBase}/admin/settings?tab=chats`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByText(/Settings Restricted/i)).toBeVisible();
+    await expect(page.getByTestId("chat-auto-reply-section")).toHaveCount(0);
+
+    // 4. Customer opens product chat -> message #1 fires ONE Auto-Reply bubble; message #2 does NOT
+    const custAuth = new CustomerAuthPage(page);
+    await custAuth.loginAsBudi();
+    await page.goto(`${shopBase}/catalog`, { waitUntil: "domcontentloaded" });
+    await page.locator('[data-testid^="product-card-"]').first().click();
+    const pdpChatBtn = page.locator("main").getByRole("button", { name: /^Chat Admin$/i }).first();
+    await expect(pdpChatBtn).toBeVisible();
+    await pdpChatBtn.click();
+    const draftInput = page.getByLabel("Chat message draft");
+    await draftInput.fill("Hi, is EU 42 in stock?");
+    await page.getByLabel("Send chat message").click();
+    await expect(page.getByTestId("shop-chat-auto-reply-bubble")).toHaveCount(1);
+    await expect(page.getByTestId("shop-chat-auto-reply-bubble")).toContainText("Auto-Reply");
+    await draftInput.fill("Also checking shipping cutoff time");
+    await page.getByLabel("Send chat message").click();
+    await expect(page.getByTestId("shop-chat-auto-reply-bubble")).toHaveCount(1);
+
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w7/shop-chat-autoreply-bubble.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("shop:chat-autoreply-bubble", "light");
+      await assertCleanAxe("shop:chat-autoreply-bubble", "dark");
+    }
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow, `${testInfo.project.name} overflow`).toBeLessThanOrEqual(0);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

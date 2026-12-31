@@ -17,6 +17,12 @@ import {
 } from "@aus/shared/contracts/common";
 import { generateNonSequentialId } from "@aus/shared/utils/ids";
 import {
+  DEFAULT_CHAT_AUTO_REPLY_BODY,
+  computeChatStockStatus,
+  renderChatAutoReplyTemplate,
+  validateChatAutoReplyTemplate,
+} from "@aus/shared/utils/chatAutoReply";
+import {
   CUSTOMER_CHAT_MESSAGES,
   CUSTOMER_MOCK_PERSONAS,
   CUSTOMER_NOTIFICATIONS,
@@ -602,9 +608,10 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
             setChatMessages(
               detail.messages.map((m) => ({
                 id: m.id,
-                senderRole: m.senderType,
-                senderName: m.senderDisplayName,
-                roleLabel: m.senderRoleLabel ?? undefined,
+                senderRole: m.isAutoReply || m.senderType === "auto_reply" ? "auto_reply" : m.senderType,
+                senderName: m.isAutoReply || m.senderType === "auto_reply" ? "Auto-Reply" : m.senderDisplayName,
+                roleLabel: m.isAutoReply || m.senderType === "auto_reply" ? "Automated" : (m.senderRoleLabel ?? undefined),
+                isAutoReply: Boolean(m.isAutoReply || m.senderType === "auto_reply"),
                 at: m.createdAt,
                 text: m.body,
               }))
@@ -667,14 +674,16 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
         const msg = evt.payload.message as
           | {
               id: string;
-              senderType: "customer" | "staff";
+              senderType: "customer" | "staff" | "auto_reply";
               senderDisplayName: string;
-              senderRoleLabel: "Staff" | "Manager" | null;
+              senderRoleLabel: "Staff" | "Manager" | "Automated" | null;
+              isAutoReply?: boolean;
               body: string;
               createdAt: string;
             }
           | undefined;
         if (msg?.id) {
+          const isAuto = Boolean(msg.isAutoReply || msg.senderType === "auto_reply");
           setChatMessages((prev) =>
             prev.some((m) => m.id === msg.id)
               ? prev
@@ -682,9 +691,10 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
                   ...prev,
                   {
                     id: msg.id,
-                    senderRole: msg.senderType,
-                    senderName: msg.senderDisplayName,
-                    roleLabel: msg.senderRoleLabel ?? undefined,
+                    senderRole: isAuto ? "auto_reply" : msg.senderType,
+                    senderName: isAuto ? "Auto-Reply" : msg.senderDisplayName,
+                    roleLabel: isAuto ? "Automated" : (msg.senderRoleLabel ?? undefined),
+                    isAutoReply: isAuto,
                     at: msg.createdAt,
                     text: msg.body,
                   },
@@ -1350,9 +1360,10 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
             setChatMessages(
               detail.messages.map((m) => ({
                 id: m.id,
-                senderRole: m.senderType,
-                senderName: m.senderDisplayName,
-                roleLabel: m.senderRoleLabel ?? undefined,
+                senderRole: m.isAutoReply || m.senderType === "auto_reply" ? "auto_reply" : m.senderType,
+                senderName: m.isAutoReply || m.senderType === "auto_reply" ? "Auto-Reply" : m.senderDisplayName,
+                roleLabel: m.isAutoReply || m.senderType === "auto_reply" ? "Automated" : (m.senderRoleLabel ?? undefined),
+                isAutoReply: Boolean(m.isAutoReply || m.senderType === "auto_reply"),
                 at: m.createdAt,
                 text: m.body,
               }))
@@ -1385,33 +1396,47 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
           return;
         }
         const req = targetThreadId
-          ? customerLiveApi.sendChatMessage(targetThreadId, trimmed)
+          ? customerLiveApi
+              .sendChatMessage(targetThreadId, trimmed)
+              .then((res) => ({ message: res.message, autoReplyMessage: null }))
           : customerLiveApi.createChat(trimmed, productContext!.id).then((res) => {
               setActiveChatThreadId(res.thread.id);
               setChatThreads((prev) =>
                 prev.some((t) => t.id === res.thread.id) ? prev : [res.thread, ...prev]
               );
               setChatMessages([]);
-              return { message: res.message };
+              return { message: res.message, autoReplyMessage: res.autoReplyMessage ?? null };
             });
         void req
-          .then(({ message }) => {
-            setChatMessages((prev) =>
-              prev.some((m) => m.id === message.id)
-                ? prev
-                : [
-                    ...prev,
-                    {
-                      id: message.id,
-                      senderRole: message.senderType,
-                      senderName: message.senderDisplayName,
-                      roleLabel: message.senderRoleLabel ?? undefined,
-                      at: message.createdAt,
-                      text: message.body,
-                      productContext: productContext?.name,
-                    },
-                  ]
-            );
+          .then(({ message, autoReplyMessage }) => {
+            setChatMessages((prev) => {
+              const next = [...prev];
+              if (!next.some((m) => m.id === message.id)) {
+                next.push({
+                  id: message.id,
+                  senderRole: message.isAutoReply || message.senderType === "auto_reply" ? "auto_reply" : message.senderType,
+                  senderName: message.isAutoReply || message.senderType === "auto_reply" ? "Auto-Reply" : message.senderDisplayName,
+                  roleLabel: message.isAutoReply || message.senderType === "auto_reply" ? "Automated" : (message.senderRoleLabel ?? undefined),
+                  isAutoReply: Boolean(message.isAutoReply || message.senderType === "auto_reply"),
+                  at: message.createdAt,
+                  text: message.body,
+                  productContext: productContext?.name,
+                });
+              }
+              if (autoReplyMessage && !next.some((m) => m.id === autoReplyMessage.id)) {
+                next.push({
+                  id: autoReplyMessage.id,
+                  senderRole: "auto_reply",
+                  senderName: "Auto-Reply",
+                  roleLabel: "Automated",
+                  isAutoReply: true,
+                  at: autoReplyMessage.createdAt,
+                  text: autoReplyMessage.body,
+                  productContext: productContext?.name,
+                });
+              }
+              return next;
+            });
             setChatDraft("");
           })
           .catch(() => undefined);
@@ -1455,9 +1480,37 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
           },
           ...prev,
         ]);
+        const prod = products.find((p) => p.id === productContext.id);
+        const tplCheck = validateChatAutoReplyTemplate(DEFAULT_CHAT_AUTO_REPLY_BODY, true);
+        const batch: ChatMessage[] = [msg];
+        if (tplCheck.ok) {
+          const stockStatus = prod
+            ? computeChatStockStatus(
+                prod.variants.map((v) => ({
+                  stockAvailable: v.stockAvailable,
+                  lowStockThreshold: v.lowStockThreshold,
+                }))
+              )
+            : "In Stock";
+          batch.push({
+            id: `msg_auto_${generateNonSequentialId(16)}`,
+            senderRole: "auto_reply",
+            senderName: "Auto-Reply",
+            roleLabel: "Automated",
+            isAutoReply: true,
+            at: new Date(Date.now() + 1000).toISOString(),
+            text: renderChatAutoReplyTemplate(tplCheck.normalized, {
+              customerName: user?.fullName ?? "Guest",
+              productName: productContext.name,
+              colorway: prod?.variants[0]?.colorway ?? null,
+              stockStatus,
+            }),
+            productContext: productContext.name,
+          });
+        }
         setActiveChatThreadId(targetThreadId);
-        setMockMessagesByThread((prev) => ({ ...prev, [targetThreadId!]: [msg] }));
-        setChatMessages([msg]);
+        setMockMessagesByThread((prev) => ({ ...prev, [targetThreadId!]: batch }));
+        setChatMessages(batch);
         setChatDraft("");
         return;
       }
@@ -1470,7 +1523,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       setChatMessages((prev) => [...prev, msg]);
       setChatDraft("");
     },
-    [liveMode, activeChatThreadId, chatThreads, user?.fullName]
+    [liveMode, activeChatThreadId, chatThreads, products, user?.fullName]
   );
 
   const markNotificationRead = useCallback(

@@ -192,12 +192,41 @@ export interface LiveOpsChatThreadSummary {
 export interface LiveOpsChatMessage {
   id: string;
   threadId?: string;
-  senderType: "customer" | "staff";
+  senderType: "customer" | "staff" | "auto_reply";
   senderDisplayName: string;
   senderRoleLabel: string | null;
+  isAutoReply?: boolean;
+  staffId?: string | null;
   body: string;
   createdAt: string;
   createdAtWib: string;
+}
+
+export interface LiveChatAutoReplyGlobalTemplate {
+  id: string;
+  scope: "global";
+  productId: null;
+  enabled: boolean;
+  bodyTemplate: string;
+  updatedByName: string | null;
+  updatedAt: string;
+  updatedAtWib: string;
+}
+
+export interface LiveChatAutoReplyProductOverride {
+  id: string;
+  scope: "product";
+  productId: string;
+  productName: string;
+  productBrand: string;
+  productImage: string | null;
+  sampleColorway: string | null;
+  stockStatus: "In Stock" | "Low Stock" | "Out of Stock";
+  enabled: boolean;
+  bodyTemplate: string;
+  updatedByName: string | null;
+  updatedAt: string;
+  updatedAtWib: string;
 }
 
 export interface LivePiiGrant {
@@ -1936,6 +1965,46 @@ export const opsLiveApi = {
       typedConfirmationToken,
       body: JSON.stringify({ ...settings, typedConfirmationToken }),
     }),
+  getChatAutoReplyTemplates: () =>
+    opsJson<{
+      globalTemplate: LiveChatAutoReplyGlobalTemplate | null;
+      productOverrides: LiveChatAutoReplyProductOverride[];
+    }>("/chats/auto-reply-templates"),
+  saveGlobalChatAutoReplyTemplate: (payload: { enabled: boolean; bodyTemplate: string }) =>
+    opsJson<{ template: LiveChatAutoReplyGlobalTemplate }>("/chats/auto-reply-templates/global", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  createProductChatAutoReplyTemplate: (payload: {
+    productId: string;
+    enabled: boolean;
+    bodyTemplate: string;
+  }) =>
+    opsJson<{ template: LiveChatAutoReplyProductOverride }>(
+      "/chats/auto-reply-templates/products",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+  updateProductChatAutoReplyTemplate: (
+    productId: string,
+    payload: { enabled: boolean; bodyTemplate: string }
+  ) =>
+    opsJson<{ template: LiveChatAutoReplyProductOverride }>(
+      `/chats/auto-reply-templates/products/${encodeURIComponent(productId)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      }
+    ),
+  deleteProductChatAutoReplyTemplate: (productId: string) =>
+    opsJson<{ deleted: true; revertedTo: "global" }>(
+      `/chats/auto-reply-templates/products/${encodeURIComponent(productId)}`,
+      {
+        method: "DELETE",
+      }
+    ),
   exportChatsCsv: async () => {
     const res = await fetch(`${getOpsApiBase()}/chats/export`, {
       method: "GET",

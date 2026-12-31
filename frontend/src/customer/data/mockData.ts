@@ -219,9 +219,10 @@ export interface ReturnExchangeRequest {
 
 export interface ChatMessage {
   id: string;
-  senderRole: "customer" | "staff";
+  senderRole: "customer" | "staff" | "auto_reply";
   senderName: string;
   roleLabel?: string;
+  isAutoReply?: boolean;
   at: string;
   text: string;
   productContext?: string;

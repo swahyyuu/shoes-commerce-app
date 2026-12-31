@@ -442,7 +442,9 @@ export function DashboardPage() {
         const st = t.status as string;
         if (st === "resolved" || st === "closed") return false;
         const last = t.messages.at(-1);
-        return last ? last.senderRole === "customer" : t.unreadCount > 0 || st === "open";
+        return last
+          ? last.senderRole === "customer" || last.senderRole === "auto_reply" || Boolean(last.isAutoReply)
+          : t.unreadCount > 0 || st === "open";
       }).length;
   const topProducts = liveMode ? (liveOverview?.topProducts ?? []) : ANALYTICS_TOP_PRODUCTS;
   const topUnitsMax = topProducts[0]?.units ?? 1;

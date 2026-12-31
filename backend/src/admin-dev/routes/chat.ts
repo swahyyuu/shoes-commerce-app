@@ -3,6 +3,11 @@ import type { Pool } from "pg";
 import { z } from "zod";
 import { formatDateWib } from "@aus/shared/utils/format";
 import {
+  CHAT_AUTO_REPLY_MAX_LENGTH,
+  computeChatStockStatus,
+  validateChatAutoReplyTemplate,
+} from "@aus/shared/utils/chatAutoReply";
+import {
   AppError,
   buildProductPath,
   escapeLike,
@@ -58,6 +63,28 @@ const ChatSettingsSchema = z.object({
   requireProductContext: z.boolean(),
   greetingMessage: z.string().trim().min(1).max(300),
 });
+
+const AutoReplyGlobalSchema = z.object({
+  enabled: z.boolean(),
+  bodyTemplate: z.string().max(CHAT_AUTO_REPLY_MAX_LENGTH + 50),
+});
+
+const AutoReplyProductCreateSchema = z.object({
+  productId: z.string().trim().min(1).max(64),
+  enabled: z.boolean(),
+  bodyTemplate: z.string().max(CHAT_AUTO_REPLY_MAX_LENGTH + 50),
+});
+
+function assertValidAutoReplyBody(rawBody: string, enabled: boolean): string {
+  const checked = validateChatAutoReplyTemplate(rawBody, enabled);
+  if (!checked.ok) {
+    throw new AppError(422, "INVALID_AUTO_REPLY_TEMPLATE", checked.error, {
+      field: "bodyTemplate",
+      ...(checked.invalidTokens ? { invalidTokens: checked.invalidTokens } : {}),
+    });
+  }
+  return checked.normalized;
+}
 
 const CreateOpsChatSchema = z.object({
   customerId: z.string().trim().min(1).max(64),
@@ -289,6 +316,323 @@ export async function registerOpsChatRoutes(
     };
   });
 
+  // v1.12.0 Wave 7 (FR-1200-10): Product-specific Auto-Reply templates (Admin Manager + Developer RBAC)
+  app.get("/api/ops/chats/auto-reply-templates", async (req, reply) => {
+    await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["admin_manager", "developer"],
+    });
+
+    const res = await deps.pool.query<{
+      id: string;
+      scope: "global" | "product";
+      product_id: string | null;
+      enabled: boolean;
+      body_template: string;
+      updated_by_staff_id: string | null;
+      updated_by_name: string | null;
+      updated_at: Date;
+      product_name: string | null;
+      product_brand: string | null;
+      product_image: string | null;
+    }>(
+      `SELECT
+         t.id, t.scope, t.product_id, t.enabled, t.body_template,
+         t.updated_by_staff_id, sa.full_name AS updated_by_name, t.updated_at,
+         p.name AS product_name, p.brand AS product_brand,
+         p.images_json->>0 AS product_image
+       FROM commerce.chat_auto_reply_templates t
+       LEFT JOIN auth_staff.staff_accounts sa ON sa.id = t.updated_by_staff_id
+       LEFT JOIN commerce.products p ON p.id = t.product_id
+       ORDER BY t.scope ASC, COALESCE(p.name, '') ASC`
+    );
+
+    const productIds = res.rows
+      .filter((r) => r.scope === "product" && r.product_id)
+      .map((r) => r.product_id!);
+    const variantMap = new Map<
+      string,
+      Array<{ colorway: string; stockAvailable: number; lowStockThreshold: number; isActive: boolean }>
+    >();
+    if (productIds.length > 0) {
+      const vRes = await deps.pool.query<{
+        product_id: string;
+        colorway: string;
+        stock_available: number;
+        low_stock_threshold: number;
+        is_active: boolean;
+      }>(
+        `SELECT product_id, colorway, stock_available, low_stock_threshold, is_active
+         FROM commerce.product_variants
+         WHERE product_id = ANY($1::text[]) AND is_active = TRUE
+         ORDER BY id ASC`,
+        [productIds]
+      );
+      for (const v of vRes.rows) {
+        const list = variantMap.get(v.product_id) ?? [];
+        list.push({
+          colorway: v.colorway,
+          stockAvailable: Number(v.stock_available),
+          lowStockThreshold: Number(v.low_stock_threshold),
+          isActive: v.is_active,
+        });
+        variantMap.set(v.product_id, list);
+      }
+    }
+
+    const globalRow = res.rows.find((r) => r.scope === "global") ?? null;
+    const productOverrides = res.rows
+      .filter((r) => r.scope === "product" && r.product_id)
+      .map((r) => {
+        const vars = variantMap.get(r.product_id!) ?? [];
+        return {
+          id: r.id,
+          scope: "product" as const,
+          productId: r.product_id!,
+          productName: r.product_name ?? "Unknown Product",
+          productBrand: r.product_brand ?? "",
+          productImage: r.product_image,
+          sampleColorway: vars[0]?.colorway ?? null,
+          stockStatus: computeChatStockStatus(vars),
+          enabled: r.enabled,
+          bodyTemplate: r.body_template,
+          updatedByName: r.updated_by_name,
+          updatedAt: new Date(r.updated_at).toISOString(),
+          updatedAtWib: formatDateWib(r.updated_at, true),
+        };
+      });
+
+    return {
+      globalTemplate: globalRow
+        ? {
+            id: globalRow.id,
+            scope: "global" as const,
+            productId: null,
+            enabled: globalRow.enabled,
+            bodyTemplate: globalRow.body_template,
+            updatedByName: globalRow.updated_by_name,
+            updatedAt: new Date(globalRow.updated_at).toISOString(),
+            updatedAtWib: formatDateWib(globalRow.updated_at, true),
+          }
+        : null,
+      productOverrides,
+    };
+  });
+
+  app.put("/api/ops/chats/auto-reply-templates/global", async (req, reply) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["admin_manager", "developer"],
+    });
+    const body = parseOrThrow(AutoReplyGlobalSchema, req.body);
+    const normalizedBody = assertValidAutoReplyBody(body.bodyTemplate, body.enabled);
+
+    const existingRes = await deps.pool.query<{ id: string; enabled: boolean }>(
+      "SELECT id, enabled FROM commerce.chat_auto_reply_templates WHERE scope = 'global' LIMIT 1"
+    );
+    const existing = existingRes.rows[0] ?? null;
+    const id = existing?.id ?? `cat_${generateNonSequentialId(16)}`;
+
+    const upRes = await deps.pool.query<{ id: string; updated_at: Date }>(
+      `INSERT INTO commerce.chat_auto_reply_templates (
+         id, scope, product_id, enabled, body_template, updated_by_staff_id, updated_at
+       ) VALUES ($1, 'global', NULL, $2, $3, $4, NOW())
+       ON CONFLICT (scope) WHERE scope = 'global'
+       DO UPDATE SET
+         enabled = EXCLUDED.enabled,
+         body_template = EXCLUDED.body_template,
+         updated_by_staff_id = EXCLUDED.updated_by_staff_id,
+         updated_at = NOW()
+       RETURNING id, updated_at`,
+      [id, body.enabled, normalizedBody, staff.id]
+    );
+    const saved = upRes.rows[0]!;
+
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "CHAT_AUTO_REPLY_UPDATED",
+      targetType: "chat_auto_reply_template",
+      targetId: saved.id,
+      beforeJson: existing ? { scope: "global", productId: null, enabled: existing.enabled } : null,
+      afterJson: {
+        scope: "global",
+        productId: null,
+        enabled: body.enabled,
+        bodyLength: normalizedBody.length,
+      },
+      ipSummary: summarizeIp(req.ip),
+    });
+
+    return {
+      template: {
+        id: saved.id,
+        scope: "global" as const,
+        productId: null,
+        enabled: body.enabled,
+        bodyTemplate: normalizedBody,
+        updatedByName: staff.full_name,
+        updatedAt: new Date(saved.updated_at).toISOString(),
+        updatedAtWib: formatDateWib(saved.updated_at, true),
+      },
+    };
+  });
+
+  const upsertProductAutoReply = async (
+    req: import("fastify").FastifyRequest,
+    reply: import("fastify").FastifyReply,
+    productId: string,
+    rawBody: { enabled: boolean; bodyTemplate: string },
+    createdStatus: 200 | 201
+  ) => {
+    const { staff } = await deps.realm.requireStaffSession(req, reply, {
+      allowedRoles: ["admin_manager", "developer"],
+    });
+    const normalizedBody = assertValidAutoReplyBody(rawBody.bodyTemplate, rawBody.enabled);
+
+    const productRes = await deps.pool.query<{
+      id: string;
+      name: string;
+      brand: string;
+      image: string | null;
+    }>(
+      `SELECT id, name, brand, images_json->>0 AS image
+       FROM commerce.products
+       WHERE id = $1 AND deleted_at IS NULL
+       LIMIT 1`,
+      [productId]
+    );
+    const product = productRes.rows[0];
+    if (!product) {
+      throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found.");
+    }
+
+    const existingRes = await deps.pool.query<{ id: string; enabled: boolean }>(
+      "SELECT id, enabled FROM commerce.chat_auto_reply_templates WHERE scope = 'product' AND product_id = $1 LIMIT 1",
+      [product.id]
+    );
+    const existing = existingRes.rows[0] ?? null;
+    const id = existing?.id ?? `cat_${generateNonSequentialId(16)}`;
+
+    const upRes = await deps.pool.query<{ id: string; updated_at: Date }>(
+      `INSERT INTO commerce.chat_auto_reply_templates (
+         id, scope, product_id, enabled, body_template, updated_by_staff_id, updated_at
+       ) VALUES ($1, 'product', $2, $3, $4, $5, NOW())
+       ON CONFLICT (product_id) WHERE scope = 'product'
+       DO UPDATE SET
+         enabled = EXCLUDED.enabled,
+         body_template = EXCLUDED.body_template,
+         updated_by_staff_id = EXCLUDED.updated_by_staff_id,
+         updated_at = NOW()
+       RETURNING id, updated_at`,
+      [id, product.id, rawBody.enabled, normalizedBody, staff.id]
+    );
+    const saved = upRes.rows[0]!;
+
+    const varsRes = await deps.pool.query<{
+      colorway: string;
+      stock_available: number;
+      low_stock_threshold: number;
+      is_active: boolean;
+    }>(
+      `SELECT colorway, stock_available, low_stock_threshold, is_active
+       FROM commerce.product_variants
+       WHERE product_id = $1 AND is_active = TRUE
+       ORDER BY id ASC`,
+      [product.id]
+    );
+    const vars = varsRes.rows.map((v) => ({
+      colorway: v.colorway,
+      stockAvailable: Number(v.stock_available),
+      lowStockThreshold: Number(v.low_stock_threshold),
+      isActive: v.is_active,
+    }));
+
+    await appendAuditLog(deps.pool, {
+      actorId: staff.id,
+      actorRole: staff.role,
+      eventType: "CHAT_AUTO_REPLY_UPDATED",
+      targetType: "chat_auto_reply_template",
+      targetId: saved.id,
+      beforeJson: existing
+        ? { scope: "product", productId: product.id, enabled: existing.enabled }
+        : null,
+      afterJson: {
+        scope: "product",
+        productId: product.id,
+        enabled: rawBody.enabled,
+        bodyLength: normalizedBody.length,
+      },
+      ipSummary: summarizeIp(req.ip),
+    });
+
+    const statusCode = existing ? 200 : createdStatus;
+    return reply.status(statusCode).send({
+      template: {
+        id: saved.id,
+        scope: "product" as const,
+        productId: product.id,
+        productName: product.name,
+        productBrand: product.brand,
+        productImage: product.image,
+        sampleColorway: vars[0]?.colorway ?? null,
+        stockStatus: computeChatStockStatus(vars),
+        enabled: rawBody.enabled,
+        bodyTemplate: normalizedBody,
+        updatedByName: staff.full_name,
+        updatedAt: new Date(saved.updated_at).toISOString(),
+        updatedAtWib: formatDateWib(saved.updated_at, true),
+      },
+    });
+  };
+
+  app.post("/api/ops/chats/auto-reply-templates/products", async (req, reply) => {
+    const body = parseOrThrow(AutoReplyProductCreateSchema, req.body);
+    return upsertProductAutoReply(req, reply, body.productId, body, 201);
+  });
+
+  app.put<{ Params: { productId: string } }>(
+    "/api/ops/chats/auto-reply-templates/products/:productId",
+    async (req, reply) => {
+      const body = parseOrThrow(AutoReplyGlobalSchema, req.body);
+      return upsertProductAutoReply(req, reply, req.params.productId, body, 200);
+    }
+  );
+
+  app.delete<{ Params: { productId: string } }>(
+    "/api/ops/chats/auto-reply-templates/products/:productId",
+    async (req, reply) => {
+      const { staff } = await deps.realm.requireStaffSession(req, reply, {
+        allowedRoles: ["admin_manager", "developer"],
+      });
+      const delRes = await deps.pool.query<{ id: string; enabled: boolean }>(
+        `DELETE FROM commerce.chat_auto_reply_templates
+         WHERE scope = 'product' AND product_id = $1
+         RETURNING id, enabled`,
+        [req.params.productId]
+      );
+      const removed = delRes.rows[0];
+      if (!removed) {
+        throw new AppError(404, "TEMPLATE_NOT_FOUND", "Product Auto-Reply override not found.");
+      }
+
+      await appendAuditLog(deps.pool, {
+        actorId: staff.id,
+        actorRole: staff.role,
+        eventType: "CHAT_AUTO_REPLY_DELETED",
+        targetType: "chat_auto_reply_template",
+        targetId: removed.id,
+        beforeJson: {
+          scope: "product",
+          productId: req.params.productId,
+          enabled: removed.enabled,
+        },
+        afterJson: { revertedTo: "global" },
+        ipSummary: summarizeIp(req.ip),
+      });
+
+      return { deleted: true, revertedTo: "global" };
+    }
+  );
+
   app.get("/api/ops/chats/export", async (req, reply) => {
     const { staff } = await deps.realm.requireStaffSession(req, reply);
     const res = await deps.pool.query<{
@@ -495,13 +839,15 @@ export async function registerOpsChatRoutes(
 
     const msgRes = await deps.pool.query<{
       id: string;
-      sender_type: "customer" | "staff";
+      sender_type: "customer" | "staff" | "auto_reply";
       sender_display_name: string;
       sender_role_label: string | null;
+      is_auto_reply: boolean;
+      staff_id: string | null;
       body: string;
       created_at: Date;
     }>(
-      `SELECT id, sender_type, sender_display_name, sender_role_label, body, created_at
+      `SELECT id, sender_type, sender_display_name, sender_role_label, is_auto_reply, staff_id, body, created_at
        FROM commerce.chat_messages
        WHERE thread_id = $1
        ORDER BY created_at ASC`,
@@ -510,9 +856,11 @@ export async function registerOpsChatRoutes(
 
     const lastMsg = msgRes.rows.at(-1);
     const isUnanswered =
-      Boolean(thread.unanswered_since) ||
-      (lastMsg?.sender_type === "customer" &&
-        (thread.status === "open" || thread.status === "waiting_customer"));
+      thread.status !== "resolved" &&
+      thread.status !== "closed" &&
+      (Boolean(thread.unanswered_since) ||
+        ((lastMsg?.sender_type === "customer" || lastMsg?.sender_type === "auto_reply") &&
+          (thread.status === "open" || thread.status === "waiting_customer")));
 
     return {
       thread: {
@@ -545,6 +893,8 @@ export async function registerOpsChatRoutes(
         senderType: m.sender_type,
         senderDisplayName: m.sender_display_name,
         senderRoleLabel: m.sender_role_label,
+        isAutoReply: Boolean(m.is_auto_reply || m.sender_type === "auto_reply"),
+        staffId: m.staff_id,
         body: m.body,
         createdAt: new Date(m.created_at).toISOString(),
         createdAtWib: formatDateWib(m.created_at, true),
@@ -644,8 +994,9 @@ export async function registerOpsChatRoutes(
 
         const mIns = await client.query<{ created_at: Date }>(
           `INSERT INTO commerce.chat_messages (
-             id, thread_id, sender_type, sender_id, sender_display_name, sender_role_label, body
-           ) VALUES ($1,$2,'staff',$3,$4,$5,$6)
+             id, thread_id, sender_type, sender_id, sender_display_name, sender_role_label,
+             is_auto_reply, staff_id, body, created_at
+           ) VALUES ($1,$2,'staff',$3,$4,$5,FALSE,$3,$6,clock_timestamp())
            RETURNING created_at`,
           [msgId, thread.id, staff.id, staff.full_name, roleLabel, body.body]
         );

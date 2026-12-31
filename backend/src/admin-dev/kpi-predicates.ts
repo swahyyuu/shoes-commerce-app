@@ -47,8 +47,9 @@ export function outOfStockVariantSql(productAlias = "p", variantAlias = "pv"): s
 /**
  * Unread/unanswered customer chat threads in the General Inbox (excludes Focus Mode threads,
  * matching /admin/chats/general Unanswered tab 1:1).
+ * Auto-Reply messages do NOT answer a thread; only a human staff reply clears it.
  * Requires LATERAL alias `lastMsgAlias` exposing `(id, sender_type)`.
  */
 export function unreadGeneralChatSql(threadAlias = "ct", lastMsgAlias = "lm"): string {
-  return `${threadAlias}.focus_staff_id IS NULL AND ${threadAlias}.status NOT IN ('resolved', 'closed') AND (${threadAlias}.unanswered_since IS NOT NULL OR ${lastMsgAlias}.sender_type = 'customer' OR (${lastMsgAlias}.id IS NULL AND ${threadAlias}.status = 'open'))`;
+  return `${threadAlias}.focus_staff_id IS NULL AND ${threadAlias}.status NOT IN ('resolved', 'closed') AND (${threadAlias}.unanswered_since IS NOT NULL OR ${lastMsgAlias}.sender_type IN ('customer', 'auto_reply') OR (${lastMsgAlias}.id IS NULL AND ${threadAlias}.status = 'open'))`;
 }

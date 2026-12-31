@@ -22,6 +22,7 @@ import {
 } from "@common/components/States";
 import { CourierLogo } from "@common/components/CourierLogo";
 import { CourierExternalApiSection } from "../components/CourierExternalApiSection";
+import { ChatAutoReplySection } from "../components/ChatAutoReplySection";
 import { formatDateWib, formatIdr } from "@common/format";
 import {
   alphaInputProps,
@@ -2231,7 +2232,8 @@ export function AdminSettingsPage() {
       </div>
 
       {activeTab === "chats" && (
-        <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-4 max-w-[760px]">
+        <div className="space-y-4">
+          <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-4 max-w-[760px]">
           <div>
             <h2 className="text-[15px] font-bold">Customer Chats Configuration</h2>
             <p className="text-[12px] text-[var(--text-muted)]">
@@ -2300,7 +2302,10 @@ export function AdminSettingsPage() {
           >
             Save Chat Settings
           </button>
-        </section>
+          </section>
+
+          <ChatAutoReplySection onToast={(msg) => setToast(msg)} onError={setErrorMsg} />
+        </div>
       )}
 
       {activeTab === "couriers" && (

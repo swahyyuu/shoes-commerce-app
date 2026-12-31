@@ -757,8 +757,17 @@ export function OpsProvider({ children }: { children: ReactNode }) {
                   ? [
                       {
                         id: `last_${t.id}`,
-                        senderRole: t.lastSenderType === "staff" ? "staff" : "customer",
-                        senderName: t.lastSenderName ?? t.customerName,
+                        senderRole:
+                          t.lastSenderType === "auto_reply"
+                            ? "auto_reply"
+                            : t.lastSenderType === "staff"
+                              ? "staff"
+                              : "customer",
+                        senderName:
+                          t.lastSenderType === "auto_reply"
+                            ? "Auto-Reply"
+                            : (t.lastSenderName ?? t.customerName),
+                        isAutoReply: t.lastSenderType === "auto_reply",
                         at: t.lastMessageAt,
                         text: t.lastMessage,
                       },
