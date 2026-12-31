@@ -1,4 +1,12 @@
 import type { OrderStatus, PiiAccessScope, StaffRole } from "@aus/shared/contracts/common";
+import type {
+  PaymentGatewayDto,
+  PaymentImpactPreviewDto,
+  PaymentManualAccountDto,
+  PaymentOverviewDto,
+  PaymentWebhookEventDto,
+  TripleConfirmPayload,
+} from "@aus/shared/contracts/payments";
 import { toQueryString } from "@common/utils/http";
 
 /**
@@ -2319,6 +2327,156 @@ export const opsLiveApi = {
       method: "PATCH",
       body: JSON.stringify({ status }),
     }),
+  // v1.12.0 Wave 8: Payment Gateways & Methods Console
+  getPaymentsOverview: () => opsJson<PaymentOverviewDto>("/payments/overview"),
+  getPaymentWebhooks: (params?: { provider?: string; status?: string; limit?: number; offset?: number }) => {
+    const qs = toQueryString({
+      provider: params?.provider,
+      status: params?.status,
+      limit: params?.limit,
+      offset: params?.offset,
+    });
+    return opsJson<{ events: PaymentWebhookEventDto[]; total: number }>(`/payments/webhooks${qs}`);
+  },
+  getPaymentImpactPreview: (kind: "gateway" | "channel" | "account", id: string) =>
+    opsJson<PaymentImpactPreviewDto>(`/payments/impact/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`),
+  createPaymentGateway: (payload: {
+    code: string;
+    displayName: string;
+    providerType: "api" | "manual";
+    priority: number;
+    providerHost?: string | null;
+    description?: string;
+  }) =>
+    opsJson<{ gateway: PaymentGatewayDto }>("/payments/gateways", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updatePaymentGateway: (
+    id: string,
+    payload: {
+      displayName?: string;
+      priority?: number;
+      providerHost?: string | null;
+      description?: string;
+      mappings?: Array<{
+        channelId: string;
+        providerChannelCode?: string | null;
+        feePercent?: number;
+        feeFlatIdr?: number;
+        priorityOverride?: number | null;
+      }>;
+    }
+  ) =>
+    opsJson<{ gateway: PaymentGatewayDto }>(`/payments/gateways/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  applyPaymentGatewayChanges: (id: string) =>
+    opsJson<{ gateway: PaymentGatewayDto }>(
+      `/payments/gateways/${encodeURIComponent(id)}/apply-changes`,
+      { method: "POST" }
+    ),
+  activatePaymentGateway: (id: string) =>
+    opsJson<{ gateway: PaymentGatewayDto }>(
+      `/payments/gateways/${encodeURIComponent(id)}/activate`,
+      { method: "POST" }
+    ),
+  deactivatePaymentGateway: (id: string, payload: TripleConfirmPayload) =>
+    opsJson<{ gateway: PaymentGatewayDto }>(
+      `/payments/gateways/${encodeURIComponent(id)}/deactivate`,
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
+  softDeletePaymentGateway: (id: string, payload: TripleConfirmPayload) =>
+    opsJson<{ gateway: PaymentGatewayDto }>(
+      `/payments/gateways/${encodeURIComponent(id)}/soft-delete`,
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
+  restorePaymentGateway: (id: string) =>
+    opsJson<{ gateway: PaymentGatewayDto }>(
+      `/payments/gateways/${encodeURIComponent(id)}/restore`,
+      { method: "POST" }
+    ),
+  enableGatewayChannel: (gatewayId: string, channelId: string) =>
+    opsJson<{ ok: true }>(
+      `/payments/gateways/${encodeURIComponent(gatewayId)}/channels/${encodeURIComponent(channelId)}/enable`,
+      { method: "POST" }
+    ),
+  deactivateGatewayChannel: (gatewayId: string, channelId: string, payload: TripleConfirmPayload) =>
+    opsJson<{ ok: true }>(
+      `/payments/gateways/${encodeURIComponent(gatewayId)}/channels/${encodeURIComponent(channelId)}/deactivate`,
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
+  activatePaymentChannel: (channelId: string) =>
+    opsJson<{ ok: true }>(`/payments/channels/${encodeURIComponent(channelId)}/activate`, {
+      method: "POST",
+    }),
+  deactivatePaymentChannel: (channelId: string, payload: TripleConfirmPayload) =>
+    opsJson<{ ok: true }>(`/payments/channels/${encodeURIComponent(channelId)}/deactivate`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  softDeletePaymentChannel: (channelId: string, payload: TripleConfirmPayload) =>
+    opsJson<{ ok: true }>(`/payments/channels/${encodeURIComponent(channelId)}/soft-delete`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  restorePaymentChannel: (channelId: string) =>
+    opsJson<{ ok: true }>(`/payments/channels/${encodeURIComponent(channelId)}/restore`, {
+      method: "POST",
+    }),
+  createManualBankAccount: (
+    gatewayId: string,
+    payload: {
+      bankName: string;
+      accountHolder: string;
+      accountNumber: string;
+      slaMinutesMin: number;
+      slaMinutesMax: number;
+    }
+  ) =>
+    opsJson<{ account: PaymentManualAccountDto }>(
+      `/payments/gateways/${encodeURIComponent(gatewayId)}/accounts`,
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
+  updateManualBankAccount: (
+    gatewayId: string,
+    accountId: string,
+    payload: {
+      bankName?: string;
+      accountHolder?: string;
+      accountNumber?: string;
+      slaMinutesMin?: number;
+      slaMinutesMax?: number;
+    }
+  ) =>
+    opsJson<{ account: PaymentManualAccountDto }>(
+      `/payments/gateways/${encodeURIComponent(gatewayId)}/accounts/${encodeURIComponent(accountId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) }
+    ),
+  deactivateManualBankAccount: (
+    gatewayId: string,
+    accountId: string,
+    payload: TripleConfirmPayload
+  ) =>
+    opsJson<{ account: PaymentManualAccountDto }>(
+      `/payments/gateways/${encodeURIComponent(gatewayId)}/accounts/${encodeURIComponent(accountId)}/deactivate`,
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
+  softDeleteManualBankAccount: (
+    gatewayId: string,
+    accountId: string,
+    payload: TripleConfirmPayload
+  ) =>
+    opsJson<{ account: PaymentManualAccountDto }>(
+      `/payments/gateways/${encodeURIComponent(gatewayId)}/accounts/${encodeURIComponent(accountId)}/soft-delete`,
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
+  restoreManualBankAccount: (gatewayId: string, accountId: string) =>
+    opsJson<{ account: PaymentManualAccountDto }>(
+      `/payments/gateways/${encodeURIComponent(gatewayId)}/accounts/${encodeURIComponent(accountId)}/restore`,
+      { method: "POST" }
+    ),
 };
 
 /**

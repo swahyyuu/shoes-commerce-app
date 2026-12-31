@@ -167,12 +167,12 @@ describe("v1.12.0 Wave 7: Migration 033, Customer Chats Product-Specific Auto-Re
     }
   });
 
-  it("applies Migration 033 2x idempotently (count:33) and enforces least-privilege DB grants", async () => {
+  it("applies Migration 033 2x idempotently (count:34) and enforces least-privilege DB grants", async () => {
     const first = await runMigrations(env);
     const second = await runMigrations(env);
     expect(first).toContain("033_v1120_chat_auto_reply_templates.sql");
-    expect(first.length).toBe(33);
-    expect(second.length).toBe(33);
+    expect(first.length).toBe(34);
+    expect(second.length).toBe(34);
 
     // Customer role can SELECT but CANNOT INSERT/UPDATE/DELETE templates
     const custSelect = await customerDb.query(

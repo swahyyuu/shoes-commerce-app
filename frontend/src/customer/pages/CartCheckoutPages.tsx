@@ -34,6 +34,7 @@ import {
   type PaymentChannel,
   type PaymentMethod,
 } from "@aus/shared/contracts/common";
+import type { StorePaymentGroupDto } from "@aus/shared/contracts/payments";
 import { getPriceDisplay } from "@aus/shared/utils/format";
 import {
   ApiErrorBanner,
@@ -84,6 +85,122 @@ const EWALLET_OPTIONS: Array<{ id: PaymentChannel; label: string }> = [
   { id: "ovo", label: "OVO" },
   { id: "dana", label: "DANA" },
 ];
+
+const DEFAULT_STORE_PAYMENT_GROUPS: StorePaymentGroupDto[] = [
+  {
+    groupCode: "bank_transfer",
+    groupLabel: "Bank Transfer / Virtual Account",
+    channels: BANK_VA_OPTIONS.map((b, i) => ({
+      channelCode: b.id,
+      label: b.label,
+      description: `${b.label} Virtual Account`,
+      minOrderIdr: 10000,
+      maxOrderIdr: 500000000,
+      sortOrder: 10 + i,
+    })),
+  },
+  {
+    groupCode: "qris",
+    groupLabel: "QRIS",
+    channels: [
+      {
+        channelCode: "qris",
+        label: "QRIS",
+        description: "Scan one instant QR code from any supported banking or e-wallet app.",
+        minOrderIdr: 1000,
+        maxOrderIdr: 10000000,
+        sortOrder: 20,
+      },
+    ],
+  },
+  {
+    groupCode: "ewallet",
+    groupLabel: "E-Wallet",
+    channels: EWALLET_OPTIONS.map((w, i) => ({
+      channelCode: w.id,
+      label: w.label,
+      description: `Instant approval via ${w.label}`,
+      minOrderIdr: 1000,
+      maxOrderIdr: 20000000,
+      sortOrder: 30 + i,
+    })),
+  },
+  {
+    groupCode: "card",
+    groupLabel: "Credit / Debit Card",
+    channels: [
+      { channelCode: "visa", label: "Visa", description: "Tokenized Visa", minOrderIdr: 10000, maxOrderIdr: 500000000, sortOrder: 40 },
+      { channelCode: "mastercard", label: "Mastercard", description: "Tokenized Mastercard", minOrderIdr: 10000, maxOrderIdr: 500000000, sortOrder: 41 },
+      { channelCode: "jcb", label: "JCB", description: "Tokenized JCB", minOrderIdr: 10000, maxOrderIdr: 500000000, sortOrder: 42 },
+    ],
+  },
+];
+
+function readMockStorePaymentGroups(): StorePaymentGroupDto[] {
+  try {
+    const raw = window.localStorage.getItem("aus_mock_payments_v1");
+    if (!raw) return DEFAULT_STORE_PAYMENT_GROUPS;
+    const parsed = JSON.parse(raw) as {
+      gateways?: Array<{
+        status: string;
+        isActive: boolean;
+        deletedAt: string | null;
+        priority: number;
+        mappings?: Array<{ channelId: string; isEnabled: boolean }>;
+      }>;
+      channels?: Array<{
+        id: string;
+        channelCode: string;
+        groupCode: StorePaymentGroupDto["groupCode"];
+        groupLabel: string;
+        label: string;
+        description: string | null;
+        isActive: boolean;
+        deletedAt: string | null;
+        minOrderIdr: number;
+        maxOrderIdr: number | null;
+        sortOrder: number;
+      }>;
+    };
+    if (!Array.isArray(parsed.gateways) || !Array.isArray(parsed.channels)) {
+      return DEFAULT_STORE_PAYMENT_GROUPS;
+    }
+    const activeGws = parsed.gateways.filter(
+      (g) => g.status === "active" && g.isActive && !g.deletedAt
+    );
+    const byGroup = new Map<StorePaymentGroupDto["groupCode"], StorePaymentGroupDto>();
+    const seenCodes = new Set<string>();
+    for (const ch of parsed.channels) {
+      if (!ch.isActive || ch.deletedAt || seenCodes.has(ch.channelCode)) continue;
+      const hasGw = activeGws.some((g) =>
+        (g.mappings ?? []).some((m) => m.channelId === ch.id && m.isEnabled)
+      );
+      if (!hasGw) continue;
+      seenCodes.add(ch.channelCode);
+      const grp = byGroup.get(ch.groupCode) ?? {
+        groupCode: ch.groupCode,
+        groupLabel: ch.groupLabel,
+        channels: [],
+      };
+      grp.channels.push({
+        channelCode: ch.channelCode,
+        label: ch.label,
+        description: ch.description,
+        minOrderIdr: ch.minOrderIdr,
+        maxOrderIdr: ch.maxOrderIdr,
+        sortOrder: ch.sortOrder,
+      });
+      byGroup.set(ch.groupCode, grp);
+    }
+    const order: StorePaymentGroupDto["groupCode"][] = ["bank_transfer", "qris", "ewallet", "card"];
+    return order
+      .map((code) => byGroup.get(code))
+      .filter((g): g is StorePaymentGroupDto => Boolean(g && g.channels.length > 0))
+      .map((g) => ({ ...g, channels: g.channels.sort((a, b) => a.sortOrder - b.sortOrder) }));
+  } catch {
+    return DEFAULT_STORE_PAYMENT_GROUPS;
+  }
+}
 
 function PaymentMethodIcon({ method }: { method: PaymentMethod }) {
   switch (method) {
@@ -1688,6 +1805,102 @@ export function CheckoutPage() {
     derivePaymentMethodFromChannel(checkoutDraft.paymentChannel) ??
     "ewallet";
 
+  const [storePaymentGroups, setStorePaymentGroups] = useState<StorePaymentGroupDto[]>(() =>
+    liveMode ? DEFAULT_STORE_PAYMENT_GROUPS : readMockStorePaymentGroups()
+  );
+
+  useEffect(() => {
+    let active = true;
+    if (!liveMode) {
+      setStorePaymentGroups(readMockStorePaymentGroups());
+      return;
+    }
+    customerLiveApi
+      .getPaymentMethods()
+      .then((res) => {
+        if (active && Array.isArray(res.groups) && res.groups.length > 0) {
+          setStorePaymentGroups(res.groups);
+        }
+      })
+      .catch(() => {
+        // Keep safe defaults on transient network failure so checkout stays usable
+      });
+    return () => {
+      active = false;
+    };
+  }, [liveMode]);
+
+  const activePaymentMethods = useMemo(
+    () =>
+      PAYMENT_METHODS.filter((pm) =>
+        storePaymentGroups.some((g) => g.groupCode === pm.value && g.channels.length > 0)
+      ),
+    [storePaymentGroups]
+  );
+
+  const activeBankOptions = useMemo(() => {
+    const grp = storePaymentGroups.find((g) => g.groupCode === "bank_transfer");
+    if (!grp) return [];
+    const seen = new Set<string>();
+    return grp.channels
+      .filter((ch) => {
+        if (seen.has(ch.channelCode)) return false;
+        seen.add(ch.channelCode);
+        return true;
+      })
+      .map((ch) => ({ id: ch.channelCode as PaymentChannel, label: ch.label }));
+  }, [storePaymentGroups]);
+
+  const activeEwalletOptions = useMemo(() => {
+    const grp = storePaymentGroups.find((g) => g.groupCode === "ewallet");
+    if (!grp) return [];
+    const seen = new Set<string>();
+    return grp.channels
+      .filter((ch) => {
+        if (seen.has(ch.channelCode)) return false;
+        seen.add(ch.channelCode);
+        return true;
+      })
+      .map((ch) => ({ id: ch.channelCode as PaymentChannel, label: ch.label }));
+  }, [storePaymentGroups]);
+
+  // Auto-clear invalid selection when an admin disables the currently selected method or sub-channel
+  useEffect(() => {
+    if (activePaymentMethods.length === 0) return;
+    const methodStillValid = activePaymentMethods.some((m) => m.value === selectedMethod);
+    if (!methodStillValid) {
+      const fallback = activePaymentMethods[0]!.value;
+      const fallbackChannel =
+        fallback === "bank_transfer"
+          ? activeBankOptions[0]?.id ?? "va_bca"
+          : fallback === "ewallet"
+            ? activeEwalletOptions[0]?.id ?? "gopay"
+            : defaultChannelForPaymentMethod(fallback);
+      updateCheckoutDraft({ paymentMethod: fallback, paymentChannel: fallbackChannel });
+      return;
+    }
+    if (
+      selectedMethod === "bank_transfer" &&
+      activeBankOptions.length > 0 &&
+      !activeBankOptions.some((b) => b.id === checkoutDraft.paymentChannel)
+    ) {
+      updateCheckoutDraft({ paymentChannel: activeBankOptions[0]!.id });
+    } else if (
+      selectedMethod === "ewallet" &&
+      activeEwalletOptions.length > 0 &&
+      !activeEwalletOptions.some((w) => w.id === checkoutDraft.paymentChannel)
+    ) {
+      updateCheckoutDraft({ paymentChannel: activeEwalletOptions[0]!.id });
+    }
+  }, [
+    activePaymentMethods,
+    activeBankOptions,
+    activeEwalletOptions,
+    selectedMethod,
+    checkoutDraft.paymentChannel,
+    updateCheckoutDraft,
+  ]);
+
   const activeAddress =
     addresses.find((a) => a.id === checkoutDraft.addressId) ??
     addresses.find((a) => a.isDefault) ??
@@ -2239,7 +2452,7 @@ export function CheckoutPage() {
                   data-testid="payment-method-radiogroup"
                   className="grid grid-cols-1 sm:grid-cols-2 gap-3"
                 >
-                  {PAYMENT_METHODS.map((pm) => {
+                  {activePaymentMethods.map((pm) => {
                     const checked = selectedMethod === pm.value;
                     return (
                       <button
@@ -2275,19 +2488,20 @@ export function CheckoutPage() {
                   })}
                 </div>
 
-                {selectedMethod === "bank_transfer" && (
+                {selectedMethod === "bank_transfer" && activeBankOptions.length > 0 && (
                   <div className="space-y-2 pt-1">
                     <p className="text-[12px] font-semibold text-[var(--text-secondary)]">
                       Choose Virtual Account Bank
                     </p>
                     <div className="flex flex-wrap gap-2">
-                      {BANK_VA_OPTIONS.map((bank) => {
+                      {activeBankOptions.map((bank) => {
                         const active = checkoutDraft.paymentChannel === bank.id;
                         return (
                           <button
                             key={bank.id}
                             type="button"
                             aria-pressed={active}
+                            data-testid={`payment-channel-${bank.id}`}
                             onClick={() => updateCheckoutDraft({ paymentChannel: bank.id })}
                             className={`h-8 px-3 rounded-full border text-[12px] font-semibold cursor-pointer ${
                               active
@@ -2303,19 +2517,20 @@ export function CheckoutPage() {
                   </div>
                 )}
 
-                {selectedMethod === "ewallet" && (
+                {selectedMethod === "ewallet" && activeEwalletOptions.length > 0 && (
                   <div className="space-y-2 pt-1">
                     <p className="text-[12px] font-semibold text-[var(--text-secondary)]">
                       Choose E-Wallet Provider
                     </p>
                     <div className="flex flex-wrap gap-2">
-                      {EWALLET_OPTIONS.map((wallet) => {
+                      {activeEwalletOptions.map((wallet) => {
                         const active = checkoutDraft.paymentChannel === wallet.id;
                         return (
                           <button
                             key={wallet.id}
                             type="button"
                             aria-pressed={active}
+                            data-testid={`payment-channel-${wallet.id}`}
                             onClick={() => updateCheckoutDraft({ paymentChannel: wallet.id })}
                             className={`h-8 px-3 rounded-full border text-[12px] font-semibold cursor-pointer ${
                               active

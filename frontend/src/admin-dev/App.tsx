@@ -64,6 +64,11 @@ const AdminCouriersPage = lazy(() =>
     default: m.AdminCouriersPage,
   }))
 );
+const AdminPaymentsPage = lazy(() =>
+  import("./pages/AdminPaymentsPage").then((m) => ({
+    default: m.AdminPaymentsPage,
+  }))
+);
 const AdminChatsPage = lazy(() =>
   import("./pages/AdminChatsPage").then((m) => ({
     default: m.AdminChatsPage,
@@ -226,6 +231,7 @@ export function App() {
                     <Route path="/admin/returns/:returnCode" element={<AdminReturnDetailPage />} />
                     <Route path="/admin/coupons" element={<AdminCouponsPage />} />
                     <Route path="/admin/couriers" element={<AdminCouriersPage />} />
+                    <Route path="/admin/payments" element={<AdminPaymentsPage />} />
                     <Route path="/admin/chats" element={<AdminChatsPage section="general" />} />
                     <Route path="/admin/chats/general" element={<AdminChatsPage section="general" />} />
                     <Route path="/admin/chats/focus" element={<AdminChatsPage section="focus" />} />

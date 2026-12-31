@@ -1713,3 +1713,390 @@ export const ANALYTICS_COUPON_IMPACT = [
   { label: "With Coupon", aovIdr: 1090000, orders: 248 },
   { label: "No Coupon", aovIdr: 860000, orders: 346 },
 ];
+
+// --- v1.12.0 Wave 8: Payment Gateways & Methods @mock seed & localStorage helpers ---
+import type {
+  PaymentChannelDto,
+  PaymentChannelGroupCode,
+  PaymentGatewayDto,
+  PaymentOverviewDto,
+  StorePaymentGroupDto,
+} from "@aus/shared/contracts/payments";
+
+export const MOCK_PAYMENTS_STORAGE_KEY = "aus_mock_payments_v1";
+
+export function createInitialMockPaymentsOverview(): PaymentOverviewDto {
+  const now = new Date().toISOString();
+  const baseChannels: Array<Omit<PaymentChannelDto, "activeGatewayCount" | "primaryGatewayCode" | "primaryGatewayName" | "primaryFeePercent" | "primaryFeeFlatIdr" | "checkoutVisible" | "updatedAt">> = [
+    { id: "pch_va_bca", groupCode: "bank_transfer", groupLabel: "Bank Transfer / Virtual Account", channelCode: "va_bca", label: "BCA", description: "BCA Virtual Account auto-verification", isActive: true, minOrderIdr: 10000, maxOrderIdr: 500000000, sortOrder: 10, deletedAt: null },
+    { id: "pch_va_bni", groupCode: "bank_transfer", groupLabel: "Bank Transfer / Virtual Account", channelCode: "va_bni", label: "BNI", description: "BNI Virtual Account auto-verification", isActive: true, minOrderIdr: 10000, maxOrderIdr: 500000000, sortOrder: 11, deletedAt: null },
+    { id: "pch_va_bri", groupCode: "bank_transfer", groupLabel: "Bank Transfer / Virtual Account", channelCode: "va_bri", label: "BRI", description: "BRI Virtual Account auto-verification", isActive: true, minOrderIdr: 10000, maxOrderIdr: 500000000, sortOrder: 12, deletedAt: null },
+    { id: "pch_va_mandiri", groupCode: "bank_transfer", groupLabel: "Bank Transfer / Virtual Account", channelCode: "va_mandiri", label: "Mandiri", description: "Mandiri Bill / Virtual Account", isActive: true, minOrderIdr: 10000, maxOrderIdr: 500000000, sortOrder: 13, deletedAt: null },
+    { id: "pch_va_permata", groupCode: "bank_transfer", groupLabel: "Bank Transfer / Virtual Account", channelCode: "va_permata", label: "Permata", description: "Permata Virtual Account auto-verification", isActive: true, minOrderIdr: 10000, maxOrderIdr: 500000000, sortOrder: 14, deletedAt: null },
+    { id: "pch_qris", groupCode: "qris", groupLabel: "QRIS", channelCode: "qris", label: "QRIS", description: "Instant QR code from any supported banking or e-wallet app", isActive: true, minOrderIdr: 1000, maxOrderIdr: 10000000, sortOrder: 20, deletedAt: null },
+    { id: "pch_gopay", groupCode: "ewallet", groupLabel: "E-Wallet", channelCode: "gopay", label: "GoPay", description: "Instant approval via GoPay", isActive: true, minOrderIdr: 1000, maxOrderIdr: 20000000, sortOrder: 30, deletedAt: null },
+    { id: "pch_ovo", groupCode: "ewallet", groupLabel: "E-Wallet", channelCode: "ovo", label: "OVO", description: "Instant approval via OVO", isActive: true, minOrderIdr: 1000, maxOrderIdr: 20000000, sortOrder: 31, deletedAt: null },
+    { id: "pch_dana", groupCode: "ewallet", groupLabel: "E-Wallet", channelCode: "dana", label: "DANA", description: "Instant approval via DANA", isActive: true, minOrderIdr: 1000, maxOrderIdr: 20000000, sortOrder: 32, deletedAt: null },
+    { id: "pch_visa", groupCode: "card", groupLabel: "Credit / Debit Card", channelCode: "visa", label: "Visa", description: "Tokenized Visa credit or debit card", isActive: true, minOrderIdr: 10000, maxOrderIdr: 500000000, sortOrder: 40, deletedAt: null },
+    { id: "pch_mastercard", groupCode: "card", groupLabel: "Credit / Debit Card", channelCode: "mastercard", label: "Mastercard", description: "Tokenized Mastercard credit or debit card", isActive: true, minOrderIdr: 10000, maxOrderIdr: 500000000, sortOrder: 41, deletedAt: null },
+    { id: "pch_jcb", groupCode: "card", groupLabel: "Credit / Debit Card", channelCode: "jcb", label: "JCB", description: "Tokenized JCB credit or debit card", isActive: true, minOrderIdr: 10000, maxOrderIdr: 500000000, sortOrder: 42, deletedAt: null },
+    { id: "pch_shopeepay", groupCode: "ewallet", groupLabel: "E-Wallet", channelCode: "shopeepay", label: "ShopeePay", description: "ShopeePay instant e-wallet", isActive: false, minOrderIdr: 1000, maxOrderIdr: 20000000, sortOrder: 33, deletedAt: null },
+    { id: "pch_linkaja", groupCode: "ewallet", groupLabel: "E-Wallet", channelCode: "linkaja", label: "LinkAja", description: "LinkAja e-wallet", isActive: false, minOrderIdr: 1000, maxOrderIdr: 20000000, sortOrder: 34, deletedAt: null },
+    { id: "pch_kredivo", groupCode: "paylater", groupLabel: "PayLater", channelCode: "kredivo", label: "Kredivo", description: "Buy now pay later installment via Kredivo", isActive: false, minOrderIdr: 50000, maxOrderIdr: 30000000, sortOrder: 50, deletedAt: null },
+    { id: "pch_akulaku", groupCode: "paylater", groupLabel: "PayLater", channelCode: "akulaku", label: "Akulaku", description: "Buy now pay later installment via Akulaku", isActive: false, minOrderIdr: 50000, maxOrderIdr: 25000000, sortOrder: 51, deletedAt: null },
+    { id: "pch_alfamart", groupCode: "retail", groupLabel: "Retail Outlets", channelCode: "alfamart", label: "Alfamart", description: "Over-the-counter payment at Alfamart", isActive: false, minOrderIdr: 10000, maxOrderIdr: 5000000, sortOrder: 60, deletedAt: null },
+    { id: "pch_indomaret", groupCode: "retail", groupLabel: "Retail Outlets", channelCode: "indomaret", label: "Indomaret", description: "Over-the-counter payment at Indomaret", isActive: false, minOrderIdr: 10000, maxOrderIdr: 5000000, sortOrder: 61, deletedAt: null },
+    { id: "pch_direct_bca", groupCode: "manual_bank", groupLabel: "Direct Bank Transfer", channelCode: "direct_bca_manual", label: "BCA Direct Transfer", description: "Manual offline transfer to BCA corporate account", isActive: false, minOrderIdr: 10000, maxOrderIdr: 500000000, sortOrder: 70, deletedAt: null },
+    { id: "pch_direct_mandiri", groupCode: "manual_bank", groupLabel: "Direct Bank Transfer", channelCode: "direct_mandiri_manual", label: "Mandiri Direct Transfer", description: "Manual offline transfer to Mandiri corporate account", isActive: false, minOrderIdr: 10000, maxOrderIdr: 500000000, sortOrder: 71, deletedAt: null },
+  ];
+
+  const byId = new Map(baseChannels.map((c) => [c.id, c]));
+  const mkMap = (
+    gatewayId: string,
+    channelId: string,
+    providerChannelCode: string,
+    feePercent: number,
+    feeFlatIdr: number,
+    isEnabled: boolean
+  ) => {
+    const ch = byId.get(channelId)!;
+    return {
+      gatewayId,
+      channelId,
+      channelCode: ch.channelCode,
+      groupCode: ch.groupCode,
+      groupLabel: ch.groupLabel,
+      label: ch.label,
+      description: ch.description,
+      channelIsActive: ch.isActive,
+      channelDeletedAt: ch.deletedAt,
+      providerChannelCode,
+      feePercent,
+      feeFlatIdr,
+      isEnabled,
+      priorityOverride: null,
+      minOrderIdr: ch.minOrderIdr,
+      maxOrderIdr: ch.maxOrderIdr,
+      sortOrder: ch.sortOrder,
+    };
+  };
+
+  const gateways: PaymentGatewayDto[] = [
+    {
+      id: "pgw_midtrans",
+      code: "midtrans",
+      displayName: "Midtrans",
+      providerType: "api",
+      status: "active",
+      apiEnabled: false,
+      priority: 1,
+      providerHost: "https://api.midtrans.com",
+      description: "Primary gateway for Virtual Accounts, QRIS, E-Wallets, and Credit Cards.",
+      webhookPath: "/api/webhooks/payments/midtrans",
+      hasApiKey: false,
+      apiKeyLast4: null,
+      hasClientKey: false,
+      clientKeyLast4: null,
+      hasWebhookSecret: false,
+      webhookSecretLast4: null,
+      unpublishedChanges: null,
+      lastTestStatus: null,
+      lastTestLatencyMs: null,
+      lastTestAt: null,
+      isActive: true,
+      deletedAt: null,
+      approvedByStaffId: null,
+      approvedAt: now,
+      updatedAt: now,
+      mappings: [
+        mkMap("pgw_midtrans", "pch_va_bca", "bca_va", 0, 4000, true),
+        mkMap("pgw_midtrans", "pch_va_bni", "bni_va", 0, 4000, true),
+        mkMap("pgw_midtrans", "pch_va_bri", "bri_va", 0, 4000, true),
+        mkMap("pgw_midtrans", "pch_va_mandiri", "echannel", 0, 4000, true),
+        mkMap("pgw_midtrans", "pch_va_permata", "permata_va", 0, 4000, true),
+        mkMap("pgw_midtrans", "pch_qris", "qris", 0.7, 0, true),
+        mkMap("pgw_midtrans", "pch_gopay", "gopay", 2.0, 0, true),
+        mkMap("pgw_midtrans", "pch_ovo", "ovo", 1.5, 0, true),
+        mkMap("pgw_midtrans", "pch_dana", "dana", 1.5, 0, true),
+        mkMap("pgw_midtrans", "pch_visa", "credit_card", 2.9, 2000, true),
+        mkMap("pgw_midtrans", "pch_mastercard", "credit_card", 2.9, 2000, true),
+        mkMap("pgw_midtrans", "pch_jcb", "credit_card", 2.9, 2000, true),
+        mkMap("pgw_midtrans", "pch_shopeepay", "shopeepay", 2.0, 0, false),
+        mkMap("pgw_midtrans", "pch_linkaja", "linkaja", 1.5, 0, false),
+      ],
+      manualAccounts: [],
+    },
+    {
+      id: "pgw_xendit",
+      code: "xendit",
+      displayName: "Xendit",
+      providerType: "api",
+      status: "active",
+      apiEnabled: false,
+      priority: 2,
+      providerHost: "https://api.xendit.co",
+      description: "Secondary failover gateway for Virtual Accounts, E-Wallets, retail outlets, and PayLater.",
+      webhookPath: "/api/webhooks/payments/xendit",
+      hasApiKey: false,
+      apiKeyLast4: null,
+      hasClientKey: false,
+      clientKeyLast4: null,
+      hasWebhookSecret: false,
+      webhookSecretLast4: null,
+      unpublishedChanges: null,
+      lastTestStatus: null,
+      lastTestLatencyMs: null,
+      lastTestAt: null,
+      isActive: true,
+      deletedAt: null,
+      approvedByStaffId: null,
+      approvedAt: now,
+      updatedAt: now,
+      mappings: [
+        mkMap("pgw_xendit", "pch_va_bca", "BCA", 0, 3800, true),
+        mkMap("pgw_xendit", "pch_va_bni", "BNI", 0, 3800, true),
+        mkMap("pgw_xendit", "pch_va_bri", "BRI", 0, 3800, true),
+        mkMap("pgw_xendit", "pch_va_mandiri", "MANDIRI", 0, 3800, true),
+        mkMap("pgw_xendit", "pch_va_permata", "PERMATA", 0, 3800, true),
+        mkMap("pgw_xendit", "pch_qris", "QRIS", 0.7, 0, true),
+        mkMap("pgw_xendit", "pch_ovo", "OVO", 1.5, 0, true),
+        mkMap("pgw_xendit", "pch_dana", "DANA", 1.5, 0, true),
+        mkMap("pgw_xendit", "pch_shopeepay", "SHOPEEPAY", 1.5, 0, false),
+        mkMap("pgw_xendit", "pch_kredivo", "KREDIVO", 2.5, 0, false),
+        mkMap("pgw_xendit", "pch_akulaku", "AKULAKU", 2.5, 0, false),
+        mkMap("pgw_xendit", "pch_alfamart", "ALFAMART", 0, 2500, false),
+        mkMap("pgw_xendit", "pch_indomaret", "INDOMARET", 0, 2500, false),
+      ],
+      manualAccounts: [],
+    },
+    {
+      id: "pgw_manual_bank",
+      code: "manual_bank",
+      displayName: "Direct Bank Transfer",
+      providerType: "manual",
+      status: "active",
+      apiEnabled: false,
+      priority: 3,
+      providerHost: null,
+      description: "Manual offline transfer with proof of payment upload reviewed by finance team.",
+      webhookPath: "/api/webhooks/payments/manual_bank",
+      hasApiKey: false,
+      apiKeyLast4: null,
+      hasClientKey: false,
+      clientKeyLast4: null,
+      hasWebhookSecret: false,
+      webhookSecretLast4: null,
+      unpublishedChanges: null,
+      lastTestStatus: null,
+      lastTestLatencyMs: null,
+      lastTestAt: null,
+      isActive: true,
+      deletedAt: null,
+      approvedByStaffId: null,
+      approvedAt: now,
+      updatedAt: now,
+      mappings: [
+        mkMap("pgw_manual_bank", "pch_direct_bca", "DIRECT_BCA", 0, 0, false),
+        mkMap("pgw_manual_bank", "pch_direct_mandiri", "DIRECT_MANDIRI", 0, 0, false),
+      ],
+      manualAccounts: [
+        {
+          id: "pma_bca_01",
+          gatewayId: "pgw_manual_bank",
+          bankName: "Bank Central Asia (BCA)",
+          accountHolder: "PT Alpha Universal Sneakers",
+          accountNumberMasked: "••••8812",
+          slaMinutesMin: 10,
+          slaMinutesMax: 20,
+          isActive: true,
+          deletedAt: null,
+          updatedAt: now,
+        },
+        {
+          id: "pma_mandiri_01",
+          gatewayId: "pgw_manual_bank",
+          bankName: "Bank Mandiri",
+          accountHolder: "PT Alpha Universal Sneakers",
+          accountNumberMasked: "••••4518",
+          slaMinutesMin: 10,
+          slaMinutesMax: 20,
+          isActive: true,
+          deletedAt: null,
+          updatedAt: now,
+        },
+      ],
+    },
+    {
+      id: "pgw_doku",
+      code: "doku",
+      displayName: "DOKU",
+      providerType: "api",
+      status: "inactive",
+      apiEnabled: false,
+      priority: 10,
+      providerHost: "https://api.doku.com",
+      description: "Backup payment gateway. Currently disabled until setup is completed.",
+      webhookPath: "/api/webhooks/payments/doku",
+      hasApiKey: false,
+      apiKeyLast4: null,
+      hasClientKey: false,
+      clientKeyLast4: null,
+      hasWebhookSecret: false,
+      webhookSecretLast4: null,
+      unpublishedChanges: null,
+      lastTestStatus: null,
+      lastTestLatencyMs: null,
+      lastTestAt: null,
+      isActive: false,
+      deletedAt: null,
+      approvedByStaffId: null,
+      approvedAt: null,
+      updatedAt: now,
+      mappings: [
+        mkMap("pgw_doku", "pch_va_bca", "VIRTUAL_ACCOUNT_BCA", 2.8, 2000, false),
+        mkMap("pgw_doku", "pch_va_mandiri", "VIRTUAL_ACCOUNT_BANK_MANDIRI", 2.8, 2000, false),
+        mkMap("pgw_doku", "pch_qris", "QRIS", 0.7, 0, false),
+        mkMap("pgw_doku", "pch_visa", "CREDIT_CARD", 2.8, 2000, false),
+        mkMap("pgw_doku", "pch_mastercard", "CREDIT_CARD", 2.8, 2000, false),
+        mkMap("pgw_doku", "pch_alfamart", "ONLINE_TO_OFFLINE_ALFA", 0, 2500, false),
+        mkMap("pgw_doku", "pch_indomaret", "ONLINE_TO_OFFLINE_INDOMARET", 0, 2500, false),
+      ],
+      manualAccounts: [],
+    },
+  ];
+
+  const channels: PaymentChannelDto[] = baseChannels.map((c) => ({
+    ...c,
+    updatedAt: now,
+    activeGatewayCount: 0,
+    primaryGatewayCode: null,
+    primaryGatewayName: null,
+    primaryFeePercent: 0,
+    primaryFeeFlatIdr: 0,
+    checkoutVisible: false,
+  }));
+
+  return recomputeMockPaymentsOverview({
+    kpis: {
+      activeGatewaysCount: 3,
+      activeApiCount: 2,
+      activeManualCount: 1,
+      enabledChannelsCount: 12,
+      enabledChannelGroupsSummary: "VA, QRIS, E-Wallet, Cards",
+      successRate30d: null,
+      totalTransactions30d: 0,
+      webhookEvents24h: 0,
+      webhookOkRate24h: null,
+      webhookStatusLabel: "No Events Yet",
+    },
+    metadata: {
+      primaryGateway: "Midtrans (Primary)",
+      backupFailover: "Xendit (Failover)",
+      baseCurrency: "IDR (Rp)",
+      settlementRule: "T+1 Daily Auto-Disbursal",
+    },
+    gateways,
+    channels,
+    settlementRule: {
+      id: "psr_default_idr",
+      baseCurrency: "IDR",
+      settlementCycleDays: 1,
+      settlementLabel: "T+1 Daily Auto-Disbursal",
+      cutoffHourWib: 23,
+      feeBearer: "merchant",
+      updatedAt: now,
+    },
+  });
+}
+
+export function recomputeMockPaymentsOverview(ov: PaymentOverviewDto): PaymentOverviewDto {
+  const activeGws = ov.gateways
+    .filter((g) => g.status === "active" && g.isActive && !g.deletedAt)
+    .sort((a, b) => a.priority - b.priority);
+
+  const channels: PaymentChannelDto[] = ov.channels.map((ch) => {
+    const linked = activeGws
+      .map((gw) => {
+        const m = gw.mappings.find((mp) => mp.channelId === ch.id && mp.isEnabled);
+        return m ? { gw, m } : null;
+      })
+      .filter((x): x is { gw: PaymentGatewayDto; m: PaymentGatewayDto["mappings"][number] } => Boolean(x))
+      .sort((a, b) => (a.m.priorityOverride ?? a.gw.priority) - (b.m.priorityOverride ?? b.gw.priority));
+    const primary = linked[0];
+    return {
+      ...ch,
+      activeGatewayCount: linked.length,
+      primaryGatewayCode: primary?.gw.code ?? null,
+      primaryGatewayName: primary?.gw.displayName ?? null,
+      primaryFeePercent: primary?.m.feePercent ?? 0,
+      primaryFeeFlatIdr: primary?.m.feeFlatIdr ?? 0,
+      checkoutVisible: ch.isActive && !ch.deletedAt && linked.length > 0,
+    };
+  });
+
+  const visible = channels.filter((c) => c.checkoutVisible);
+  const shortLabels: Record<PaymentChannelGroupCode, string> = {
+    bank_transfer: "VA",
+    qris: "QRIS",
+    ewallet: "E-Wallet",
+    card: "Cards",
+    paylater: "PayLater",
+    retail: "Retail",
+    manual_bank: "Manual",
+  };
+  const groupSummary = Array.from(new Set(visible.map((c) => shortLabels[c.groupCode]))).join(", ") || "None active";
+  const primaryGw = activeGws[0];
+  const backupGw = activeGws.find((g) => g.id !== primaryGw?.id && g.providerType === "api");
+
+  return {
+    ...ov,
+    gateways: [...ov.gateways].sort((a, b) => Number(Boolean(a.deletedAt)) - Number(Boolean(b.deletedAt)) || a.priority - b.priority),
+    channels,
+    kpis: {
+      ...ov.kpis,
+      activeGatewaysCount: activeGws.length,
+      activeApiCount: activeGws.filter((g) => g.providerType === "api").length,
+      activeManualCount: activeGws.filter((g) => g.providerType === "manual").length,
+      enabledChannelsCount: visible.length,
+      enabledChannelGroupsSummary: groupSummary,
+    },
+    metadata: {
+      primaryGateway: primaryGw ? `${primaryGw.displayName} (Primary)` : "None",
+      backupFailover: backupGw ? `${backupGw.displayName} (Failover)` : "None configured",
+      baseCurrency: `${ov.settlementRule.baseCurrency} (Rp)`,
+      settlementRule: ov.settlementRule.settlementLabel,
+    },
+  };
+}
+
+export function deriveStorePaymentGroupsFromOverview(ov: PaymentOverviewDto): StorePaymentGroupDto[] {
+  const order: PaymentChannelGroupCode[] = [
+    "bank_transfer",
+    "qris",
+    "ewallet",
+    "card",
+    "paylater",
+    "retail",
+    "manual_bank",
+  ];
+  const byGroup = new Map<PaymentChannelGroupCode, StorePaymentGroupDto>();
+  for (const ch of ov.channels.filter((c) => c.checkoutVisible)) {
+    let g = byGroup.get(ch.groupCode);
+    if (!g) {
+      g = { groupCode: ch.groupCode, groupLabel: ch.groupLabel, channels: [] };
+      byGroup.set(ch.groupCode, g);
+    }
+    g.channels.push({
+      channelCode: ch.channelCode,
+      label: ch.label,
+      description: ch.description,
+      minOrderIdr: ch.minOrderIdr,
+      maxOrderIdr: ch.maxOrderIdr,
+      sortOrder: ch.sortOrder,
+    });
+  }
+  return order
+    .map((code) => byGroup.get(code))
+    .filter((g): g is StorePaymentGroupDto => Boolean(g && g.channels.length > 0))
+    .map((g) => ({ ...g, channels: g.channels.sort((a, b) => a.sortOrder - b.sortOrder) }));
+}

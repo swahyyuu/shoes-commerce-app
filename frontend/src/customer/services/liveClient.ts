@@ -1,6 +1,7 @@
 import type { Product } from "@aus/shared/contracts/catalog";
 import type { Courier } from "@aus/shared/contracts/checkout";
 import type { OrderStatus, PaymentChannel, PaymentMethod, ReviewTopic } from "@aus/shared/contracts/common";
+import type { StorePaymentGroupDto } from "@aus/shared/contracts/payments";
 import { toQueryString } from "@common/utils/http";
 
 /**
@@ -1169,6 +1170,12 @@ export const customerLiveApi = {
       method: "POST",
       body: JSON.stringify({ body }),
     }),
+  getPaymentMethods: (totalIdr?: number) => {
+    const qs = totalIdr !== undefined ? `?totalIdr=${Math.max(0, Math.round(totalIdr))}` : "";
+    return apiJson<{ groups: StorePaymentGroupDto[]; activeChannelCount: number }>(
+      `/payment-methods${qs}`
+    );
+  },
 };
 
 /**

@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  CreditCard,
   ExternalLink,
   FileSpreadsheet,
   History,
@@ -96,6 +97,12 @@ const NAV_GROUPS: NavGroup[] = [
         label: "Couriers",
         to: "/admin/couriers",
         icon: Truck,
+        roles: ["ordinary_admin", "admin_manager", "developer"],
+      },
+      {
+        label: "Payment Gateways",
+        to: "/admin/payments",
+        icon: CreditCard,
         roles: ["ordinary_admin", "admin_manager", "developer"],
       },
       {
@@ -251,8 +258,7 @@ const NAV_GROUPS: NavGroup[] = [
       {
         label: "Tax & Fees",
         to: "/dev/fees",
-        icon: Percent,
-        roles: ["developer"],
+        icon: Percent, roles: ["developer"],
       },
       {
         label: "PII Requests",
@@ -260,20 +266,14 @@ const NAV_GROUPS: NavGroup[] = [
         icon: Lock,
         roles: ["admin_manager"],
       },
-      {
-        label: "PII Vault",
-        to: "/dev/customers",
-        icon: Lock,
-        roles: ["developer"],
-        allowWithPiiGrant: true,
-      },
+      { label: "PII Vault", to: "/dev/customers", icon: Lock, roles: ["developer"], allowWithPiiGrant: true },
     ],
   },
 ];
-
 function isRouteActive(pathname: string, to: string): boolean {
   return (
     pathname === to ||
+    (to === "/admin/payments" && pathname.startsWith("/admin/payments/")) ||
     (to === "/admin/orders" && pathname.startsWith("/admin/orders/")) ||
     (to === "/admin/returns" && pathname.startsWith("/admin/returns/")) ||
     (to === "/admin/chats" && pathname.startsWith("/admin/chats/")) ||

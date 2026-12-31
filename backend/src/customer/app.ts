@@ -27,6 +27,7 @@ import { registerCartCheckoutRoutes } from "./routes/cart-checkout.js";
 import { registerOrdersReviewsReturnsRoutes } from "./routes/orders-reviews-returns.js";
 import { registerHelpRoutes } from "./routes/help.js";
 import { registerCustomerChatAndNotificationRoutes } from "./routes/chat-notifications.js";
+import { registerStorePaymentMethodsRoutes } from "./routes/payment-methods.js";
 
 export interface BuildCustomerAppOptions {
   env: AppEnv;
@@ -192,6 +193,7 @@ export async function buildCustomerApp(
     allowedOrigins,
     rateLimiter,
   });
+  await registerStorePaymentMethodsRoutes(app, { pool });
 
   const close = async () => {
     await app.close();

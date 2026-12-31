@@ -6415,4 +6415,292 @@ test.describe("Admin/Dev Console Journeys (J-07 to J-10)", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("J-50 @mock v1.12.0 Wave 8 — /admin/payments Gateways console, 6 mockup fixes, 3-step Triple Confirm, E1 Unpublished changes, Manual Accounts, Basic Admin read-only, Checkout Step 3 sync, J-27 d=0px tp=none, axe & CDP", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(90_000);
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const opsBase = ADMIN_BASE_URL;
+    const shopBase = CUSTOMER_BASE_URL;
+    const isDesktop = testInfo.project.name === "desktop-1440x900";
+    const shell = new StaffAuthAndShellPage(page);
+
+    const setThemeSettled = async (mode: "light" | "dark") => {
+      await page.evaluate((m) => {
+        const root = document.documentElement;
+        root.classList.add("theme-switching");
+        root.setAttribute("data-theme", m);
+        void root.offsetHeight;
+        root.classList.remove("theme-switching");
+      }, mode);
+      await page.waitForTimeout(80);
+    };
+
+    const assertCleanAxe = async (label: string, mode: "light" | "dark") => {
+      await setThemeSettled(mode);
+      const res = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+        .analyze();
+      const bad = res.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious"
+      );
+      expect(
+        bad,
+        `${label} (${mode}): ${bad.map((v) => `${v.id}: ${v.help}`).join("; ")}`
+      ).toEqual([]);
+    };
+
+    const measureModalJ27 = async (trigger: () => Promise<void>, testId: string, label: string) => {
+      await trigger();
+      const el = page.getByTestId(testId);
+      await expect(el).toBeVisible();
+      const metrics = await el.evaluate(async (node) => {
+        const first = node.getBoundingClientRect();
+        const cs = getComputedStyle(node);
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const second = node.getBoundingClientRect();
+        const d = Math.round(
+          Math.max(Math.abs(second.top - first.top), Math.abs(second.left - first.left))
+        );
+        return { d, tp: cs.transitionProperty };
+      });
+      console.log(`J-27 [${testInfo.project.name}] ${label}: d=${metrics.d}px tp=${metrics.tp}`);
+      expect(metrics.d, `${label} first-frame jump`).toBe(0);
+      expect(metrics.tp, `${label} transition-property`).toBe("none");
+    };
+
+    // 1. Login as Admin Manager & open /admin/payments
+    await shell.gotoLogin();
+    await shell.loginAs("manager@aus.local", "482917");
+    await expect(page).toHaveURL(`${opsBase}/admin/dashboard`);
+    await page.goto(`${opsBase}/admin/payments`, { waitUntil: "domcontentloaded" });
+    await page.evaluate(() => window.localStorage.removeItem("aus_mock_payments_v1"));
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(page.getByTestId("ops-payments-page")).toBeVisible();
+
+    // Verify 4 live KPI cards (honest empty states), 4 unique priorities, zero sandbox text, View Storefront link
+    await expect(page.getByTestId("payments-kpi-grid")).toContainText("3 Providers");
+    await expect(page.getByTestId("payments-kpi-grid")).toContainText("12 Methods");
+    await expect(page.getByTestId("payments-kpi-grid")).toContainText("—");
+    await expect(page.getByTestId("payments-kpi-grid")).toContainText("No Events Yet");
+    await expect(page.getByTestId("payment-priority-midtrans")).toHaveText("Priority #1");
+    await expect(page.getByTestId("payment-priority-xendit")).toHaveText("Priority #2");
+    await expect(page.getByTestId("payment-priority-manual_bank")).toHaveText("Priority #3");
+    await expect(page.getByTestId("payment-priority-doku")).toHaveText("Priority #10");
+    await expect(page.getByTestId("ops-payments-page")).not.toContainText(/sandbox/i);
+    if (isDesktop) {
+      await expect(page.getByRole("link", { name: /View Storefront/i })).toBeVisible();
+    }
+
+    // Light & Dark screenshots + axe-core
+    if (isDesktop) {
+      await setThemeSettled("light");
+      await page.screenshot({
+        path: "../tmp/v1120-w8/ops-payments-overview-light.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:payments-overview", "light");
+      await setThemeSettled("dark");
+      await page.screenshot({
+        path: "../tmp/v1120-w8/ops-payments-overview-dark.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:payments-overview", "dark");
+      await setThemeSettled("light");
+    } else {
+      await page.screenshot({
+        path: "../tmp/v1120-w8/ops-w8-mobile.png",
+        fullPage: false,
+      });
+      await assertCleanAxe("ops:payments-mobile", "light");
+      await assertCleanAxe("ops:payments-mobile", "dark");
+      await setThemeSettled("light");
+    }
+
+    // Settlement Rules drawer & Webhook History tab
+    await page.getByTestId("payments-header-settlement-btn").click();
+    await expect(page.getByTestId("payments-settlement-drawer")).toContainText("T+1 Daily Auto-Disbursal");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("payments-settlement-drawer")).toBeHidden();
+
+    await page.getByTestId("payments-tab-webhooks").click();
+    await expect(page.getByTestId("payments-webhooks-panel")).toContainText("No webhook events yet");
+    await page.getByTestId("payments-tab-all").click();
+
+    // 2. Manual Bank Accounts masked preview
+    await page.getByTestId("payment-manage-accounts-manual_bank").click();
+    await expect(page.getByTestId("manual-accounts-modal")).toContainText("••••8812");
+    await page.keyboard.press("Escape");
+
+    // 3. + Add Gateway Provider saves strictly as Inactive
+    await page.getByTestId("payments-add-provider-btn").click();
+    await page.getByTestId("add-gateway-code").fill("faspay");
+    await page.getByTestId("add-gateway-name").fill("Faspay");
+    await page.getByTestId("add-gateway-priority").fill("25");
+    await page.getByTestId("add-gateway-submit").click();
+    await expect(page.getByTestId("payment-card-faspay")).toContainText("Inactive");
+
+    // 4. E1 Unpublished changes badge on live Midtrans
+    await page.getByTestId("payment-configure-midtrans").click();
+    await page.getByTestId("configure-gateway-description").fill("Staged update W8");
+    await page.getByTestId("configure-gateway-save").click();
+    await expect(page.getByTestId("payment-unpublished-midtrans")).toBeVisible();
+
+    // 5. Card 3-dot menu J-27 d=0px tp=none + Soft-delete & Restore from Archived filter
+    await measureModalJ27(
+      async () => {
+        await page.getByTestId("payment-menu-btn-doku").click();
+      },
+      "payment-card-menu",
+      "payment-card-menu"
+    );
+    await page.getByTestId("payment-menu-soft-delete").click();
+    await expect(page.getByTestId("payment-triple-confirm-modal")).toBeVisible();
+    await page.getByTestId("triple-confirm-ack-checkbox").check();
+    await page.getByTestId("triple-confirm-continue-1").click();
+    await page.getByTestId("triple-confirm-phrase-input").fill("delete doku");
+    await expect(page.getByTestId("triple-confirm-phrase-input")).toHaveValue("DELETE DOKU");
+    await page.getByTestId("triple-confirm-continue-2").click();
+    await page.getByTestId("triple-confirm-reason-input").fill("Retiring backup provider in W8 test");
+    await page.getByTestId("triple-confirm-submit").click();
+    await expect(page.getByTestId("payment-card-doku")).toHaveCount(0);
+
+    await page.getByTestId("payments-filters-btn").click();
+    await page.getByTestId("payments-filter-archived-checkbox").check();
+    await page.getByTestId("payments-filters-apply").click();
+    await expect(page.getByTestId("payment-card-doku")).toContainText("Archived");
+    await page.getByTestId("payment-menu-btn-doku").click();
+    await page.getByRole("menuitem", { name: "Restore Gateway" }).click();
+    await expect(page.getByTestId("payment-card-doku")).toContainText("Inactive");
+
+    // 6. 3-step Triple Confirm Modal J-27 d=0px tp=none + cancel safely + deactivate BCA VA on Midtrans & Xendit
+    await measureModalJ27(
+      async () => {
+        await page.getByTestId("payment-toggle-midtrans-va_bca").click();
+      },
+      "payment-triple-confirm-modal",
+      "TripleConfirmPaymentModal"
+    );
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1120-w8/ops-payments-triple-confirm-modal.png",
+        fullPage: false,
+      });
+    }
+    // Cancel safely at Step 1 -> toggle remains checked
+    await page.getByTestId("triple-confirm-cancel").click();
+    await expect(page.getByTestId("payment-toggle-midtrans-va_bca")).toHaveAttribute("aria-checked", "true");
+
+    // Complete 3-step deactivation on Midtrans va_bca AND Xendit va_bca so BCA disappears from Checkout
+    for (const gwCode of ["midtrans", "xendit"]) {
+      await page.getByTestId(`payment-toggle-${gwCode}-va_bca`).click();
+      await page.getByTestId("triple-confirm-ack-checkbox").check();
+      await page.getByTestId("triple-confirm-continue-1").click();
+      await page.getByTestId("triple-confirm-phrase-input").fill("deactivate va_bca");
+      await page.getByTestId("triple-confirm-continue-2").click();
+      await page.getByTestId("triple-confirm-reason-input").fill("Temporarily disabling BCA VA for maintenance");
+      await page.getByTestId("triple-confirm-submit").click();
+      await expect(page.getByTestId(`payment-toggle-${gwCode}-va_bca`)).toHaveAttribute("aria-checked", "false");
+    }
+
+    // Payment Channels tab screenshot (shows 11 active methods, BCA inactive)
+    await page.getByTestId("payments-tab-channels").click();
+    await expect(page.getByTestId("payments-channels-panel")).toBeVisible();
+    await expect(page.getByTestId("payments-kpi-grid")).toContainText("11 Methods");
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1120-w8/ops-payments-channels-tab.png",
+        fullPage: false,
+      });
+    }
+
+    // Mobile/desktop zero overflow check on Ops
+    const opsOv = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(opsOv, `${testInfo.project.name} ops overflow`).toBeLessThanOrEqual(0);
+
+    // CDP leak check opening & closing TripleConfirmPaymentModal 5 times
+    if (isDesktop) {
+      const cdp = await page.context().newCDPSession(page);
+      const getCounters = async () => {
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
+        await cdp.send("HeapProfiler.collectGarbage");
+        await cdp.send("HeapProfiler.collectGarbage");
+        const res = await cdp.send("Performance.getMetrics");
+        const map = new Map(res.metrics.map((m) => [m.name, m.value]));
+        return { nodes: map.get("Nodes") ?? 0, listeners: map.get("JSEventListeners") ?? 0 };
+      };
+      await page.getByTestId("payments-tab-all").click();
+      await cdp.send("Performance.enable");
+      await cdp.send("HeapProfiler.enable");
+      // Warmup
+      await page.getByTestId("payment-toggle-midtrans-va_bni").click();
+      await page.getByTestId("triple-confirm-cancel").click();
+      const before = await getCounters();
+      for (let i = 0; i < 5; i++) {
+        await page.getByTestId("payment-toggle-midtrans-va_bni").click();
+        await page.getByTestId("triple-confirm-cancel").click();
+      }
+      const after = await getCounters();
+      console.log(
+        `CDP [${testInfo.project.name}] TripleConfirmPaymentModal: nodesDelta=${after.nodes - before.nodes} listenersDelta=${after.listeners - before.listeners}`
+      );
+      expect(after.nodes - before.nodes).toBeLessThanOrEqual(20);
+      expect(after.listeners - before.listeners).toBeLessThanOrEqual(10);
+      await cdp.detach();
+    }
+
+    // Capture synced mock payment state from Ops origin before switching to Shop origin
+    const syncedPaymentsRaw = await page.evaluate(() =>
+      window.localStorage.getItem("aus_mock_payments_v1")
+    );
+    expect(syncedPaymentsRaw).toBeTruthy();
+
+    // 7. Basic Admin read-only view
+    await shell.signOut();
+    await shell.loginAs("staff1@aus.local", "482917");
+    await page.goto(`${opsBase}/admin/payments`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByTestId("payments-readonly-banner")).toBeVisible();
+    await expect(page.getByTestId("payments-add-provider-btn")).toBeDisabled();
+
+    // 8. Customer Checkout Step 3 synced (BCA VA hidden after deactivation in Admin)
+    const custAuth = new CustomerAuthPage(page);
+    const custFlow = new CheckoutAndOrdersPage(page);
+    await custAuth.loginAsBudi();
+    await expect(page).toHaveURL(`${shopBase}/`);
+    await page.evaluate((raw) => {
+      if (raw) window.localStorage.setItem("aus_mock_payments_v1", raw);
+    }, syncedPaymentsRaw);
+    await custFlow.gotoCart();
+    await page.getByTestId("proceed-to-checkout-btn").click();
+    await expect(page.getByTestId("proceed-checkout-modal")).toBeVisible();
+    await page.getByTestId("proceed-checkout-confirm").click();
+    await expect(page).toHaveURL(`${shopBase}/checkout`);
+    await page.getByTestId("checkout-accordion-trigger-3").click();
+    await expect(page.getByTestId("checkout-accordion-trigger-3")).toHaveAttribute("aria-expanded", "true");
+    await page.getByTestId("payment-method-bank_transfer").click();
+    await expect(page.getByTestId("payment-channel-va_bca")).toHaveCount(0);
+    await expect(page.getByTestId("payment-channel-va_bni")).toBeVisible();
+    if (isDesktop) {
+      await page.screenshot({
+        path: "../tmp/v1120-w8/shop-checkout-step3-synced.png",
+        fullPage: false,
+      });
+    }
+    const shopOv = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(shopOv, `${testInfo.project.name} checkout overflow`).toBeLessThanOrEqual(0);
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });
