@@ -2265,7 +2265,7 @@ export function AdminCouriersPage() {
                           {c.courierName} ({c.courierCode})
                         </h2>
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
                         <StatusBadge tone={meta.tone}>
                           {meta.label}
                         </StatusBadge>
