@@ -21,6 +21,47 @@ export {
   SEED_PRODUCTS,
 };
 
+export interface CustomerSessionTiming {
+  expiresAt: string;
+  absoluteExpiresAt: string;
+  idleTimeoutSeconds: number;
+  warningWindowSeconds: number;
+}
+
+export const CUSTOMER_SESSION_POLICY = {
+  idleTimeoutSeconds: 30 * 60, // 30 minutes
+  absoluteMaxSeconds: 24 * 60 * 60, // 24 hours
+  warningWindowSeconds: 120, // 2 minutes
+  heartbeatThrottleSeconds: 5 * 60, // 5 minutes
+} as const;
+
+/** Deterministic session timing fixture metadata for VITE_USE_MOCKS=true (never stores raw tokens). */
+export function createMockCustomerSession(
+  nowMs = Date.now(),
+  overrides?: Partial<{
+    idleTimeoutSeconds: number;
+    absoluteMaxSeconds: number;
+    warningWindowSeconds: number;
+  }>
+): CustomerSessionTiming {
+  const idleTimeoutSeconds =
+    overrides?.idleTimeoutSeconds ?? CUSTOMER_SESSION_POLICY.idleTimeoutSeconds;
+  const absoluteMaxSeconds =
+    overrides?.absoluteMaxSeconds ?? CUSTOMER_SESSION_POLICY.absoluteMaxSeconds;
+  const warningWindowSeconds =
+    overrides?.warningWindowSeconds ?? CUSTOMER_SESSION_POLICY.warningWindowSeconds;
+  const expiresMs = Math.min(
+    nowMs + idleTimeoutSeconds * 1000,
+    nowMs + absoluteMaxSeconds * 1000
+  );
+  return {
+    expiresAt: new Date(expiresMs).toISOString(),
+    absoluteExpiresAt: new Date(nowMs + absoluteMaxSeconds * 1000).toISOString(),
+    idleTimeoutSeconds,
+    warningWindowSeconds,
+  };
+}
+
 export interface SafeCustomerProfile {
   id: string;
   fullName: string;

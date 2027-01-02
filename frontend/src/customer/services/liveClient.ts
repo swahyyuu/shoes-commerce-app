@@ -35,6 +35,40 @@ export class CustomerApiError extends Error {
   }
 }
 
+type UnauthorizedListener = (path: string) => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+const CREDENTIAL_401_CODES = new Set([
+  "INVALID_CREDENTIALS",
+  "INVALID_PASSWORD",
+  "INVALID_PIN",
+  "OTP_MISMATCH",
+  "INVALID_OTP",
+  "MFA_REQUIRED",
+  "MFA_EXPIRED",
+  "MFA_INVALID_OR_USED",
+  "INVALID_REGISTRATION_TOKEN",
+  "OAUTH_INVALID_TOKEN",
+]);
+
+function isPublicAuthPath(path: string): boolean {
+  return (
+    path.startsWith("/auth/login") ||
+    path.startsWith("/auth/register") ||
+    path.startsWith("/auth/otp") ||
+    path.startsWith("/auth/dormant") ||
+    path.startsWith("/auth/pin/reset")
+  );
+}
+
+/** Subscribe to 401 session-expiry responses across authenticated customer API calls. */
+export function subscribeCustomerUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
 async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
   const { data } = await apiJsonWithStatus<T>(path, init);
   return data;
@@ -57,6 +91,16 @@ async function apiJsonWithStatus<T>(
     const msg =
       (typeof body?.message === "string" && body.message) ||
       `Request failed (${res.status})`;
+    const errorCode = typeof body?.error === "string" ? body.error : undefined;
+    if (
+      res.status === 401 &&
+      !isPublicAuthPath(path) &&
+      (!errorCode || !CREDENTIAL_401_CODES.has(errorCode))
+    ) {
+      for (const listener of unauthorizedListeners) {
+        listener(path);
+      }
+    }
     const retryAfterHeader = res.headers.get("retry-after");
     const baseDetails: Record<string, unknown> =
       body?.details && typeof body.details === "object"
@@ -73,11 +117,18 @@ async function apiJsonWithStatus<T>(
     throw new CustomerApiError(
       msg,
       res.status,
-      typeof body?.error === "string" ? body.error : undefined,
+      errorCode,
       Object.keys(baseDetails).length > 0 ? baseDetails : undefined
     );
   }
   return { status: res.status, data: (body ?? {}) as T };
+}
+
+export interface LiveCustomerSessionTiming {
+  expiresAt: string;
+  absoluteExpiresAt: string;
+  idleTimeoutSeconds: number;
+  warningWindowSeconds: number;
 }
 
 export interface LiveCustomerProfile {
@@ -95,6 +146,7 @@ export interface LiveCustomerProfile {
   createdAt?: string;
   themePreference: "light" | "dark" | "system";
   lastActiveAt: string;
+  session?: LiveCustomerSessionTiming;
 }
 
 export interface LiveCustomerNotification {
@@ -739,6 +791,10 @@ export const customerLiveApi = {
     apiJson<{ stepUpVerified: boolean }>("/auth/step-up", {
       method: "POST",
       body: JSON.stringify({ pin }),
+    }),
+  refreshSession: () =>
+    apiJson<LiveCustomerSessionTiming>("/auth/session/refresh", {
+      method: "POST",
     }),
   logout: () => apiJson<{ loggedOut: boolean }>("/auth/logout", { method: "POST" }),
 

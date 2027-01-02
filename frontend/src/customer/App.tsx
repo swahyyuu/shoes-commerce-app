@@ -2,11 +2,13 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { CustomerShell } from "./components/CustomerShell";
 import { RequireCustomerAuth } from "./components/RequireCustomerAuth";
+import { SessionTimeoutModal } from "./components/SessionTimeoutModal";
 import {
   StorefrontSkeleton,
   type StorefrontSkeletonVariant,
 } from "./components/StorefrontSkeleton";
 import { CustomerProvider, useCustomer, type ChatProductContext } from "./context/CustomerContext";
+import { useCustomerSessionTimeout } from "./hooks/useCustomerSessionTimeout";
 
 const HomePage = lazy(() =>
   import("./pages/HomePage").then((m) => ({ default: m.HomePage }))
@@ -102,6 +104,7 @@ function pickSkeletonVariant(pathname: string): StorefrontSkeletonVariant {
 
 function CustomerRoutes() {
   const { wishlist, toggleWishlist, addToCart } = useCustomer();
+  const sessionTimeout = useCustomerSessionTimeout();
   const location = useLocation();
   const [chatOpen, setChatOpen] = useState(false);
   const [chatContextProduct, setChatContextProduct] = useState<ChatProductContext | null>(
@@ -330,6 +333,14 @@ function CustomerRoutes() {
           </Routes>
         </div>
       </Suspense>
+      <SessionTimeoutModal
+        open={sessionTimeout.warningOpen}
+        secondsLeft={sessionTimeout.secondsLeft}
+        refreshing={sessionTimeout.refreshing}
+        capWarning={sessionTimeout.capWarning}
+        onStaySignedIn={sessionTimeout.handleStaySignedIn}
+        onLogOut={sessionTimeout.handleLogOut}
+      />
     </CustomerShell>
   );
 }

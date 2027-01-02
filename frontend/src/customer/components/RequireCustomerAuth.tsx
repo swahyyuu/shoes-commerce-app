@@ -1,17 +1,17 @@
 import type { ReactNode } from "react";
 import { Navigate, useLocation } from "react-router-dom";
+import { sanitizeInternalDeepLink } from "@aus/shared/contracts/common";
 import {
   useCustomer,
   type CustomerAuthStatus,
 } from "../context/CustomerContext";
 
-/** Allow only single-leading-slash relative paths to prevent open redirects. */
+/** Allow only validated customer storefront relative paths (reusing W1 isSafeInternalDeepLink; blocks //, https:, javascript:, backslashes, /admin, /dev, and /login self-loops). */
 export function sanitizeNextPath(next: string | null | undefined): string {
   if (!next) return "/";
-  const trimmed = next.trim();
-  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return "/";
-  if (/^\/[a-zA-Z]+:/.test(trimmed)) return "/";
-  return trimmed;
+  const safe = sanitizeInternalDeepLink(next);
+  if (!safe) return "/";
+  return safe;
 }
 
 export function buildLoginRedirectPath(
@@ -22,6 +22,15 @@ export function buildLoginRedirectPath(
   const target = `${pathname}${search}`;
   const reasonQs = reason ? `&reason=${encodeURIComponent(reason)}` : "";
   return `/login?next=${encodeURIComponent(sanitizeNextPath(target))}${reasonQs}`;
+}
+
+/** Build the canonical session-expired login redirect URL without self-loops or open redirects. */
+export function buildSessionExpiredLoginPath(
+  pathname: string,
+  search = ""
+): string {
+  const safeNext = sanitizeNextPath(`${pathname}${search}`);
+  return `/login?reason=session_expired&next=${encodeURIComponent(safeNext)}`;
 }
 
 export function AuthGuardCheckingShell() {
@@ -64,7 +73,7 @@ export function RequireCustomerAuth({
   statusOverride?: CustomerAuthStatus;
 }) {
   const location = useLocation();
-  const { authStatus } = useCustomer();
+  const { authStatus, authRedirectReason } = useCustomer();
   const status = statusOverride ?? authStatus;
   const outcome = resolveCustomerGuardOutcome(
     status,
@@ -76,7 +85,11 @@ export function RequireCustomerAuth({
     if (outcome.mode === "checking") {
       return <AuthGuardCheckingShell />;
     }
-    return <Navigate to={outcome.to} replace />;
+    const target =
+      authRedirectReason === "session_expired"
+        ? buildSessionExpiredLoginPath(location.pathname, location.search)
+        : outcome.to;
+    return <Navigate to={target} replace />;
   }
 
   return <>{children}</>;

@@ -26,6 +26,7 @@ import {
   validateChatAutoReplyTemplate,
 } from "@aus/shared/utils/chatAutoReply";
 import {
+  createMockCustomerSession,
   CUSTOMER_CHAT_MESSAGES,
   CUSTOMER_MOCK_PERSONAS,
   CUSTOMER_NOTIFICATIONS,
@@ -43,6 +44,7 @@ import {
   type ChatMessage,
   type CustomerNotification,
   type CustomerOrder,
+  type CustomerSessionTiming,
   type ReturnExchangeRequest,
   type SafeCustomerProfile,
   type SavedAddress,
@@ -246,6 +248,11 @@ interface CustomerContextValue {
   liveMode: boolean;
   authStatus: CustomerAuthStatus;
   user: SafeCustomerProfile | null;
+  sessionTiming: CustomerSessionTiming | null;
+  authRedirectReason: "session_expired" | null;
+  clearAuthRedirectReason: () => void;
+  refreshSession: () => Promise<CustomerSessionTiming | null>;
+  clearSessionOnExpiry: () => void;
   signInAsPersona: (profile: SafeCustomerProfile) => void;
   hydrateLiveUser: (me: LiveCustomerProfile) => void;
   signOut: () => void;
@@ -351,6 +358,18 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     if (!savedId) return null;
     return CUSTOMER_MOCK_PERSONAS.find((p) => p.id === savedId) ?? null;
   });
+  const [sessionTiming, setSessionTiming] = useState<CustomerSessionTiming | null>(() => {
+    if (!isMockMode()) return null;
+    const savedId = readMockSessionId();
+    if (!savedId) return null;
+    return CUSTOMER_MOCK_PERSONAS.some((p) => p.id === savedId)
+      ? createMockCustomerSession(Date.now())
+      : null;
+  });
+  const sessionTimingRef = useRef<CustomerSessionTiming | null>(sessionTiming);
+  sessionTimingRef.current = sessionTiming;
+  const [authRedirectReason, setAuthRedirectReason] = useState<"session_expired" | null>(null);
+  const clearAuthRedirectReason = useCallback(() => setAuthRedirectReason(null), []);
   const [liveAuthResolved, setLiveAuthResolved] = useState(!liveMode);
   const [chatThreads, setChatThreads] = useState<LiveCustomerChatThread[]>(() => {
     if (liveMode) return [];
@@ -534,10 +553,12 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       .then((me) => {
         if (!active) return;
         setUser(mapLiveProfile(me));
+        setSessionTiming(me.session ?? createMockCustomerSession(Date.now()));
       })
       .catch(() => {
         if (!active) return;
         setUser(null);
+        setSessionTiming(null);
       })
       .finally(() => {
         if (active) setLiveAuthResolved(true);
@@ -752,7 +773,9 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
 
   const signInAsPersona = useCallback(
     (profile: SafeCustomerProfile) => {
+      setAuthRedirectReason(null);
       setUser(profile);
+      setSessionTiming(createMockCustomerSession(Date.now()));
       if (!liveMode) {
         writeMockSessionId(profile.id);
         const threads =
@@ -768,13 +791,14 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   );
 
   const hydrateLiveUser = useCallback((me: LiveCustomerProfile) => {
+    setAuthRedirectReason(null);
     setUser(mapLiveProfile(me));
+    setSessionTiming(me.session ?? createMockCustomerSession(Date.now()));
     setLiveAuthResolved(true);
   }, []);
 
-  const signOut = useCallback(() => {
+  const clearClientAuthState = useCallback(() => {
     if (liveMode) {
-      void customerLiveApi.logout().catch(() => undefined);
       setCart([]);
       setCartNotes("");
       setLiveCartItems([]);
@@ -797,6 +821,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       setSupportTickets([]);
     }
     setUser(null);
+    setSessionTiming(null);
     setActiveChatThreadId(null);
     if (!liveMode) {
       writeMockSessionId(null);
@@ -806,6 +831,43 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     }
     clearAllCustomerDrafts();
     setChatDraft("");
+  }, [liveMode]);
+
+  const signOut = useCallback(() => {
+    setAuthRedirectReason(null);
+    if (liveMode) {
+      void customerLiveApi.logout().catch(() => undefined);
+    }
+    clearClientAuthState();
+  }, [liveMode, clearClientAuthState]);
+
+  const clearSessionOnExpiry = useCallback(() => {
+    setAuthRedirectReason("session_expired");
+    clearClientAuthState();
+  }, [clearClientAuthState]);
+
+  const refreshSession = useCallback(async (): Promise<CustomerSessionTiming | null> => {
+    if (liveMode) {
+      const next = await customerLiveApi.refreshSession();
+      setSessionTiming(next);
+      return next;
+    }
+    const nowMs = Date.now();
+    const current = sessionTimingRef.current ?? createMockCustomerSession(nowMs);
+    const absMs = new Date(current.absoluteExpiresAt).getTime();
+    if (nowMs >= absMs) {
+      return null;
+    }
+    const nextExpiresMs = Math.min(
+      nowMs + current.idleTimeoutSeconds * 1000,
+      absMs
+    );
+    const updated: CustomerSessionTiming = {
+      ...current,
+      expiresAt: new Date(nextExpiresMs).toISOString(),
+    };
+    setSessionTiming(updated);
+    return updated;
   }, [liveMode]);
 
   const updateProfileName = useCallback(
@@ -1786,6 +1848,11 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     liveMode,
     authStatus,
     user,
+    sessionTiming,
+    authRedirectReason,
+    clearAuthRedirectReason,
+    refreshSession,
+    clearSessionOnExpiry,
     signInAsPersona,
     hydrateLiveUser,
     signOut,

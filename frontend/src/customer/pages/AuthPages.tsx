@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, CheckCircle2, Eye, EyeOff, ShieldCheck } from "lucide-react";
+import { ArrowLeft, Check, CheckCircle2, Clock, Eye, EyeOff, ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { AusLogo } from "../components/AusLogo";
@@ -665,13 +665,20 @@ export function RegisterPage() {
 export function LoginPage() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const { authStatus, liveMode, signInAsPersona, hydrateLiveUser } = useCustomer();
+  const { authStatus, liveMode, signInAsPersona, hydrateLiveUser, clearAuthRedirectReason } =
+    useCustomer();
   const nextPath = sanitizeNextPath(params.get("next"));
   const reasonParam = params.get("reason");
   const mfaParam = params.get("mfa");
   const registeredParam = params.get("registered");
   const oauthErrorParam = params.get("error");
   const initialEmail = params.get("email") ?? (liveMode ? "" : "budi@aus.local");
+
+  useEffect(() => {
+    if (reasonParam === "session_expired") {
+      clearAuthRedirectReason();
+    }
+  }, [reasonParam, clearAuthRedirectReason]);
 
   const [step, setStep] = useState<"password" | "pin_verify" | "pin_setup">("password");
   const [email, setEmail] = useState(initialEmail);
@@ -921,6 +928,19 @@ export function LoginPage() {
       title={headingMeta.title}
       subtitle={headingMeta.subtitle}
     >
+      {reasonParam === "session_expired" && step === "password" && (
+        <div
+          role="status"
+          data-testid="login-session-expired-notice"
+          className="mb-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--status-warning-bg)] text-[var(--status-warning-ink)] px-3.5 py-2.5 text-[13px] flex items-start gap-2.5"
+        >
+          <Clock className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>
+            Your session expired due to inactivity. Please sign in again to continue.
+          </span>
+        </div>
+      )}
+
       {reasonParam === "cart" && step === "password" && (
         <div
           role="status"

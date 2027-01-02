@@ -25,7 +25,12 @@ import {
   type INotificationDeliveryAdapter,
   type IRateLimitStoreAdapter,
 } from "../../common/index.js";
-import type { CustomerAuthRealm, CustomerSessionRow, CustomerUserRow } from "../auth-realm.js";
+import {
+  formatCustomerSessionTiming,
+  type CustomerAuthRealm,
+  type CustomerSessionRow,
+  type CustomerUserRow,
+} from "../auth-realm.js";
 
 const EMAIL_CHANGE_OTP_TTL_SECONDS = 10 * 60;
 const EMAIL_CHANGE_OTP_COOLDOWN_SECONDS = 60;
@@ -171,10 +176,13 @@ export async function registerProfilePrivacyRoutes(
     }
   };
 
-  // FR-07: Profile read & update (#13 createdAt, #16 immediate Name/Phone save)
+  // FR-07 & FR-add-C10: Profile read & update (#13 createdAt, #16 immediate Name/Phone save, session timing metadata)
   app.get("/api/store/me", async (req) => {
-    const { user } = await deps.realm.requireCustomerSession(req);
-    return safeProfile(user, deps.env.PII_ENCRYPTION_KEY_HEX);
+    const { user, session } = await deps.realm.requireCustomerSession(req);
+    return {
+      ...safeProfile(user, deps.env.PII_ENCRYPTION_KEY_HEX),
+      session: formatCustomerSessionTiming(session),
+    };
   });
 
   app.patch("/api/store/me", handleProfileUpdate);

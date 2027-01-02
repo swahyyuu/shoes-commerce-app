@@ -29,6 +29,7 @@ import { registerHelpRoutes } from "./routes/help.js";
 import { registerCustomerChatAndNotificationRoutes } from "./routes/chat-notifications.js";
 import { registerCustomerNotificationRoutes } from "./routes/notifications.js";
 import { registerCustomerPinResetRoutes } from "./routes/pin-reset.js";
+import { registerCustomerSessionRefreshRoutes } from "./routes/session-refresh.js";
 import { registerStorePaymentMethodsRoutes } from "./routes/payment-methods.js";
 
 export interface BuildCustomerAppOptions {
@@ -158,6 +159,7 @@ export async function buildCustomerApp(
   app.get("/api/store/readyz", readyHandler);
 
   await registerCustomerAuthRoutes(app, { env, pool, redis, realm, notifications, rateLimiter });
+  await registerCustomerSessionRefreshRoutes(app, { realm, rateLimiter });
   await registerProfilePrivacyRoutes(app, { env, pool, redis, realm, notifications, rateLimiter });
   await registerCatalogRoutes(app, {
     pool,

@@ -18,10 +18,40 @@ import {
   type INotificationDeliveryAdapter,
 } from "../common/index.js";
 
-export const CUSTOMER_SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+export const CUSTOMER_SESSION_IDLE_TIMEOUT_SECONDS = 30 * 60; // 30 minutes sliding idle TTL
+export const CUSTOMER_SESSION_ABSOLUTE_MAX_SECONDS = 24 * 60 * 60; // 24 hours hard absolute cap
+export const CUSTOMER_SESSION_WARNING_WINDOW_SECONDS = 120; // 2 minutes pre-expiry warning
+export const CUSTOMER_SESSION_TTL_SECONDS = CUSTOMER_SESSION_IDLE_TIMEOUT_SECONDS;
 export const CUSTOMER_STEP_UP_WINDOW_MS = 5 * 60 * 1000; // 5 minutes
 export const CUSTOMER_COOKIE_PREFIX = "aus_cust";
 export const CUSTOMER_SESSION_COOKIE_BASE = `${CUSTOMER_COOKIE_PREFIX}.session_token`;
+
+export interface CustomerSessionTiming {
+  expiresAt: string;
+  absoluteExpiresAt: string;
+  idleTimeoutSeconds: number;
+  warningWindowSeconds: number;
+}
+
+export function computeCustomerAbsoluteExpiresAt(createdAt: Date): Date {
+  return new Date(createdAt.getTime() + CUSTOMER_SESSION_ABSOLUTE_MAX_SECONDS * 1000);
+}
+
+export function formatCustomerSessionTiming(
+  session: Pick<CustomerSessionRow, "created_at" | "expires_at">
+): CustomerSessionTiming {
+  const absoluteExpiresAt = computeCustomerAbsoluteExpiresAt(session.created_at);
+  const effectiveExpiresAt =
+    session.expires_at.getTime() <= absoluteExpiresAt.getTime()
+      ? session.expires_at
+      : absoluteExpiresAt;
+  return {
+    expiresAt: effectiveExpiresAt.toISOString(),
+    absoluteExpiresAt: absoluteExpiresAt.toISOString(),
+    idleTimeoutSeconds: CUSTOMER_SESSION_IDLE_TIMEOUT_SECONDS,
+    warningWindowSeconds: CUSTOMER_SESSION_WARNING_WINDOW_SECONDS,
+  };
+}
 
 export interface CustomerUserRow {
   id: string;
@@ -246,7 +276,10 @@ export function createCustomerAuthRealm(
           if (typeof token === "string") {
             const res = await pool.query<CustomerSessionRow>(
               `SELECT * FROM auth_customer.sessions
-               WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > NOW()
+               WHERE token_hash = $1
+                 AND revoked_at IS NULL
+                 AND expires_at > NOW()
+                 AND created_at + INTERVAL '24 hours' > NOW()
                LIMIT 1`,
               [sha256Hex(token)]
             );
@@ -256,7 +289,10 @@ export function createCustomerAuthRealm(
           if (typeof id === "string") {
             const res = await pool.query<CustomerSessionRow>(
               `SELECT * FROM auth_customer.sessions
-               WHERE id = $1 AND revoked_at IS NULL AND expires_at > NOW()
+               WHERE id = $1
+                 AND revoked_at IS NULL
+                 AND expires_at > NOW()
+                 AND created_at + INTERVAL '24 hours' > NOW()
                LIMIT 1`,
               [id]
             );
@@ -549,8 +585,8 @@ export function createCustomerAuthRealm(
       },
     },
     session: {
-      expiresIn: CUSTOMER_SESSION_TTL_SECONDS,
-      updateAge: 60 * 60 * 24,
+      expiresIn: CUSTOMER_SESSION_IDLE_TIMEOUT_SECONDS,
+      disableSessionRefresh: true,
     },
     // Customer passkey plugin unmounted in v1.2.0 (#34/#33); auth_customer.passkeys kept per expand-and-contract.
     advanced: {
@@ -647,7 +683,11 @@ export function createCustomerAuthRealm(
     const tokenHash = sha256Hex(rawToken);
     const sessRes = await pool.query<CustomerSessionRow>(
       `SELECT * FROM auth_customer.sessions
-       WHERE token_hash = $1 AND user_id = $2 AND revoked_at IS NULL AND expires_at > NOW()
+       WHERE token_hash = $1
+         AND user_id = $2
+         AND revoked_at IS NULL
+         AND expires_at > NOW()
+         AND created_at + INTERVAL '24 hours' > NOW()
        LIMIT 1`,
       [tokenHash, baSession.user.id]
     );
@@ -662,6 +702,63 @@ export function createCustomerAuthRealm(
     if (!user) return null;
 
     return { user, session, rawToken };
+  }
+
+  async function refreshCustomerSession(
+    req: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<CustomerSessionTiming> {
+    const resolved = await resolveCustomerSession(req);
+    if (!resolved) {
+      clearCustomerCookie(reply);
+      throw new AppError(401, "UNAUTHORIZED", "Session expired or invalid");
+    }
+
+    const { user, session, rawToken } = resolved;
+    const nowMs = Date.now();
+    const absoluteExpiresAt = computeCustomerAbsoluteExpiresAt(session.created_at);
+    if (nowMs >= absoluteExpiresAt.getTime()) {
+      await pool.query(
+        "UPDATE auth_customer.sessions SET revoked_at = NOW() WHERE id = $1 AND revoked_at IS NULL",
+        [session.id]
+      );
+      clearCustomerCookie(reply);
+      throw new AppError(401, "SESSION_EXPIRED", "Maximum 24-hour session duration reached");
+    }
+
+    const candidateMs = nowMs + CUSTOMER_SESSION_IDLE_TIMEOUT_SECONDS * 1000;
+    const nextExpiresAt = new Date(Math.min(candidateMs, absoluteExpiresAt.getTime()));
+    const remainingCookieSeconds = Math.max(
+      1,
+      Math.floor((nextExpiresAt.getTime() - nowMs) / 1000)
+    );
+
+    const updatedRes = await pool.query<CustomerSessionRow>(
+      `UPDATE auth_customer.sessions
+       SET expires_at = $2, last_active_at = NOW()
+       WHERE id = $1 AND revoked_at IS NULL
+       RETURNING *`,
+      [session.id, nextExpiresAt.toISOString()]
+    );
+    const updated = updatedRes.rows[0];
+    if (!updated) {
+      clearCustomerCookie(reply);
+      throw new AppError(401, "UNAUTHORIZED", "Session revoked");
+    }
+
+    await pool.query(
+      "UPDATE auth_customer.users SET last_active_at = NOW(), updated_at = NOW() WHERE id = $1",
+      [user.id]
+    );
+
+    const signature = await makeSignature(rawToken, env.BETTER_AUTH_SECRET_CUSTOMER);
+    const cookieVal = `${rawToken}.${signature}`;
+    reply.header(
+      "Set-Cookie",
+      formatCookieHeader(sessionCookieName, cookieVal, remainingCookieSeconds)
+    );
+
+    return formatCustomerSessionTiming(updated);
   }
 
   async function requireCustomerSession(
@@ -694,6 +791,7 @@ export function createCustomerAuthRealm(
     headersFromFastify,
     resolveCustomerSession,
     requireCustomerSession,
+    refreshCustomerSession,
   };
 }
 
