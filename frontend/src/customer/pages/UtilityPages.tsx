@@ -23,6 +23,7 @@ import { HELP_FAQS, SEED_PRODUCTS } from "../data/mockData";
 import { ProductCard } from "../components/ProductCard";
 import { AddToCartPopup, type AddToCartPopupItem } from "../components/AddToCartPopup";
 import { ProfileDashboardLayout, type ProfileTabKey } from "../components/ProfileDashboardLayout";
+import { ResetPinSecuritySection } from "../components/ResetPinSecuritySection";
 import { STOREFRONT_FAQS, SupportFaqAccordion } from "../components/SupportFaqAccordion";
 import { HelpSupportTabs } from "../components/HelpSupportTabs";
 import { SupportTicketsSection } from "../components/SupportTicketsSection";
@@ -1210,6 +1211,9 @@ export function SettingsPage() {
               </div>
               <ThemeToggle />
             </div>
+
+            {/* FR-add-C8: Authenticated Forgot / Reset PIN (Password + 6-Digit Email OTP) */}
+            <ResetPinSecuritySection />
 
             {/* Active Devices & Sessions */}
             <div className="border-t border-[var(--border-subtle)] pt-5 space-y-3">

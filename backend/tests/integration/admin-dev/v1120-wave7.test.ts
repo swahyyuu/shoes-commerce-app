@@ -171,8 +171,8 @@ describe("v1.12.0 Wave 7: Migration 033, Customer Chats Product-Specific Auto-Re
     const first = await runMigrations(env);
     const second = await runMigrations(env);
     expect(first).toContain("033_v1120_chat_auto_reply_templates.sql");
-    expect(first.length).toBe(36);
-    expect(second.length).toBe(36);
+    expect(first.length).toBe(37);
+    expect(second.length).toBe(37);
 
     // Customer role can SELECT but CANNOT INSERT/UPDATE/DELETE templates
     const custSelect = await customerDb.query(

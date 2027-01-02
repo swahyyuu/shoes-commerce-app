@@ -222,8 +222,8 @@ describe("v1.12.0 Wave 9: Migration 035, External Payment APIs, AEAD Secrets, Sa
     const first = await runMigrations(env);
     const second = await runMigrations(env);
     expect(first).toContain("035_v1120_payment_order_attempts.sql");
-    expect(first.length).toBe(36);
-    expect(second.length).toBe(36);
+    expect(first.length).toBe(37);
+    expect(second.length).toBe(37);
 
     const cols = await migrator.query<{ column_name: string }>(
       `SELECT column_name FROM information_schema.columns

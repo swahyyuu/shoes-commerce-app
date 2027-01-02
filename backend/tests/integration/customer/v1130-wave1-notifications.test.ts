@@ -89,8 +89,8 @@ describe("v1.13.0 Wave 1 [FR-add-C12]: Migration 036 & Customer Notification Cen
     const first = await runMigrations(env);
     const second = await runMigrations(env);
     expect(first).toContain("036_v1130_customer_notifications.sql");
-    expect(first.length).toBe(36);
-    expect(second.length).toBe(36);
+    expect(first.length).toBe(37);
+    expect(second.length).toBe(37);
 
     const idxRes = await migrator.query<{ indexname: string }>(
       `SELECT indexname FROM pg_indexes

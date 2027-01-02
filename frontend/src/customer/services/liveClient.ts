@@ -57,13 +57,24 @@ async function apiJsonWithStatus<T>(
     const msg =
       (typeof body?.message === "string" && body.message) ||
       `Request failed (${res.status})`;
+    const retryAfterHeader = res.headers.get("retry-after");
+    const baseDetails: Record<string, unknown> =
+      body?.details && typeof body.details === "object"
+        ? { ...(body.details as Record<string, unknown>) }
+        : body
+          ? { ...body }
+          : {};
+    if (retryAfterHeader && baseDetails.retryAfterSeconds === undefined) {
+      const parsed = Number(retryAfterHeader);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        baseDetails.retryAfterSeconds = parsed;
+      }
+    }
     throw new CustomerApiError(
       msg,
       res.status,
       typeof body?.error === "string" ? body.error : undefined,
-      body?.details && typeof body.details === "object"
-        ? (body.details as Record<string, unknown>)
-        : undefined
+      Object.keys(baseDetails).length > 0 ? baseDetails : undefined
     );
   }
   return { status: res.status, data: (body ?? {}) as T };
@@ -698,6 +709,31 @@ export const customerLiveApi = {
     apiJson<{ pinReset: boolean }>("/auth/pin/reset-confirm", {
       method: "POST",
       body: JSON.stringify({ challengeId, code, newPin }),
+    }),
+  requestAccountPinReset: (currentPassword: string) =>
+    apiJson<{
+      sent: boolean;
+      challengeId: string;
+      emailMasked: string;
+      expiresAt: string;
+      cooldownSeconds: number;
+    }>("/account/pin/reset/request", {
+      method: "POST",
+      body: JSON.stringify({ currentPassword }),
+    }),
+  confirmAccountPinReset: (input: {
+    challengeId?: string;
+    otp: string;
+    newPin: string;
+    confirmPin: string;
+  }) =>
+    apiJson<{
+      pinReset: boolean;
+      auditId: string;
+      notificationId: string;
+    }>("/account/pin/reset/confirm", {
+      method: "POST",
+      body: JSON.stringify(input),
     }),
   stepUp: (pin: string) =>
     apiJson<{ stepUpVerified: boolean }>("/auth/step-up", {

@@ -28,6 +28,7 @@ import { registerOrdersReviewsReturnsRoutes } from "./routes/orders-reviews-retu
 import { registerHelpRoutes } from "./routes/help.js";
 import { registerCustomerChatAndNotificationRoutes } from "./routes/chat-notifications.js";
 import { registerCustomerNotificationRoutes } from "./routes/notifications.js";
+import { registerCustomerPinResetRoutes } from "./routes/pin-reset.js";
 import { registerStorePaymentMethodsRoutes } from "./routes/payment-methods.js";
 
 export interface BuildCustomerAppOptions {
@@ -195,6 +196,14 @@ export async function buildCustomerApp(
     rateLimiter,
   });
   await registerCustomerNotificationRoutes(app, { pool, realm });
+  await registerCustomerPinResetRoutes(app, {
+    env,
+    pool,
+    realm,
+    notifications,
+    rateLimiter,
+    realtimeBroker,
+  });
   await registerStorePaymentMethodsRoutes(app, { pool });
 
   const close = async () => {

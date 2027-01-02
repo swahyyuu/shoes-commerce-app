@@ -320,6 +320,12 @@ interface CustomerContextValue {
   unreadNotificationCount: number;
   unreadNotificationsByCategory: Record<CustomerNotificationCategory, number>;
   refreshNotifications: () => Promise<void>;
+  pushMockNotification: (input: {
+    category: CustomerNotificationCategory;
+    title: string;
+    body: string;
+    href?: string | null;
+  }) => void;
   setNotificationReadState: (id: string, isRead: boolean) => Promise<void>;
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: (category?: CustomerNotificationCategory) => Promise<void>;
@@ -1567,6 +1573,34 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     [liveMode, activeChatThreadId, chatThreads, products, user?.fullName]
   );
 
+  const pushMockNotification = useCallback(
+    (input: {
+      category: CustomerNotificationCategory;
+      title: string;
+      body: string;
+      href?: string | null;
+    }) => {
+      if (liveMode) return;
+      const nowIso = new Date().toISOString();
+      const suffix = Math.random().toString(36).slice(2, 10);
+      setNotifications((prev) => [
+        {
+          id: `cntf_sec_${Date.now().toString(36)}_${suffix}`,
+          category: input.category,
+          title: input.title,
+          body: input.body,
+          at: nowIso,
+          unread: true,
+          readAt: null,
+          href: input.href ?? null,
+          entityRef: null,
+        },
+        ...prev,
+      ]);
+    },
+    [liveMode]
+  );
+
   const setNotificationReadState = useCallback(
     async (id: string, isRead: boolean) => {
       const nowIso = isRead ? new Date().toISOString() : null;
@@ -1738,6 +1772,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     unreadNotificationCount,
     unreadNotificationsByCategory,
     refreshNotifications,
+    pushMockNotification,
     setNotificationReadState,
     markNotificationRead,
     markAllNotificationsRead,
