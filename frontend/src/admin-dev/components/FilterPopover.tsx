@@ -199,9 +199,11 @@ export function FilterPopover({
           <MoreVertical className="w-4 h-4" aria-hidden="true" />
           {activeCount > 0 && (
             <span
-              aria-hidden="true"
-              className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-[var(--brand-primary-aa)] ring-2 ring-[var(--bg-elevated)]"
-            />
+              data-testid={testId ? `${testId}-count` : undefined}
+              className="absolute -top-1.5 -right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[9.5px] font-mono-num font-bold inline-flex items-center justify-center ring-2 ring-[var(--bg-elevated)]"
+            >
+              {activeCount}
+            </span>
           )}
         </button>
       ) : (
@@ -221,7 +223,10 @@ export function FilterPopover({
           <Filter className="w-3.5 h-3.5" aria-hidden="true" />
           <span>{label}</span>
           {activeCount > 0 && (
-            <span className="ml-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[10.5px] font-mono-num inline-flex items-center justify-center">
+            <span
+              data-testid={testId ? `${testId}-count` : undefined}
+              className="ml-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[10.5px] font-mono-num inline-flex items-center justify-center"
+            >
               {activeCount}
             </span>
           )}

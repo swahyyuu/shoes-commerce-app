@@ -15,6 +15,7 @@ import {
   type StoredTicketEvidence,
 } from "../../common/index.js";
 import type { CustomerAuthRealm } from "../auth-realm.js";
+import { parseTicketsListQuery } from "../list-filters.js";
 
 const FaqCategorySchema = z.enum([
   "all",
@@ -29,8 +30,6 @@ const FaqQuerySchema = z.object({
   category: FaqCategorySchema.default("all"),
   q: z.string().trim().max(80).optional(),
 });
-
-const TicketStatusFilterSchema = z.enum(["all", "open", "in_progress", "resolved", "closed"]);
 
 const TICKET_CATEGORIES = [
   "order_problem",
@@ -354,18 +353,16 @@ export async function registerHelpRoutes(
     };
   });
 
-  // Shared helper to list customer's tickets with optional status filter
-  async function listCustomerTickets(userId: string, statusFilter: z.infer<typeof TicketStatusFilterSchema>) {
-    const params: unknown[] = [userId];
-    let statusClause = "";
-    if (statusFilter === "resolved") {
-      // Customer POV treats both resolved and auto-closed rows as Resolved (finalized)
-      statusClause = "AND st.status IN ('resolved', 'closed')";
-    } else if (statusFilter !== "all") {
-      params.push(statusFilter);
-      statusClause = `AND st.status = $${params.length}`;
+  // Shared helper to list customer's tickets with multi-select status/category filter & pagination
+  async function listCustomerTickets(
+    userId: string,
+    filters: {
+      statuses: Array<"open" | "in_progress" | "resolved" | "closed">;
+      categories: string[];
+      page: number;
+      pageSize: number;
     }
-
+  ) {
     const res = await deps.pool.query<TicketListRow>(
       `SELECT
          st.id, st.ticket_code, st.category, st.order_id, st.order_lookup_code,
@@ -377,12 +374,42 @@ export async function registerHelpRoutes(
          (SELECT COUNT(*)::int FROM commerce.support_ticket_messages m WHERE m.ticket_id = st.id AND COALESCE(m.is_internal, FALSE) = FALSE) AS message_count
        FROM commerce.support_tickets st
        LEFT JOIN commerce.return_exchange_requests r ON r.id = st.linked_return_id
-       WHERE st.user_id = $1 ${statusClause}
+       WHERE st.user_id = $1
        ORDER BY st.created_at DESC`,
-      params
+      [userId]
     );
 
-    const ticketIds = res.rows.map((r) => r.id);
+    const byStatus: Record<string, number> = { open: 0, in_progress: 0, resolved: 0 };
+    const byCategory: Record<string, number> = {};
+    for (const r of res.rows) {
+      const meta = getCustomerStatusMeta(r.status);
+      byStatus[meta.customerStatus] = (byStatus[meta.customerStatus] ?? 0) + 1;
+      byCategory[r.category] = (byCategory[r.category] ?? 0) + 1;
+    }
+
+    const filteredRows = res.rows.filter((r) => {
+      if (filters.statuses.length > 0) {
+        const meta = getCustomerStatusMeta(r.status);
+        const matchStatus = filters.statuses.some((st) =>
+          st === "resolved" || st === "closed"
+            ? r.status === st || meta.customerStatus === "resolved"
+            : r.status === st
+        );
+        if (!matchStatus) return false;
+      }
+      if (filters.categories.length > 0 && !filters.categories.includes(r.category)) {
+        return false;
+      }
+      return true;
+    });
+
+    const total = filteredRows.length;
+    const totalPages = Math.max(1, Math.ceil(total / filters.pageSize));
+    const safePage = Math.min(Math.max(1, filters.page), totalPages);
+    const start = (safePage - 1) * filters.pageSize;
+    const pageRows = filteredRows.slice(start, start + filters.pageSize);
+
+    const ticketIds = pageRows.map((r) => r.id);
     const attachmentsByTicket = new Map<string, AttachmentRow[]>();
     if (ticketIds.length > 0) {
       const attRes = await deps.pool.query<AttachmentRow>(
@@ -399,7 +426,7 @@ export async function registerHelpRoutes(
       }
     }
 
-    return res.rows.map((r) => {
+    const tickets = pageRows.map((r) => {
       const meta = getCustomerStatusMeta(r.status);
       return {
         id: r.id,
@@ -429,6 +456,21 @@ export async function registerHelpRoutes(
         linkedReturnStatus: r.linked_return_status ?? null,
       };
     });
+
+    return {
+      tickets,
+      pagination: {
+        page: safePage,
+        pageSize: filters.pageSize,
+        total,
+        totalPages,
+      },
+      counts: {
+        all: res.rows.length,
+        byStatus,
+        byCategory,
+      },
+    };
   }
 
   // Shared helper to create ticket (JSON or multipart/form-data) with Anti-IDOR order ownership check + private WebP conversion
@@ -607,17 +649,16 @@ export async function registerHelpRoutes(
     }
   }
 
-  // v1.4.0 Wave 3 (#9, #10): Customer Support Tickets API
+  const validTicketCategories = new Set<string>(TICKET_CATEGORIES);
+
+  // v1.4.0 Wave 3 (#9, #10) + v1.13.0 Wave 4a: Customer Support Tickets API (multi-select + 10/page pagination)
   app.get("/api/store/tickets", async (req) => {
     const { user } = await deps.realm.requireCustomerSession(req);
-    const qParsed = z
-      .object({ status: TicketStatusFilterSchema.default("all") })
-      .safeParse(req.query ?? {});
-    if (!qParsed.success) {
-      throw new AppError(422, "VALIDATION_ERROR", "Invalid status filter");
-    }
-    const tickets = await listCustomerTickets(user.id, qParsed.data.status);
-    return { tickets };
+    const filters = parseTicketsListQuery(
+      (req.query ?? {}) as Record<string, unknown>,
+      validTicketCategories
+    );
+    return listCustomerTickets(user.id, filters);
   });
 
   // Customer orders for ticket linking (defaults to delivered/completed; ?includeAll=true returns all owned orders)
@@ -1107,7 +1148,12 @@ export async function registerHelpRoutes(
   // Legacy FR-14 endpoints preserved cleanly (reusing the same table & logic)
   app.get("/api/store/help/tickets", async (req) => {
     const { user } = await deps.realm.requireCustomerSession(req);
-    const tickets = await listCustomerTickets(user.id, "all");
+    const { tickets } = await listCustomerTickets(user.id, {
+      statuses: [],
+      categories: [],
+      page: 1,
+      pageSize: 50,
+    });
     return { tickets };
   });
 

@@ -1,17 +1,30 @@
 import {
   ArrowRight,
+  ChevronLeft,
+  ChevronRight,
   Lock,
   Package,
   Paperclip,
   Plus,
   Star,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import {
+  ActiveFilterChips,
+  CustomerFilterPopover,
+  type ActiveFilterChipItem,
+  type MultiSelectFilterGroup,
+} from "@common/components/CustomerFilterPopover";
 import { StatusBadge } from "@common/components/States";
 import { formatDateWib } from "@common/format";
 import { useCustomer } from "../context/CustomerContext";
+import { parseCsvFilterValues } from "../data/catalogHelpers";
 import {
+  SUPPORT_TICKETS_PAGE_SIZE,
+  TICKET_CATEGORY_OPTIONS,
+  clampPageNumber,
+  filterAndPaginateTickets,
   formatTicketCategoryLabel,
   getCustomerTicketStatusMeta,
   readMockTicketsStore,
@@ -21,28 +34,86 @@ import {
   type LiveSupportTicket,
 } from "../services/liveClient";
 
-type TicketStatusFilter = "all" | "open" | "in_progress" | "resolved";
+const STATUS_OPTIONS = [
+  { value: "open", label: "Open" },
+  { value: "in_progress", label: "In Progress" },
+  { value: "resolved", label: "Resolved" },
+] as const;
 
-const FILTER_OPTIONS: Array<{ id: TicketStatusFilter; label: string }> = [
-  { id: "all", label: "All" },
-  { id: "open", label: "Open" },
-  { id: "in_progress", label: "In Progress" },
-  { id: "resolved", label: "Resolved" },
-];
+const STATUS_LABELS: Record<string, string> = {
+  open: "Open",
+  in_progress: "In Progress",
+  resolved: "Resolved",
+};
+
+const VALID_STATUSES = new Set<string>(STATUS_OPTIONS.map((o) => o.value));
 
 export function SupportTicketsSection({ nextPath = "/account/support" }: { nextPath?: string }) {
   const { liveMode, authStatus } = useCustomer();
-  const [statusFilter, setStatusFilter] = useState<TicketStatusFilter>("all");
-  const [allTickets, setAllTickets] = useState<LiveSupportTicket[]>(() =>
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const selectedCategories = useMemo(
+    () => parseCsvFilterValues(searchParams.get("category")),
+    [searchParams]
+  );
+  const selectedStatuses = useMemo(
+    () =>
+      parseCsvFilterValues(searchParams.get("status")).filter((s) => VALID_STATUSES.has(s)),
+    [searchParams]
+  );
+  const rawPageParam = searchParams.get("page");
+  const requestedPage = useMemo(() => clampPageNumber(rawPageParam, 9999), [rawPageParam]);
+
+  const [mockTickets, setMockTickets] = useState<LiveSupportTicket[]>(() =>
     liveMode ? [] : readMockTicketsStore()
   );
+  const [liveTickets, setLiveTickets] = useState<LiveSupportTicket[]>([]);
+  const [livePagination, setLivePagination] = useState({
+    page: 1,
+    pageSize: SUPPORT_TICKETS_PAGE_SIZE,
+    total: 0,
+    totalPages: 1,
+  });
+  const [liveCounts, setLiveCounts] = useState<{
+    all: number;
+    byStatus: Record<string, number>;
+    byCategory: Record<string, number>;
+  }>({
+    all: 0,
+    byStatus: { open: 0, in_progress: 0, resolved: 0 },
+    byCategory: {},
+  });
   const [loading, setLoading] = useState(liveMode);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const updateUrlParams = useCallback(
+    (next: { categories?: string[]; statuses?: string[]; page?: number }) => {
+      const params = new URLSearchParams(searchParams);
+      const cats = next.categories ?? selectedCategories;
+      const stats = next.statuses ?? selectedStatuses;
+      const nextPage = next.page ?? 1;
+
+      if (cats.length > 0) params.set("category", cats.join(","));
+      else params.delete("category");
+
+      if (stats.length > 0) params.set("status", stats.join(","));
+      else params.delete("status");
+
+      if (nextPage > 1) params.set("page", String(nextPage));
+      else params.delete("page");
+
+      setSearchParams(params, { replace: false });
+    },
+    [searchParams, selectedCategories, selectedStatuses, setSearchParams]
+  );
+
+  const categoryKey = selectedCategories.join(",");
+  const statusKey = selectedStatuses.join(",");
 
   useEffect(() => {
     if (authStatus !== "authenticated") return;
     if (!liveMode) {
-      setAllTickets(readMockTicketsStore());
+      setMockTickets(readMockTicketsStore());
       setLoading(false);
       return;
     }
@@ -50,10 +121,23 @@ export function SupportTicketsSection({ nextPath = "/account/support" }: { nextP
     setLoading(true);
     setLoadError(null);
     customerLiveApi
-      .listSupportTickets("all")
+      .listSupportTickets({
+        statuses: selectedStatuses,
+        categories: selectedCategories,
+        page: requestedPage,
+        pageSize: SUPPORT_TICKETS_PAGE_SIZE,
+      })
       .then((res) => {
         if (!active) return;
-        setAllTickets(res.tickets);
+        setLiveTickets(res.tickets);
+        const total = res.pagination?.total ?? res.tickets.length;
+        const pageSize = res.pagination?.pageSize ?? SUPPORT_TICKETS_PAGE_SIZE;
+        const totalPages = res.pagination?.totalPages ?? Math.max(1, Math.ceil(total / pageSize));
+        const safePage = res.pagination?.page ?? clampPageNumber(requestedPage, totalPages);
+        setLivePagination({ page: safePage, pageSize, total, totalPages });
+        if (res.counts) {
+          setLiveCounts(res.counts);
+        }
       })
       .catch((err) => {
         if (active) {
@@ -66,28 +150,114 @@ export function SupportTicketsSection({ nextPath = "/account/support" }: { nextP
     return () => {
       active = false;
     };
-  }, [liveMode, authStatus]);
+  }, [liveMode, authStatus, categoryKey, statusKey, requestedPage]);
 
-  const counts = useMemo(() => {
-    const out: Record<TicketStatusFilter, number> = {
-      all: allTickets.length,
-      open: 0,
-      in_progress: 0,
-      resolved: 0,
-    };
-    for (const t of allTickets) {
-      const meta = getCustomerTicketStatusMeta(t);
-      out[meta.customerStatus] = (out[meta.customerStatus] ?? 0) + 1;
+  const mockResult = useMemo(
+    () =>
+      filterAndPaginateTickets(mockTickets, {
+        categories: selectedCategories,
+        statuses: selectedStatuses,
+        page: rawPageParam,
+        pageSize: SUPPORT_TICKETS_PAGE_SIZE,
+      }),
+    [mockTickets, selectedCategories, selectedStatuses, rawPageParam]
+  );
+
+  const visibleTickets = liveMode ? liveTickets : mockResult.items;
+  const pagination = liveMode ? livePagination : mockResult.pagination;
+  const counts = liveMode ? liveCounts : mockResult.counts;
+
+  // Normalize out-of-range or invalid ?page= in the URL bar safely
+  useEffect(() => {
+    if (loading || !rawPageParam) return;
+    const expected = pagination.page > 1 ? String(pagination.page) : null;
+    if (rawPageParam !== expected) {
+      const next = new URLSearchParams(searchParams);
+      if (expected) next.set("page", expected);
+      else next.delete("page");
+      setSearchParams(next, { replace: true });
     }
-    return out;
-  }, [allTickets]);
+  }, [loading, rawPageParam, pagination.page, searchParams, setSearchParams]);
 
-  const visibleTickets = useMemo(() => {
-    if (statusFilter === "all") return allTickets;
-    return allTickets.filter(
-      (t) => getCustomerTicketStatusMeta(t).customerStatus === statusFilter
+  const categoryOptions = useMemo(() => {
+    const known = new Map<string, string>(
+      TICKET_CATEGORY_OPTIONS.map((o) => [o.value, o.label])
     );
-  }, [allTickets, statusFilter]);
+    for (const cat of Object.keys(counts.byCategory)) {
+      if (!known.has(cat)) {
+        known.set(cat, formatTicketCategoryLabel(cat));
+      }
+    }
+    return Array.from(known.entries()).map(([value, label]) => ({
+      value,
+      label,
+      count: counts.byCategory[value] ?? 0,
+    }));
+  }, [counts.byCategory]);
+
+  const filterGroups = useMemo<MultiSelectFilterGroup[]>(
+    () => [
+      {
+        key: "category",
+        label: "Category",
+        optionTestIdPrefix: "support-opt-cat",
+        desktopCols: 2,
+        options: categoryOptions,
+      },
+      {
+        key: "status",
+        label: "Status",
+        optionTestIdPrefix: "support-opt-status",
+        desktopCols: 2,
+        options: STATUS_OPTIONS.map((opt) => ({
+          value: opt.value,
+          label: opt.label,
+          count: counts.byStatus[opt.value] ?? 0,
+        })),
+      },
+    ],
+    [categoryOptions, counts.byStatus]
+  );
+
+  const selectedByGroup = useMemo(
+    () => ({
+      category: selectedCategories,
+      status: selectedStatuses,
+    }),
+    [selectedCategories, selectedStatuses]
+  );
+
+  const activeChips = useMemo<ActiveFilterChipItem[]>(() => {
+    const chips: ActiveFilterChipItem[] = [];
+    for (const cat of selectedCategories) {
+      chips.push({
+        key: `cat-${cat}`,
+        label: formatTicketCategoryLabel(cat),
+        onRemove: () =>
+          updateUrlParams({
+            categories: selectedCategories.filter((c) => c !== cat),
+            page: 1,
+          }),
+      });
+    }
+    for (const st of selectedStatuses) {
+      chips.push({
+        key: `status-${st}`,
+        label: STATUS_LABELS[st] ?? st,
+        onRemove: () =>
+          updateUrlParams({
+            statuses: selectedStatuses.filter((s) => s !== st),
+            page: 1,
+          }),
+      });
+    }
+    return chips;
+  }, [selectedCategories, selectedStatuses, updateUrlParams]);
+
+  const hasActiveFilters = selectedCategories.length > 0 || selectedStatuses.length > 0;
+  const startIdx =
+    pagination.total === 0 ? 0 : (pagination.page - 1) * pagination.pageSize + 1;
+  const endIdx = Math.min(pagination.total, pagination.page * pagination.pageSize);
 
   if (authStatus !== "authenticated") {
     return (
@@ -132,31 +302,42 @@ export function SupportTicketsSection({ nextPath = "/account/support" }: { nextP
         </Link>
       </div>
 
-      {/* Status Filter Pills */}
-      <div
-        className="flex flex-wrap gap-2"
-        role="group"
-        aria-label="Filter tickets by status"
-      >
-        {FILTER_OPTIONS.map((opt) => {
-          const active = statusFilter === opt.id;
-          return (
-            <button
-              key={opt.id}
-              type="button"
-              aria-pressed={active}
-              data-testid={`ticket-filter-${opt.id}`}
-              onClick={() => setStatusFilter(opt.id)}
-              className={`h-8 px-3.5 rounded-full text-[12px] font-semibold transition-colors cursor-pointer ${
-                active
-                  ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)]"
-                  : "border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              {opt.label} ({counts[opt.id]})
-            </button>
-          );
-        })}
+      {/* House Pattern 1.5 Multi-Select Category/Status Filter Toolbar + Active Chips */}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <CustomerFilterPopover
+            label="Filters"
+            title="Filter Support Tickets"
+            testId="support-filter-trigger"
+            groups={filterGroups}
+            selectedByGroup={selectedByGroup}
+            showZeroCounts
+            onApplyGroups={(next) =>
+              updateUrlParams({
+                categories: next.category ?? [],
+                statuses: next.status ?? [],
+                page: 1,
+              })
+            }
+            onReset={() => updateUrlParams({ categories: [], statuses: [], page: 1 })}
+          />
+
+          <p
+            data-testid="support-tickets-summary"
+            className="text-[12px] font-mono-num text-[var(--text-muted)]"
+          >
+            {pagination.total === 0
+              ? "0 tickets"
+              : `Showing ${startIdx}–${endIdx} of ${pagination.total} ticket${pagination.total === 1 ? "" : "s"}`}
+          </p>
+        </div>
+
+        <ActiveFilterChips
+          chips={activeChips}
+          onClearAll={() => updateUrlParams({ categories: [], statuses: [], page: 1 })}
+          testId="support-active-chips"
+          clearAllTestId="support-clear-filters"
+        />
       </div>
 
       {loadError && (
@@ -178,16 +359,28 @@ export function SupportTicketsSection({ nextPath = "/account/support" }: { nextP
           ))}
         </div>
       ) : visibleTickets.length === 0 ? (
-        <div className="rounded-[var(--radius-lg)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-8 text-center space-y-3">
+        <div
+          data-testid="support-tickets-empty"
+          className="rounded-[var(--radius-lg)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-8 text-center space-y-3"
+        >
           <p className="text-[14px] font-semibold text-[var(--text-primary)]">
-            {statusFilter === "all"
-              ? "No support tickets yet"
-              : `No ${FILTER_OPTIONS.find((f) => f.id === statusFilter)?.label.toLowerCase()} tickets`}
+            {hasActiveFilters ? "No tickets match your filters" : "No support tickets yet"}
           </p>
           <p className="text-[13px] text-[var(--text-secondary)] max-w-md mx-auto">
-            Need help with sizing, delivery, or an exchange? Open a new ticket and our team will reply in WIB.
+            {hasActiveFilters
+              ? "Try clearing one or more category or status filters to see all your support tickets."
+              : "Need help with sizing, delivery, or an exchange? Open a new ticket and our team will reply in WIB."}
           </p>
-          {statusFilter === "all" && (
+          {hasActiveFilters ? (
+            <button
+              type="button"
+              data-testid="support-empty-clear-filters"
+              onClick={() => updateUrlParams({ categories: [], statuses: [], page: 1 })}
+              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold cursor-pointer"
+            >
+              Clear filters
+            </button>
+          ) : (
             <Link
               to="/account/support/new"
               className="inline-flex items-center gap-1.5 h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold"
@@ -260,6 +453,46 @@ export function SupportTicketsSection({ nextPath = "/account/support" }: { nextP
             );
           })}
         </div>
+      )}
+
+      {/* URL-Synced Pagination (F1A: 10 tickets/page) */}
+      {!loading && !loadError && pagination.totalPages > 1 && (
+        <nav
+          aria-label="Support tickets pagination"
+          data-testid="support-tickets-pagination"
+          className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]"
+        >
+          <button
+            type="button"
+            data-testid="support-prev-page"
+            disabled={pagination.page <= 1}
+            onClick={() => updateUrlParams({ page: Math.max(1, pagination.page - 1) })}
+            className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[12.5px] font-semibold text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-default transition-colors"
+          >
+            <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+            <span>Previous</span>
+          </button>
+
+          <span
+            data-testid="support-page-indicator"
+            className="text-[12.5px] font-mono-num text-[var(--text-secondary)]"
+          >
+            Page {pagination.page} of {pagination.totalPages}
+          </span>
+
+          <button
+            type="button"
+            data-testid="support-next-page"
+            disabled={pagination.page >= pagination.totalPages}
+            onClick={() =>
+              updateUrlParams({ page: Math.min(pagination.totalPages, pagination.page + 1) })
+            }
+            className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] text-[12.5px] font-semibold text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-default transition-colors"
+          >
+            <span>Next</span>
+            <ChevronRight className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </nav>
       )}
     </div>
   );

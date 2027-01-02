@@ -25,6 +25,12 @@ import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import {
+  ActiveFilterChips,
+  CustomerFilterPopover,
+  type ActiveFilterChipItem,
+  type MultiSelectFilterGroup,
+} from "@common/components/CustomerFilterPopover";
+import {
   StatusBadge,
   TableSkeleton,
   ValidationSummary,
@@ -577,6 +583,34 @@ function OrderProgressStepper({
   );
 }
 
+const ORDER_STATUS_OPTIONS = [
+  { value: "pending_payment", label: "Pending Payment" },
+  { value: "paid", label: "Awaiting Packing" },
+  { value: "packing", label: "Packing" },
+  { value: "shipped", label: "In Transit · Shipping" },
+  { value: "delivered", label: "Delivered" },
+  { value: "cancelled", label: "Cancelled" },
+  { value: "refunded", label: "Refunded" },
+] as const;
+
+const ORDER_DATE_RANGE_OPTIONS: ReadonlyArray<{ value: Exclude<DateRangeKey, "all">; label: string }> = [
+  { value: "30d", label: "Last 30 Days" },
+  { value: "6m", label: "Last 6 Months" },
+  { value: "1y", label: "Last 1 Year" },
+];
+
+const ORDER_STATUS_LABELS: Record<string, string> = Object.fromEntries(
+  ORDER_STATUS_OPTIONS.map((o) => [o.value, o.label])
+);
+
+const ORDER_PAYMENT_LABELS: Record<string, string> = Object.fromEntries(
+  PAYMENT_METHODS.map((pm) => [pm.value, pm.label])
+);
+
+const ORDER_DATE_LABELS: Record<string, string> = Object.fromEntries(
+  ORDER_DATE_RANGE_OPTIONS.map((d) => [d.value, d.label])
+);
+
 // =====================================================================
 // PAGE 1 — /account/orders (Order History & Tracking List)
 // =====================================================================
@@ -596,7 +630,8 @@ export function OrdersPage() {
             : "all";
 
   const [tab, setTab] = useState<OrderTabKey>(initialTab);
-  const [paymentFilter, setPaymentFilter] = useState("");
+  const [statusFilters, setStatusFilters] = useState<string[]>([]);
+  const [paymentFilters, setPaymentFilters] = useState<string[]>([]);
   const [dateRange, setDateRange] = useState<DateRangeKey>("all");
   const [q, setQ] = useState("");
   const [debouncedQ, setDebouncedQ] = useState("");
@@ -625,6 +660,9 @@ export function OrdersPage() {
   const [cancelNotice, setCancelNotice] = useState<string | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
 
+  const statusFilterParam = statusFilters.join(",");
+  const paymentFilterParam = paymentFilters.join(",");
+
   useEffect(() => {
     const trimmed = q.trim();
     const timer = window.setTimeout(() => setDebouncedQ(trimmed), 240);
@@ -633,7 +671,7 @@ export function OrdersPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [tab, paymentFilter, dateRange, debouncedQ]);
+  }, [tab, statusFilterParam, paymentFilterParam, dateRange, debouncedQ]);
 
   useEffect(() => {
     if (!liveMode) return;
@@ -641,8 +679,9 @@ export function OrdersPage() {
     setLiveFetching(true);
     customerLiveApi
       .listOrders({
-        tab,
-        paymentMethod: paymentFilter || undefined,
+        tab: statusFilters.length > 0 ? "all" : tab,
+        status: statusFilterParam || undefined,
+        paymentMethod: paymentFilterParam || undefined,
         dateRange,
         q: debouncedQ || undefined,
         page,
@@ -675,14 +714,14 @@ export function OrdersPage() {
     return () => {
       active = false;
     };
-  }, [liveMode, tab, paymentFilter, dateRange, debouncedQ, page, liveReloadKey]);
+  }, [liveMode, tab, statusFilterParam, paymentFilterParam, dateRange, debouncedQ, page, liveReloadKey]);
 
   const normalizedQuery = q.trim().toLowerCase();
   const mockScoped = useMemo(() => {
     return orders.filter((o) => {
-      if (paymentFilter) {
+      if (paymentFilters.length > 0) {
         const derived = o.paymentMethod ?? derivePaymentMethodFromChannel(o.paymentChannel);
-        if (derived !== paymentFilter) return false;
+        if (!derived || !paymentFilters.includes(derived)) return false;
       }
       if (dateRange !== "all") {
         const days = dateRange === "30d" ? 30 : dateRange === "6m" ? 183 : 365;
@@ -699,7 +738,7 @@ export function OrdersPage() {
       }
       return true;
     });
-  }, [orders, paymentFilter, dateRange, normalizedQuery]);
+  }, [orders, paymentFilters, dateRange, normalizedQuery]);
 
   const mockTabCounts: LiveOrderTabCounts = useMemo(
     () => ({
@@ -712,10 +751,112 @@ export function OrdersPage() {
     [mockScoped]
   );
 
+  const mockStatusCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const o of mockScoped) {
+      map[o.status] = (map[o.status] ?? 0) + 1;
+    }
+    return map;
+  }, [mockScoped]);
+
   const mockFiltered = useMemo(
-    () => mockScoped.filter((o) => tab === "all" || normalizeCustomerTabBucket(o.status) === tab),
-    [mockScoped, tab]
+    () =>
+      mockScoped.filter((o) => {
+        if (statusFilters.length > 0) return statusFilters.includes(o.status);
+        return tab === "all" || normalizeCustomerTabBucket(o.status) === tab;
+      }),
+    [mockScoped, statusFilters, tab]
   );
+
+  const orderFilterGroups = useMemo<MultiSelectFilterGroup[]>(
+    () => [
+      {
+        key: "status",
+        label: "Order Status",
+        optionTestIdPrefix: "orders-opt-status",
+        desktopCols: 2,
+        options: ORDER_STATUS_OPTIONS.map((opt) => ({
+          value: opt.value,
+          label: opt.label,
+          count: liveMode ? undefined : (mockStatusCounts[opt.value] ?? 0),
+        })),
+      },
+      {
+        key: "paymentMethod",
+        label: "Payment Method",
+        optionTestIdPrefix: "orders-opt-payment",
+        desktopCols: 2,
+        options: PAYMENT_METHODS.map((pm) => ({
+          value: pm.value,
+          label: pm.label,
+        })),
+      },
+      {
+        key: "dateRange",
+        label: "Date Range",
+        optionTestIdPrefix: "orders-opt-date",
+        selectionMode: "single",
+        desktopCols: 2,
+        options: ORDER_DATE_RANGE_OPTIONS.map((d) => ({
+          value: d.value,
+          label: d.label,
+        })),
+      },
+    ],
+    [liveMode, mockStatusCounts]
+  );
+
+  const orderSelectedByGroup = useMemo(
+    () => ({
+      status: statusFilters,
+      paymentMethod: paymentFilters,
+      dateRange: dateRange === "all" ? [] : [dateRange],
+    }),
+    [statusFilters, paymentFilters, dateRange]
+  );
+
+  const resetAllOrderFilters = () => {
+    setTab("all");
+    setStatusFilters([]);
+    setPaymentFilters([]);
+    setDateRange("all");
+    setPage(1);
+  };
+
+  const orderActiveChips = useMemo<ActiveFilterChipItem[]>(() => {
+    const chips: ActiveFilterChipItem[] = [];
+    for (const st of statusFilters) {
+      chips.push({
+        key: `status-${st}`,
+        label: ORDER_STATUS_LABELS[st] ?? st,
+        onRemove: () => {
+          setStatusFilters((prev) => prev.filter((x) => x !== st));
+          setPage(1);
+        },
+      });
+    }
+    for (const pm of paymentFilters) {
+      chips.push({
+        key: `payment-${pm}`,
+        label: ORDER_PAYMENT_LABELS[pm] ?? pm,
+        onRemove: () => {
+          setPaymentFilters((prev) => prev.filter((x) => x !== pm));
+          setPage(1);
+        },
+      });
+    }
+    if (dateRange !== "all") {
+      chips.push({
+        key: `date-${dateRange}`,
+        label: ORDER_DATE_LABELS[dateRange] ?? dateRange,
+        onRemove: () => {
+          setDateRange("all");
+          setPage(1);
+        },
+      });
+    }
+    return chips;
+  }, [statusFilters, paymentFilters, dateRange]);
 
   const mockTotalPages = Math.max(1, Math.ceil(mockFiltered.length / ORDERS_PAGE_SIZE));
   const safeMockPage = Math.min(page, mockTotalPages);
@@ -892,14 +1033,17 @@ export function OrdersPage() {
         <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter orders by status">
           {TAB_DEFS.map((t) => {
             const count = tabCounts[t.key];
-            const active = tab === t.key;
+            const active = statusFilters.length === 0 && tab === t.key;
             return (
               <button
                 key={t.key}
                 type="button"
                 aria-pressed={active}
                 data-testid={`order-tab-${t.key}`}
-                onClick={() => setTab(t.key)}
+                onClick={() => {
+                  setStatusFilters([]);
+                  setTab(t.key);
+                }}
                 className={`h-9 px-3.5 rounded-full text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors tabular-nums ${
                   active
                     ? "bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] border border-transparent"
@@ -920,77 +1064,77 @@ export function OrdersPage() {
           })}
         </div>
 
-        {/* Filter & Search Row */}
-        <div className="flex flex-wrap items-center justify-start sm:justify-end gap-2.5">
-          <select
-            value={paymentFilter}
-            onChange={(e) => setPaymentFilter(e.target.value)}
-            data-testid="orders-payment-filter"
-            aria-label="Filter by payment method"
-            className="w-full sm:w-auto h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)]"
-          >
-            <option value="">All Payments</option>
-            {PAYMENT_METHODS.map((pm) => (
-              <option key={pm.value} value={pm.value}>
-                {pm.label}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={dateRange}
-            onChange={(e) => setDateRange(e.target.value as DateRangeKey)}
-            data-testid="orders-date-filter"
-            aria-label="Filter by date range"
-            className="w-full sm:w-auto h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)]"
-          >
-            <option value="all">All Time</option>
-            <option value="30d">Last 30 Days</option>
-            <option value="6m">Last 6 Months</option>
-            <option value="1y">Last 1 Year</option>
-          </select>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              setDebouncedQ(q.trim());
-              setPage(1);
-            }}
-            className="relative w-full sm:w-[345px]"
-          >
-            <Search
-              className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              role="searchbox"
-              data-testid="orders-shoe-search"
-              aria-label="Search by shoe name, brand, or order code"
-              value={q}
-              onChange={(e) => {
-                setQ(e.target.value);
+        {/* House Pattern 1.5 Multi-Select Filters + Search Row */}
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <CustomerFilterPopover
+              label="Filters"
+              title="Filter Orders"
+              testId="orders-filter-trigger"
+              groups={orderFilterGroups}
+              selectedByGroup={orderSelectedByGroup}
+              onApplyGroups={(next) => {
+                const nextStatuses = next.status ?? [];
+                const nextPayments = next.paymentMethod ?? [];
+                const nextDate = (next.dateRange?.[0] as DateRangeKey | undefined) ?? "all";
+                setStatusFilters(nextStatuses);
+                if (nextStatuses.length > 0) setTab("all");
+                setPaymentFilters(nextPayments);
+                setDateRange(nextDate);
                 setPage(1);
               }}
-              placeholder="Search by shoe name, brand, or order code..."
-              className="w-full h-10 pl-9 pr-9 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+              onReset={resetAllOrderFilters}
             />
-            {q && (
-              <button
-                type="button"
-                data-testid="orders-clear-search"
-                aria-label="Clear order search"
-                onClick={() => {
-                  setQ("");
-                  setDebouncedQ("");
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setDebouncedQ(q.trim());
+                setPage(1);
+              }}
+              className="relative w-full sm:w-[345px]"
+            >
+              <Search
+                className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                role="searchbox"
+                data-testid="orders-shoe-search"
+                aria-label="Search by shoe name, brand, or order code"
+                value={q}
+                onChange={(e) => {
+                  setQ(e.target.value);
                   setPage(1);
                 }}
-                className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center text-[var(--text-muted)] cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            )}
-          </form>
+                placeholder="Search by shoe name, brand, or order code..."
+                className="w-full h-10 pl-9 pr-9 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+              />
+              {q && (
+                <button
+                  type="button"
+                  data-testid="orders-clear-search"
+                  aria-label="Clear order search"
+                  onClick={() => {
+                    setQ("");
+                    setDebouncedQ("");
+                    setPage(1);
+                  }}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full hover:bg-[var(--bg-muted)] flex items-center justify-center text-[var(--text-muted)] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </form>
+          </div>
+
+          <ActiveFilterChips
+            chips={orderActiveChips}
+            onClearAll={resetAllOrderFilters}
+            testId="orders-active-chips"
+            clearAllTestId="orders-clear-filters"
+          />
         </div>
 
         {/* Order Card List */}
@@ -1002,22 +1146,20 @@ export function OrdersPage() {
             description={
               q.trim()
                 ? "Try searching another shoe name, brand, or order code, or clear your search filter."
-                : "Switch status tabs, adjust the date or payment filter, or explore new arrivals."
+                : "Switch status tabs, adjust the filters, or explore new arrivals."
             }
             action={
               <button
                 type="button"
+                data-testid="orders-empty-clear-filters"
                 onClick={() => {
-                  setTab("all");
-                  setPaymentFilter("");
-                  setDateRange("all");
+                  resetAllOrderFilters();
                   setQ("");
                   setDebouncedQ("");
-                  setPage(1);
                 }}
                 className="h-10 px-5 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] text-[var(--text-on-brand)] text-[14px] font-semibold cursor-pointer"
               >
-                {q.trim() ? "Clear Search" : "Show All Orders"}
+                {q.trim() ? "Clear Search" : "Clear filters"}
               </button>
             }
           />

@@ -1,7 +1,14 @@
 import {
-  CatalogFilterQuerySchema,
   type Product,
 } from "@aus/shared/contracts/catalog";
+import {
+  ActivityCategorySchema,
+  BrandOriginSchema,
+  GenderSchema,
+  type ActivityCategory,
+  type BrandOrigin,
+  type Gender,
+} from "@aus/shared/contracts/common";
 import { AddressSchema } from "@aus/shared/contracts/checkout";
 import { parseProductPathSlug } from "@aus/shared/utils/ids";
 
@@ -85,11 +92,11 @@ export function resolveProductByRouteParams(
 
 export interface CatalogFilterInput {
   q?: string;
-  origin?: string;
-  gender?: string;
-  activityCategory?: string;
-  brand?: string;
-  sizeEu?: string | number;
+  origin?: string | readonly string[];
+  gender?: string | readonly string[];
+  activityCategory?: string | readonly string[];
+  brand?: string | readonly string[];
+  sizeEu?: string | number | readonly (string | number)[];
   priceMin?: string | number;
   priceMax?: string | number;
   minRating?: string | number;
@@ -99,105 +106,236 @@ export interface CatalogFilterInput {
   page?: string | number;
 }
 
-export function filterCatalogProducts(
-  products: Product[],
-  rawInput: CatalogFilterInput
-): { items: Product[]; validationErrors: string[] } {
-  const cleaned: Record<string, unknown> = {};
-  if (rawInput.q?.trim()) cleaned.q = rawInput.q.trim();
-  if (rawInput.origin) cleaned.origin = rawInput.origin;
-  if (rawInput.gender) cleaned.gender = rawInput.gender;
-  if (rawInput.activityCategory) cleaned.activityCategory = rawInput.activityCategory;
-  if (rawInput.brand) cleaned.brand = rawInput.brand;
-  if (rawInput.sizeEu !== undefined && rawInput.sizeEu !== "")
-    cleaned.sizeEu = rawInput.sizeEu;
-  if (rawInput.priceMin !== undefined && rawInput.priceMin !== "")
-    cleaned.priceMin = rawInput.priceMin;
-  if (rawInput.priceMax !== undefined && rawInput.priceMax !== "")
-    cleaned.priceMax = rawInput.priceMax;
-  if (rawInput.minRating !== undefined && rawInput.minRating !== "")
-    cleaned.minRating = rawInput.minRating;
-  if (rawInput.inStockOnly === true || rawInput.inStockOnly === "true")
-    cleaned.inStockOnly = true;
-  if (rawInput.onSaleOnly === true || rawInput.onSaleOnly === "true")
-    cleaned.onSaleOnly = true;
-  if (rawInput.sort) cleaned.sort = rawInput.sort;
-  if (rawInput.page !== undefined && rawInput.page !== "")
-    cleaned.page = rawInput.page;
+export interface CatalogFacets {
+  origin: Record<string, number>;
+  gender: Record<string, number>;
+  activityCategory: Record<string, number>;
+  brand: Record<string, number>;
+  sizeEu: Record<string, number>;
+  minRating: Record<string, number>;
+  inStockOnly: number;
+  onSaleOnly: number;
+}
 
-  const parsed = CatalogFilterQuerySchema.safeParse(cleaned);
-  if (!parsed.success) {
-    return {
-      items: [],
-      validationErrors: parsed.error.issues.map((i) => i.message),
-    };
+export function parseCsvFilterValues(
+  raw: string | number | readonly (string | number)[] | null | undefined
+): string[] {
+  if (raw === undefined || raw === null) return [];
+  const list = Array.isArray(raw) ? raw : [raw];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    for (const part of String(item).split(",")) {
+      const trimmed = part.trim();
+      if (!trimmed || trimmed === "all" || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
   }
+  return out;
+}
 
-  const query = parsed.data;
+interface ParsedFrontendCatalogFilters {
+  q?: string;
+  origins: BrandOrigin[];
+  genders: Gender[];
+  activityCategories: ActivityCategory[];
+  brands: string[];
+  sizesEu: number[];
+  priceMin?: number;
+  priceMax?: number;
+  minRating?: number;
+  inStockOnly: boolean;
+  onSaleOnly: boolean;
+  sort: "newest" | "price_asc" | "price_desc" | "rating_desc";
+}
+
+function parseFrontendCatalogFilters(rawInput: CatalogFilterInput): {
+  query: ParsedFrontendCatalogFilters;
+  validationErrors: string[];
+} {
   const validationErrors: string[] = [];
-  if (
-    query.priceMin !== undefined &&
-    query.priceMax !== undefined &&
-    query.priceMin > query.priceMax
-  ) {
-    validationErrors.push("Minimum price cannot exceed maximum price (Rp).");
-    return { items: [], validationErrors };
+
+  const origins: BrandOrigin[] = [];
+  for (const val of parseCsvFilterValues(rawInput.origin)) {
+    const res = BrandOriginSchema.safeParse(val);
+    if (!res.success) validationErrors.push(`Invalid origin filter: ${val}`);
+    else origins.push(res.data);
   }
 
-  let list = products.filter((p) => {
-    if (p.archivedAt) return false;
-    if (query.origin && p.brandOrigin !== query.origin) return false;
-    if (query.gender && p.gender !== query.gender) return false;
-    if (query.activityCategory && p.activityCategory !== query.activityCategory) return false;
-    if (query.brand && p.brand.toLowerCase() !== query.brand.toLowerCase())
-      return false;
-    if (query.minRating && p.ratingAvg < query.minRating) return false;
+  const genders: Gender[] = [];
+  for (const val of parseCsvFilterValues(rawInput.gender)) {
+    const res = GenderSchema.safeParse(val);
+    if (!res.success) validationErrors.push(`Invalid gender filter: ${val}`);
+    else genders.push(res.data);
+  }
 
-    if (query.q) {
-      const needle = query.q.toLowerCase();
-      if (
-        !p.name.toLowerCase().includes(needle) &&
-        !p.brand.toLowerCase().includes(needle) &&
-        !p.gender.includes(needle) &&
-        !p.brandOrigin.includes(needle)
-      ) {
-        return false;
-      }
+  const activityCategories: ActivityCategory[] = [];
+  for (const val of parseCsvFilterValues(rawInput.activityCategory)) {
+    const res = ActivityCategorySchema.safeParse(val);
+    if (!res.success) validationErrors.push(`Invalid category filter: ${val}`);
+    else activityCategories.push(res.data);
+  }
+
+  const brands = parseCsvFilterValues(rawInput.brand);
+
+  const sizesEu: number[] = [];
+  for (const val of parseCsvFilterValues(rawInput.sizeEu)) {
+    const num = Number(val);
+    if (!Number.isFinite(num) || num < 35 || num > 48) {
+      validationErrors.push(`Invalid EU size filter: ${val}`);
+    } else {
+      sizesEu.push(num);
     }
+  }
 
-    const minEffectivePrice = Math.min(
-      ...p.variants.map((v) => v.salePriceIdr ?? v.priceIdr)
-    );
-    if (query.priceMin !== undefined && minEffectivePrice < query.priceMin)
-      return false;
-    if (query.priceMax !== undefined && minEffectivePrice > query.priceMax)
-      return false;
+  let priceMin: number | undefined;
+  if (rawInput.priceMin !== undefined && rawInput.priceMin !== "") {
+    const n = Number(rawInput.priceMin);
+    if (!Number.isFinite(n) || n < 0) validationErrors.push("Minimum price must be 0 or greater.");
+    else priceMin = Math.floor(n);
+  }
 
-    if (query.sizeEu !== undefined) {
-      if (
-        !p.variants.some(
-          (v) =>
-            v.sizeEu === query.sizeEu &&
-            (!query.inStockOnly || v.stockAvailable > 0)
-        )
-      ) {
-        return false;
-      }
-    } else if (query.inStockOnly) {
-      if (!p.variants.some((v) => v.stockAvailable > 0)) return false;
-    }
+  let priceMax: number | undefined;
+  if (rawInput.priceMax !== undefined && rawInput.priceMax !== "") {
+    const n = Number(rawInput.priceMax);
+    if (!Number.isFinite(n) || n < 0) validationErrors.push("Maximum price must be 0 or greater.");
+    else priceMax = Math.floor(n);
+  }
 
+  if (priceMin !== undefined && priceMax !== undefined && priceMin > priceMax) {
+    validationErrors.push("Minimum price cannot exceed maximum price (Rp).");
+  }
+
+  let minRating: number | undefined;
+  if (rawInput.minRating !== undefined && rawInput.minRating !== "") {
+    const n = Number(rawInput.minRating);
+    if (!Number.isInteger(n) || n < 1 || n > 5) validationErrors.push("Rating must be between 1 and 5.");
+    else minRating = n;
+  }
+
+  const sortRaw = rawInput.sort ?? "newest";
+  const sort: ParsedFrontendCatalogFilters["sort"] =
+    sortRaw === "price_asc" || sortRaw === "price_desc" || sortRaw === "rating_desc"
+      ? sortRaw
+      : "newest";
+
+  return {
+    query: {
+      q: rawInput.q?.trim() || undefined,
+      origins,
+      genders,
+      activityCategories,
+      brands,
+      sizesEu,
+      priceMin,
+      priceMax,
+      minRating,
+      inStockOnly: rawInput.inStockOnly === true || rawInput.inStockOnly === "true",
+      onSaleOnly: rawInput.onSaleOnly === true || rawInput.onSaleOnly === "true",
+      sort,
+    },
+    validationErrors,
+  };
+}
+
+function normalizeBrandKey(brand: string): string {
+  return brand.trim().toLowerCase().replace(/\s+/g, "-");
+}
+
+function productMatchesQuery(
+  p: Product,
+  query: ParsedFrontendCatalogFilters,
+  omit?:
+    | "origin"
+    | "gender"
+    | "activityCategory"
+    | "brand"
+    | "sizeEu"
+    | "minRating"
+    | "inStockOnly"
+    | "onSaleOnly"
+): boolean {
+  if (p.archivedAt) return false;
+  if (omit !== "origin" && query.origins.length > 0 && !query.origins.includes(p.brandOrigin)) {
+    return false;
+  }
+  if (omit !== "gender" && query.genders.length > 0 && !query.genders.includes(p.gender)) {
+    return false;
+  }
+  if (
+    omit !== "activityCategory" &&
+    query.activityCategories.length > 0 &&
+    !query.activityCategories.includes(p.activityCategory)
+  ) {
+    return false;
+  }
+  if (omit !== "brand" && query.brands.length > 0) {
+    const key = normalizeBrandKey(p.brand);
+    if (!query.brands.some((b) => normalizeBrandKey(b) === key)) return false;
+  }
+  if (omit !== "minRating" && query.minRating !== undefined && p.ratingAvg < query.minRating) {
+    return false;
+  }
+
+  if (query.q) {
+    const needle = query.q.toLowerCase();
     if (
-      query.onSaleOnly &&
+      !p.name.toLowerCase().includes(needle) &&
+      !p.brand.toLowerCase().includes(needle) &&
+      !p.gender.includes(needle) &&
+      !p.brandOrigin.includes(needle)
+    ) {
+      return false;
+    }
+  }
+
+  const minEffectivePrice = Math.min(
+    ...p.variants.map((v) => v.salePriceIdr ?? v.priceIdr)
+  );
+  if (query.priceMin !== undefined && minEffectivePrice < query.priceMin) return false;
+  if (query.priceMax !== undefined && minEffectivePrice > query.priceMax) return false;
+
+  const checkStock = omit !== "inStockOnly" && query.inStockOnly;
+  const checkSale = omit !== "onSaleOnly" && query.onSaleOnly;
+  const checkSizes = omit !== "sizeEu" && query.sizesEu.length > 0;
+
+  if (checkSizes) {
+    if (
       !p.variants.some(
-        (v) => Boolean(v.salePriceIdr) && v.salePriceIdr! < v.priceIdr
+        (v) =>
+          query.sizesEu.includes(v.sizeEu) &&
+          (!checkStock || v.stockAvailable > 0)
       )
     ) {
       return false;
     }
+  } else if (checkStock) {
+    if (!p.variants.some((v) => v.stockAvailable > 0)) return false;
+  }
 
-    return true;
-  });
+  if (
+    checkSale &&
+    !p.variants.some(
+      (v) => Boolean(v.salePriceIdr) && v.salePriceIdr! < v.priceIdr
+    )
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+export function filterCatalogProducts(
+  products: Product[],
+  rawInput: CatalogFilterInput
+): { items: Product[]; validationErrors: string[] } {
+  const { query, validationErrors } = parseFrontendCatalogFilters(rawInput);
+  if (validationErrors.length > 0) {
+    return { items: [], validationErrors };
+  }
+
+  let list = products.filter((p) => productMatchesQuery(p, query));
 
   if (query.sort === "price_asc") {
     list = [...list].sort(
@@ -215,7 +353,67 @@ export function filterCatalogProducts(
     list = [...list].sort((a, b) => b.ratingAvg - a.ratingAvg);
   }
 
-  return { items: list, validationErrors };
+  return { items: list, validationErrors: [] };
+}
+
+export function computeCatalogFacets(
+  products: Product[],
+  rawInput: CatalogFilterInput
+): CatalogFacets {
+  const { query } = parseFrontendCatalogFilters(rawInput);
+  const origin: Record<string, number> = { local: 0, imported: 0 };
+  const gender: Record<string, number> = { men: 0, women: 0, unisex: 0, kids: 0 };
+  const activityCategory: Record<string, number> = {};
+  const brand: Record<string, number> = {};
+  const sizeEu: Record<string, number> = {};
+  const minRating: Record<string, number> = { "4": 0, "5": 0 };
+  let inStockOnly = 0;
+  let onSaleOnly = 0;
+
+  for (const p of products) {
+    if (p.archivedAt) continue;
+    if (productMatchesQuery(p, query, "origin")) {
+      origin[p.brandOrigin] = (origin[p.brandOrigin] ?? 0) + 1;
+    }
+    if (productMatchesQuery(p, query, "gender")) {
+      gender[p.gender] = (gender[p.gender] ?? 0) + 1;
+    }
+    if (productMatchesQuery(p, query, "activityCategory")) {
+      activityCategory[p.activityCategory] = (activityCategory[p.activityCategory] ?? 0) + 1;
+    }
+    if (productMatchesQuery(p, query, "brand")) {
+      brand[p.brand] = (brand[p.brand] ?? 0) + 1;
+    }
+    if (productMatchesQuery(p, query, "sizeEu")) {
+      const seen = new Set<number>();
+      for (const v of p.variants) {
+        if (query.inStockOnly && v.stockAvailable <= 0) continue;
+        seen.add(v.sizeEu);
+      }
+      for (const s of seen) {
+        const k = String(s);
+        sizeEu[k] = (sizeEu[k] ?? 0) + 1;
+      }
+    }
+    if (productMatchesQuery(p, query, "minRating")) {
+      if (p.ratingAvg >= 4) minRating["4"] = (minRating["4"] ?? 0) + 1;
+      if (p.ratingAvg >= 5) minRating["5"] = (minRating["5"] ?? 0) + 1;
+    }
+    if (
+      productMatchesQuery(p, query, "inStockOnly") &&
+      p.variants.some((v) => v.stockAvailable > 0)
+    ) {
+      inStockOnly += 1;
+    }
+    if (
+      productMatchesQuery(p, query, "onSaleOnly") &&
+      p.variants.some((v) => Boolean(v.salePriceIdr) && v.salePriceIdr! < v.priceIdr)
+    ) {
+      onSaleOnly += 1;
+    }
+  }
+
+  return { origin, gender, activityCategory, brand, sizeEu, minRating, inStockOnly, onSaleOnly };
 }
 
 export interface SearchSuggestions {

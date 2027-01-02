@@ -4,7 +4,6 @@ import { z } from "zod";
 import {
   NonSequentialIdSchema,
   PaymentChannelSchema,
-  PaymentMethodSchema,
   derivePaymentMethodFromChannel,
   type PaymentChannel,
 } from "@aus/shared/contracts/common";
@@ -22,6 +21,7 @@ import {
   type IStorageAdapter,
 } from "../../common/index.js";
 import type { CustomerAuthRealm } from "../auth-realm.js";
+import { matchesOrderStatusToken, parseOrdersListQuery } from "../list-filters.js";
 import { restoreUnpaidOrderResources } from "./cart-checkout.js";
 
 const RETURN_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -32,20 +32,6 @@ const ProofPhotoSchema = z.object({
   filename: z.string().min(1).max(200),
   mimeType: z.string().min(1).max(80).optional(),
   dataBase64: z.string().min(4).max(3_200_000),
-});
-
-const OrdersQuerySchema = z.object({
-  tab: z
-    .enum(["all", "ongoing", "awaiting_payment", "succeed", "completed", "cancelled"])
-    .default("all"),
-  paymentChannel: PaymentChannelSchema.optional(),
-  paymentMethod: PaymentMethodSchema.optional(),
-  dateRange: z.enum(["all", "30d", "6m", "1y"]).default("all"),
-  q: z.string().trim().max(80).optional(),
-  dateFrom: z.string().optional(),
-  dateTo: z.string().optional(),
-  page: z.coerce.number().int().min(1).default(1),
-  pageSize: z.coerce.number().int().min(1).max(50).default(10),
 });
 
 const CancelOrderSchema = z.object({
@@ -507,26 +493,20 @@ export async function registerOrdersReviewsReturnsRoutes(
   app: FastifyInstance,
   deps: OrdersReviewsReturnsDeps
 ): Promise<void> {
-  // FR-10: Customer-scoped order list with status tabs & filters
+  // FR-10: Customer-scoped order list with status tabs & multi-select filters
   app.get("/api/store/orders", async (req) => {
     const { user } = await deps.realm.requireCustomerSession(req);
-    const parsed = OrdersQuerySchema.safeParse(req.query ?? {});
-    if (!parsed.success) {
-      throw new AppError(
-        422,
-        "VALIDATION_ERROR",
-        parsed.error.issues[0]?.message ?? "Invalid order query parameters"
-      );
-    }
-    const q = parsed.data;
+    const q = parseOrdersListQuery((req.query ?? {}) as Record<string, unknown>);
 
     const params: unknown[] = [user.id];
     const conds: string[] = ["o.user_id = $1"];
     if (q.paymentChannel) {
       params.push(q.paymentChannel);
       conds.push(`o.payment_channel = $${params.length}`);
-    } else if (q.paymentMethod) {
-      const channels = channelsForPaymentMethod(q.paymentMethod);
+    } else if (q.paymentMethods.length > 0) {
+      const channels = Array.from(
+        new Set(q.paymentMethods.flatMap((m) => channelsForPaymentMethod(m)))
+      );
       if (channels.length > 0) {
         params.push(channels);
         conds.push(`o.payment_channel = ANY($${params.length}::text[])`);
@@ -729,7 +709,12 @@ export async function registerOrdersReviewsReturnsRoutes(
     };
 
     const normalizedTab = q.tab === "succeed" ? "completed" : q.tab;
-    const filtered = mappedAll.filter((o) => normalizedTab === "all" || o.bucket === normalizedTab);
+    const filtered = mappedAll.filter((o) => {
+      if (q.statuses.length > 0) {
+        return q.statuses.some((tok) => matchesOrderStatusToken(o.status, o.bucket, tok));
+      }
+      return normalizedTab === "all" || o.bucket === normalizedTab;
+    });
 
     const total = filtered.length;
     const totalPages = Math.max(1, Math.ceil(total / q.pageSize));

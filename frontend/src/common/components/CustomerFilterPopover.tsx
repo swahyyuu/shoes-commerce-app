@@ -1,5 +1,5 @@
 import { Filter, X } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 export interface MultiSelectFilterOption {
@@ -8,37 +8,102 @@ export interface MultiSelectFilterOption {
   count?: number;
 }
 
-interface CustomerFilterPopoverProps {
+export interface MultiSelectFilterGroup {
+  key: string;
+  label: string;
+  options: ReadonlyArray<MultiSelectFilterOption>;
+  selectionMode?: "multi" | "single";
+  optionTestIdPrefix?: string;
+  desktopCols?: 2 | 3;
+}
+
+interface CustomerFilterPopoverBaseProps {
   label?: string;
   title?: string;
+  testId?: string;
+  showZeroCounts?: boolean;
+  extraActiveCount?: number;
+  extraContent?: ReactNode;
+  onReset?: () => void;
+}
+
+interface SingleGroupProps extends CustomerFilterPopoverBaseProps {
+  groups?: undefined;
   sectionLabel?: string;
   options: ReadonlyArray<MultiSelectFilterOption>;
   selected: readonly string[];
   onApply: (next: string[]) => void;
-  onReset?: () => void;
-  testId?: string;
   optionTestIdPrefix?: string;
+  selectedByGroup?: undefined;
+  onApplyGroups?: undefined;
+  onDraftGroupsChange?: undefined;
+}
+
+interface MultiGroupProps extends CustomerFilterPopoverBaseProps {
+  groups: ReadonlyArray<MultiSelectFilterGroup>;
+  selectedByGroup: Record<string, readonly string[]>;
+  onApplyGroups: (next: Record<string, string[]>) => void;
+  onDraftGroupsChange?: (draft: Record<string, string[]>) => void;
+  sectionLabel?: undefined;
+  options?: undefined;
+  selected?: undefined;
+  onApply?: undefined;
+  optionTestIdPrefix?: undefined;
+}
+
+export type CustomerFilterPopoverProps = SingleGroupProps | MultiGroupProps;
+
+function cloneGroupSelection(
+  groups: ReadonlyArray<MultiSelectFilterGroup>,
+  src: Record<string, readonly string[]>
+): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const g of groups) {
+    out[g.key] = [...(src[g.key] ?? [])];
+  }
+  return out;
 }
 
 /**
  * House Pattern 1.5 Customer multi-select filter trigger & portaled modal/bottom-sheet.
- * - Desktop: centered dialog with 2-col checklist grid.
+ * - Desktop: centered dialog with 2-3 column checklist grids.
  * - Mobile (< 640px): bottom sheet with 2-col checklist grid and 0px horizontal overflow.
  * - Explicit transition-none guarantees J-27 d=0px tp=none instant portal mount parity.
  */
-export function CustomerFilterPopover({
-  label = "Filters",
-  title = "Filter Options",
-  sectionLabel = "Categories",
-  options,
-  selected,
-  onApply,
-  onReset,
-  testId = "customer-filter-trigger",
-  optionTestIdPrefix = "filter-opt",
-}: CustomerFilterPopoverProps) {
+export function CustomerFilterPopover(props: CustomerFilterPopoverProps) {
+  const {
+    label = "Filters",
+    title = "Filter Options",
+    testId = "customer-filter-trigger",
+    showZeroCounts = false,
+    extraActiveCount = 0,
+    extraContent,
+    onReset,
+  } = props;
+
+  const isMultiGroup = Array.isArray(props.groups);
+  const resolvedGroups = useMemo<ReadonlyArray<MultiSelectFilterGroup>>(() => {
+    if (props.groups) return props.groups;
+    return [
+      {
+        key: "default",
+        label: props.sectionLabel ?? "Categories",
+        options: props.options,
+        optionTestIdPrefix: props.optionTestIdPrefix ?? "filter-opt",
+        desktopCols: 2,
+      },
+    ];
+  }, [props]);
+
+  const currentSelection = useMemo<Record<string, readonly string[]>>(() => {
+    if (props.groups) return props.selectedByGroup;
+    return { default: props.selected };
+  }, [props]);
+
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState<string[]>([...selected]);
+  const [draftByGroup, setDraftByGroup] = useState<Record<string, string[]>>(() =>
+    cloneGroupSelection(resolvedGroups, currentSelection)
+  );
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const titleId = useId();
@@ -69,20 +134,61 @@ export function CustomerFilterPopover({
 
   const handleToggleOpen = () => {
     if (!open) {
-      setDraft([...selected]);
+      const nextDraft = cloneGroupSelection(resolvedGroups, currentSelection);
+      setDraftByGroup(nextDraft);
+      if (isMultiGroup) {
+        props.onDraftGroupsChange?.(nextDraft);
+      }
       setOpen(true);
     } else {
       closeAndRestoreFocus();
     }
   };
 
-  const toggleValue = (val: string) => {
-    setDraft((prev) =>
-      prev.includes(val) ? prev.filter((item) => item !== val) : [...prev, val]
-    );
+  const toggleGroupValue = (group: MultiSelectFilterGroup, val: string) => {
+    setDraftByGroup((prev) => {
+      const curr = prev[group.key] ?? [];
+      let nextVals: string[];
+      if (group.selectionMode === "single") {
+        nextVals = curr.includes(val) ? [] : [val];
+      } else {
+        nextVals = curr.includes(val) ? curr.filter((item) => item !== val) : [...curr, val];
+      }
+      const nextAll = { ...prev, [group.key]: nextVals };
+      if (isMultiGroup) {
+        props.onDraftGroupsChange?.(nextAll);
+      }
+      return nextAll;
+    });
   };
 
-  const activeCount = selected.length;
+  const clearGroup = (groupKey: string) => {
+    setDraftByGroup((prev) => {
+      const nextAll = { ...prev, [groupKey]: [] };
+      if (isMultiGroup) {
+        props.onDraftGroupsChange?.(nextAll);
+      }
+      return nextAll;
+    });
+  };
+
+  const activeCount = useMemo(() => {
+    let total = extraActiveCount;
+    for (const g of resolvedGroups) {
+      total += (currentSelection[g.key] ?? []).length;
+    }
+    return total;
+  }, [resolvedGroups, currentSelection, extraActiveCount]);
+
+  const draftCount = useMemo(() => {
+    let total = extraActiveCount;
+    for (const g of resolvedGroups) {
+      total += (draftByGroup[g.key] ?? []).length;
+    }
+    return total;
+  }, [resolvedGroups, draftByGroup, extraActiveCount]);
+
+  const hasThreeColGroup = resolvedGroups.some((g) => g.desktopCols === 3);
 
   return (
     <div className="relative inline-block">
@@ -128,7 +234,13 @@ export function CustomerFilterPopover({
               aria-modal="true"
               aria-labelledby={titleId}
               data-testid="customer-filter-portal"
-              className="flex flex-col w-full sm:w-[min(560px,calc(100vw-32px))] max-h-[85vh] rounded-t-[var(--radius-xl)] sm:rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] overflow-hidden transition-none"
+              className={`flex flex-col w-full ${
+                hasThreeColGroup
+                  ? "sm:w-[min(760px,calc(100vw-32px))]"
+                  : isMultiGroup
+                    ? "sm:w-[min(640px,calc(100vw-32px))]"
+                    : "sm:w-[min(560px,calc(100vw-32px))]"
+              } max-h-[85vh] rounded-t-[var(--radius-xl)] sm:rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] overflow-hidden transition-none`}
               style={{ boxShadow: "var(--shadow-modal)" }}
             >
               {/* Header */}
@@ -156,60 +268,86 @@ export function CustomerFilterPopover({
                 </button>
               </div>
 
-              {/* 2-Column Multi-Select Checklist Body (2-col on mobile bottom sheet & desktop) */}
-              <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-3">
-                <fieldset className="space-y-2 transition-none">
-                  <div className="flex items-center justify-between gap-2">
-                    <legend className="text-[12.5px] font-semibold text-[var(--text-primary)]">
-                      {sectionLabel}
-                    </legend>
-                    {draft.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setDraft([])}
-                        className="text-[11.5px] font-semibold text-[var(--brand-link-aa)] hover:underline cursor-pointer transition-none"
+              {/* Multi-Column Multi-Select Checklist Body (2-col mobile bottom sheet, 2-3 col desktop) */}
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
+                {resolvedGroups.map((group) => {
+                  const groupDraft = draftByGroup[group.key] ?? [];
+                  const prefix = group.optionTestIdPrefix ?? `filter-${group.key}`;
+                  const colClass =
+                    group.desktopCols === 3
+                      ? "grid-cols-2 md:grid-cols-3"
+                      : "grid-cols-2";
+                  return (
+                    <fieldset
+                      key={group.key}
+                      data-testid={`filter-group-${group.key}`}
+                      className="space-y-2 transition-none"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <legend className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                          {group.label}
+                        </legend>
+                        {groupDraft.length > 0 && (
+                          <button
+                            type="button"
+                            data-testid={`filter-group-clear-${group.key}`}
+                            onClick={() => clearGroup(group.key)}
+                            className="text-[11.5px] font-semibold text-[var(--brand-link-aa)] hover:underline cursor-pointer transition-none"
+                          >
+                            Clear ({groupDraft.length})
+                          </button>
+                        )}
+                      </div>
+                      <div
+                        data-grid-cols={group.desktopCols === 3 ? "3" : "2"}
+                        className={`grid ${colClass} gap-2 transition-none`}
                       >
-                        Clear ({draft.length})
-                      </button>
-                    )}
-                  </div>
-                  <div
-                    data-grid-cols="2"
-                    className="grid grid-cols-2 gap-2 transition-none"
-                  >
-                    {options.map((opt) => {
-                      const checked = draft.includes(opt.value);
-                      return (
-                        <label
-                          key={opt.value}
-                          className={`min-w-0 flex items-center justify-between gap-1.5 rounded-[var(--radius-md)] border px-2.5 py-2 cursor-pointer select-none transition-none ${
-                            checked
-                              ? "border-[var(--brand-primary-aa)] bg-[var(--bg-peach-soft)]/80"
-                              : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)]"
-                          }`}
-                        >
-                          <span className="flex items-center gap-2 min-w-0">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              data-testid={`${optionTestIdPrefix}-${opt.value}`}
-                              onChange={() => toggleValue(opt.value)}
-                              className="h-3.5 w-3.5 rounded accent-[var(--brand-primary-aa)] shrink-0 cursor-pointer"
-                            />
-                            <span className="text-[12px] font-medium text-[var(--text-primary)] truncate">
-                              {opt.label}
-                            </span>
-                          </span>
-                          {opt.count !== undefined && opt.count > 0 && (
-                            <span className="text-[11px] font-mono-num text-[var(--text-muted)] shrink-0">
-                              {opt.count}
-                            </span>
-                          )}
-                        </label>
-                      );
-                    })}
-                  </div>
-                </fieldset>
+                        {group.options.map((opt) => {
+                          const checked = groupDraft.includes(opt.value);
+                          const showCount =
+                            opt.count !== undefined && (showZeroCounts || opt.count > 0);
+                          return (
+                            <label
+                              key={opt.value}
+                              title={opt.label}
+                              className={`min-w-0 flex items-center justify-between gap-1.5 rounded-[var(--radius-md)] border px-2.5 py-2 cursor-pointer select-none transition-none ${
+                                checked
+                                  ? "border-[var(--brand-primary-aa)] bg-[var(--bg-peach-soft)]/80"
+                                  : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)]"
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  data-testid={`${prefix}-${opt.value}`}
+                                  onChange={() => toggleGroupValue(group, opt.value)}
+                                  className="h-3.5 w-3.5 rounded accent-[var(--brand-primary-aa)] shrink-0 cursor-pointer"
+                                />
+                                <span className="text-[12px] font-medium text-[var(--text-primary)] truncate">
+                                  {opt.label}
+                                </span>
+                              </span>
+                              {showCount && (
+                                <span
+                                  data-testid={`${prefix}-${opt.value}-count`}
+                                  className={`text-[11px] font-mono-num shrink-0 ${
+                                    opt.count === 0
+                                      ? "text-[var(--text-muted)] opacity-60"
+                                      : "text-[var(--text-muted)]"
+                                  }`}
+                                >
+                                  {opt.count}
+                                </span>
+                              )}
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </fieldset>
+                  );
+                })}
+                {extraContent}
               </div>
 
               {/* Sticky Footer */}
@@ -217,13 +355,20 @@ export function CustomerFilterPopover({
                 <button
                   type="button"
                   data-testid="customer-filter-reset"
-                  disabled={activeCount === 0 && draft.length === 0}
+                  disabled={activeCount === 0 && draftCount === 0}
                   onClick={() => {
-                    setDraft([]);
+                    const empty: Record<string, string[]> = {};
+                    for (const g of resolvedGroups) empty[g.key] = [];
+                    setDraftByGroup(empty);
+                    if (isMultiGroup) {
+                      props.onDraftGroupsChange?.(empty);
+                    }
                     if (onReset) {
                       onReset();
+                    } else if (props.groups) {
+                      props.onApplyGroups(empty);
                     } else {
-                      onApply([]);
+                      props.onApply([]);
                     }
                     closeAndRestoreFocus();
                   }}
@@ -244,7 +389,11 @@ export function CustomerFilterPopover({
                     type="button"
                     data-testid="customer-filter-apply"
                     onClick={() => {
-                      onApply(draft);
+                      if (props.groups) {
+                        props.onApplyGroups(draftByGroup);
+                      } else {
+                        props.onApply(draftByGroup.default ?? []);
+                      }
                       closeAndRestoreFocus();
                     }}
                     className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12.5px] font-semibold cursor-pointer transition-none"

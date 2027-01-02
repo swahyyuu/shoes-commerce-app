@@ -3,10 +3,75 @@ import type { CustomerOrder } from "../data/mockData";
 
 export const MAX_EVIDENCE_FILES = 3;
 export const MAX_EVIDENCE_BYTES = 5 * 1024 * 1024;
+export const SUPPORT_TICKETS_PAGE_SIZE = 10;
 export const ALLOWED_EVIDENCE_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 export const ALLOWED_EVIDENCE_EXTENSIONS = /\.(jpe?g|png|webp)$/i;
 const RETURN_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const MOCK_TICKETS_STORAGE_KEY = "aus:customer:mock-tickets";
+
+export function clampPageNumber(
+  rawPage: string | number | null | undefined,
+  totalPages: number
+): number {
+  const maxPage = Math.max(1, Math.floor(totalPages));
+  if (rawPage === null || rawPage === undefined) return 1;
+  const trimmed = String(rawPage).trim();
+  if (!/^\d+$/.test(trimmed)) return 1;
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < 1) return 1;
+  return Math.min(parsed, maxPage);
+}
+
+export function filterAndPaginateTickets(
+  tickets: ReadonlyArray<LiveSupportTicket>,
+  opts: {
+    categories?: readonly string[];
+    statuses?: readonly string[];
+    page?: string | number | null;
+    pageSize?: number;
+  } = {}
+): {
+  items: LiveSupportTicket[];
+  pagination: { page: number; pageSize: number; total: number; totalPages: number };
+  counts: { all: number; byStatus: Record<string, number>; byCategory: Record<string, number> };
+} {
+  const pageSize = Math.max(1, opts.pageSize ?? SUPPORT_TICKETS_PAGE_SIZE);
+  const categories = opts.categories ?? [];
+  const statuses = opts.statuses ?? [];
+
+  const byStatus: Record<string, number> = { open: 0, in_progress: 0, resolved: 0 };
+  const byCategory: Record<string, number> = {};
+
+  for (const t of tickets) {
+    const meta = getCustomerTicketStatusMeta(t);
+    byStatus[meta.customerStatus] = (byStatus[meta.customerStatus] ?? 0) + 1;
+    byCategory[t.category] = (byCategory[t.category] ?? 0) + 1;
+  }
+
+  const filtered = tickets.filter((t) => {
+    if (statuses.length > 0) {
+      const meta = getCustomerTicketStatusMeta(t);
+      if (!statuses.includes(meta.customerStatus) && !statuses.includes(t.status)) {
+        return false;
+      }
+    }
+    if (categories.length > 0 && !categories.includes(t.category)) {
+      return false;
+    }
+    return true;
+  });
+
+  const total = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = clampPageNumber(opts.page, totalPages);
+  const start = (safePage - 1) * pageSize;
+
+  return {
+    items: filtered.slice(start, start + pageSize),
+    pagination: { page: safePage, pageSize, total, totalPages },
+    counts: { all: tickets.length, byStatus, byCategory },
+  };
+}
 
 export const TICKET_CATEGORY_OPTIONS = [
   { value: "size_exchange", label: "Order Problem / Size Exchange" },

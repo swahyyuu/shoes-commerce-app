@@ -4,7 +4,6 @@ import { z } from "zod";
 import {
   ActivityCategorySchema,
   BrandOriginSchema,
-  CatalogFilterQuerySchema,
   GenderSchema,
   ReviewTopicSchema,
 } from "@aus/shared/contracts";
@@ -21,6 +20,10 @@ import {
   type IRateLimitStoreAdapter,
   type IStorageAdapter,
 } from "../../common/index.js";
+import {
+  computeCatalogFacetsFromRows,
+  parseCatalogQuery,
+} from "../list-filters.js";
 
 const PAGE_SIZE = 12;
 
@@ -168,23 +171,7 @@ export async function registerCatalogRoutes(
     }
 
     const rawQuery = (req.query ?? {}) as Record<string, unknown>;
-    const normalizedQuery = {
-      ...rawQuery,
-      inStockOnly: rawQuery.inStockOnly !== undefined ? parseBoolQuery(rawQuery.inStockOnly) : undefined,
-      onSaleOnly: rawQuery.onSaleOnly !== undefined ? parseBoolQuery(rawQuery.onSaleOnly) : undefined,
-    };
-    const parsed = CatalogFilterQuerySchema.safeParse(normalizedQuery);
-    if (!parsed.success) {
-      throw new AppError(
-        422,
-        "INVALID_FILTER",
-        parsed.error.issues[0]?.message ?? "Invalid catalog filter parameters"
-      );
-    }
-    const q = parsed.data;
-    if (q.priceMin !== undefined && q.priceMax !== undefined && q.priceMin > q.priceMax) {
-      throw new AppError(422, "INVALID_PRICE_RANGE", "priceMin cannot exceed priceMax");
-    }
+    const q = parseCatalogQuery(rawQuery);
 
     const params: unknown[] = [];
     const conditions: string[] = [
@@ -194,21 +181,21 @@ export async function registerCatalogRoutes(
     ];
     const variantConds: string[] = ["v.product_id = p.id", "v.is_active = TRUE"];
 
-    if (q.origin) {
-      params.push(q.origin);
-      conditions.push(`p.brand_origin = $${params.length}`);
+    if (q.origins.length > 0) {
+      params.push(q.origins);
+      conditions.push(`p.brand_origin = ANY($${params.length}::text[])`);
     }
-    if (q.gender) {
-      params.push(q.gender);
-      conditions.push(`p.gender = $${params.length}`);
+    if (q.genders.length > 0) {
+      params.push(q.genders);
+      conditions.push(`p.gender = ANY($${params.length}::text[])`);
     }
-    if (q.activityCategory) {
-      params.push(q.activityCategory);
-      conditions.push(`p.activity_category = $${params.length}`);
+    if (q.activityCategories.length > 0) {
+      params.push(q.activityCategories);
+      conditions.push(`p.activity_category = ANY($${params.length}::text[])`);
     }
-    if (q.brand) {
-      params.push(q.brand);
-      conditions.push(`LOWER(REPLACE(p.brand, ' ', '-')) = LOWER(REPLACE($${params.length}, ' ', '-'))`);
+    if (q.brands.length > 0) {
+      params.push(q.brands.map((b) => b.toLowerCase().replace(/\s+/g, "-")));
+      conditions.push(`LOWER(REPLACE(p.brand, ' ', '-')) = ANY($${params.length}::text[])`);
     }
     if (q.minRating !== undefined) {
       params.push(q.minRating);
@@ -226,9 +213,9 @@ export async function registerCatalogRoutes(
       );
     }
 
-    if (q.sizeEu !== undefined) {
-      params.push(q.sizeEu);
-      variantConds.push(`v.size_eu = $${params.length}`);
+    if (q.sizesEu.length > 0) {
+      params.push(q.sizesEu);
+      variantConds.push(`v.size_eu = ANY($${params.length}::numeric[])`);
     }
     if (q.colorway) {
       params.push(escapeLike(q.colorway));
@@ -246,7 +233,7 @@ export async function registerCatalogRoutes(
       variantConds.push("v.stock_available > 0");
     }
     if (q.onSaleOnly) {
-      variantConds.push("v.sale_price_idr IS NOT NULL");
+      variantConds.push("v.sale_price_idr IS NOT NULL AND v.sale_price_idr < v.price_idr");
     }
 
     if (variantConds.length > 2) {
@@ -263,6 +250,19 @@ export async function registerCatalogRoutes(
             ? "p.rating_avg DESC, p.rating_count DESC, p.created_at DESC"
             : "p.created_at DESC";
 
+    // Base query for disjunctive faceted counts (applies search query q if set, leaves facet dimensions disjunctive)
+    const facetParams: unknown[] = [];
+    const facetConds = ["p.archived_at IS NULL", "p.deleted_at IS NULL", "p.is_draft = FALSE"];
+    if (q.q && q.q.length > 0) {
+      facetParams.push(q.q);
+      facetParams.push(escapeLike(q.q));
+      facetConds.push(
+        `(to_tsvector('simple', p.name || ' ' || p.brand || ' ' || p.sku_base_code) @@ plainto_tsquery('simple', $1)
+          OR p.name ILIKE '%' || $2 || '%' ESCAPE '\\'
+          OR p.brand ILIKE '%' || $2 || '%' ESCAPE '\\')`
+      );
+    }
+
     const countRes = await deps.pool.query<{ total: number }>(
       `SELECT COUNT(*)::int AS total FROM commerce.products p WHERE ${whereSql}`,
       params
@@ -272,28 +272,48 @@ export async function registerCatalogRoutes(
     const pageSize = q.pageSize ?? PAGE_SIZE;
     const offset = (q.page - 1) * pageSize;
     const listParams = [...params, pageSize, offset];
-    const productsRes = await deps.pool.query<ProductRow & { min_price_idr: string }>(
-      `SELECT p.*,
-              COALESCE((
-                SELECT MIN(COALESCE(pv.sale_price_idr, pv.price_idr))
-                FROM commerce.product_variants pv
-                WHERE pv.product_id = p.id AND pv.is_active = TRUE
-              ), 0)::bigint AS min_price_idr
-       FROM commerce.products p
-       WHERE ${whereSql}
-       ORDER BY ${orderSql}
-       LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
-      listParams
-    );
+    const [productsRes, facetProductsRes] = await Promise.all([
+      deps.pool.query<ProductRow & { min_price_idr: string }>(
+        `SELECT p.*,
+                COALESCE((
+                  SELECT MIN(COALESCE(pv.sale_price_idr, pv.price_idr))
+                  FROM commerce.product_variants pv
+                  WHERE pv.product_id = p.id AND pv.is_active = TRUE
+                ), 0)::bigint AS min_price_idr
+         FROM commerce.products p
+         WHERE ${whereSql}
+         ORDER BY ${orderSql}
+         LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
+        listParams
+      ),
+      deps.pool.query<{
+        id: string;
+        brand_origin: "local" | "imported";
+        gender: "men" | "women" | "unisex" | "kids";
+        activity_category: z.infer<typeof ActivityCategorySchema>;
+        brand: string;
+        rating_avg: string | number;
+      }>(
+        `SELECT p.id, p.brand_origin, p.gender, p.activity_category, p.brand, p.rating_avg
+         FROM commerce.products p
+         WHERE ${facetConds.join(" AND ")}`,
+        facetParams
+      ),
+    ]);
 
-    const productIds = productsRes.rows.map((p) => p.id);
+    const allVariantProductIds = Array.from(
+      new Set([
+        ...productsRes.rows.map((p) => p.id),
+        ...facetProductsRes.rows.map((p) => p.id),
+      ])
+    );
     const variantsByProduct = new Map<string, VariantRow[]>();
-    if (productIds.length > 0) {
+    if (allVariantProductIds.length > 0) {
       const variantsRes = await deps.pool.query<VariantRow>(
         `SELECT * FROM commerce.product_variants
          WHERE product_id = ANY($1::text[]) AND is_active = TRUE
          ORDER BY created_at ASC, colorway ASC, size_eu ASC`,
-        [productIds]
+        [allVariantProductIds]
       );
       for (const v of variantsRes.rows) {
         const bucket = variantsByProduct.get(v.product_id) ?? [];
@@ -302,8 +322,27 @@ export async function registerCatalogRoutes(
       }
     }
 
+    const facets = computeCatalogFacetsFromRows(
+      facetProductsRes.rows.map((p) => ({
+        brandOrigin: p.brand_origin,
+        gender: p.gender,
+        activityCategory: p.activity_category ?? "casual_lifestyle",
+        brand: p.brand,
+        ratingAvg: Number(p.rating_avg),
+        variants: (variantsByProduct.get(p.id) ?? []).map((v) => ({
+          sizeEu: Number(v.size_eu),
+          colorway: v.colorway,
+          priceIdr: Number(v.price_idr),
+          salePriceIdr: v.sale_price_idr !== null ? Number(v.sale_price_idr) : null,
+          stockAvailable: v.stock_available,
+        })),
+      })),
+      q
+    );
+
     return {
       items: productsRes.rows.map((p) => formatProduct(p, variantsByProduct.get(p.id) ?? [])),
+      facets,
       pagination: {
         page: q.page,
         pageSize,

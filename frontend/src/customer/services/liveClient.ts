@@ -802,6 +802,16 @@ export const customerLiveApi = {
   getCatalog: (params: Record<string, string | number | boolean | undefined>) =>
     apiJson<{
       items: LiveProduct[];
+      facets?: {
+        origin: Record<string, number>;
+        gender: Record<string, number>;
+        activityCategory: Record<string, number>;
+        brand: Record<string, number>;
+        sizeEu: Record<string, number>;
+        minRating: Record<string, number>;
+        inStockOnly: number;
+        onSaleOnly: number;
+      };
       pagination: { page: number; pageSize: number; total: number; totalPages: number };
     }>(`/catalog${toQueryString(params)}`),
   getProduct: (
@@ -978,6 +988,7 @@ export const customerLiveApi = {
   // Orders, Reviews, Returns & Help (FR-10, FR-12–FR-14)
   listOrders: (params?: {
     tab?: string;
+    status?: string;
     paymentChannel?: string;
     paymentMethod?: string;
     dateRange?: "all" | "30d" | "6m" | "1y";
@@ -1109,9 +1120,37 @@ export const customerLiveApi = {
       createdAt: string;
     }>("/help/tickets", { method: "POST", body: JSON.stringify(input) }),
 
-  // Support Tickets (v1.4.0 Wave 3 + v1.9.0 Wave 1 redesign, reply photos & 5-star rating)
-  listSupportTickets: (status: "all" | "open" | "in_progress" | "resolved" | "closed" = "all") =>
-    apiJson<{ tickets: LiveSupportTicket[] }>(`/tickets${toQueryString({ status })}`),
+  // Support Tickets (v1.4.0 Wave 3 + v1.9.0 Wave 1 + v1.13.0 Wave 4a multi-select & 10/page pagination)
+  listSupportTickets: (
+    arg:
+      | "all"
+      | "open"
+      | "in_progress"
+      | "resolved"
+      | "closed"
+      | {
+          statuses?: readonly string[];
+          categories?: readonly string[];
+          page?: number;
+          pageSize?: number;
+        } = "all"
+  ) => {
+    const query =
+      typeof arg === "string"
+        ? { status: arg }
+        : {
+            status: arg.statuses && arg.statuses.length > 0 ? arg.statuses.join(",") : undefined,
+            category:
+              arg.categories && arg.categories.length > 0 ? arg.categories.join(",") : undefined,
+            page: arg.page,
+            pageSize: arg.pageSize,
+          };
+    return apiJson<{
+      tickets: LiveSupportTicket[];
+      pagination?: { page: number; pageSize: number; total: number; totalPages: number };
+      counts?: { all: number; byStatus: Record<string, number>; byCategory: Record<string, number> };
+    }>(`/tickets${toQueryString(query)}`);
+  },
   getEligibleTicketOrders: (includeAll = false) =>
     apiJson<{ orders: LiveEligibleOrder[] }>(
       `/tickets/eligible-orders${includeAll ? "?includeAll=true" : ""}`
