@@ -8,6 +8,7 @@ import {
   hashSecret,
   maskEmail,
   runMigrations,
+  sha256Hex,
   type AppEnv,
 } from "../../../src/common/index.js";
 import { buildCustomerApp, type CustomerAppInstance } from "../../../src/customer/app.js";
@@ -25,6 +26,12 @@ const CUST_PW = "CustLocal!Pass2026"; // gitleaks:allow
 function rawSetCookies(header: string | string[] | undefined): string[] {
   if (!header) return [];
   return Array.isArray(header) ? header : [header];
+}
+
+function sessionTokenHashFromCookie(cookie: string): string {
+  const value = decodeURIComponent(cookie.split("=").slice(1).join("="));
+  const rawToken = value.split(".")[0] ?? "";
+  return sha256Hex(rawToken);
 }
 
 describe("v1.13.0 Wave 3b [FR-add-C10]: Customer Session Timeout, Sliding Idle Refresh & 24h Absolute Cap", () => {
@@ -188,14 +195,16 @@ describe("v1.13.0 Wave 3b [FR-add-C10]: Customer Session Timeout, Sliding Idle R
     expect(meBody.session?.idleTimeoutSeconds).toBe(1800);
     expect(meBody.session?.warningWindowSeconds).toBe(120);
 
-    // Simulate customer idle for 25 minutes (only 5 minutes left before idle expiry)
+    // Simulate customer idle for 25 minutes on the exact session created by this login
+    const loginTokenHash = sessionTokenHashFromCookie(login.cookie);
     const beforeSess = await migrator.query<{ id: string; created_at: Date; expires_at: Date }>(
       `UPDATE auth_customer.sessions
        SET expires_at = NOW() + INTERVAL '5 minutes'
-       WHERE user_id = $1 AND revoked_at IS NULL
+       WHERE token_hash = $1 AND user_id = $2 AND revoked_at IS NULL
        RETURNING id, created_at, expires_at`,
-      [BUDI.id]
+      [loginTokenHash, BUDI.id]
     );
+    expect(beforeSess.rowCount).toBe(1);
     const oldExpiresMs = beforeSess.rows[0]!.expires_at.getTime();
     const createdAtMs = beforeSess.rows[0]!.created_at.getTime();
 
@@ -243,19 +252,16 @@ describe("v1.13.0 Wave 3b [FR-add-C10]: Customer Session Timeout, Sliding Idle R
     expect(login.statusCode).toBe(200);
 
     // Case A: Session created 23h 55m ago (only 5m left before hard 24h absolute cap)
+    const loginTokenHash = sessionTokenHashFromCookie(login.cookie);
     const nearCapRes = await migrator.query<{ id: string; created_at: Date }>(
       `UPDATE auth_customer.sessions
        SET created_at = NOW() - INTERVAL '23 hours 55 minutes',
            expires_at = NOW() + INTERVAL '2 minutes'
-       WHERE id = (
-         SELECT id FROM auth_customer.sessions
-         WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > NOW()
-         ORDER BY created_at DESC
-         LIMIT 1
-       )
+       WHERE token_hash = $1 AND user_id = $2 AND revoked_at IS NULL
        RETURNING id, created_at`,
-      [testUserId]
+      [loginTokenHash, testUserId]
     );
+    expect(nearCapRes.rowCount).toBe(1);
     const createdAtMs = nearCapRes.rows[0]!.created_at.getTime();
     const expectedAbsoluteMs = createdAtMs + 24 * 60 * 60 * 1000;
 

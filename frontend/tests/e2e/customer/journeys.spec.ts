@@ -164,18 +164,21 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       await expect(page.getByRole("link", { name: "View Product" }).first()).toBeVisible();
       await page.getByRole("button", { name: "Grid view" }).click();
     }
-    const minSlider = page.getByTestId("price-slider-min");
-    if (await minSlider.isVisible()) {
-      // Staged draft does NOT mutate URL until manual Apply Filters click (#12, 3B)
-      await minSlider.fill("1000000");
-      await expect(page).not.toHaveURL(/priceMin=1000000/);
-      await page.evaluate(() => window.scrollTo(0, 600));
-      await page.getByTestId("catalog-apply-filters").click();
-      await expect(page).toHaveURL(/priceMin=1000000/);
-      // Scroll back to top on Apply Filters (#15, 3B)
-      await page.waitForFunction(() => window.scrollY === 0);
-      await page.getByRole("button", { name: /Reset Filters/i }).first().click();
-    }
+    // Staged draft in House Pattern 1.5 popover does NOT mutate URL until Apply is clicked (#12, 3B)
+    await expect(page.locator("main").getByLabel("Filter brand or model")).toHaveCount(0);
+    await page.evaluate(() => window.scrollTo(0, 600));
+    await page.getByTestId("catalog-filter-trigger").click();
+    await expect(page.getByTestId("customer-filter-portal")).toBeVisible();
+    await page.getByTestId("catalog-price-min").fill("1000000");
+    await expect(page).not.toHaveURL(/priceMin=1000000/);
+    await page.getByTestId("customer-filter-apply").click();
+    await expect(page.getByTestId("customer-filter-portal")).toBeHidden();
+    await expect(page).toHaveURL(/priceMin=1000000/);
+    // Scroll back to top on Apply Filters (#15, 3B)
+    await page.waitForFunction(() => window.scrollY === 0);
+    await page.getByTestId("catalog-clear-filters").click();
+    await expect(page).not.toHaveURL(/priceMin=1000000/);
+
     await storefront.filterCatalog({
       origin: "local",
       gender: "unisex",
@@ -187,9 +190,14 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
 
     // Filters persist across reload
     await page.reload();
-    await expect(page.getByLabel("Filter by origin")).toHaveValue("local");
-    await expect(page.getByLabel("Filter by gender")).toHaveValue("unisex");
-    await expect(page.getByLabel("Filter by EU size")).toHaveValue("42");
+    await expect(page.getByTestId("catalog-filter-trigger-count")).toHaveText("3");
+    await expect(page.getByTestId("catalog-active-chips")).toBeVisible();
+    await page.getByTestId("catalog-filter-trigger").click();
+    await expect(page.getByTestId("catalog-opt-origin-local")).toBeChecked();
+    await expect(page.getByTestId("catalog-opt-gender-unisex")).toBeChecked();
+    await expect(page.getByTestId("catalog-opt-size-42")).toBeChecked();
+    await page.getByTestId("customer-filter-cancel").click();
+    await expect(page.getByTestId("customer-filter-portal")).toBeHidden();
 
     // Navigate to valid two-layer PDP via card link
     const firstCardLink = page.locator("article a").first();
@@ -363,8 +371,8 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
 
-    // Notification bell (desktop)
-    const bellBtn = page.getByRole("button", { name: /Notifications \(/i });
+    // Notification bell (count-agnostic testid so open/close stays stable at unread === 0, WCAG 2.5.3)
+    const bellBtn = page.getByTestId("customer-notification-bell");
     if (await bellBtn.isVisible()) {
       await bellBtn.click();
       const markAll = page.getByRole("button", { name: "Mark all read" });
@@ -730,15 +738,9 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await page.waitForFunction(() => window.scrollY === 0);
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
 
-    // 2. Desktop /catalog filter sidebar fits cleanly with NO internal scrollbar (#22)
-    const sidebar = page.getByTestId("catalog-filter-sidebar");
-    if (await sidebar.isVisible()) {
-      const dims = await sidebar.evaluate((el) => ({
-        scrollHeight: el.scrollHeight,
-        clientHeight: el.clientHeight,
-      }));
-      expect(dims.scrollHeight).toBeLessThanOrEqual(dims.clientHeight + 2);
-    }
+    // 2. Legacy /catalog filter sidebar removed in favor of House Pattern 1.5 popover trigger
+    await expect(page.getByTestId("catalog-filter-sidebar")).toHaveCount(0);
+    await expect(page.getByTestId("catalog-filter-trigger")).toBeVisible();
 
     // 3. Footer removes "Order Tracking", "Submit Inquiry", "Settings & Privacy" (#8)
     const footer = page.locator("footer");
@@ -921,13 +923,18 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     await expect(ticketTab).toHaveAttribute("aria-selected", "true");
     await expect(page.getByTestId("support-tickets-section")).toBeVisible();
 
-    // Existing tickets list + status filter pills (v1.9.0 dedicated route flow)
+    // Existing tickets list + House Pattern 1.5 status filter popover (W4a)
     await expect(page.getByTestId("customer-ticket-card-TKT-7P2M9K")).toBeVisible();
     await expect(page.getByTestId("customer-ticket-card-TKT-4M9K2P")).toBeVisible();
-    await page.getByTestId("ticket-filter-resolved").click();
+    await page.getByTestId("support-filter-trigger").click();
+    await expect(page.getByTestId("customer-filter-portal")).toBeVisible();
+    await page.getByTestId("support-opt-status-resolved").check();
+    await page.getByTestId("customer-filter-apply").click();
+    await expect(page.getByTestId("customer-filter-portal")).toBeHidden();
     await expect(page.getByTestId("customer-ticket-card-TKT-4M9K2P")).toBeVisible();
     await expect(page.getByTestId("customer-ticket-card-TKT-7P2M9K")).toHaveCount(0);
-    await page.getByTestId("ticket-filter-all").click();
+    await page.getByTestId("support-clear-filters").click();
+    await expect(page.getByTestId("customer-ticket-card-TKT-7P2M9K")).toBeVisible();
 
     // Navigate to dedicated /account/support/new page
     await page.getByTestId("new-ticket-btn").click();
@@ -1475,9 +1482,14 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     const auth = new CustomerAuthPage(page);
     await auth.loginAsBudi();
 
-    // 1. Support ticket list + dedicated detail page + filter pills with counts (v1.9.0 W1)
+    // 1. Support ticket list + dedicated detail page + House Pattern 1.5 filter counts (W4a)
     await page.goto(`${CUSTOMER_BASE_URL}/settings/support`);
-    await expect(page.getByTestId("ticket-filter-all")).toContainText(/\(\d+\)/);
+    await expect(page.getByTestId("support-tickets-summary")).toContainText(/\d+\s+ticket/i);
+    await page.getByTestId("support-filter-trigger").click();
+    await expect(page.getByTestId("customer-filter-portal")).toBeVisible();
+    await expect(page.getByTestId("support-opt-status-open-count")).toHaveText(/^\d+$/);
+    await page.getByTestId("customer-filter-cancel").click();
+    await expect(page.getByTestId("customer-filter-portal")).toBeHidden();
     await page.getByTestId("customer-ticket-card-TKT-7P2M9K").click();
     await expect(page).toHaveURL(/\/account\/support\/tickets\/TKT-7P2M9K$/);
     const convCard = page.getByTestId("ticket-conversation-card");
@@ -1647,16 +1659,25 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       "Page 1 of 2 (Showing 1–4 of 8 orders)"
     );
 
-    // Date range filter (Last 6 Months hides AUS-6F2R8Y, Last 30 Days hides AUS-4D8N1W)
-    await page.getByTestId("orders-date-filter").selectOption("6m");
+    // Date range filter via House Pattern 1.5 popover (Last 6 Months hides AUS-6F2R8Y)
+    await page.getByTestId("orders-filter-trigger").click();
+    await expect(page.getByTestId("customer-filter-portal")).toBeVisible();
+    await page.getByTestId("orders-opt-date-6m").check();
+    await page.getByTestId("customer-filter-apply").click();
+    await expect(page.getByTestId("customer-filter-portal")).toBeHidden();
     await expect(page.getByTestId("orders-total-count")).toHaveText("7 orders total");
-    await page.getByTestId("orders-date-filter").selectOption("all");
+    await page.getByTestId("orders-clear-filters").click();
     await expect(page.getByTestId("orders-total-count")).toHaveText("8 orders total");
 
-    // Payment method filter
-    await page.getByTestId("orders-payment-filter").selectOption("bank_transfer");
+    // Payment method filter via House Pattern 1.5 popover
+    await page.getByTestId("orders-filter-trigger").click();
+    await expect(page.getByTestId("customer-filter-portal")).toBeVisible();
+    await page.getByTestId("orders-opt-payment-bank_transfer").check();
+    await page.getByTestId("customer-filter-apply").click();
+    await expect(page.getByTestId("customer-filter-portal")).toBeHidden();
     await expect(page.getByTestId("order-tab-all")).toContainText("All (3)");
-    await page.getByTestId("orders-payment-filter").selectOption("");
+    await page.getByTestId("orders-clear-filters").click();
+    await expect(page.getByTestId("order-tab-all")).toContainText("All (8)");
 
     // Multi-item 2-image collage on page 2 (AUS-2J6T4P)
     await page.getByTestId("orders-pagination").getByRole("button", { name: "2", exact: true }).click();

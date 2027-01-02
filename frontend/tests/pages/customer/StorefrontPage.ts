@@ -45,40 +45,36 @@ export class StorefrontPage {
     sizeEu?: string;
   }): Promise<void> {
     if (opts.q !== undefined) {
-      await this.page.getByLabel("Filter brand or model").fill(opts.q);
+      await this.openQuickSearch(opts.q);
+      await this.page.keyboard.press("Enter");
       await this.page.waitForURL(new RegExp(`q=${encodeURIComponent(opts.q)}`));
     }
-    const originSelect = this.page.getByLabel("Filter by origin");
-    const mobileFilterBtn = this.page.getByRole("button", { name: /^Filters/ });
-    if (opts.origin !== undefined || opts.gender !== undefined || opts.sizeEu !== undefined) {
-      await originSelect.or(mobileFilterBtn).first().waitFor({ state: "visible" });
-    }
-    const needDrawer =
-      (opts.origin !== undefined || opts.gender !== undefined || opts.sizeEu !== undefined) &&
-      (await mobileFilterBtn.isVisible());
-    if (needDrawer) {
-      await mobileFilterBtn.click();
-    }
+    const hasFacet =
+      opts.origin !== undefined || opts.gender !== undefined || opts.sizeEu !== undefined;
+    if (!hasFacet) return;
+
+    await this.page.getByTestId("catalog-filter-trigger").click();
+    const portal = this.page.getByTestId("customer-filter-portal");
+    await portal.waitFor({ state: "visible" });
     if (opts.origin !== undefined) {
-      await this.page.getByLabel("Filter by origin").selectOption(opts.origin);
+      await this.page.getByTestId(`catalog-opt-origin-${opts.origin}`).check();
     }
     if (opts.gender !== undefined) {
-      await this.page.getByLabel("Filter by gender").selectOption(opts.gender);
+      await this.page.getByTestId(`catalog-opt-gender-${opts.gender}`).check();
     }
     if (opts.sizeEu !== undefined) {
-      await this.page.getByLabel("Filter by EU size").selectOption(opts.sizeEu);
+      await this.page.getByTestId(`catalog-opt-size-${opts.sizeEu}`).check();
     }
-    if (opts.origin !== undefined || opts.gender !== undefined || opts.sizeEu !== undefined) {
-      await this.page.getByTestId("catalog-apply-filters").click();
-      if (opts.origin !== undefined) {
-        await this.page.waitForURL(new RegExp(`origin=${opts.origin}`));
-      }
-      if (opts.gender !== undefined) {
-        await this.page.waitForURL(new RegExp(`gender=${opts.gender}`));
-      }
-      if (opts.sizeEu !== undefined) {
-        await this.page.waitForURL(new RegExp(`sizeEu=${opts.sizeEu}`));
-      }
+    await this.page.getByTestId("customer-filter-apply").click();
+    await portal.waitFor({ state: "hidden" });
+    if (opts.origin !== undefined) {
+      await this.page.waitForURL(new RegExp(`origin=${opts.origin}`));
+    }
+    if (opts.gender !== undefined) {
+      await this.page.waitForURL(new RegExp(`gender=${opts.gender}`));
+    }
+    if (opts.sizeEu !== undefined) {
+      await this.page.waitForURL(new RegExp(`sizeEu=${opts.sizeEu}`));
     }
   }
 
