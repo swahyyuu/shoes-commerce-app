@@ -1008,12 +1008,14 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     const brandsStrip = page.getByTestId("top-brands-strip");
     await expect(brandsStrip).toBeVisible();
     await expect(brandsStrip).toContainText(/Top Brands Available/i);
-    // All 8 primary brand logos link to filtered /catalog; 8 aria-hidden clones stay out of Tab order (FR-1110-10)
-    await expect(brandsStrip.locator("ul:not([aria-hidden='true']) a")).toHaveCount(8);
-    await expect(brandsStrip.locator("ul[aria-hidden='true'] a")).toHaveCount(8);
-    const primaryBrandImgs = brandsStrip.locator("ul:not([aria-hidden='true']) img");
+    // C5A (v1.13.0): unclickable marquee section; 8 primary brand logos + 8 aria-hidden clones, zero links/buttons
+    await expect(brandsStrip).toHaveAttribute("tabindex", "-1");
+    await expect(brandsStrip).toHaveCSS("pointer-events", "none");
+    await expect(brandsStrip.locator("a, button")).toHaveCount(0);
+    const brandViewport = brandsStrip.getByTestId("brand-marquee-viewport");
+    const primaryBrandImgs = brandViewport.locator("ul:not([aria-hidden='true']) img");
     await expect(primaryBrandImgs).toHaveCount(8);
-    await expect(brandsStrip.locator("ul[aria-hidden='true'] img")).toHaveCount(8);
+    await expect(brandViewport.locator("ul[aria-hidden='true'] img")).toHaveCount(8);
     for (let i = 0; i < 8; i++) {
       const img = primaryBrandImgs.nth(i);
       const src = await img.getAttribute("src");
@@ -1122,7 +1124,16 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       page.getByTestId("pdp-review-card").first().getByRole("img", { name: "1 out of 5 stars" })
     ).toBeVisible();
 
-    // Helpful toggle increments 0 -> 1
+    // Helpful toggle is auth-guarded (FR-add-C1): guest click redirects to /login, signed-in click toggles 0 -> 1
+    const guestHelpful = page.locator('[data-testid^="review-helpful-"]').first();
+    await expect(guestHelpful).toContainText("Helpful (0)");
+    await guestHelpful.click();
+    await expect(page).toHaveURL(/\/login\?/);
+    await new CustomerAuthPage(page).loginAsBudi();
+    await storefront.gotoProductPath(
+      "/imported/nike-air-force-1-low-9018273645102938475-5162738495016273849"
+    );
+    await page.getByTestId("review-sort-select").selectOption("lowest");
     const firstHelpful = page.locator('[data-testid^="review-helpful-"]').first();
     await expect(firstHelpful).toContainText("Helpful (0)");
     await firstHelpful.click();
@@ -1772,7 +1783,7 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     ).toBeLessThanOrEqual(0);
   });
 
-  test("J-40 @mock v1.11.0 Wave 7: Top Brands seamless right-to-left infinite marquee, hover pause, catalog link & reduced-motion fallback", async ({
+  test("J-40 @mock v1.13.0 C5A: Top Brands unclickable marquee with opposite active-coupon ribbons & reduced-motion fallback", async ({
     page,
   }) => {
     const storefront = new StorefrontPage(page);
@@ -1781,19 +1792,39 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     const brandsStrip = page.getByTestId("top-brands-strip");
     await expect(brandsStrip).toBeVisible();
     await expect(brandsStrip).toContainText(/Top Brands Available/i);
+    await expect(brandsStrip).toHaveAttribute("tabindex", "-1");
+    await expect(brandsStrip).toHaveCSS("pointer-events", "none");
+    await expect(brandsStrip.locator("a, button")).toHaveCount(0);
+
+    // Opposite active-coupon marquees flank Top Brands when coupons are active
+    const topCouponRibbon = brandsStrip.getByTestId("coupon-marquee-top");
+    const bottomCouponRibbon = brandsStrip.getByTestId("coupon-marquee-bottom");
+    await expect(topCouponRibbon).toBeVisible();
+    await expect(bottomCouponRibbon).toBeVisible();
+    await expect(topCouponRibbon).toHaveAttribute("data-direction", "ltr");
+    await expect(bottomCouponRibbon).toHaveAttribute("data-direction", "rtl");
+    await expect(topCouponRibbon.locator("ul[aria-hidden='true']")).toHaveCount(1);
+    await expect(bottomCouponRibbon.locator("ul[aria-hidden='true']")).toHaveCount(1);
+    const couponAnimNames = await page.evaluate(() => ({
+      top: getComputedStyle(
+        document.querySelector('[data-testid="coupon-marquee-top"] .coupon-marquee-track')!
+      ).animationName,
+      bottom: getComputedStyle(
+        document.querySelector('[data-testid="coupon-marquee-bottom"] .coupon-marquee-track')!
+      ).animationName,
+    }));
+    expect(couponAnimNames.top).toBe("aus-coupon-marquee-ltr");
+    expect(couponAnimNames.bottom).toBe("aus-coupon-marquee-rtl");
 
     const viewport = brandsStrip.getByTestId("brand-marquee-viewport");
     const overflowX = await viewport.evaluate((el) => getComputedStyle(el).overflowX);
     expect(overflowX).toBe("hidden");
 
-    const primaryLinks = brandsStrip.locator("ul:not([aria-hidden='true']) a");
-    const cloneLinks = brandsStrip.locator("ul[aria-hidden='true'] a");
-    const cloneImgs = brandsStrip.locator("ul[aria-hidden='true'] img");
-    await expect(primaryLinks).toHaveCount(8);
-    await expect(cloneLinks).toHaveCount(8);
+    const primaryImgs = viewport.locator("ul:not([aria-hidden='true']) img");
+    const cloneImgs = viewport.locator("ul[aria-hidden='true'] img");
+    await expect(primaryImgs).toHaveCount(8);
     await expect(cloneImgs).toHaveCount(8);
     for (let i = 0; i < 8; i++) {
-      await expect(cloneLinks.nth(i)).toHaveAttribute("tabindex", "-1");
       await expect(cloneImgs.nth(i)).toHaveAttribute("alt", "");
     }
 
@@ -1810,7 +1841,7 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     expect(animMeta.direction).toBe("normal");
     expect(animMeta.iterationCount).toBe("infinite");
 
-    // Sample computed matrix translateX twice ~400ms apart to confirm continuous leftward movement
+    // Sample computed matrix translateX twice ~450ms apart to confirm continuous leftward movement
     const readTranslateX = async () =>
       track.evaluate((el) => {
         const t = getComputedStyle(el).transform;
@@ -1827,31 +1858,7 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
       expect(x1).toBeLessThan(-100);
     }
 
-    // Hover pauses animation cleanly
-    await viewport.hover();
-    await expect
-      .poll(async () => track.evaluate((el) => getComputedStyle(el).animationPlayState))
-      .toBe("paused");
-
-    // Clicking a visible in-viewport primary brand logo navigates to filtered /catalog (no force click)
-    const vpBox = await viewport.boundingBox();
-    expect(vpBox).not.toBeNull();
-    let clickedHref: string | null = null;
-    for (let i = 0; i < 8; i++) {
-      const link = primaryLinks.nth(i);
-      const box = await link.boundingBox();
-      if (box && box.x >= vpBox!.x + 40 && box.x + box.width <= vpBox!.x + vpBox!.width - 40) {
-        clickedHref = await link.getAttribute("href");
-        await link.click();
-        break;
-      }
-    }
-    expect(clickedHref).toMatch(/^\/catalog\?brand=/);
-    await expect(page).toHaveURL(
-      new RegExp(clickedHref!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    );
-
-    // Reduced motion disables animation and hides duplicate group
+    // Reduced motion disables marquee animations and hides duplicate aria-hidden tracks
     await page.emulateMedia({ reducedMotion: "reduce" });
     await storefront.gotoHome();
     const reduced = await page.getByTestId("brand-marquee-track").evaluate((el) => {
@@ -1861,7 +1868,7 @@ test.describe("Customer Web Journeys (J-01 to J-06)", () => {
     expect(reduced.name).toBe("none");
     expect(reduced.transform).toBe("none");
     const cloneDisplay = await page
-      .locator("[data-testid='top-brands-strip'] ul[aria-hidden='true']")
+      .locator("[data-testid='brand-marquee-viewport'] ul[aria-hidden='true']")
       .evaluate((el) => getComputedStyle(el).display);
     expect(cloneDisplay).toBe("none");
 

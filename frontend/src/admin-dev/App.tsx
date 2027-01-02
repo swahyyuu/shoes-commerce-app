@@ -142,6 +142,10 @@ const AuditActionDetailPage = lazy(() =>
 
 export function App() {
   const location = useLocation();
+  // Keep AdminChatsPage mounted across /admin/chats tab routes so focus/reply state survives tab switches.
+  const suspenseKey = location.pathname.startsWith("/admin/chats")
+    ? "/admin/chats"
+    : location.pathname;
   return (
     <OpsProvider>
       <Routes>
@@ -185,7 +189,7 @@ export function App() {
               <AdminShell>
                 <ChunkErrorBoundary resetKey={location.pathname} portalLabel="Operations">
                   <Suspense
-                    key={location.pathname}
+                    key={suspenseKey}
                     fallback={
                       <OpsPageSkeleton variant={pickOpsSkeletonVariant(location.pathname)} />
                     }
