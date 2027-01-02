@@ -8,6 +8,7 @@ import {
   StorefrontSkeleton,
   pickStorefrontSkeletonVariant,
 } from "./components/StorefrontSkeleton";
+import { WishlistToast } from "./components/WishlistToast";
 import { CustomerProvider, useCustomer, type ChatProductContext } from "./context/CustomerContext";
 import { useCustomerSessionTimeout } from "./hooks/useCustomerSessionTimeout";
 
@@ -91,7 +92,8 @@ const PromoLandingPage = lazy(() =>
 );
 
 function CustomerRoutes() {
-  const { wishlist, toggleWishlist, addToCart } = useCustomer();
+  const { wishlist, toggleWishlist, wishlistToast, dismissWishlistToast, addToCart } =
+    useCustomer();
   const sessionTimeout = useCustomerSessionTimeout();
   const location = useLocation();
   const [chatOpen, setChatOpen] = useState(false);
@@ -335,6 +337,10 @@ function CustomerRoutes() {
         capWarning={sessionTimeout.capWarning}
         onStaySignedIn={sessionTimeout.handleStaySignedIn}
         onLogOut={sessionTimeout.handleLogOut}
+      />
+      <WishlistToast
+        message={wishlistToast?.text ?? null}
+        onDismiss={dismissWishlistToast}
       />
     </CustomerShell>
   );

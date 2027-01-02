@@ -7,6 +7,8 @@ import {
   ChevronRight,
   Copy,
   Heart,
+  LayoutGrid,
+  List,
   Lock,
   MessageCircle,
   PencilLine,
@@ -20,7 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useLayoutEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   ACTIVITY_CATEGORY_LABELS,
@@ -100,6 +102,8 @@ export function ProductDetailPage({
   const [reviewWithPhoto, setReviewWithPhoto] = useState(false);
   const [reviewTopicFilter, setReviewTopicFilter] = useState<ReviewTopic | null>(null);
   const [reviewSort, setReviewSort] = useState<ReviewSortKey>("recent");
+  const [reviewLayout, setReviewLayout] = useState<"list" | "cards">("list");
+  const reviewCarouselRef = useRef<HTMLDivElement>(null);
   const [helpfulVotes, setHelpfulVotes] = useState<Record<string, boolean>>({});
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [reviewPage, setReviewPage] = useState(1);
@@ -549,6 +553,17 @@ export function ProductDetailPage({
     window.setTimeout(() => setLinkCopied(false), 2200);
   };
 
+  const scrollReviewCarousel = (dir: -1 | 1) => {
+    const el = reviewCarouselRef.current;
+    if (!el) return;
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const step = Math.max(280, Math.floor(el.clientWidth * 0.8));
+    el.scrollBy({
+      left: dir * step,
+      behavior: reduceMotion ? "auto" : "smooth",
+    });
+  };
+
   return (
     <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-6 sm:py-8 space-y-12">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -861,6 +876,7 @@ export function ProductDetailPage({
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
+                    data-gsap="wishlist-heart"
                     onClick={() => requireLoginOr(() => onToggleWishlist(product.id))}
                     aria-pressed={isWishlisted}
                     className="h-10 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-muted)] text-[13px] font-medium text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
@@ -1185,6 +1201,7 @@ export function ProductDetailPage({
                             aria-hidden="true"
                           >
                             <span
+                              data-gsap="review-bars"
                               className="block h-full rounded-full bg-[#D91B3A]"
                               style={{ width: `${pct}%` }}
                             />
@@ -1353,24 +1370,62 @@ export function ProductDetailPage({
                       )}
                     </div>
 
-                    <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)] shrink-0">
-                      <span className="font-medium">Sort:</span>
-                      <select
-                        value={reviewSort}
-                        onChange={(e) => {
-                          setReviewSort(e.target.value as ReviewSortKey);
-                          setReviewPage(1);
-                        }}
-                        data-testid="review-sort-select"
-                        aria-label="Sort reviews"
-                        className="h-8 rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 text-[12px] font-semibold text-[var(--text-primary)] cursor-pointer"
+                    <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                      <div
+                        role="group"
+                        aria-label="Review layout"
+                        data-testid="review-layout-toggle"
+                        className="inline-flex items-center rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-0.5"
                       >
-                        <option value="recent">Most Recent</option>
-                        <option value="highest">Highest Rated</option>
-                        <option value="lowest">Lowest Rated</option>
-                        <option value="helpful">Most Helpful</option>
-                      </select>
-                    </label>
+                        <button
+                          type="button"
+                          onClick={() => setReviewLayout("list")}
+                          aria-pressed={reviewLayout === "list"}
+                          data-testid="review-layout-list"
+                          className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-[8px] text-[12px] font-semibold cursor-pointer ${
+                            reviewLayout === "list"
+                              ? "bg-[#181311] text-white dark:bg-[#FAF2E8] dark:text-[#181311]"
+                              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <List className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>List</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setReviewLayout("cards")}
+                          aria-pressed={reviewLayout === "cards"}
+                          data-testid="review-layout-cards"
+                          className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-[8px] text-[12px] font-semibold cursor-pointer ${
+                            reviewLayout === "cards"
+                              ? "bg-[#181311] text-white dark:bg-[#FAF2E8] dark:text-[#181311]"
+                              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Cards</span>
+                        </button>
+                      </div>
+
+                      <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)] shrink-0">
+                        <span className="font-medium">Sort:</span>
+                        <select
+                          value={reviewSort}
+                          onChange={(e) => {
+                            setReviewSort(e.target.value as ReviewSortKey);
+                            setReviewPage(1);
+                          }}
+                          data-testid="review-sort-select"
+                          aria-label="Sort reviews"
+                          className="h-8 rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 text-[12px] font-semibold text-[var(--text-primary)] cursor-pointer"
+                        >
+                          <option value="recent">Most Recent</option>
+                          <option value="highest">Highest Rated</option>
+                          <option value="lowest">Lowest Rated</option>
+                          <option value="helpful">Most Helpful</option>
+                        </select>
+                      </label>
+                    </div>
                   </div>
 
                   {visibleReviews.length === 0 ? (
@@ -1388,7 +1443,42 @@ export function ProductDetailPage({
                       }
                     />
                   ) : (
-                    <div className="space-y-3.5" data-testid="pdp-reviews-list">
+                    <div className="space-y-3 min-w-0">
+                      {reviewLayout === "cards" && (
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => scrollReviewCarousel(-1)}
+                            aria-label="Scroll reviews left"
+                            data-testid="review-carousel-prev"
+                            className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-muted)] cursor-pointer"
+                          >
+                            <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => scrollReviewCarousel(1)}
+                            aria-label="Scroll reviews right"
+                            data-testid="review-carousel-next"
+                            className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-muted)] cursor-pointer"
+                          >
+                            <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      )}
+                      <div
+                        ref={reviewLayout === "cards" ? reviewCarouselRef : undefined}
+                        role={reviewLayout === "cards" ? "region" : undefined}
+                        aria-label={reviewLayout === "cards" ? "Customer reviews carousel" : undefined}
+                        tabIndex={reviewLayout === "cards" ? 0 : undefined}
+                        data-testid="pdp-reviews-list"
+                        data-layout={reviewLayout}
+                        className={
+                          reviewLayout === "cards"
+                            ? "review-snap-carousel w-full min-w-0"
+                            : "space-y-3.5"
+                        }
+                      >
                       {visibleReviews.map((r) => {
                         const fit = detectReviewFit(r.comment);
                         const isHelpful = Boolean(helpfulVotes[r.id]);
@@ -1407,7 +1497,9 @@ export function ProductDetailPage({
                           <article
                             key={r.id}
                             data-testid="pdp-review-card"
-                            className="rounded-[16px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3"
+                            className={`rounded-[16px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-3 ${
+                              reviewLayout === "cards" ? "review-snap-card flex flex-col justify-between" : ""
+                            }`}
                           >
                             {/* Top Meta Row */}
                             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1481,10 +1573,16 @@ export function ProductDetailPage({
                                   type="button"
                                   aria-pressed={isHelpful}
                                   data-testid={`review-helpful-${r.id}`}
+                                  data-gsap="review-helpful"
                                   onClick={() =>
-                                    setHelpfulVotes((prev) => ({ ...prev, [r.id]: !prev[r.id] }))
+                                    requireLoginOr(() =>
+                                      setHelpfulVotes((prev) => ({
+                                        ...prev,
+                                        [r.id]: !prev[r.id],
+                                      }))
+                                    )
                                   }
-                                  className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full border text-[11.5px] font-medium transition-colors cursor-pointer ${
+                                  className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full border text-[11.5px] font-medium cursor-pointer ${
                                     isHelpful
                                       ? "border-[var(--brand-primary-aa)] bg-[var(--brand-soft)] text-[var(--brand-link-aa)] font-semibold"
                                       : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
@@ -1517,6 +1615,7 @@ export function ProductDetailPage({
                           </article>
                         );
                       })}
+                      </div>
                     </div>
                   )}
 

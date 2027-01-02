@@ -189,10 +189,11 @@ export function ProductCard({
           ) : onToggleWishlist ? (
             <button
               type="button"
+              data-gsap="wishlist-heart"
               onClick={() => onToggleWishlist(product.id)}
               aria-label={wishlisted ? `Remove ${product.name} from wishlist` : `Save ${product.name} to wishlist`}
               aria-pressed={wishlisted}
-              className="w-8 h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--brand-primary)] flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+              className="w-8 h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--brand-primary)] flex items-center justify-center shrink-0 cursor-pointer"
             >
               <Heart
                 className="w-3.5 h-3.5"

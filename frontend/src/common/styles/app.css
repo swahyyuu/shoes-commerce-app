@@ -180,6 +180,78 @@
   }
 }
 
+/* Seamless Opposite-Direction Active Coupon Marquees (v1.13.0 FR-add-C5) */
+@keyframes aus-coupon-marquee-ltr {
+  from {
+    transform: translate3d(-50%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes aus-coupon-marquee-rtl {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.coupon-marquee-viewport {
+  overflow: hidden;
+  mask-image: linear-gradient(90deg, transparent 0%, #000 5%, #000 95%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 5%, #000 95%, transparent 100%);
+}
+
+.coupon-marquee-track {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+}
+
+.coupon-marquee-track--ltr {
+  animation: aus-coupon-marquee-ltr 32s linear infinite;
+}
+
+.coupon-marquee-track--rtl {
+  animation: aus-coupon-marquee-rtl 34s linear infinite;
+}
+
+.coupon-marquee-group {
+  display: flex;
+  align-items: center;
+  gap: 2rem;
+  padding-right: 2rem;
+  flex-shrink: 0;
+}
+
+/* PDP Reviews Horizontal Snap Carousel with CSS Edge Scroll-Fade Mask (v1.13.0 FR-add-C1) */
+.review-snap-carousel {
+  display: flex;
+  gap: 1rem;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  padding: 0.25rem 0.25rem 0.75rem;
+  scrollbar-width: thin;
+  mask-image: linear-gradient(90deg, transparent 0%, #000 2%, #000 94%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 2%, #000 94%, transparent 100%);
+}
+
+.review-snap-card {
+  scroll-snap-align: start;
+  scroll-snap-stop: normal;
+  flex: 0 0 min(84vw, 320px);
+}
+
+@media (min-width: 640px) {
+  .review-snap-card {
+    flex: 0 0 340px;
+  }
+}
+
 /* Crimson Flash Sale decorative outlined watermark */
 .flash-sale-watermark {
   color: transparent;
@@ -315,6 +387,30 @@
   }
   .brand-marquee-group[aria-hidden="true"] {
     display: none;
+  }
+  .coupon-marquee-viewport {
+    mask-image: none;
+    -webkit-mask-image: none;
+  }
+  .coupon-marquee-track {
+    animation: none !important;
+    transform: none;
+    width: 100%;
+    justify-content: center;
+    flex-wrap: wrap;
+  }
+  .coupon-marquee-group {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.75rem 1.5rem;
+    padding-right: 0;
+    width: 100%;
+  }
+  .coupon-marquee-group[aria-hidden="true"] {
+    display: none;
+  }
+  .review-snap-carousel {
+    scroll-behavior: auto;
   }
 }
 

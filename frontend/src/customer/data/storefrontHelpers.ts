@@ -1,4 +1,5 @@
 import type { ReviewTopic } from "@aus/shared/contracts/common";
+import { formatIdr } from "@common/format";
 
 export interface FlashCountdownParts {
   expired: boolean;
@@ -188,4 +189,158 @@ export function sortReviews<T extends SortableReviewItem>(
     default:
       return copy.sort((a, b) => Date.parse(b.dateIso) - Date.parse(a.dateIso));
   }
+}
+
+export interface RawCouponLike {
+  code: string;
+  termsSummary?: string | null;
+  discountType: "percentage" | "fixed_idr";
+  discountValue: number;
+  startsAt?: string | null;
+  expiresAt?: string | null;
+  isActive?: boolean;
+  isDraft?: boolean;
+  globalUsageLimit?: number | null;
+  globalUsedCount?: number | null;
+}
+
+export interface PublicCouponBannerItem {
+  code: string;
+  discountDisplay: string;
+  label: string;
+}
+
+/** Filters strictly to active, started, non-expired, non-exhausted coupons and projects only public display fields. */
+export function filterActivePublicCoupons(
+  coupons: RawCouponLike[],
+  nowMs: number = Date.now()
+): PublicCouponBannerItem[] {
+  const out: PublicCouponBannerItem[] = [];
+  for (const c of coupons) {
+    if (c.isActive === false || c.isDraft === true) continue;
+    const startsMs = c.startsAt ? Date.parse(c.startsAt) : Number.NaN;
+    const expiresMs = c.expiresAt ? Date.parse(c.expiresAt) : Number.NaN;
+    if (Number.isFinite(startsMs) && startsMs > nowMs) continue;
+    if (Number.isFinite(expiresMs) && expiresMs < nowMs) continue;
+    if (
+      typeof c.globalUsageLimit === "number" &&
+      typeof c.globalUsedCount === "number" &&
+      c.globalUsedCount >= c.globalUsageLimit
+    ) {
+      continue;
+    }
+    const code = c.code.trim().toUpperCase();
+    if (!code) continue;
+    const discountDisplay =
+      c.discountType === "fixed_idr"
+        ? `${formatIdr(c.discountValue)} OFF`
+        : `${c.discountValue}% OFF`;
+    const label = (c.termsSummary ?? "").trim() || "Eligible storefront orders";
+    out.push({ code, discountDisplay, label });
+  }
+  return out;
+}
+
+export function formatCouponMarqueeLine(coupon: PublicCouponBannerItem): string {
+  return `${coupon.code} • ${coupon.discountDisplay} • ${coupon.label}`;
+}
+
+export interface CatalogPromoInsetFlashInput {
+  title: string;
+  subtitle?: string | null;
+  promoSlug?: string | null;
+  status?: string | null;
+  startsAt?: string | null;
+  endsAt?: string | null;
+  promoBannerUrl?: string | null;
+}
+
+export interface CatalogPromoInset {
+  kind: "flash_sale" | "coupon" | "collection";
+  badge: string;
+  title: string;
+  subtitle: string;
+  ctaLabel: string;
+  href: string;
+  image: string;
+  imageAlt: string;
+}
+
+/** Resolves the Catalog mega-menu promo inset: live Flash Sale -> active coupon -> featured collection fallback. */
+export function resolveCatalogPromoInset(input: {
+  flashSale: CatalogPromoInsetFlashInput | null;
+  activeCoupons: PublicCouponBannerItem[];
+  nowMs?: number;
+}): CatalogPromoInset {
+  const nowMs = input.nowMs ?? Date.now();
+  const fs = input.flashSale;
+  const startsMs = fs?.startsAt ? Date.parse(fs.startsAt) : Number.NaN;
+  const endsMs = fs?.endsAt ? Date.parse(fs.endsAt) : Number.NaN;
+  const isFlashLive = Boolean(
+    fs &&
+      (!fs.status || fs.status === "active") &&
+      (!Number.isFinite(startsMs) || startsMs <= nowMs) &&
+      Number.isFinite(endsMs) &&
+      endsMs > nowMs
+  );
+
+  if (isFlashLive && fs) {
+    return {
+      kind: "flash_sale",
+      badge: "Flash Sale Live",
+      title: fs.title,
+      subtitle: (fs.subtitle ?? "").trim() || "Verified IDR discounts while stock lasts.",
+      ctaLabel: "Shop Flash Sale",
+      href: fs.promoSlug ? `/promo/${fs.promoSlug}` : "/catalog?onSaleOnly=true",
+      image: fs.promoBannerUrl || "/media/landing/men-1.webp",
+      imageAlt: `${fs.title} featured sneakers`,
+    };
+  }
+
+  const topCoupon = input.activeCoupons[0];
+  if (topCoupon) {
+    return {
+      kind: "coupon",
+      badge: "Active Promo Code",
+      title: `${topCoupon.code} — ${topCoupon.discountDisplay}`,
+      subtitle: topCoupon.label,
+      ctaLabel: "Shop Eligible Pairs",
+      href: "/catalog",
+      image: "/media/landing/hero-2.webp",
+      imageAlt: "Featured sneakers eligible for active promo code",
+    };
+  }
+
+  return {
+    kind: "collection",
+    badge: "Featured Collection",
+    title: "New Season Drop",
+    subtitle: "Fresh court, running, skate, and trail silhouettes ready to ship.",
+    ctaLabel: "Explore New Drops",
+    href: "/catalog?sort=newest",
+    image: "/media/landing/hero-4.webp",
+    imageAlt: "New season curated sneaker collection",
+  };
+}
+
+/** Derives top active brands sorted by non-archived product count descending, then alphabetically. */
+export function extractCatalogTopBrands(
+  products: Array<{ brand: string; archivedAt?: string | null }>,
+  limit: number = 8
+): Array<{ name: string; count: number }> {
+  const counts = new Map<string, number>();
+  for (const p of products) {
+    if (p.archivedAt) continue;
+    const name = p.brand.trim();
+    if (!name) continue;
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+    .slice(0, Math.max(0, limit));
+}
+
+export function resolveWishlistToastText(saved: boolean): "Added to Wishlist" | "Removed from Wishlist" {
+  return saved ? "Added to Wishlist" : "Removed from Wishlist";
 }

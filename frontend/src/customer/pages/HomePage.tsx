@@ -24,7 +24,12 @@ import {
   SEED_PRODUCTS,
   type VerifiedReview,
 } from "../data/mockData";
-import { computeFlashCountdown } from "../data/storefrontHelpers";
+import {
+  computeFlashCountdown,
+  filterActivePublicCoupons,
+  formatCouponMarqueeLine,
+  type PublicCouponBannerItem,
+} from "../data/storefrontHelpers";
 import { useCustomer } from "../context/CustomerContext";
 import { buildLoginRedirectPath } from "../components/RequireCustomerAuth";
 import { ProductCard, type EditorialBadgeKind } from "../components/ProductCard";
@@ -258,7 +263,58 @@ function useCountdown(endsAtIso: string | null) {
   return tick;
 }
 
-function TopBrandsStrip() {
+function TopBrandsStrip({ coupons }: { coupons: PublicCouponBannerItem[] }) {
+  const repeatedCoupons = useMemo(() => {
+    if (coupons.length === 0) return [];
+    const targetLen = Math.max(coupons.length, 4);
+    const out: Array<{ item: PublicCouponBannerItem; key: string }> = [];
+    for (let i = 0; i < targetLen; i++) {
+      const item = coupons[i % coupons.length]!;
+      out.push({ item, key: `${item.code}-${i}` });
+    }
+    return out;
+  }, [coupons]);
+
+  const renderCouponRibbon = (
+    direction: "ltr" | "rtl",
+    testId: string
+  ) => (
+    <div
+      data-testid={testId}
+      data-direction={direction}
+      className="coupon-marquee-viewport w-full border-y border-[var(--border-subtle)] bg-[#F7F0E6] dark:bg-[var(--bg-elevated)] py-2"
+    >
+      <div
+        className={`coupon-marquee-track ${
+          direction === "ltr"
+            ? "coupon-marquee-track--ltr"
+            : "coupon-marquee-track--rtl"
+        }`}
+      >
+        {[false, true].map((isClone) => (
+          <ul
+            key={isClone ? "clone" : "primary"}
+            aria-hidden={isClone || undefined}
+            className="coupon-marquee-group"
+          >
+            {repeatedCoupons.map(({ item, key }) => (
+              <li
+                key={`${isClone ? "clone-" : ""}${key}`}
+                className="inline-flex items-center gap-2 shrink-0 whitespace-nowrap text-[11.5px] font-semibold text-[#1F1612] dark:text-[var(--text-primary)] tracking-[0.02em]"
+              >
+                <span
+                  aria-hidden="true"
+                  className="inline-block w-1.5 h-1.5 rounded-full bg-[#A81228] dark:bg-[#FF8093] shrink-0"
+                />
+                <span>{formatCouponMarqueeLine(item)}</span>
+              </li>
+            ))}
+          </ul>
+        ))}
+      </div>
+    </div>
+  );
+
   const renderBrandGroup = (isClone: boolean) => (
     <ul
       aria-hidden={isClone || undefined}
@@ -269,12 +325,9 @@ function TopBrandsStrip() {
           key={`${isClone ? "clone-" : ""}${brand.name}`}
           className="flex items-center justify-center shrink-0 select-none"
         >
-          <Link
-            to={`/catalog?brand=${encodeURIComponent(brand.slug)}`}
-            tabIndex={isClone ? -1 : undefined}
-            aria-label={isClone ? undefined : `Shop ${brand.name}`}
+          <span
             data-testid={isClone ? undefined : `brand-logo-${brand.slug.toLowerCase().replace(/\s+/g, "-")}`}
-            className="inline-flex items-center justify-center rounded-md px-1.5 py-1 opacity-85 transition-opacity hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            className="inline-flex items-center justify-center rounded-md px-1.5 py-1 opacity-85"
           >
             <img
               src={brand.src}
@@ -286,7 +339,7 @@ function TopBrandsStrip() {
               draggable={false}
               className={`brand-logo-img w-auto max-w-none object-contain ${brand.cls}`}
             />
-          </Link>
+          </span>
         </li>
       ))}
     </ul>
@@ -296,9 +349,13 @@ function TopBrandsStrip() {
     <section
       aria-label="Top brands available"
       data-testid="top-brands-strip"
-      className="w-full bg-[#FFFDF9] dark:bg-[var(--bg-surface)] border-y border-[var(--border-subtle)] py-6 sm:py-7 overflow-hidden"
+      tabIndex={-1}
+      className="pointer-events-none select-none w-full bg-[#FFFDF9] dark:bg-[var(--bg-surface)] border-y border-[var(--border-subtle)] overflow-hidden"
     >
-      <div className="mx-auto max-w-[1320px] px-4 sm:px-6 space-y-4">
+      {repeatedCoupons.length > 0 &&
+        renderCouponRibbon("ltr", "coupon-marquee-top")}
+
+      <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-6 sm:py-7 space-y-4">
         <p className="text-center text-[11px] font-bold uppercase tracking-[0.14em] text-[#665b53] dark:text-[var(--text-muted)]">
           Top Brands Available
         </p>
@@ -309,6 +366,9 @@ function TopBrandsStrip() {
           </div>
         </div>
       </div>
+
+      {repeatedCoupons.length > 0 &&
+        renderCouponRibbon("rtl", "coupon-marquee-bottom")}
     </section>
   );
 }
@@ -902,6 +962,7 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
   const [liveFlashChecked, setLiveFlashChecked] = useState(!liveMode);
   const [liveReviews, setLiveReviews] = useState<VerifiedReview[]>([]);
   const [liveAlpha10, setLiveAlpha10] = useState<LivePublicCoupon | null>(null);
+  const [livePublicCoupons, setLivePublicCoupons] = useState<LivePublicCoupon[]>([]);
 
   useEffect(() => {
     if (!liveMode) return;
@@ -910,11 +971,15 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
       .listCoupons()
       .then((res) => {
         if (!active) return;
+        setLivePublicCoupons(res.coupons);
         const match = res.coupons.find((c) => c.code.toUpperCase() === "ALPHA10") ?? res.coupons[0] ?? null;
         setLiveAlpha10(match);
       })
       .catch(() => {
-        if (active) setLiveAlpha10(null);
+        if (active) {
+          setLivePublicCoupons([]);
+          setLiveAlpha10(null);
+        }
       });
     customerLiveApi
       .getActiveFlashSale()
@@ -955,6 +1020,12 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
       active = false;
     };
   }, [liveMode]);
+
+  const activeCouponBanners = useMemo(
+    () =>
+      filterActivePublicCoupons(liveMode ? livePublicCoupons : SEED_COUPONS),
+    [liveMode, livePublicCoupons]
+  );
 
   const alpha10Coupon: LivePublicCoupon | null = useMemo(() => {
     if (liveMode) return liveAlpha10;
@@ -1136,8 +1207,8 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
         </div>
       </section>
 
-      {/* Gap 1: Full-width Top Brands Strip (flush below Hero) */}
-      <TopBrandsStrip />
+      {/* Gap 1: Full-width Top Brands Strip flanked by unclickable active-coupon marquees (FR-add-C5) */}
+      <TopBrandsStrip coupons={activeCouponBanners} />
 
       {/* 2. Voucher / Advertising Split-Card Carousel (ALPHA10 first slide, 4.5s rotation) */}
       <div className="pt-8">

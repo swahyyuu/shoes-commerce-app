@@ -18,7 +18,12 @@ import { ACTIVITY_CATEGORIES } from "@aus/shared/contracts/common";
 import { buildProductPath, formatIdr } from "@common/format";
 import { getProductPriceRange } from "@aus/shared/utils/format";
 import { getQuickSearchSuggestions } from "../data/catalogHelpers";
-import { SEED_PRODUCTS } from "../data/mockData";
+import { SEED_ACTIVE_FLASH_SALE, SEED_COUPONS, SEED_PRODUCTS } from "../data/mockData";
+import {
+  extractCatalogTopBrands,
+  filterActivePublicCoupons,
+  resolveCatalogPromoInset,
+} from "../data/storefrontHelpers";
 import {
   addRecentSearch,
   clearRecentSearches,
@@ -26,8 +31,9 @@ import {
   removeRecentSearch,
 } from "../data/recentSearches";
 import { useCustomer, type ChatProductContext } from "../context/CustomerContext";
-import { customerLiveApi } from "../services/liveClient";
+import { customerLiveApi, type LiveFlashSale, type LivePublicCoupon } from "../services/liveClient";
 import { AusLogo } from "./AusLogo";
+import { CatalogMegaMenuPanel, MobileCatalogTaxonomy } from "./CatalogMegaMenu";
 import { ChatDrawer } from "./ChatDrawer";
 import { NotificationBell } from "./NotificationBell";
 import {
@@ -41,13 +47,6 @@ interface CustomerShellProps {
   onChatOpenChange: (open: boolean) => void;
   chatContextProduct?: ChatProductContext | null;
 }
-
-const FIT_GROUPS = [
-  { key: "men", label: "Men" },
-  { key: "women", label: "Women" },
-  { key: "unisex", label: "Unisex" },
-  { key: "kids", label: "Kids" },
-] as const;
 
 const FOOTER_FAQS = STOREFRONT_FAQS.slice(0, 4);
 
@@ -81,6 +80,9 @@ export function CustomerShell({
   const megaTriggerRef = useRef<HTMLButtonElement>(null);
   const megaCloseTimerRef = useRef<number | null>(null);
   const megaHoverOpenedAtRef = useRef<number>(0);
+  const megaPromoLoadedRef = useRef(false);
+  const [liveMegaFlashSale, setLiveMegaFlashSale] = useState<LiveFlashSale | null>(null);
+  const [liveMegaCoupons, setLiveMegaCoupons] = useState<LivePublicCoupon[]>([]);
 
   const [searchSurface, setSearchSurface] = useState<"desktop" | "mobile" | null>(null);
   const searchOpen = searchSurface !== null;
@@ -204,6 +206,54 @@ export function CustomerShell({
     : ctxProducts.length > 0
       ? ctxProducts
       : SEED_PRODUCTS;
+
+  useEffect(() => {
+    if (!liveMode || (!megaOpen && !mobileMenuOpen) || megaPromoLoadedRef.current) return;
+    megaPromoLoadedRef.current = true;
+    let active = true;
+    customerLiveApi
+      .getActiveFlashSale()
+      .then((res) => {
+        if (active) setLiveMegaFlashSale(res.flashSale);
+      })
+      .catch(() => {
+        if (active) setLiveMegaFlashSale(null);
+      });
+    customerLiveApi
+      .listCoupons()
+      .then((res) => {
+        if (active) setLiveMegaCoupons(res.coupons);
+      })
+      .catch(() => {
+        if (active) setLiveMegaCoupons([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [liveMode, megaOpen, mobileMenuOpen]);
+
+  const megaTopBrands = useMemo(
+    () => extractCatalogTopBrands(catalogPool, 8),
+    [catalogPool]
+  );
+
+  const megaPromoInset = useMemo(() => {
+    const activeCoupons = filterActivePublicCoupons(
+      liveMode ? liveMegaCoupons : SEED_COUPONS
+    );
+    const flashSale = liveMode
+      ? liveMegaFlashSale
+      : {
+          title: SEED_ACTIVE_FLASH_SALE.title,
+          subtitle: SEED_ACTIVE_FLASH_SALE.bannerSubtitle,
+          promoSlug: SEED_ACTIVE_FLASH_SALE.promoSlug,
+          status: SEED_ACTIVE_FLASH_SALE.status,
+          startsAt: SEED_ACTIVE_FLASH_SALE.startsAt,
+          endsAt: SEED_ACTIVE_FLASH_SALE.endsAt,
+          promoBannerUrl: "/media/landing/men-1.webp",
+        };
+    return resolveCatalogPromoInset({ flashSale, activeCoupons });
+  }, [liveMode, liveMegaCoupons, liveMegaFlashSale]);
 
   const trendingTerms = useMemo(() => {
     const seen = new Set<string>();
@@ -559,81 +609,13 @@ export function CustomerShell({
                 />
               </button>
 
-              <AnimatePresence>
-                {megaOpen && (
-                  <motion.div
-                    id="catalog-mega-menu-panel"
-                    role="region"
-                    aria-label="Catalog mega menu"
-                    data-testid="catalog-mega-menu"
-                    initial={{ opacity: 0, y: 8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: 8 }}
-                    transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-                    className="absolute left-0 top-full pt-2 w-[780px] max-w-[calc(100vw-48px)] z-50"
-                  >
-                    <div
-                      className="rounded-[var(--radius-xl)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-6 space-y-5"
-                      style={{ boxShadow: "var(--shadow-modal)" }}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-[var(--border-subtle)]">
-                        <div className="flex items-center gap-2">
-                          <Link
-                            to="/catalog"
-                            className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-[var(--brand-primary-aa)] hover:bg-[var(--brand-primary-hover)] text-[var(--text-on-brand)] text-[12px] font-semibold transition-colors"
-                          >
-                            Browse All Sneakers
-                            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                          </Link>
-                          <Link
-                            to="/catalog?onSaleOnly=true"
-                            className="inline-flex items-center h-8 px-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] text-[12px] font-semibold text-[var(--text-primary)]"
-                          >
-                            Flash Sale
-                          </Link>
-                          <Link
-                            to="/catalog?origin=local"
-                            className="inline-flex items-center h-8 px-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] text-[12px] font-semibold text-[var(--text-primary)]"
-                          >
-                            Local Brands
-                          </Link>
-                        </div>
-                        <span className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--text-muted)]">
-                          Shop by Fit &amp; Activity
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-4 gap-5">
-                        {FIT_GROUPS.map((fit) => (
-                          <div key={fit.key} className="space-y-2.5 min-w-0">
-                            <Link
-                              to={`/catalog?fit=${fit.key}`}
-                              state={{ scrollTop: true }}
-                              className="inline-flex items-center gap-1 font-display text-[14px] font-bold text-[var(--text-primary)] hover:text-[var(--brand-link-aa)] transition-colors"
-                            >
-                              {fit.label}
-                              <ArrowRight className="w-3.5 h-3.5 text-[var(--text-muted)]" aria-hidden="true" />
-                            </Link>
-                            <ul className="space-y-1.5">
-                              {ACTIVITY_CATEGORIES.map((cat) => (
-                                <li key={`${fit.key}-${cat.value}`}>
-                                  <Link
-                                    to={`/catalog?fit=${fit.key}&category=${cat.value}`}
-                                    state={{ scrollTop: true }}
-                                    className="block text-[12.5px] leading-snug text-[var(--text-secondary)] hover:text-[var(--brand-link-aa)] transition-colors"
-                                  >
-                                    {cat.label}
-                                  </Link>
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+              {megaOpen && (
+                <CatalogMegaMenuPanel
+                  topBrands={megaTopBrands}
+                  promoInset={megaPromoInset}
+                  onNavigate={() => setMegaOpen(false)}
+                />
+              )}
             </div>
 
             {/* Desktop Persistent Wide Search Bar (Zero K shortcut badge) */}
@@ -821,73 +803,17 @@ export function CustomerShell({
                 </button>
               </div>
 
-              <nav aria-label="Mobile categories" className="flex flex-col gap-1">
-                <button
-                  type="button"
-                  onClick={() => setMobileCatalogOpen((v) => !v)}
-                  aria-expanded={mobileCatalogOpen}
-                  data-testid="mobile-catalog-accordion"
-                  className="h-11 px-3 rounded-[var(--radius-md)] flex items-center justify-between text-[15px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
-                >
-                  <span>Catalog</span>
-                  <ChevronDown
-                    className={`w-4 h-4 transition-transform ${mobileCatalogOpen ? "rotate-180" : ""}`}
-                    aria-hidden="true"
-                  />
-                </button>
-
-                {mobileCatalogOpen && (
-                  <div className="pl-3 space-y-1 border-l border-[var(--border-subtle)] ml-3">
-                    <Link
-                      to="/catalog"
-                      className="h-9 px-3 rounded-[var(--radius-md)] flex items-center text-[13.5px] font-semibold brand-link hover:bg-[var(--bg-surface)]"
-                    >
-                      All Sneakers
-                    </Link>
-                    {FIT_GROUPS.map((fit) => {
-                      const isExpanded = mobileFitOpen === fit.key;
-                      return (
-                        <div key={fit.key} className="space-y-0.5">
-                          <button
-                            type="button"
-                            onClick={() => setMobileFitOpen(isExpanded ? null : fit.key)}
-                            aria-expanded={isExpanded}
-                            className="w-full h-9 px-3 rounded-[var(--radius-md)] flex items-center justify-between text-[13.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
-                          >
-                            <span>{fit.label}</span>
-                            <ChevronDown
-                              className={`w-3.5 h-3.5 text-[var(--text-muted)] transition-transform ${isExpanded ? "rotate-180" : ""}`}
-                              aria-hidden="true"
-                            />
-                          </button>
-                          {isExpanded && (
-                            <ul className="pl-3 space-y-0.5 pb-1">
-                              <li>
-                                <Link
-                                  to={`/catalog?fit=${fit.key}`}
-                                  className="block py-1.5 px-2.5 rounded-[var(--radius-sm)] text-[12.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
-                                >
-                                  All {fit.label}
-                                </Link>
-                              </li>
-                              {ACTIVITY_CATEGORIES.map((cat) => (
-                                <li key={`${fit.key}-mob-${cat.value}`}>
-                                  <Link
-                                    to={`/catalog?fit=${fit.key}&category=${cat.value}`}
-                                    className="block py-1.5 px-2.5 rounded-[var(--radius-sm)] text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
-                                  >
-                                    {cat.label}
-                                  </Link>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </nav>
+              <MobileCatalogTaxonomy
+                catalogOpen={mobileCatalogOpen}
+                onToggleCatalog={() => setMobileCatalogOpen((v) => !v)}
+                expandedFit={mobileFitOpen}
+                onToggleFit={(fitKey) =>
+                  setMobileFitOpen((prev) => (prev === fitKey ? null : fitKey))
+                }
+                topBrands={megaTopBrands}
+                promoInset={megaPromoInset}
+                onNavigate={() => setMobileMenuOpen(false)}
+              />
 
               <div className="border-t border-[var(--border-subtle)] pt-4 flex flex-col gap-1">
                 {authStatus === "authenticated" && (

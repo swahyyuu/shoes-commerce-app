@@ -313,7 +313,6 @@ export function CartPage() {
   const [liveDiscountIdr, setLiveDiscountIdr] = useState(0);
   const [appliedCouponNote, setAppliedCouponNote] = useState<string | null>(null);
   const [appliedCouponTermsList, setAppliedCouponTermsList] = useState<string[]>([]);
-  const [wishlistToast, setWishlistToast] = useState<string | null>(null);
   const [wishlistErrors, setWishlistErrors] = useState<Record<string, string>>({});
   const [wishlistBusyIds, setWishlistBusyIds] = useState<Record<string, boolean>>({});
   const [proceedModalOpen, setProceedModalOpen] = useState(false);
@@ -516,7 +515,7 @@ export function CartPage() {
     };
   };
 
-  const handleToggleWishlist = async (productId: string, productName: string) => {
+  const handleToggleWishlist = async (productId: string) => {
     if (wishlistBusyIds[productId]) return;
     setWishlistBusyIds((prev) => ({ ...prev, [productId]: true }));
     setWishlistErrors((prev) => {
@@ -533,14 +532,7 @@ export function CartPage() {
     });
     if (!res.ok) {
       setWishlistErrors((prev) => ({ ...prev, [productId]: res.error }));
-      return;
     }
-    setWishlistToast(
-      res.saved
-        ? `Saved ${productName} to Wishlist.`
-        : `Removed ${productName} from Wishlist.`
-    );
-    window.setTimeout(() => setWishlistToast(null), 2600);
   };
 
   const cartItemCount = liveMode
@@ -648,15 +640,6 @@ export function CartPage() {
 
   return (
     <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-6 sm:py-8 space-y-6">
-      {wishlistToast && (
-        <div
-          role="status"
-          className="fixed bottom-20 right-5 z-50 rounded-full bg-[var(--text-primary)] text-[var(--bg-canvas)] px-4 py-2 text-[12px] font-semibold"
-          style={{ boxShadow: "var(--shadow-float)" }}
-        >
-          {wishlistToast}
-        </div>
-      )}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-[28px] sm:text-[32px] font-bold tracking-[-0.02em]">
@@ -823,7 +806,7 @@ export function CartPage() {
                             <button
                               type="button"
                               disabled={Boolean(wishlistBusyIds[it.productId])}
-                              onClick={() => void handleToggleWishlist(it.productId, it.productName)}
+                              onClick={() => void handleToggleWishlist(it.productId)}
                               aria-label={
                                 savedInWishlist
                                   ? `Saved in Wishlist: ${it.productName} — remove from wishlist`
@@ -831,6 +814,7 @@ export function CartPage() {
                               }
                               aria-pressed={savedInWishlist}
                               data-testid={`cart-wishlist-toggle-${it.variantId}`}
+                              data-gsap="wishlist-heart"
                               className={`inline-flex items-center gap-1 min-h-[26px] py-1 px-1.5 rounded-[var(--radius-sm)] text-[12px] font-medium hover:underline cursor-pointer disabled:opacity-60 ${
                                 savedInWishlist
                                   ? "text-[var(--brand-link-aa)]"
@@ -967,7 +951,7 @@ export function CartPage() {
                             <button
                               type="button"
                               disabled={Boolean(wishlistBusyIds[p.id])}
-                              onClick={() => void handleToggleWishlist(p.id, p.name)}
+                              onClick={() => void handleToggleWishlist(p.id)}
                               aria-label={
                                 savedInWishlist
                                   ? `Saved in Wishlist: ${p.name} — remove from wishlist`
@@ -975,6 +959,7 @@ export function CartPage() {
                               }
                               aria-pressed={savedInWishlist}
                               data-testid={`cart-wishlist-toggle-${item.variantId}`}
+                              data-gsap="wishlist-heart"
                               className={`inline-flex items-center gap-1 min-h-[26px] py-1 px-1.5 rounded-[var(--radius-sm)] text-[12px] font-medium hover:underline cursor-pointer disabled:opacity-60 ${
                                 savedInWishlist
                                   ? "text-[var(--brand-link-aa)]"

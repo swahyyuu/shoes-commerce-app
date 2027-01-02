@@ -25,6 +25,7 @@ import {
   renderChatAutoReplyTemplate,
   validateChatAutoReplyTemplate,
 } from "@aus/shared/utils/chatAutoReply";
+import { resolveWishlistToastText } from "../data/storefrontHelpers";
 import {
   createMockCustomerSession,
   CUSTOMER_CHAT_MESSAGES,
@@ -273,6 +274,8 @@ interface CustomerContextValue {
   refreshTickets: () => Promise<void>;
 
   wishlist: string[];
+  wishlistToast: { id: number; text: "Added to Wishlist" | "Removed from Wishlist" } | null;
+  dismissWishlistToast: () => void;
   toggleWishlist: (productId: string) => Promise<{ ok: true; saved: boolean } | { ok: false; error: string }>;
   addToWishlist: (productId: string) => "added" | "exists";
   stockAlerts: string[];
@@ -399,6 +402,44 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
   const [wishlist, setWishlist] = useState<string[]>(() =>
     liveMode ? [] : readDraft<string[]>("wishlist", DEFAULT_WISHLIST)
   );
+  const [wishlistToast, setWishlistToast] = useState<{
+    id: number;
+    text: "Added to Wishlist" | "Removed from Wishlist";
+  } | null>(null);
+  const wishlistToastTimerRef = useRef<number | null>(null);
+  const wishlistToastSeqRef = useRef(0);
+
+  const dismissWishlistToast = useCallback(() => {
+    if (wishlistToastTimerRef.current !== null) {
+      window.clearTimeout(wishlistToastTimerRef.current);
+      wishlistToastTimerRef.current = null;
+    }
+    setWishlistToast(null);
+  }, []);
+
+  const showWishlistToast = useCallback((saved: boolean) => {
+    if (wishlistToastTimerRef.current !== null) {
+      window.clearTimeout(wishlistToastTimerRef.current);
+    }
+    wishlistToastSeqRef.current += 1;
+    setWishlistToast({
+      id: wishlistToastSeqRef.current,
+      text: resolveWishlistToastText(saved),
+    });
+    wishlistToastTimerRef.current = window.setTimeout(() => {
+      wishlistToastTimerRef.current = null;
+      setWishlistToast(null);
+    }, 2800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (wishlistToastTimerRef.current !== null) {
+        window.clearTimeout(wishlistToastTimerRef.current);
+        wishlistToastTimerRef.current = null;
+      }
+    };
+  }, []);
   const [stockAlerts, setStockAlerts] = useState<string[]>(() =>
     liveMode ? [] : readDraft<string[]>("stockAlerts", [])
   );
@@ -822,6 +863,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     }
     setUser(null);
     setSessionTiming(null);
+    dismissWishlistToast();
     setActiveChatThreadId(null);
     if (!liveMode) {
       writeMockSessionId(null);
@@ -831,7 +873,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     }
     clearAllCustomerDrafts();
     setChatDraft("");
-  }, [liveMode]);
+  }, [liveMode, dismissWishlistToast]);
 
   const signOut = useCallback(() => {
     setAuthRedirectReason(null);
@@ -962,6 +1004,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
               delete next[productId];
               return next;
             });
+            showWishlistToast(false);
             return { ok: true, saved: false };
           }
           const res = await customerLiveApi.addWishlist(productId);
@@ -969,6 +1012,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
             prev.includes(productId) ? prev : [...prev, productId]
           );
           setWishlistIdByProduct((prev) => ({ ...prev, [productId]: res.id }));
+          showWishlistToast(true);
           return { ok: true, saved: true };
         } catch (err) {
           return {
@@ -984,9 +1028,10 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       setWishlist((prev) =>
         alreadySaved ? prev.filter((id) => id !== productId) : [...prev, productId]
       );
+      showWishlistToast(!alreadySaved);
       return { ok: true, saved: !alreadySaved };
     },
-    [liveMode, wishlist, wishlistIdByProduct]
+    [liveMode, wishlist, wishlistIdByProduct, showWishlistToast]
   );
 
   const addToWishlist = useCallback(
@@ -1002,16 +1047,18 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
               prev.includes(productId) ? prev : [...prev, productId]
             );
             setWishlistIdByProduct((prev) => ({ ...prev, [productId]: res.id }));
+            showWishlistToast(true);
           })
           .catch(() => undefined);
       } else {
         setWishlist((prev) =>
           prev.includes(productId) ? prev : [...prev, productId]
         );
+        showWishlistToast(true);
       }
       return "added";
     },
-    [liveMode, wishlist]
+    [liveMode, wishlist, showWishlistToast]
   );
 
   const toggleStockAlert = useCallback(
@@ -1810,11 +1857,12 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     setLiveCartItems([]);
     setLiveCartPricing(null);
     setWishlist([]);
+    dismissWishlistToast();
     setStockAlerts([]);
     setAddresses([]);
     setAttachedPayments([]);
     setChatDraft("");
-  }, [liveMode]);
+  }, [liveMode, dismissWishlistToast]);
 
   const cartCount = useMemo(
     () =>
@@ -1871,6 +1919,8 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     refreshSessions,
     refreshTickets,
     wishlist,
+    wishlistToast,
+    dismissWishlistToast,
     toggleWishlist,
     addToWishlist,
     stockAlerts,
