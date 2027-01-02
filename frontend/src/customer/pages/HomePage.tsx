@@ -477,6 +477,7 @@ function PromoCarousel({ alpha10Coupon }: { alpha10Coupon: LivePublicCoupon | nu
                   width={1600}
                   height={900}
                   loading={idx === 0 ? "eager" : "lazy"}
+                  decoding="async"
                   className={`absolute inset-0 w-full h-full object-cover ${slide.objectPos}`}
                 />
               </div>
@@ -611,6 +612,7 @@ function CategoryAccordionStrips() {
                 width={1100}
                 height={619}
                 loading="lazy"
+                decoding="async"
                 className="cat-bg-layer cat-bg-front absolute inset-0 w-full h-full object-cover object-[center_72%]"
               />
               {/* WCAG 2.1 AA contrast scrim */}
@@ -858,6 +860,7 @@ function ReviewCardBody({
                 src={review.productImage}
                 alt={review.productName ?? "Reviewed shoe"}
                 loading="lazy"
+                decoding="async"
                 className="w-full h-full object-contain shoe-cutout-img"
               />
             </div>
@@ -1250,6 +1253,7 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
                             src={item.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp"}
                             alt={item.name}
                             loading="lazy"
+                            decoding="async"
                             className="w-full h-full object-contain shoe-cutout-img group-hover:scale-105 transition-transform duration-200"
                           />
                           {item.discountPercent > 0 && (
@@ -1331,6 +1335,7 @@ export function HomePage({ wishlist, onToggleWishlist }: HomePageProps) {
                         src={p.images[0]}
                         alt={p.name}
                         loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-contain shoe-cutout-img group-hover:scale-105 transition-transform duration-200"
                       />
                       {priceDisplay.hasDiscount && priceDisplay.discountPercent > 0 && (

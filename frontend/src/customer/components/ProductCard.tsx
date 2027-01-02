@@ -102,6 +102,7 @@ export function ProductCard({
           src={product.images[0]}
           alt={product.name}
           loading="lazy"
+          decoding="async"
           className="w-full h-full object-contain shoe-cutout-img group-hover:scale-[1.04] transition-transform duration-200"
         />
         {badge ? (

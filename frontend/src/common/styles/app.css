@@ -284,6 +284,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .skeleton-pulse {
+    animation: none;
+  }
   .route-fade-in {
     animation: none;
   }

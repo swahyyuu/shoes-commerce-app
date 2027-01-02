@@ -1224,6 +1224,8 @@ export function OrdersPage() {
                           alt=""
                           width={56}
                           height={56}
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-contain shoe-cutout-img p-1"
                         />
                       </div>
@@ -1233,6 +1235,8 @@ export function OrdersPage() {
                           alt=""
                           width={56}
                           height={56}
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-contain shoe-cutout-img p-1"
                         />
                       </div>
@@ -1245,6 +1249,8 @@ export function OrdersPage() {
                           alt=""
                           width={96}
                           height={96}
+                          loading="lazy"
+                          decoding="async"
                           data-testid="order-summary-thumb"
                           className="w-20 h-20 sm:w-24 sm:h-24 object-contain shoe-cutout-img p-1.5 shrink-0"
                         />
@@ -2015,6 +2021,8 @@ export function OrderDetailPage() {
                         alt=""
                         width={96}
                         height={96}
+                        loading="lazy"
+                        decoding="async"
                         data-testid="order-detail-item-thumb"
                         className="w-20 h-20 sm:w-24 sm:h-24 object-contain shoe-cutout-img p-1.5 shrink-0"
                       />

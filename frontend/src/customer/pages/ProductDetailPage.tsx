@@ -593,6 +593,9 @@ export function ProductDetailPage({
                   key={activeImgSrc}
                   src={activeImgSrc}
                   alt={`${product.name} — ${activeImgLabel}`}
+                  loading="eager"
+                  fetchPriority="high"
+                  decoding="sync"
                   initial={{ opacity: 0.72, scale: 0.98 }}
                   animate={{ opacity: 1, scale: 1 }}
                   transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
@@ -629,6 +632,8 @@ export function ProductDetailPage({
                       <img
                         src={imgUrl}
                         alt=""
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-contain shoe-cutout-img"
                       />
                     </button>
@@ -1265,6 +1270,7 @@ export function ProductDetailPage({
                                 src={photo.src}
                                 alt=""
                                 loading="lazy"
+                                decoding="async"
                                 className="w-full h-full object-contain shoe-cutout-img"
                               />
                               {isOverlayTile && (
@@ -1502,6 +1508,7 @@ export function ProductDetailPage({
                                     src={firstPhoto}
                                     alt={`Customer photo for ${product.name}`}
                                     loading="lazy"
+                                    decoding="async"
                                     className="w-full h-full object-contain shoe-cutout-img"
                                   />
                                 </button>

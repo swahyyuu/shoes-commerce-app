@@ -712,7 +712,7 @@ export function CatalogPage({ wishlist, onToggleWishlist }: CatalogPageProps) {
                       to={path}
                       className="w-24 h-24 rounded-[var(--radius-md)] shoe-mat border border-[var(--border-subtle)] flex items-center justify-center p-2 shrink-0"
                     >
-                      <img src={p.images[0]} alt={p.name} className="w-full h-full object-contain shoe-cutout-img" />
+                      <img src={p.images[0]} alt={p.name} loading="lazy" decoding="async" className="w-full h-full object-contain shoe-cutout-img" />
                     </Link>
                     <div className="flex-1 min-w-0">
                       <p className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)]">

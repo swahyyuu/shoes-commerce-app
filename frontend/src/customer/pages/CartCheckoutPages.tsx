@@ -727,6 +727,8 @@ export function CartPage() {
                           <img
                             src={it.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp"}
                             alt={it.productName}
+                            loading="lazy"
+                            decoding="async"
                             className="w-24 h-24 rounded-[var(--radius-md)] shoe-mat object-contain shoe-cutout-img p-2 hover:scale-[1.03] transition-transform"
                           />
                         </Link>
@@ -734,6 +736,8 @@ export function CartPage() {
                         <img
                           src={it.image ?? "/shoes-catalog/nike-air-force-1-low/01-hero.webp"}
                           alt={it.productName}
+                          loading="lazy"
+                          decoding="async"
                           className="w-24 h-24 rounded-[var(--radius-md)] shoe-mat object-contain shoe-cutout-img p-2 shrink-0"
                         />
                       )}
@@ -893,6 +897,8 @@ export function CartPage() {
                         <img
                           src={p.images[0]}
                           alt={p.name}
+                          loading="lazy"
+                          decoding="async"
                           className="w-24 h-24 rounded-[var(--radius-md)] shoe-mat object-contain shoe-cutout-img p-2 hover:scale-[1.03] transition-transform"
                         />
                       </Link>
@@ -2588,6 +2594,8 @@ export function CheckoutPage() {
                       <img
                         src={line.image}
                         alt={line.productName}
+                        loading="lazy"
+                        decoding="async"
                         className="w-14 h-14 rounded-[var(--radius-sm)] shoe-mat object-contain shoe-cutout-img p-1 shrink-0"
                       />
                       <div className="min-w-0 flex-1 space-y-0.5">
@@ -3017,6 +3025,8 @@ export function OrderConfirmationPage() {
               <img
                 src={it.image}
                 alt={it.name}
+                loading="lazy"
+                decoding="async"
                 className="w-14 h-14 rounded-[var(--radius-sm)] shoe-mat object-contain shoe-cutout-img p-1 shrink-0"
               />
               <div className="min-w-0 flex-1 space-y-0.5">

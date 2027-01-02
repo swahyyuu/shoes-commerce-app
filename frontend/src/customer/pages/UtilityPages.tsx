@@ -359,6 +359,8 @@ export function ChatPage() {
           <img
             src={t.productImage}
             alt=""
+            loading="lazy"
+            decoding="async"
             className="w-12 h-12 rounded-[var(--radius-md)] shoe-mat object-contain p-1 shrink-0 border border-[var(--border-subtle)]"
           />
         )}
@@ -494,6 +496,8 @@ export function ChatPage() {
                       <img
                         src={activeThread.productImage}
                         alt={activeThread.productName ?? "Product image"}
+                        loading="lazy"
+                        decoding="async"
                         className="w-11 h-11 rounded-[var(--radius-md)] shoe-mat object-contain p-0.5 shrink-0"
                       />
                     )}

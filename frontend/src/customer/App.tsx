@@ -1,11 +1,12 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { ChunkErrorBoundary } from "@common/components/ChunkErrorBoundary";
 import { CustomerShell } from "./components/CustomerShell";
 import { RequireCustomerAuth } from "./components/RequireCustomerAuth";
 import { SessionTimeoutModal } from "./components/SessionTimeoutModal";
 import {
   StorefrontSkeleton,
-  type StorefrontSkeletonVariant,
+  pickStorefrontSkeletonVariant,
 } from "./components/StorefrontSkeleton";
 import { CustomerProvider, useCustomer, type ChatProductContext } from "./context/CustomerContext";
 import { useCustomerSessionTimeout } from "./hooks/useCustomerSessionTimeout";
@@ -89,19 +90,6 @@ const PromoLandingPage = lazy(() =>
   import("./pages/PromoLandingPage").then((m) => ({ default: m.PromoLandingPage }))
 );
 
-function pickSkeletonVariant(pathname: string): StorefrontSkeletonVariant {
-  if (pathname === "/") return "home";
-  if (
-    pathname.startsWith("/support") ||
-    pathname.startsWith("/help") ||
-    pathname.startsWith("/account/support")
-  ) {
-    return "support";
-  }
-  if (pathname.startsWith("/catalog") || pathname.startsWith("/search")) return "catalog";
-  return "pdp";
-}
-
 function CustomerRoutes() {
   const { wishlist, toggleWishlist, addToCart } = useCustomer();
   const sessionTimeout = useCustomerSessionTimeout();
@@ -128,8 +116,14 @@ function CustomerRoutes() {
       onChatOpenChange={handleChatOpenChange}
       chatContextProduct={chatContextProduct}
     >
-      <Suspense fallback={<StorefrontSkeleton variant={pickSkeletonVariant(location.pathname)} />}>
-        <div key={location.pathname} className="route-fade-in">
+      <ChunkErrorBoundary resetKey={location.pathname} portalLabel="Storefront">
+        <Suspense
+          key={location.pathname}
+          fallback={
+            <StorefrontSkeleton variant={pickStorefrontSkeletonVariant(location.pathname)} />
+          }
+        >
+          <div key={location.pathname} className="route-fade-in">
           <Routes>
             <Route
               path="/"
@@ -331,8 +325,9 @@ function CustomerRoutes() {
           />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
-        </div>
-      </Suspense>
+          </div>
+        </Suspense>
+      </ChunkErrorBoundary>
       <SessionTimeoutModal
         open={sessionTimeout.warningOpen}
         secondsLeft={sessionTimeout.secondsLeft}

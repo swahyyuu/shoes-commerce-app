@@ -1,8 +1,12 @@
 import { lazy, Suspense } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
-import { KpiCardSkeleton, TableSkeleton } from "@common/components/States";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { ChunkErrorBoundary } from "@common/components/ChunkErrorBoundary";
 import { OpsProvider } from "./context/OpsContext";
 import { AdminShell } from "./components/AdminShell";
+import {
+  OpsPageSkeleton,
+  pickOpsSkeletonVariant,
+} from "./components/OpsPageSkeleton";
 import { RequireStaffRole } from "./components/RequireStaffRole";
 
 const AdminLoginPage = lazy(() =>
@@ -136,54 +140,39 @@ const AuditActionDetailPage = lazy(() =>
   }))
 );
 
-function OpsRouteSkeleton() {
-  return (
-    <div role="status" className="space-y-5" aria-busy="true" aria-label="Loading operations page">
-      <div className="h-9 w-64 rounded-[var(--radius-md)] skeleton-pulse" />
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        {[0, 1, 2, 3].map((i) => (
-          <KpiCardSkeleton key={i} />
-        ))}
-      </div>
-      <TableSkeleton rows={6} />
-    </div>
-  );
-}
-
-function AuthRouteSkeleton() {
-  return (
-    <div className="min-h-screen flex items-center justify-center p-4 bg-[var(--bg-canvas)]">
-      <div className="w-full max-w-[920px] h-[520px] rounded-[var(--radius-xl)] skeleton-pulse" />
-    </div>
-  );
-}
-
 export function App() {
+  const location = useLocation();
   return (
     <OpsProvider>
       <Routes>
         <Route
           path="/admin/login"
           element={
-            <Suspense fallback={<AuthRouteSkeleton />}>
-              <AdminLoginPage />
-            </Suspense>
+            <ChunkErrorBoundary resetKey={location.pathname} portalLabel="Operations">
+              <Suspense fallback={<OpsPageSkeleton variant="auth" />}>
+                <AdminLoginPage />
+              </Suspense>
+            </ChunkErrorBoundary>
           }
         />
         <Route
           path="/admin/verify"
           element={
-            <Suspense fallback={<AuthRouteSkeleton />}>
-              <AdminVerifyEmailPage />
-            </Suspense>
+            <ChunkErrorBoundary resetKey={location.pathname} portalLabel="Operations">
+              <Suspense fallback={<OpsPageSkeleton variant="auth" />}>
+                <AdminVerifyEmailPage />
+              </Suspense>
+            </ChunkErrorBoundary>
           }
         />
         <Route
           path="/admin/totp-setup"
           element={
-            <Suspense fallback={<AuthRouteSkeleton />}>
-              <AdminTotpSetupPage />
-            </Suspense>
+            <ChunkErrorBoundary resetKey={location.pathname} portalLabel="Operations">
+              <Suspense fallback={<OpsPageSkeleton variant="auth" />}>
+                <AdminTotpSetupPage />
+              </Suspense>
+            </ChunkErrorBoundary>
           }
         />
 
@@ -194,8 +183,14 @@ export function App() {
               allowedRoles={["ordinary_admin", "admin_manager", "developer"]}
             >
               <AdminShell>
-                <Suspense fallback={<OpsRouteSkeleton />}>
-                  <Routes>
+                <ChunkErrorBoundary resetKey={location.pathname} portalLabel="Operations">
+                  <Suspense
+                    key={location.pathname}
+                    fallback={
+                      <OpsPageSkeleton variant={pickOpsSkeletonVariant(location.pathname)} />
+                    }
+                  >
+                    <Routes>
                     <Route path="/admin/dashboard" element={<DashboardPage />} />
                     <Route path="/admin/orders" element={<AdminOrdersPage />} />
                     <Route
@@ -668,8 +663,9 @@ export function App() {
                       }
                     />
                     <Route path="*" element={<Navigate to="/admin/dashboard" replace />} />
-                  </Routes>
-                </Suspense>
+                    </Routes>
+                  </Suspense>
+                </ChunkErrorBoundary>
               </AdminShell>
             </RequireStaffRole>
           }

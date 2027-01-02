@@ -128,6 +128,8 @@ export function PromoLandingPage() {
           <img
             src={sale.promoBannerUrl}
             alt={sale.title}
+            loading="eager"
+            decoding="async"
             className="w-full max-h-[340px] object-cover"
           />
         )}
@@ -191,6 +193,8 @@ export function PromoLandingPage() {
                 alt={item.name}
                 width={140}
                 height={140}
+                loading="lazy"
+                decoding="async"
                 className="max-h-32 w-auto object-contain"
               />
               <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-[#B91C2E] text-white text-[11px] font-bold font-mono-num">
