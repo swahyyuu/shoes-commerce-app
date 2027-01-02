@@ -1,4 +1,5 @@
 import {
+  Bell,
   ChevronDown,
   Heart,
   HelpCircle,
@@ -14,6 +15,7 @@ import { Link } from "react-router-dom";
 export type ProfileTabKey =
   | "profile"
   | "orders"
+  | "notifications"
   | "wishlist"
   | "addresses"
   | "chat"
@@ -28,6 +30,7 @@ export const PROFILE_DASHBOARD_TABS: Array<{
 }> = [
   { key: "profile", label: "Profile Information", to: "/settings/profile", icon: User },
   { key: "orders", label: "Order History & Tracking", to: "/account/orders", icon: Package },
+  { key: "notifications", label: "Notifications", to: "/account/notifications", icon: Bell },
   { key: "wishlist", label: "Wishlist", to: "/wishlist", icon: Heart },
   { key: "addresses", label: "Delivery Address", to: "/settings/addresses", icon: MapPin },
   { key: "chat", label: "Product Live Chat", to: "/chat", icon: MessageSquare },

@@ -10,6 +10,7 @@ import {
 import {
   AppError,
   buildProductPath,
+  emitCustomerNotification,
   escapeLike,
   generateNonSequentialId,
   parseOrThrow,
@@ -1034,6 +1035,15 @@ export async function registerOpsChatRoutes(
             body.body.slice(0, 120),
           ]
         );
+
+        await emitCustomerNotification(client, {
+          customerId: thread.user_id,
+          category: "support_chat",
+          title: `Reply from ${staff.full_name} (${roleLabel})`,
+          body: body.body.slice(0, 200),
+          deepLinkPath: "/chat",
+          entityRef: thread.id,
+        });
 
         await client.query("COMMIT");
       } catch (err) {

@@ -15,6 +15,7 @@ import { formatDateWib } from "@aus/shared/utils/format";
 import {
   AppError,
   decryptPii,
+  emitCustomerNotification,
   escapeLike,
   generateNonSequentialId,
   multiQueryEnumSchema,
@@ -810,6 +811,18 @@ export async function registerOrdersRoutes(
           `/orders/${updated.order_token}`,
         ]
       );
+
+      await emitCustomerNotification(client, {
+        customerId: updated.user_id,
+        category: "orders_shipping",
+        title: `Order ${updated.lookup_code} is now ${updated.status.replace("_", " ")}`,
+        body:
+          cleanAwb && body.targetStatus === "shipped"
+            ? `Shipped via ${updated.courier_name_snapshot} ${updated.courier_tier_snapshot} (AWB: ${cleanAwb}).`
+            : `Your order status changed to ${updated.status.replace("_", " ")}.`,
+        deepLinkPath: `/account/orders/${encodeURIComponent(updated.lookup_code)}`,
+        entityRef: updated.lookup_code,
+      });
 
       await appendAuditLog(client, {
         actorId: staff.id,

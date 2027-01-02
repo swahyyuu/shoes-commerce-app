@@ -267,6 +267,148 @@ export const MarkNotificationReadSchema = z.discriminatedUnion("mode", [
   }),
 ]);
 
+// v1.13.0 Wave 1 (FR-add-C12): Customer Notification Center contracts
+export const CUSTOMER_NOTIFICATION_CATEGORIES = [
+  "orders_shipping",
+  "returns_refunds",
+  "support_chat",
+  "account_security",
+] as const;
+
+export const CustomerNotificationCategorySchema = /* @__PURE__ */ z.enum(
+  CUSTOMER_NOTIFICATION_CATEGORIES
+);
+export type CustomerNotificationCategory = z.infer<typeof CustomerNotificationCategorySchema>;
+
+export const CUSTOMER_NOTIFICATION_CATEGORY_LABELS: Record<
+  CustomerNotificationCategory,
+  string
+> = {
+  orders_shipping: "Orders & Shipping",
+  returns_refunds: "Returns & Refunds",
+  support_chat: "Support & Chat",
+  account_security: "Account & Security",
+};
+
+const SAFE_CUSTOMER_DEEP_LINK_PREFIXES = [
+  "/account",
+  "/orders",
+  "/chat",
+  "/settings",
+  "/wishlist",
+  "/catalog",
+  "/search",
+  "/support",
+  "/help",
+  "/promo",
+  "/local/",
+  "/imported/",
+  "/cart",
+  "/checkout",
+] as const;
+
+/** Strict relative same-origin allowlist preventing open redirects and cross-app admin paths. */
+export function isSafeInternalDeepLink(raw: string | null | undefined): boolean {
+  if (typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 300) return false;
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
+    return false;
+  }
+  if (/[\r\n\t\0\\]/.test(trimmed)) return false;
+  const pathname = trimmed.split(/[?#]/, 1)[0] ?? "";
+  if (pathname === "/") return true;
+  return SAFE_CUSTOMER_DEEP_LINK_PREFIXES.some(
+    (prefix) =>
+      pathname === prefix ||
+      (prefix.endsWith("/") ? pathname.startsWith(prefix) : pathname.startsWith(`${prefix}/`))
+  );
+}
+
+export function sanitizeInternalDeepLink(raw: string | null | undefined): string | null {
+  if (!isSafeInternalDeepLink(raw)) return null;
+  return raw!.trim();
+}
+
+export function formatUnreadBadgeCount(count: number): string | null {
+  if (!Number.isFinite(count) || count <= 0) return null;
+  const normalized = Math.floor(count);
+  if (normalized <= 0) return null;
+  return normalized > 99 ? "99+" : String(normalized);
+}
+
+const BooleanQuerySchema = z.preprocess((val) => {
+  if (val === undefined || val === null || val === "") return undefined;
+  if (typeof val === "boolean") return val;
+  if (typeof val === "string") {
+    const low = val.trim().toLowerCase();
+    if (low === "true" || low === "1") return true;
+    if (low === "false" || low === "0") return false;
+  }
+  return val;
+}, z.boolean().optional());
+
+const IntPageSchema = z.preprocess((val) => {
+  if (val === undefined || val === null || val === "") return 1;
+  if (typeof val === "number") return val;
+  if (typeof val === "string" && /^-?\d+$/.test(val.trim())) {
+    return Number(val.trim());
+  }
+  return val;
+}, z.number().int().min(1).default(1));
+
+const ClampedLimitSchema = z.preprocess((val) => {
+  if (val === undefined || val === null || val === "") return 20;
+  if (typeof val === "number" && Number.isInteger(val)) {
+    return Math.min(50, Math.max(1, val));
+  }
+  if (typeof val === "string" && /^-?\d+$/.test(val.trim())) {
+    const n = Number(val.trim());
+    return Math.min(50, Math.max(1, n));
+  }
+  return val;
+}, z.number().int().min(1).max(50).default(20));
+
+function parseRawCategoryInput(raw: unknown): unknown {
+  if (raw === undefined || raw === null || raw === "") return [];
+  const parts = Array.isArray(raw)
+    ? raw.flatMap((v) => (typeof v === "string" ? v.split(",") : [v]))
+    : typeof raw === "string"
+      ? raw.split(",")
+      : [raw];
+  const cleaned = parts
+    .map((p) => (typeof p === "string" ? p.trim() : p))
+    .filter((p) => p !== "" && p !== "all");
+  return Array.from(new Set(cleaned));
+}
+
+export const CustomerNotificationListQuerySchema = z
+  .object({
+    category: z.preprocess(
+      parseRawCategoryInput,
+      z.array(CustomerNotificationCategorySchema).default([])
+    ),
+    page: IntPageSchema,
+    limit: ClampedLimitSchema,
+    unreadOnly: BooleanQuerySchema,
+  })
+  .transform(({ category, page, limit, unreadOnly }) => ({
+    categories: category,
+    page,
+    limit,
+    unreadOnly: unreadOnly ?? false,
+  }));
+
+export const CustomerNotificationReadPatchSchema = z.object({
+  isRead: z.boolean().default(true),
+});
+
+export const CustomerNotificationReadAllSchema = z
+  .object({
+    category: CustomerNotificationCategorySchema.optional(),
+  })
+  .optional();
+
 export type Gender = z.infer<typeof GenderSchema>;
 export type ActivityCategory = z.infer<typeof ActivityCategorySchema>;
 export type ReviewTopic = z.infer<typeof ReviewTopicSchema>;

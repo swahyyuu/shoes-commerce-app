@@ -8,10 +8,7 @@ import {
   renderChatAutoReplyTemplate,
   validateChatAutoReplyTemplate,
 } from "@aus/shared/utils/chatAutoReply";
-import {
-  MarkNotificationReadSchema,
-  NonSequentialIdSchema,
-} from "@aus/shared/contracts/common";
+import { NonSequentialIdSchema } from "@aus/shared/contracts/common";
 import {
   ACTIVE_RESPONDERS_REDIS_KEY,
   AppError,
@@ -586,63 +583,6 @@ export async function registerCustomerChatAndNotificationRoutes(
       return reply.status(201).send({ message: messagePayload });
     }
   );
-
-  // FR-26: Customer Notification Bell
-  app.get("/api/store/notifications", async (req) => {
-    const { user } = await deps.realm.requireCustomerSession(req);
-    const res = await deps.pool.query<{
-      id: string;
-      event_type: string;
-      title: string;
-      body: string;
-      link_path: string | null;
-      read_at: Date | null;
-      created_at: Date;
-    }>(
-      `SELECT id, event_type, title, body, link_path, read_at, created_at
-       FROM commerce.notifications
-       WHERE recipient_type = 'customer' AND recipient_id = $1
-       ORDER BY created_at DESC
-       LIMIT 50`,
-      [user.id]
-    );
-
-    const unreadCount = res.rows.filter((n) => !n.read_at).length;
-    return {
-      unreadCount,
-      notifications: res.rows.map((n) => ({
-        id: n.id,
-        eventType: n.event_type,
-        title: n.title,
-        body: n.body,
-        linkPath: n.link_path,
-        isRead: Boolean(n.read_at),
-        createdAt: new Date(n.created_at).toISOString(),
-        createdAtWib: formatDateWib(n.created_at, true),
-      })),
-    };
-  });
-
-  app.patch("/api/store/notifications/read", async (req) => {
-    const { user } = await deps.realm.requireCustomerSession(req);
-    const body = parseOrThrow(MarkNotificationReadSchema, req.body);
-    if (body.mode === "single") {
-      await deps.pool.query(
-        `UPDATE commerce.notifications
-         SET read_at = COALESCE(read_at, NOW())
-         WHERE id = $1 AND recipient_type = 'customer' AND recipient_id = $2`,
-        [body.notificationId, user.id]
-      );
-    } else {
-      await deps.pool.query(
-        `UPDATE commerce.notifications
-         SET read_at = NOW()
-         WHERE recipient_type = 'customer' AND recipient_id = $1 AND read_at IS NULL`,
-        [user.id]
-      );
-    }
-    return { updated: true };
-  });
 
   // Strict customer-only SSE stream (never subscribes to staff channels)
   app.get("/api/store/events/stream", async (req, reply) => {

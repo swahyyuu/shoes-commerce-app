@@ -29,6 +29,7 @@ import { useCustomer, type ChatProductContext } from "../context/CustomerContext
 import { customerLiveApi } from "../services/liveClient";
 import { AusLogo } from "./AusLogo";
 import { ChatDrawer } from "./ChatDrawer";
+import { NotificationBell } from "./NotificationBell";
 import {
   STOREFRONT_FAQS,
   SupportFaqAccordion,
@@ -678,6 +679,9 @@ export function CustomerShell({
 
             {/* Right Controls */}
             <div className="flex items-center justify-end gap-1.5 sm:gap-2 ml-auto md:ml-0 shrink-0">
+              {/* FR-add-C12: Authenticated-only Customer Notification Bell */}
+              <NotificationBell />
+
               {/* Visitor Cart Gate (#4, 4A): render ONLY when authenticated */}
               {authStatus === "authenticated" && (
                 <Link
@@ -887,10 +891,15 @@ export function CustomerShell({
 
               <div className="border-t border-[var(--border-subtle)] pt-4 flex flex-col gap-1">
                 {authStatus === "authenticated" && (
-                  <Link to="/cart" className="h-10 px-3 rounded-[var(--radius-md)] flex items-center justify-between text-[14px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]">
-                    <span>Shopping Cart</span>
-                    <span className="font-mono-num text-[12px] font-semibold">{cartCount}</span>
-                  </Link>
+                  <>
+                    <Link to="/account/notifications" className="h-10 px-3 rounded-[var(--radius-md)] flex items-center justify-between text-[14px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]">
+                      <span>Notifications</span>
+                    </Link>
+                    <Link to="/cart" className="h-10 px-3 rounded-[var(--radius-md)] flex items-center justify-between text-[14px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]">
+                      <span>Shopping Cart</span>
+                      <span className="font-mono-num text-[12px] font-semibold">{cartCount}</span>
+                    </Link>
+                  </>
                 )}
                 <Link to="/wishlist" className="h-10 px-3 rounded-[var(--radius-md)] flex items-center text-[14px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]">
                   Wishlist ({wishlistCount})

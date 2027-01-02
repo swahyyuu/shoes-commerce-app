@@ -144,8 +144,8 @@ describe("v1.12.0 Wave 8: Migration 034, /admin/payments Gateways, 3-Step Triple
     const first = await runMigrations(env);
     const second = await runMigrations(env);
     expect(first).toContain("034_v1120_payment_gateways_and_methods.sql");
-    expect(first.length).toBe(35);
-    expect(second.length).toBe(35);
+    expect(first.length).toBe(36);
+    expect(second.length).toBe(36);
 
     // Customer role: non-secret gateway columns allowed, encrypted secrets & operational tables denied
     const safeGwRead = await customerDb.query(

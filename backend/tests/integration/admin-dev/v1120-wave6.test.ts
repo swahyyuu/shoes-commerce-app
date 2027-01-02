@@ -188,8 +188,8 @@ describe("v1.12.0 Wave 6: Migration 032, Optional External Shipping Courier APIs
     const first = await runMigrations(env);
     const second = await runMigrations(env);
     expect(first).toContain("032_v1120_courier_external_api.sql");
-    expect(first.length).toBe(35);
-    expect(second.length).toBe(35);
+    expect(first.length).toBe(36);
+    expect(second.length).toBe(36);
 
     await expect(
       customerDb.query("SELECT * FROM commerce.courier_api_configs LIMIT 1")

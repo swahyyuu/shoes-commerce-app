@@ -1,15 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
   AddressSchema,
+  CustomerNotificationCategorySchema,
+  CustomerNotificationListQuerySchema,
+  CustomerNotificationReadAllSchema,
+  CustomerNotificationReadPatchSchema,
   CustomerPinSchema,
   CustomerPinSetupConfirmSchema,
   CustomerRegisterCompleteSchema,
   CustomerRegisterRequestOtpSchema,
   CustomerRegisterSchema,
   FeeConfigUpdateSchema,
+  formatUnreadBadgeCount,
+  isSafeInternalDeepLink,
   OtpChannelSchema,
   PiiBreakGlassGrantSchema,
   PublicProductIdPairSchema,
+  sanitizeInternalDeepLink,
 } from "../contracts/index.js";
 
 describe("shared/contracts", () => {
@@ -159,5 +166,67 @@ describe("shared/contracts", () => {
     expect(
       PublicProductIdPairSchema.safeParse({ idA: "1", idB: "2" }).success
     ).toBe(false);
+  });
+
+  it("[FR-add-C12] validates customer notification categories, query pagination/clamping, safe deep-links, and 99+ badge cap", () => {
+    expect(CustomerNotificationCategorySchema.safeParse("orders_shipping").success).toBe(true);
+    expect(CustomerNotificationCategorySchema.safeParse("returns_refunds").success).toBe(true);
+    expect(CustomerNotificationCategorySchema.safeParse("support_chat").success).toBe(true);
+    expect(CustomerNotificationCategorySchema.safeParse("account_security").success).toBe(true);
+    expect(CustomerNotificationCategorySchema.safeParse("marketing_spam").success).toBe(false);
+
+    const parsed = CustomerNotificationListQuerySchema.safeParse({
+      category: "orders_shipping,support_chat",
+      page: "2",
+      limit: "120",
+      unreadOnly: "true",
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.categories).toEqual(["orders_shipping", "support_chat"]);
+      expect(parsed.data.page).toBe(2);
+      expect(parsed.data.limit).toBe(50);
+      expect(parsed.data.unreadOnly).toBe(true);
+    }
+
+    const lowLimit = CustomerNotificationListQuerySchema.safeParse({ limit: "0" });
+    expect(lowLimit.success).toBe(true);
+    if (lowLimit.success) expect(lowLimit.data.limit).toBe(1);
+
+    expect(
+      CustomerNotificationListQuerySchema.safeParse({ category: "orders_shipping,bogus" }).success
+    ).toBe(false);
+    expect(CustomerNotificationListQuerySchema.safeParse({ page: "0" }).success).toBe(false);
+    expect(CustomerNotificationListQuerySchema.safeParse({ page: "-3" }).success).toBe(false);
+    expect(CustomerNotificationListQuerySchema.safeParse({ page: "abc" }).success).toBe(false);
+
+    expect(CustomerNotificationReadPatchSchema.safeParse({ isRead: true }).success).toBe(true);
+    expect(CustomerNotificationReadPatchSchema.safeParse({ isRead: false }).success).toBe(true);
+    expect(CustomerNotificationReadAllSchema.safeParse({ category: "account_security" }).success).toBe(true);
+    expect(CustomerNotificationReadAllSchema.safeParse({ category: "invalid" }).success).toBe(false);
+
+    // Safe internal customer deep-link allowlist (no open redirect, no cross-app admin links)
+    expect(isSafeInternalDeepLink("/account/orders/DMO-W10S1D")).toBe(true);
+    expect(isSafeInternalDeepLink("/orders/ord_tkn_K8mP2xLqR7vN4wTz")).toBe(true);
+    expect(isSafeInternalDeepLink("/chat")).toBe(true);
+    expect(isSafeInternalDeepLink("/account/support/tickets/TKT-123456")).toBe(true);
+    expect(isSafeInternalDeepLink("/settings/privacy")).toBe(true);
+    expect(isSafeInternalDeepLink("/account/notifications?page=2")).toBe(true);
+    expect(isSafeInternalDeepLink("https://evil.example/phish")).toBe(false);
+    expect(isSafeInternalDeepLink("//evil.example/phish")).toBe(false);
+    expect(isSafeInternalDeepLink("/\\evil.example")).toBe(false);
+    expect(isSafeInternalDeepLink("javascript:alert(1)")).toBe(false);
+    expect(isSafeInternalDeepLink("/admin/orders")).toBe(false);
+    expect(isSafeInternalDeepLink("/dev/customers")).toBe(false);
+    expect(sanitizeInternalDeepLink("https://evil.example")).toBeNull();
+    expect(sanitizeInternalDeepLink("/chat")).toBe("/chat");
+
+    // Unread badge cap at 99+
+    expect(formatUnreadBadgeCount(0)).toBeNull();
+    expect(formatUnreadBadgeCount(-5)).toBeNull();
+    expect(formatUnreadBadgeCount(1)).toBe("1");
+    expect(formatUnreadBadgeCount(99)).toBe("99");
+    expect(formatUnreadBadgeCount(100)).toBe("99+");
+    expect(formatUnreadBadgeCount(999)).toBe("99+");
   });
 });

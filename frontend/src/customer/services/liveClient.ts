@@ -1,6 +1,12 @@
 import type { Product } from "@aus/shared/contracts/catalog";
 import type { Courier } from "@aus/shared/contracts/checkout";
-import type { OrderStatus, PaymentChannel, PaymentMethod, ReviewTopic } from "@aus/shared/contracts/common";
+import type {
+  CustomerNotificationCategory,
+  OrderStatus,
+  PaymentChannel,
+  PaymentMethod,
+  ReviewTopic,
+} from "@aus/shared/contracts/common";
 import type { StorePaymentGroupDto } from "@aus/shared/contracts/payments";
 import { toQueryString } from "@common/utils/http";
 
@@ -82,13 +88,26 @@ export interface LiveCustomerProfile {
 
 export interface LiveCustomerNotification {
   id: string;
-  eventType: string;
+  category: CustomerNotificationCategory;
   title: string;
   body: string;
-  linkPath: string | null;
+  deepLinkPath: string | null;
+  entityRef: string | null;
   isRead: boolean;
+  readAt: string | null;
   createdAt: string;
   createdAtWib: string;
+}
+
+export interface LiveCustomerNotificationList {
+  items: LiveCustomerNotification[];
+  notifications: LiveCustomerNotification[];
+  total: number;
+  unreadCount: number;
+  unreadByCategory: Record<CustomerNotificationCategory, number>;
+  page: number;
+  limit: number;
+  totalPages: number;
 }
 
 export interface LiveCustomerChatMessage {
@@ -1129,18 +1148,50 @@ export const customerLiveApi = {
       body: JSON.stringify({ confirmPhrase: "DELETE-MY-ACCOUNT" }),
     }),
 
-  // Notifications & Product Live Chat (FR-15, FR-26, v1.4.0 W2)
-  getNotifications: () =>
-    apiJson<{ unreadCount: number; notifications: LiveCustomerNotification[] }>("/notifications"),
-  markNotificationRead: (notificationId: string) =>
-    apiJson<{ updated: boolean }>("/notifications/read", {
+  // Notifications & Product Live Chat (FR-15, FR-26, FR-add-C12)
+  getNotifications: (params?: {
+    categories?: CustomerNotificationCategory[];
+    page?: number;
+    limit?: number;
+    unreadOnly?: boolean;
+  }) => {
+    const qs = toQueryString({
+      category: params?.categories && params.categories.length > 0 ? params.categories.join(",") : undefined,
+      page: params?.page,
+      limit: params?.limit,
+      unreadOnly: params?.unreadOnly ? "true" : undefined,
+    });
+    return apiJson<LiveCustomerNotificationList>(`/notifications${qs}`);
+  },
+  setNotificationReadState: (notificationId: string, isRead: boolean) =>
+    apiJson<{
+      updated: boolean;
+      notification: LiveCustomerNotification;
+      unreadCount: number;
+      unreadByCategory: Record<CustomerNotificationCategory, number>;
+    }>(`/notifications/${encodeURIComponent(notificationId)}/read`, {
       method: "PATCH",
-      body: JSON.stringify({ mode: "single", notificationId }),
+      body: JSON.stringify({ isRead }),
     }),
-  markAllNotificationsRead: () =>
-    apiJson<{ updated: boolean }>("/notifications/read", {
+  markNotificationRead: (notificationId: string) =>
+    apiJson<{
+      updated: boolean;
+      notification: LiveCustomerNotification;
+      unreadCount: number;
+      unreadByCategory: Record<CustomerNotificationCategory, number>;
+    }>(`/notifications/${encodeURIComponent(notificationId)}/read`, {
       method: "PATCH",
-      body: JSON.stringify({ mode: "all" }),
+      body: JSON.stringify({ isRead: true }),
+    }),
+  markAllNotificationsRead: (category?: CustomerNotificationCategory) =>
+    apiJson<{
+      updated: boolean;
+      updatedCount: number;
+      unreadCount: number;
+      unreadByCategory: Record<CustomerNotificationCategory, number>;
+    }>("/notifications/read-all", {
+      method: "POST",
+      body: JSON.stringify(category ? { category } : {}),
     }),
   listChats: (q?: string) =>
     apiJson<{

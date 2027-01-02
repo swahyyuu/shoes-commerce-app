@@ -12,6 +12,8 @@ import type { Product } from "@aus/shared/contracts/catalog";
 import type { Courier } from "@aus/shared/contracts/checkout";
 import {
   CART_ITEM_NOTE_MAX_LENGTH,
+  CUSTOMER_NOTIFICATION_CATEGORIES,
+  type CustomerNotificationCategory,
   type PaymentChannel,
   type PaymentMethod,
 } from "@aus/shared/contracts/common";
@@ -316,8 +318,11 @@ interface CustomerContextValue {
 
   notifications: CustomerNotification[];
   unreadNotificationCount: number;
+  unreadNotificationsByCategory: Record<CustomerNotificationCategory, number>;
+  refreshNotifications: () => Promise<void>;
+  setNotificationReadState: (id: string, isRead: boolean) => Promise<void>;
   markNotificationRead: (id: string) => void;
-  markAllNotificationsRead: () => void;
+  markAllNotificationsRead: (category?: CustomerNotificationCategory) => Promise<void>;
 
   supportTickets: SupportTicket[];
   addSupportTicket: (ticket: SupportTicket) => void;
@@ -412,9 +417,18 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       cht_mock_af1_closed: DEFAULT_MOCK_CLOSED_MESSAGES,
     })
   );
-  const [notifications, setNotifications] = useState<CustomerNotification[]>(
-    liveMode ? [] : CUSTOMER_NOTIFICATIONS
+  const [notifications, setNotifications] = useState<CustomerNotification[]>(() =>
+    liveMode ? [] : readDraft<CustomerNotification[]>("notifications", CUSTOMER_NOTIFICATIONS)
   );
+  const [liveUnreadCount, setLiveUnreadCount] = useState<number>(0);
+  const [liveUnreadByCategory, setLiveUnreadByCategory] = useState<
+    Record<CustomerNotificationCategory, number>
+  >({
+    orders_shipping: 0,
+    returns_refunds: 0,
+    support_chat: 0,
+    account_security: 0,
+  });
   const [supportTickets, setSupportTickets] = useState<SupportTicket[]>(
     liveMode ? [] : INITIAL_SUPPORT_TICKETS
   );
@@ -444,7 +458,33 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     writeDraft("chatDraft", chatDraft);
   }, [chatDraft]);
 
-  // Live mode: hydrate public catalog & Indonesian couriers
+  useEffect(() => {
+    if (!liveMode) writeDraft("notifications", notifications);
+  }, [liveMode, notifications]);
+
+  const refreshNotifications = useCallback(async () => {
+    if (!liveMode) return;
+    try {
+      const res = await customerLiveApi.getNotifications({ page: 1, limit: 25 });
+      setNotifications(
+        res.items.map((n) => ({
+          id: n.id,
+          category: n.category,
+          title: n.title,
+          body: n.body,
+          at: n.createdAt,
+          unread: !n.isRead,
+          readAt: n.readAt,
+          href: n.deepLinkPath,
+          entityRef: n.entityRef,
+        }))
+      );
+      setLiveUnreadCount(res.unreadCount);
+      setLiveUnreadByCategory(res.unreadByCategory);
+    } catch {
+      // Non-fatal: bell retains last known count
+    }
+  }, [liveMode]);
   useEffect(() => {
     if (!liveMode) return;
     let active = true;
@@ -569,25 +609,6 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     if (!liveMode || !user) return;
     let cancelled = false;
 
-    const refreshNotifications = () => {
-      customerLiveApi
-        .getNotifications()
-        .then((res) => {
-          if (cancelled) return;
-          setNotifications(
-            res.notifications.map((n) => ({
-              id: n.id,
-              title: n.title,
-              body: n.body,
-              at: n.createdAt,
-              unread: !n.isRead,
-              href: n.linkPath ?? "/orders",
-            }))
-          );
-        })
-        .catch(() => undefined);
-    };
-
     const refreshChat = () => {
       customerLiveApi
         .listChats()
@@ -665,11 +686,17 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => undefined);
 
-    refreshNotifications();
+    void refreshNotifications();
     refreshChat();
 
+    const notifPollTimer = window.setInterval(() => {
+      if (!cancelled) void refreshNotifications();
+    }, 30_000);
+
     const closeStream = openCustomerEventStream({
-      onNotification: () => refreshNotifications(),
+      onNotification: () => {
+        if (!cancelled) void refreshNotifications();
+      },
       onChatMessage: (evt) => {
         const msg = evt.payload.message as
           | {
@@ -708,9 +735,10 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
 
     return () => {
       cancelled = true;
+      window.clearInterval(notifPollTimer);
       closeStream();
     };
-  }, [liveMode, user, refreshCart, refreshOrders, refreshAddresses, refreshSessions, refreshTickets]);
+  }, [liveMode, user, refreshCart, refreshOrders, refreshAddresses, refreshSessions, refreshTickets, refreshNotifications]);
 
   const signInAsPersona = useCallback(
     (profile: SafeCustomerProfile) => {
@@ -747,6 +775,13 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       setOrders([]);
       setDevices([]);
       setNotifications([]);
+      setLiveUnreadCount(0);
+      setLiveUnreadByCategory({
+        orders_shipping: 0,
+        returns_refunds: 0,
+        support_chat: 0,
+        account_security: 0,
+      });
       setChatThreads([]);
       setChatMessages([]);
       setSupportTickets([]);
@@ -1235,12 +1270,15 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       setOrders((prev) => [result.order, ...prev]);
       setNotifications((prev) => [
         {
-          id: `ntf_${generateNonSequentialId(16)}`,
+          id: `cntf_${generateNonSequentialId(16)}`,
+          category: "orders_shipping",
           title: `Order ${result.order.lookupCode} Placed`,
           body: `30-minute stock hold active. Complete ${result.order.paymentLabel} payment.`,
           at: result.order.createdAt,
           unread: true,
+          readAt: null,
           href: `/pay/${result.order.orderToken}`,
+          entityRef: result.order.lookupCode,
         },
         ...prev,
       ]);
@@ -1335,12 +1373,15 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     setReturnRequests((prev) => [req, ...prev]);
     setNotifications((prev) => [
       {
-        id: `ntf_${generateNonSequentialId(16)}`,
+        id: `cntf_${generateNonSequentialId(16)}`,
+        category: "returns_refunds",
         title: `Return ${req.requestCode} Submitted`,
         body: `Your ${req.requestType === "size_exchange" ? "size exchange" : "refund"} request for ${req.orderLookupCode} is logged.`,
         at: req.createdAt,
         unread: true,
+        readAt: null,
         href: `/orders/${req.orderToken}`,
+        entityRef: req.requestCode,
       },
       ...prev,
     ]);
@@ -1526,24 +1567,54 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     [liveMode, activeChatThreadId, chatThreads, products, user?.fullName]
   );
 
-  const markNotificationRead = useCallback(
-    (id: string) => {
+  const setNotificationReadState = useCallback(
+    async (id: string, isRead: boolean) => {
+      const nowIso = isRead ? new Date().toISOString() : null;
       setNotifications((prev) =>
-        prev.map((n) => (n.id === id ? { ...n, unread: false } : n))
+        prev.map((n) => (n.id === id ? { ...n, unread: !isRead, readAt: nowIso } : n))
       );
       if (liveMode) {
-        void customerLiveApi.markNotificationRead(id).catch(() => undefined);
+        try {
+          const res = await customerLiveApi.setNotificationReadState(id, isRead);
+          setLiveUnreadCount(res.unreadCount);
+          setLiveUnreadByCategory(res.unreadByCategory);
+        } catch {
+          void refreshNotifications();
+        }
       }
     },
-    [liveMode]
+    [liveMode, refreshNotifications]
   );
 
-  const markAllNotificationsRead = useCallback(() => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
-    if (liveMode) {
-      void customerLiveApi.markAllNotificationsRead().catch(() => undefined);
-    }
-  }, [liveMode]);
+  const markNotificationRead = useCallback(
+    (id: string) => {
+      void setNotificationReadState(id, true);
+    },
+    [setNotificationReadState]
+  );
+
+  const markAllNotificationsRead = useCallback(
+    async (category?: CustomerNotificationCategory) => {
+      const nowIso = new Date().toISOString();
+      setNotifications((prev) =>
+        prev.map((n) =>
+          !category || n.category === category
+            ? { ...n, unread: false, readAt: n.readAt ?? nowIso }
+            : n
+        )
+      );
+      if (liveMode) {
+        try {
+          const res = await customerLiveApi.markAllNotificationsRead(category);
+          setLiveUnreadCount(res.unreadCount);
+          setLiveUnreadByCategory(res.unreadByCategory);
+        } catch {
+          void refreshNotifications();
+        }
+      }
+    },
+    [liveMode, refreshNotifications]
+  );
 
   const addSupportTicket = useCallback((ticket: SupportTicket) => {
     setSupportTickets((prev) => [ticket, ...prev]);
@@ -1579,9 +1650,25 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
         : cart.reduce((sum, i) => sum + i.qty, 0),
     [liveMode, liveCartItems, cart]
   );
+  const unreadNotificationsByCategory = useMemo(() => {
+    if (liveMode) return liveUnreadByCategory;
+    const counts: Record<CustomerNotificationCategory, number> = {
+      orders_shipping: 0,
+      returns_refunds: 0,
+      support_chat: 0,
+      account_security: 0,
+    };
+    for (const n of notifications) {
+      if (n.unread && (CUSTOMER_NOTIFICATION_CATEGORIES as readonly string[]).includes(n.category)) {
+        counts[n.category] += 1;
+      }
+    }
+    return counts;
+  }, [liveMode, liveUnreadByCategory, notifications]);
+
   const unreadNotificationCount = useMemo(
-    () => notifications.filter((n) => n.unread).length,
-    [notifications]
+    () => (liveMode ? liveUnreadCount : notifications.filter((n) => n.unread).length),
+    [liveMode, liveUnreadCount, notifications]
   );
 
   const value: CustomerContextValue = {
@@ -1649,6 +1736,9 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     sendChatMessage,
     notifications,
     unreadNotificationCount,
+    unreadNotificationsByCategory,
+    refreshNotifications,
+    setNotificationReadState,
     markNotificationRead,
     markAllNotificationsRead,
     supportTickets,

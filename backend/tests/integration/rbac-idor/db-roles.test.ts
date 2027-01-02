@@ -105,6 +105,15 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
          attempt_status, expected_amount_idr
        ) VALUES ('pay_deny_cust', 'ord_anl_01', 'AUS-DENY', 'midtrans', 'qris', 'idem_deny', 'pending_payment', 1000)`
     );
+    // v1.13.0 Wave 1 (FR-add-C12): customer role can SELECT/INSERT/UPDATE customer_notifications, NEVER DELETE
+    const custNotifCount = await customer.query(
+      "SELECT COUNT(*)::int AS count FROM commerce.customer_notifications"
+    );
+    expect(custNotifCount.rows[0]?.count).toBeGreaterThanOrEqual(0);
+    await expectPgDenied(
+      customer,
+      "DELETE FROM commerce.customer_notifications WHERE id = 'cntf_nonexistent_0001'"
+    );
   });
 
   it("keeps auth_customer.users strictly read-only for aus_ops_db_role", async () => {
@@ -185,6 +194,7 @@ describe("Least-privilege PostgreSQL DB roles & Redis 7 auth (US-013)", () => {
          id, return_request_id, from_status, to_status, event_type, actor_name, actor_role
        ) VALUES ('rsh_deny_anl', 'ret_deny', NULL, 'pending_review', 'created', 'Analytics', 'Analytics')`
     );
+    await expectPgDenied(analyticsRo, "SELECT * FROM commerce.customer_notifications LIMIT 1");
   });
 
   it("enforces append-only ops.audit_logs against ALL app DB roles (UPDATE, DELETE, TRUNCATE)", async () => {

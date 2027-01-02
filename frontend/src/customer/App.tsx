@@ -53,6 +53,9 @@ const SandboxPaymentPage = lazy(() =>
 const OrdersPage = lazy(() =>
   import("./pages/OrdersPages").then((m) => ({ default: m.OrdersPage }))
 );
+const NotificationsPage = lazy(() =>
+  import("./pages/NotificationsPage").then((m) => ({ default: m.NotificationsPage }))
+);
 const OrderDetailPage = lazy(() =>
   import("./pages/OrdersPages").then((m) => ({ default: m.OrderDetailPage }))
 );
@@ -269,6 +272,14 @@ function CustomerRoutes() {
             element={
               <RequireCustomerAuth>
                 <OrderDetailPage />
+              </RequireCustomerAuth>
+            }
+          />
+          <Route
+            path="/account/notifications"
+            element={
+              <RequireCustomerAuth>
+                <NotificationsPage />
               </RequireCustomerAuth>
             }
           />

@@ -20,6 +20,7 @@ export const ALLOWED_DRAFT_KEYS = [
   "chatDraft",
   "wishlist",
   "stockAlerts",
+  "notifications",
 ] as const;
 
 export type DraftKey = (typeof ALLOWED_DRAFT_KEYS)[number];

@@ -1570,6 +1570,147 @@ export async function runDemoSeed(): Promise<{
        WHERE id = 'ord_demo_w10_ret_done'`
     );
 
+    // 7. v1.13.0 Wave 1 (FR-add-C12): Idempotent Customer Notification Center fixtures for budi@aus.local
+    const demoCustomerNotifications: Array<{
+      id: string;
+      category: "orders_shipping" | "returns_refunds" | "support_chat" | "account_security";
+      title: string;
+      body: string;
+      deepLinkPath: string;
+      entityRef: string | null;
+      isRead: boolean;
+      dayOff: number;
+      hourWib: number;
+      minuteWib: number;
+    }> = [
+      {
+        id: "cntf_demo_w1_ord_ship01",
+        category: "orders_shipping",
+        title: "Order DMO-W10S1D Shipped",
+        body: "Your sneakers are on the way via JNE REG with tracking AWB JNEW10998811.",
+        deepLinkPath: "/account/orders/DMO-W10S1D",
+        entityRef: "DMO-W10S1D",
+        isRead: false,
+        dayOff: 0,
+        hourWib: 1,
+        minuteWib: 45,
+      },
+      {
+        id: "cntf_demo_w1_ord_pack02",
+        category: "orders_shipping",
+        title: "Order DMO-W6PC02 Packing Started",
+        body: "Our Jakarta fulfillment team is packing your order with double-box protection.",
+        deepLinkPath: "/account/orders/DMO-W6PC02",
+        entityRef: "DMO-W6PC02",
+        isRead: false,
+        dayOff: 0,
+        hourWib: 1,
+        minuteWib: 15,
+      },
+      {
+        id: "cntf_demo_w1_ret_rev03",
+        category: "returns_refunds",
+        title: "Return Claim Approved",
+        body: "Your evidence inspection passed verification and replacement packing is queued.",
+        deepLinkPath: "/account/orders/DMO-W10R1G",
+        entityRef: "DMO-W10R1G",
+        isRead: false,
+        dayOff: 0,
+        hourWib: 0,
+        minuteWib: 50,
+      },
+      {
+        id: "cntf_demo_w1_chat_rep04",
+        category: "support_chat",
+        title: "New Reply in Product Live Chat",
+        body: "Support confirmed the EU 42 sizing fit and 7-day size exchange window.",
+        deepLinkPath: "/chat",
+        entityRef: "cht_demo_w10_1",
+        isRead: false,
+        dayOff: -1,
+        hourWib: 16,
+        minuteWib: 20,
+      },
+      {
+        id: "cntf_demo_w1_sec_login05",
+        category: "account_security",
+        title: "New Device Sign-In Confirmed",
+        body: "A verified sign-in was recorded for your account. Review active sessions anytime.",
+        deepLinkPath: "/settings/privacy",
+        entityRef: null,
+        isRead: false,
+        dayOff: -1,
+        hourWib: 11,
+        minuteWib: 10,
+      },
+      {
+        id: "cntf_demo_w1_tkt_upd06",
+        category: "support_chat",
+        title: "Support Ticket Updated",
+        body: "A support specialist posted an update on your delivery inquiry ticket.",
+        deepLinkPath: "/account/support",
+        entityRef: null,
+        isRead: true,
+        dayOff: -2,
+        hourWib: 15,
+        minuteWib: 5,
+      },
+      {
+        id: "cntf_demo_w1_ret_rfnd07",
+        category: "returns_refunds",
+        title: "Refund Completed for DMO-W6RF05",
+        body: "Your approved return refund has been finalized to your original payment rail.",
+        deepLinkPath: "/account/orders/DMO-W6RF05",
+        entityRef: "DMO-W6RF05",
+        isRead: true,
+        dayOff: -2,
+        hourWib: 12,
+        minuteWib: 30,
+      },
+      {
+        id: "cntf_demo_w1_ord_dlvd08",
+        category: "orders_shipping",
+        title: "Order DMO-W10D1E Delivered",
+        body: "Your delivery was marked received. You can now leave a verified buyer review.",
+        deepLinkPath: "/account/orders/DMO-W10D1E",
+        entityRef: "DMO-W10D1E",
+        isRead: true,
+        dayOff: -3,
+        hourWib: 14,
+        minuteWib: 0,
+      },
+    ];
+
+    for (const n of demoCustomerNotifications) {
+      const createdIso = new Date(
+        Math.min(Date.parse(wibDateIso(n.dayOff, n.hourWib, n.minuteWib)), Date.now() - 60_000)
+      ).toISOString();
+      const readAtIso = n.isRead ? createdIso : null;
+      await client.query(
+        `INSERT INTO commerce.customer_notifications (
+           id, customer_id, category, title, body, deep_link_path, entity_ref, is_read, read_at, created_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::timestamptz,$10::timestamptz)
+         ON CONFLICT (id) DO UPDATE SET
+           category = EXCLUDED.category,
+           title = EXCLUDED.title,
+           body = EXCLUDED.body,
+           deep_link_path = EXCLUDED.deep_link_path,
+           entity_ref = EXCLUDED.entity_ref`,
+        [
+          n.id,
+          budi.id,
+          n.category,
+          n.title,
+          n.body,
+          n.deepLinkPath,
+          n.entityRef,
+          n.isRead,
+          readAtIso,
+          createdIso,
+        ]
+      );
+    }
+
     await client.query("COMMIT");
 
     const result = {

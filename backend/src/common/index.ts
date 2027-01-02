@@ -17,3 +17,4 @@ export * from "./adapters/shipping-provider.js";
 export * from "./adapters/storage.js";
 export * from "./adapters/realtime-broker.js";
 export * from "./adapters/job-scheduler.js";
+export * from "./customer-notifications.js";

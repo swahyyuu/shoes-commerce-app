@@ -5,7 +5,13 @@ import {
   SEED_COURIERS,
   SEED_FEE_CONFIG,
 } from "@aus/shared/fixtures/commerce";
-import type { OrderStatus, PaymentChannel, PaymentMethod, ReviewTopic } from "@aus/shared/contracts/common";
+import type {
+  CustomerNotificationCategory,
+  OrderStatus,
+  PaymentChannel,
+  PaymentMethod,
+  ReviewTopic,
+} from "@aus/shared/contracts/common";
 
 export {
   SEED_ACTIVE_FLASH_SALE,
@@ -230,11 +236,14 @@ export interface ChatMessage {
 
 export interface CustomerNotification {
   id: string;
+  category: CustomerNotificationCategory;
   title: string;
   body: string;
   at: string;
   unread: boolean;
-  href: string;
+  readAt?: string | null;
+  href: string | null;
+  entityRef?: string | null;
 }
 
 export interface CustomerOrderItem {
@@ -918,30 +927,138 @@ export const CUSTOMER_CHAT_MESSAGES = [
   },
 ];
 
-export const CUSTOMER_NOTIFICATIONS = [
+export const CUSTOMER_NOTIFICATIONS: CustomerNotification[] = [
   {
-    id: "ntf_1_K8mP2xLqR7vN",
+    id: "cntf_mock_01_K8mP2xLqR7",
+    category: "orders_shipping",
     title: "Order AUS-8K4P2M Shipped",
     body: "Your Old Skool Skate Style is en route with JNE REG (AWB JNE0084927164ID).",
-    at: "2026-12-19T02:10:00.000Z",
+    at: "2026-12-20T12:10:00.000Z",
     unread: true,
+    readAt: null,
     href: "/orders/ord_tkn_K8mP2xLqR7vN4wTz",
+    entityRef: "AUS-8K4P2M",
   },
   {
-    id: "ntf_2_B4nQ8yWrM3kP",
+    id: "cntf_mock_02_B4nQ8yWrM3",
+    category: "support_chat",
     title: "Rina Putri replied in Chat",
-    body: "Also confirming our 7-day size exchange window applies...",
+    body: "Also confirming our 7-day size exchange window applies if the pair is unworn in its original box.",
     at: "2026-12-20T11:19:00.000Z",
     unread: true,
+    readAt: null,
     href: "/chat",
+    entityRef: "cht_mock_vns_osk",
   },
   {
-    id: "ntf_3_H7cV5jNsT2mL",
+    id: "cntf_mock_03_R2mT6vKpW9",
+    category: "returns_refunds",
+    title: "Return Evidence Verified",
+    body: "Your return inspection passed verification and replacement packing has been queued.",
+    at: "2026-12-20T09:40:00.000Z",
+    unread: true,
+    readAt: null,
+    href: "/orders/ord_tkn_K8mP2xLqR7vN4wTz",
+    entityRef: "RET-9M2K4P",
+  },
+  {
+    id: "cntf_mock_04_S5xL9nPqV4",
+    category: "account_security",
+    title: "New Device Sign-In Confirmed",
+    body: "A verified sign-in from Chrome on Desktop was recorded for your account.",
+    at: "2026-12-20T08:05:00.000Z",
+    unread: true,
+    readAt: null,
+    href: "/settings/privacy",
+    entityRef: null,
+  },
+  {
+    id: "cntf_mock_05_D7cV3jNsT1",
+    category: "orders_shipping",
+    title: "Order AUS-8K4P2M Packing Complete",
+    body: "Your order passed double-box quality check and is scheduled for courier handover.",
+    at: "2026-12-19T15:30:00.000Z",
+    unread: true,
+    readAt: null,
+    href: "/orders/ord_tkn_K8mP2xLqR7vN4wTz",
+    entityRef: "AUS-8K4P2M",
+  },
+  {
+    id: "cntf_mock_06_T4kP8mWxQ2",
+    category: "support_chat",
+    title: "Support Ticket TKT-4M9K2P Answered",
+    body: "Our support team posted an ETA update for Jakarta Selatan Saturday delivery.",
+    at: "2026-12-19T10:15:00.000Z",
+    unread: true,
+    readAt: null,
+    href: "/account/support",
+    entityRef: "TKT-4M9K2P",
+  },
+  {
+    id: "cntf_mock_07_F8wN1rLpZ6",
+    category: "returns_refunds",
+    title: "Refund Processed for AUS-3N7Q1R",
+    body: "Your approved refund has been finalized back to your original payment rail.",
+    at: "2026-12-18T14:20:00.000Z",
+    unread: false,
+    readAt: "2026-12-18T16:00:00.000Z",
+    href: "/account/orders",
+    entityRef: "AUS-3N7Q1R",
+  },
+  {
+    id: "cntf_mock_08_A9jH2bKvC5",
+    category: "account_security",
+    title: "Account PIN Security Check Passed",
+    body: "Your 6-digit account PIN verification succeeded without issues.",
+    at: "2026-12-18T10:00:00.000Z",
+    unread: false,
+    readAt: "2026-12-18T10:05:00.000Z",
+    href: "/settings/privacy",
+    entityRef: null,
+  },
+  {
+    id: "cntf_mock_09_H7cV5jNsT2",
+    category: "orders_shipping",
     title: "Back in Stock: EU 42",
     body: "Club C 85 Court Style is restocked in chalk white.",
     at: "2026-12-18T06:00:00.000Z",
     unread: false,
+    readAt: "2026-12-18T07:10:00.000Z",
     href: "/local/reebok-club-c-85-2938475610293847562-9182736450918273645",
+    entityRef: null,
+  },
+  {
+    id: "cntf_mock_10_M3qR6tYxN8",
+    category: "support_chat",
+    title: "Budi Santoso replied in Chat",
+    body: "Hi Budi! It runs true to size for regular feet. EU 42 gives a comfortable fit.",
+    at: "2026-12-17T11:14:00.000Z",
+    unread: false,
+    readAt: "2026-12-17T11:30:00.000Z",
+    href: "/chat",
+    entityRef: "cht_mock_vns_osk",
+  },
+  {
+    id: "cntf_mock_11_P6zW4vBmL9",
+    category: "orders_shipping",
+    title: "Order AUS-2M9L7X Delivered",
+    body: "Your delivery was received in Jakarta Selatan. Share a verified buyer review anytime.",
+    at: "2026-12-16T09:45:00.000Z",
+    unread: false,
+    readAt: "2026-12-16T12:00:00.000Z",
+    href: "/account/orders",
+    entityRef: "AUS-2M9L7X",
+  },
+  {
+    id: "cntf_mock_12_Q1sD8gFhK4",
+    category: "returns_refunds",
+    title: "Size Exchange Request Received",
+    body: "We logged your EU 42 to EU 43 size exchange request and assigned a reviewer.",
+    at: "2026-12-15T08:30:00.000Z",
+    unread: false,
+    readAt: "2026-12-15T09:15:00.000Z",
+    href: "/account/orders",
+    entityRef: "RET-2K8N1Q",
   },
 ];
 
