@@ -26,6 +26,7 @@ export function ChatDrawer({
     activeAdminCount,
     products,
     chatThreads,
+    activeChatThreadId,
     selectChatThread,
     chatMessages,
     chatDraft,
@@ -46,8 +47,14 @@ export function ChatDrawer({
     if (parts.length !== 2) return null;
     const matched = resolveProductByRouteParams(parts[0], parts[1], products);
     if (!matched) return null;
-    return { id: matched.id, name: matched.name, image: matched.images[0] ?? null };
-  }, [location.pathname, products]);
+    const qpColorway = new URLSearchParams(location.search).get("colorway")?.trim() || null;
+    return {
+      id: matched.id,
+      name: matched.name,
+      image: matched.images[0] ?? null,
+      colorway: qpColorway ?? matched.variants[0]?.colorway ?? null,
+    };
+  }, [location.pathname, location.search, products]);
 
   // Only show opened / on-going questions inside the floating bubble (keep 30-day archive on /chat).
   const openThreads = useMemo(
@@ -118,6 +125,13 @@ export function ChatDrawer({
   const matchingOpenForComposer = effectiveProduct
     ? (openThreads.find((t) => t.productId === effectiveProduct.id) ?? null)
     : null;
+
+  useEffect(() => {
+    if (!open || authStatus !== "authenticated") return;
+    if (matchingOpenForComposer && activeChatThreadId !== matchingOpenForComposer.id) {
+      selectChatThread(matchingOpenForComposer.id);
+    }
+  }, [open, authStatus, matchingOpenForComposer, activeChatThreadId, selectChatThread]);
 
   // Product-only initiation: composer shown only for product context or selected open product thread.
   const canSendMessage =
@@ -245,6 +259,14 @@ export function ChatDrawer({
                     <strong className="text-[var(--text-primary)] truncate block">
                       {effectiveProduct.name}
                     </strong>
+                    {effectiveProduct.colorway && (
+                      <span
+                        data-testid="chat-drawer-context-colorway"
+                        className="block text-[11px] text-[var(--text-secondary)] truncate"
+                      >
+                        Color: {effectiveProduct.colorway}
+                      </span>
+                    )}
                   </div>
                 </div>
               ) : activeThread?.productPath ? (

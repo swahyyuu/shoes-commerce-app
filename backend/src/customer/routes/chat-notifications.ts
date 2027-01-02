@@ -1,9 +1,10 @@
 import type { FastifyInstance } from "fastify";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { Redis } from "ioredis";
 import { z } from "zod";
 import { formatDateWib } from "@aus/shared/utils/format";
 import {
+  CHAT_AUTO_REPLY_MAX_LENGTH,
   computeChatStockStatus,
   renderChatAutoReplyTemplate,
   validateChatAutoReplyTemplate,
@@ -36,17 +37,149 @@ const ChatListQuerySchema = z.object({
   q: z.string().trim().max(80).optional(),
 });
 
-// CHAT-120-04: New threads must always reference a valid active productId
+// CHAT-120-04 / BUG-C9: Threads reference a valid active productId (opaque ID or slug) + optional colorway
 const CreateThreadSchema = z.object({
   topic: z.enum(["product_inquiry", "order_support", "general_help"]).default("product_inquiry"),
   productId: NonSequentialIdSchema,
+  colorway: z.string().trim().min(1).max(80).optional(),
   orderLookupCode: z.string().trim().max(32).optional(),
   body: z.string().trim().min(1).max(1500),
 });
 
 const SendMessageSchema = z.object({
   body: z.string().trim().min(1).max(1500),
+  productId: NonSequentialIdSchema.optional(),
+  colorway: z.string().trim().min(1).max(80).optional(),
 });
+
+interface AutoReplyPayload {
+  id: string;
+  threadId: string;
+  senderType: "auto_reply";
+  senderDisplayName: "Auto-Reply";
+  senderRoleLabel: "Automated";
+  isAutoReply: true;
+  body: string;
+  createdAt: string;
+  createdAtWib: string;
+}
+
+/**
+ * BUG-C9 / C9A: Fire product-specific Auto-Reply override (falling back to global default)
+ * at most once per (threadId, productId) every 24h without clearing unanswered_since or
+ * impersonating human staff (preserves T1A Unanswered/Unread KPI & T3A plain-text <= 500 chars).
+ */
+async function maybeCreateAutoReply(
+  client: PoolClient,
+  input: {
+    threadId: string;
+    threadProductId: string | null;
+    targetProduct: { id: string; name: string };
+    customerName: string;
+    requestedColorway?: string | null;
+  }
+): Promise<AutoReplyPayload | null> {
+  const autoSenderId = `system:auto_reply:${input.targetProduct.id}`;
+  const matchesThreadProduct = input.threadProductId === input.targetProduct.id;
+
+  const recentAutoRes = await client.query<{ id: string }>(
+    `SELECT id
+     FROM commerce.chat_messages
+     WHERE thread_id = $1
+       AND is_auto_reply = TRUE
+       AND created_at > NOW() - INTERVAL '24 hours'
+       AND (
+         sender_id = $2
+         OR (sender_id = 'system:auto_reply' AND $3::boolean)
+       )
+     LIMIT 1`,
+    [input.threadId, autoSenderId, matchesThreadProduct]
+  );
+  if (recentAutoRes.rows.length > 0) {
+    return null;
+  }
+
+  const tplRes = await client.query<{
+    scope: "global" | "product";
+    enabled: boolean;
+    body_template: string;
+  }>(
+    `SELECT scope, enabled, body_template
+     FROM commerce.chat_auto_reply_templates
+     WHERE (scope = 'product' AND product_id = $1) OR scope = 'global'
+     ORDER BY CASE WHEN scope = 'product' THEN 0 ELSE 1 END
+     LIMIT 1`,
+    [input.targetProduct.id]
+  );
+  const matchedTpl = tplRes.rows[0];
+  if (!matchedTpl || !matchedTpl.enabled) {
+    return null;
+  }
+
+  const validated = validateChatAutoReplyTemplate(matchedTpl.body_template, true);
+  if (!validated.ok) {
+    return null;
+  }
+
+  const vRes = await client.query<{
+    colorway: string;
+    stock_available: number;
+    low_stock_threshold: number;
+    is_active: boolean;
+  }>(
+    `SELECT colorway, stock_available, low_stock_threshold, is_active
+     FROM commerce.product_variants
+     WHERE product_id = $1 AND is_active = TRUE
+     ORDER BY id ASC`,
+    [input.targetProduct.id]
+  );
+  const requestedColorway = input.requestedColorway?.trim() || null;
+  const matchingColorVariants = requestedColorway
+    ? vRes.rows.filter(
+        (v) => v.colorway.trim().toLowerCase() === requestedColorway.toLowerCase()
+      )
+    : [];
+  const stockVariants = matchingColorVariants.length > 0 ? matchingColorVariants : vRes.rows;
+  const stockStatus = computeChatStockStatus(
+    stockVariants.map((v) => ({
+      stockAvailable: Number(v.stock_available),
+      lowStockThreshold: Number(v.low_stock_threshold),
+      isActive: v.is_active,
+    }))
+  );
+  const renderedRaw = renderChatAutoReplyTemplate(validated.normalized, {
+    customerName: input.customerName,
+    productName: input.targetProduct.name,
+    colorway: requestedColorway ?? vRes.rows[0]?.colorway ?? null,
+    stockStatus,
+  });
+  const rendered =
+    renderedRaw.length > CHAT_AUTO_REPLY_MAX_LENGTH
+      ? renderedRaw.slice(0, CHAT_AUTO_REPLY_MAX_LENGTH)
+      : renderedRaw;
+
+  const autoMsgId = `chm_${generateNonSequentialId(16)}`;
+  const aIns = await client.query<{ created_at: Date }>(
+    `INSERT INTO commerce.chat_messages (
+       id, thread_id, sender_type, sender_id, sender_display_name, sender_role_label,
+       is_auto_reply, staff_id, body, created_at
+     ) VALUES ($1,$2,'auto_reply',$3,'Auto-Reply','Automated',TRUE,NULL,$4,clock_timestamp() + INTERVAL '1 millisecond')
+     RETURNING created_at`,
+    [autoMsgId, input.threadId, autoSenderId, rendered]
+  );
+  const autoCreatedAt = aIns.rows[0]!.created_at;
+  return {
+    id: autoMsgId,
+    threadId: input.threadId,
+    senderType: "auto_reply",
+    senderDisplayName: "Auto-Reply",
+    senderRoleLabel: "Automated",
+    isAutoReply: true,
+    body: rendered,
+    createdAt: autoCreatedAt.toISOString(),
+    createdAtWib: formatDateWib(autoCreatedAt, true),
+  };
+}
 
 /** AUTHZ-140-03: Return ONLY the count of active admins (zero names, titles, or role keys). */
 async function readActiveAdminCount(redis: Redis): Promise<number> {
@@ -262,7 +395,7 @@ export async function registerCustomerChatAndNotificationRoutes(
     }>(
       `SELECT id, name, brand_origin, seo_slug, public_id_a, public_id_b, images_json
        FROM commerce.products
-       WHERE id = $1 AND archived_at IS NULL
+       WHERE (id = $1 OR seo_slug = $1) AND archived_at IS NULL AND deleted_at IS NULL
        LIMIT 1`,
       [body.productId]
     );
@@ -281,17 +414,7 @@ export async function registerCustomerChatAndNotificationRoutes(
 
     const client = await deps.pool.connect();
     let createdAt: Date;
-    let autoReplyPayload: {
-      id: string;
-      threadId: string;
-      senderType: "auto_reply";
-      senderDisplayName: "Auto-Reply";
-      senderRoleLabel: "Automated";
-      isAutoReply: true;
-      body: string;
-      createdAt: string;
-      createdAtWib: string;
-    } | null = null;
+    let autoReplyPayload: AutoReplyPayload | null = null;
     try {
       await client.query("BEGIN");
       const tIns = await client.query<{ created_at: Date }>(
@@ -311,72 +434,13 @@ export async function registerCustomerChatAndNotificationRoutes(
         [msgId, threadId, user.id, user.full_name, body.body]
       );
 
-      // v1.12.0 Wave 7 (FR-1200-10): Fire once-per-thread Auto-Reply (product override > global default).
-      // Does NOT clear unanswered_since or impersonate human staff.
-      const tplRes = await client.query<{
-        scope: "global" | "product";
-        enabled: boolean;
-        body_template: string;
-      }>(
-        `SELECT scope, enabled, body_template
-         FROM commerce.chat_auto_reply_templates
-         WHERE (scope = 'product' AND product_id = $1) OR scope = 'global'
-         ORDER BY CASE WHEN scope = 'product' THEN 0 ELSE 1 END
-         LIMIT 1`,
-        [linkedProduct.id]
-      );
-      const matchedTpl = tplRes.rows[0];
-      if (matchedTpl && matchedTpl.enabled) {
-        const validated = validateChatAutoReplyTemplate(matchedTpl.body_template, true);
-        if (validated.ok) {
-          const vRes = await client.query<{
-            colorway: string;
-            stock_available: number;
-            low_stock_threshold: number;
-            is_active: boolean;
-          }>(
-            `SELECT colorway, stock_available, low_stock_threshold, is_active
-             FROM commerce.product_variants
-             WHERE product_id = $1 AND is_active = TRUE
-             ORDER BY id ASC`,
-            [linkedProduct.id]
-          );
-          const stockStatus = computeChatStockStatus(
-            vRes.rows.map((v) => ({
-              stockAvailable: Number(v.stock_available),
-              lowStockThreshold: Number(v.low_stock_threshold),
-              isActive: v.is_active,
-            }))
-          );
-          const rendered = renderChatAutoReplyTemplate(validated.normalized, {
-            customerName: user.full_name,
-            productName: linkedProduct.name,
-            colorway: vRes.rows[0]?.colorway ?? null,
-            stockStatus,
-          });
-          const autoMsgId = `chm_${generateNonSequentialId(16)}`;
-          const aIns = await client.query<{ created_at: Date }>(
-            `INSERT INTO commerce.chat_messages (
-               id, thread_id, sender_type, sender_id, sender_display_name, sender_role_label,
-               is_auto_reply, staff_id, body, created_at
-             ) VALUES ($1,$2,'auto_reply','system:auto_reply','Auto-Reply','Automated',TRUE,NULL,$3,clock_timestamp() + INTERVAL '1 millisecond')
-             RETURNING created_at`,
-            [autoMsgId, threadId, rendered]
-          );
-          const autoCreatedAt = aIns.rows[0]!.created_at;
-          autoReplyPayload = {
-            id: autoMsgId,
-            threadId,
-            senderType: "auto_reply",
-            senderDisplayName: "Auto-Reply",
-            senderRoleLabel: "Automated",
-            isAutoReply: true,
-            body: rendered,
-            createdAt: autoCreatedAt.toISOString(),
-            createdAtWib: formatDateWib(autoCreatedAt, true),
-          };
-        }
-      }
+      autoReplyPayload = await maybeCreateAutoReply(client, {
+        threadId,
+        threadProductId: linkedProduct.id,
+        targetProduct: { id: linkedProduct.id, name: linkedProduct.name },
+        customerName: user.full_name,
+        requestedColorway: body.colorway,
+      });
 
       await client.query(
         `INSERT INTO commerce.notifications (
@@ -481,15 +545,17 @@ export async function registerCustomerChatAndNotificationRoutes(
       const notifId = `ntf_${generateNonSequentialId(16)}`;
       const client = await deps.pool.connect();
       let createdAt: Date;
+      let autoReplyPayload: AutoReplyPayload | null = null;
       try {
         await client.query("BEGIN");
         const threadRes = await client.query<{
           id: string;
           user_id: string;
+          product_id: string | null;
           status: string;
           is_expired: boolean;
         }>(
-          `SELECT id, user_id, status,
+          `SELECT id, user_id, product_id, status,
                   COALESCE(last_activity_at, last_message_at, created_at) <= NOW() - INTERVAL '30 days' AS is_expired
            FROM commerce.chat_threads
            WHERE id = $1 AND user_id = $2
@@ -521,14 +587,54 @@ export async function registerCustomerChatAndNotificationRoutes(
           );
         }
 
+        let targetProduct: { id: string; name: string } | null = null;
+        if (body.productId) {
+          const pRes = await client.query<{ id: string; name: string }>(
+            `SELECT id, name
+             FROM commerce.products
+             WHERE (id = $1 OR seo_slug = $1) AND archived_at IS NULL AND deleted_at IS NULL
+             LIMIT 1`,
+            [body.productId]
+          );
+          targetProduct = pRes.rows[0] ?? null;
+          if (!targetProduct) {
+            throw new AppError(
+              422,
+              "INVALID_PRODUCT_ID",
+              "Product inquiry must reference an existing active product."
+            );
+          }
+        } else if (thread.product_id) {
+          const pRes = await client.query<{ id: string; name: string }>(
+            `SELECT id, name
+             FROM commerce.products
+             WHERE id = $1 AND archived_at IS NULL AND deleted_at IS NULL
+             LIMIT 1`,
+            [thread.product_id]
+          );
+          targetProduct = pRes.rows[0] ?? null;
+        }
+
         const mIns = await client.query<{ created_at: Date }>(
           `INSERT INTO commerce.chat_messages (
-             id, thread_id, sender_type, sender_id, sender_display_name, sender_role_label, body
-           ) VALUES ($1,$2,'customer',$3,$4,NULL,$5)
+             id, thread_id, sender_type, sender_id, sender_display_name, sender_role_label,
+             is_auto_reply, staff_id, body, created_at
+           ) VALUES ($1,$2,'customer',$3,$4,NULL,FALSE,NULL,$5,clock_timestamp())
            RETURNING created_at`,
           [msgId, req.params.threadId, user.id, user.full_name, body.body]
         );
         createdAt = mIns.rows[0]!.created_at;
+
+        if (targetProduct) {
+          autoReplyPayload = await maybeCreateAutoReply(client, {
+            threadId: thread.id,
+            threadProductId: thread.product_id,
+            targetProduct,
+            customerName: user.full_name,
+            requestedColorway: body.colorway,
+          });
+        }
+
         await client.query(
           "UPDATE commerce.chat_threads SET status = 'open', last_message_at = NOW(), last_activity_at = NOW(), unanswered_since = COALESCE(unanswered_since, NOW()) WHERE id = $1",
           [req.params.threadId]
@@ -556,12 +662,13 @@ export async function registerCustomerChatAndNotificationRoutes(
         senderType: "customer",
         senderDisplayName: user.full_name,
         senderRoleLabel: null,
+        isAutoReply: false,
         body: body.body,
         createdAt: createdAt.toISOString(),
         createdAtWib: formatDateWib(createdAt, true),
       };
 
-      await Promise.all([
+      const publishJobs: Array<Promise<unknown>> = [
         deps.realtimeBroker.publish(RealtimeChannels.staffChatInbox(), {
           type: "chat_message",
           payload: { threadId: req.params.threadId, message: messagePayload },
@@ -578,9 +685,27 @@ export async function registerCustomerChatAndNotificationRoutes(
           },
           occurredAt: createdAt.toISOString(),
         }),
-      ]).catch(() => undefined);
+      ];
+      if (autoReplyPayload) {
+        publishJobs.push(
+          deps.realtimeBroker.publish(RealtimeChannels.customerChat(user.id), {
+            type: "chat_message",
+            payload: { threadId: req.params.threadId, message: autoReplyPayload },
+            occurredAt: autoReplyPayload.createdAt,
+          }),
+          deps.realtimeBroker.publish(RealtimeChannels.staffChatInbox(), {
+            type: "chat_message",
+            payload: { threadId: req.params.threadId, message: autoReplyPayload },
+            occurredAt: autoReplyPayload.createdAt,
+          })
+        );
+      }
+      await Promise.all(publishJobs).catch(() => undefined);
 
-      return reply.status(201).send({ message: messagePayload });
+      return reply.status(201).send({
+        message: messagePayload,
+        autoReplyMessage: autoReplyPayload,
+      });
     }
   );
 

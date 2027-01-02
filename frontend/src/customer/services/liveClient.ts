@@ -1242,7 +1242,8 @@ export const customerLiveApi = {
     }>(`/chats/${encodeURIComponent(threadId)}`),
   createChat: (
     body: string,
-    productId: string
+    productId: string,
+    colorway?: string
   ) =>
     apiJson<{
       thread: LiveCustomerChatThread;
@@ -1250,12 +1251,28 @@ export const customerLiveApi = {
       autoReplyMessage?: LiveCustomerChatMessage | null;
     }>("/chats", {
       method: "POST",
-      body: JSON.stringify({ topic: "product_inquiry", productId, body }),
+      body: JSON.stringify({
+        topic: "product_inquiry",
+        productId,
+        ...(colorway ? { colorway } : {}),
+        body,
+      }),
     }),
-  sendChatMessage: (threadId: string, body: string) =>
-    apiJson<{ message: LiveCustomerChatMessage }>(`/chats/${encodeURIComponent(threadId)}/messages`, {
+  sendChatMessage: (
+    threadId: string,
+    body: string,
+    context?: { productId?: string; colorway?: string }
+  ) =>
+    apiJson<{
+      message: LiveCustomerChatMessage;
+      autoReplyMessage?: LiveCustomerChatMessage | null;
+    }>(`/chats/${encodeURIComponent(threadId)}/messages`, {
       method: "POST",
-      body: JSON.stringify({ body }),
+      body: JSON.stringify({
+        body,
+        ...(context?.productId ? { productId: context.productId } : {}),
+        ...(context?.colorway ? { colorway: context.colorway } : {}),
+      }),
     }),
   getPaymentMethods: (totalIdr?: number) => {
     const qs = totalIdr !== undefined ? `?totalIdr=${Math.max(0, Math.round(totalIdr))}` : "";

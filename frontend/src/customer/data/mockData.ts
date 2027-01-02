@@ -901,6 +901,13 @@ export const CUSTOMER_REVIEWS: VerifiedReview[] = [
   },
 ];
 
+export const MOCK_CHAT_AUTO_REPLY_OVERRIDES: Record<string, string> = {
+  [SEED_PRODUCTS[0]!.id]:
+    "Hi {{customer_name}}, {{product_name}} ({{colorway}}) is a flagship classic — status: {{stock_status}}. Ask us anything about EU sizing!",
+  [SEED_PRODUCTS[1]!.id]:
+    "Hi {{customer_name}}, thanks for asking about {{product_name}} ({{colorway}}). Status: {{stock_status}}. Ships double-boxed from Jakarta.",
+};
+
 export const CUSTOMER_CHAT_MESSAGES = [
   {
     id: "msg_1_K8mP2xLqR7vN",

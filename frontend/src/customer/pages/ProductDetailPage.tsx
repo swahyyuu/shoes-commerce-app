@@ -870,12 +870,14 @@ export function ProductDetailPage({
                   </button>
                   <button
                     type="button"
+                    data-testid="pdp-chat-admin-btn"
                     onClick={() =>
                       requireLoginOr(() =>
                         onChatAdmin({
                           id: product.id,
                           name: product.name,
                           image: galleryImages[0],
+                          colorway: activeColorway,
                         })
                       )
                     }

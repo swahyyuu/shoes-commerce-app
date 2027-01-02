@@ -19,6 +19,7 @@ import {
 } from "@aus/shared/contracts/common";
 import { generateNonSequentialId } from "@aus/shared/utils/ids";
 import {
+  CHAT_AUTO_REPLY_MAX_LENGTH,
   DEFAULT_CHAT_AUTO_REPLY_BODY,
   computeChatStockStatus,
   renderChatAutoReplyTemplate,
@@ -34,6 +35,7 @@ import {
   INITIAL_ATTACHED_PAYMENTS,
   INITIAL_SAVED_ADDRESSES,
   INITIAL_SUPPORT_TICKETS,
+  MOCK_CHAT_AUTO_REPLY_OVERRIDES,
   SEED_COURIERS,
   SEED_PRODUCTS,
   type ActiveDevice,
@@ -76,6 +78,7 @@ export interface ChatProductContext {
   id: string;
   name: string;
   image?: string | null;
+  colorway?: string | null;
 }
 
 const DEFAULT_MOCK_CHAT_THREADS: LiveCustomerChatThread[] = [
@@ -423,6 +426,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       cht_mock_af1_closed: DEFAULT_MOCK_CLOSED_MESSAGES,
     })
   );
+  const mockAutoReplyAtRef = useRef<Record<string, number>>({});
   const [notifications, setNotifications] = useState<CustomerNotification[]>(() =>
     liveMode ? [] : readDraft<CustomerNotification[]>("notifications", CUSTOMER_NOTIFICATIONS)
   );
@@ -796,6 +800,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     setActiveChatThreadId(null);
     if (!liveMode) {
       writeMockSessionId(null);
+      mockAutoReplyAtRef.current = {};
       setChatThreads(DEFAULT_MOCK_CHAT_THREADS);
       setChatMessages(CUSTOMER_CHAT_MESSAGES);
     }
@@ -1444,16 +1449,30 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
         }
         const req = targetThreadId
           ? customerLiveApi
-              .sendChatMessage(targetThreadId, trimmed)
-              .then((res) => ({ message: res.message, autoReplyMessage: null }))
-          : customerLiveApi.createChat(trimmed, productContext!.id).then((res) => {
-              setActiveChatThreadId(res.thread.id);
-              setChatThreads((prev) =>
-                prev.some((t) => t.id === res.thread.id) ? prev : [res.thread, ...prev]
-              );
-              setChatMessages([]);
-              return { message: res.message, autoReplyMessage: res.autoReplyMessage ?? null };
-            });
+              .sendChatMessage(
+                targetThreadId,
+                trimmed,
+                productContext
+                  ? {
+                      productId: productContext.id,
+                      colorway: productContext.colorway ?? undefined,
+                    }
+                  : undefined
+              )
+              .then((res) => ({
+                message: res.message,
+                autoReplyMessage: res.autoReplyMessage ?? null,
+              }))
+          : customerLiveApi
+              .createChat(trimmed, productContext!.id, productContext!.colorway ?? undefined)
+              .then((res) => {
+                setActiveChatThreadId(res.thread.id);
+                setChatThreads((prev) =>
+                  prev.some((t) => t.id === res.thread.id) ? prev : [res.thread, ...prev]
+                );
+                setChatMessages([]);
+                return { message: res.message, autoReplyMessage: res.autoReplyMessage ?? null };
+              });
         void req
           .then(({ message, autoReplyMessage }) => {
             setChatMessages((prev) => {
@@ -1507,6 +1526,65 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
         text: trimmed,
         productContext: productContext?.name,
       };
+      const buildMockAutoReply = (
+        threadId: string,
+        inquiryProductId: string | null,
+        inquiryProductName: string | null,
+        inquiryColorway: string | null
+      ): ChatMessage | null => {
+        if (!inquiryProductId) return null;
+        const dedupKey = `${threadId}::${inquiryProductId}`;
+        const nowMs = Date.now();
+        const lastSentMs = mockAutoReplyAtRef.current[dedupKey];
+        if (lastSentMs !== undefined && nowMs - lastSentMs < 24 * 60 * 60 * 1000) {
+          return null;
+        }
+        const rawTpl =
+          MOCK_CHAT_AUTO_REPLY_OVERRIDES[inquiryProductId] ?? DEFAULT_CHAT_AUTO_REPLY_BODY;
+        const tplCheck = validateChatAutoReplyTemplate(rawTpl, true);
+        if (!tplCheck.ok) return null;
+        const prod = products.find((p) => p.id === inquiryProductId);
+        const requestedColorway = inquiryColorway?.trim() || null;
+        const matchingColorVariants =
+          prod && requestedColorway
+            ? prod.variants.filter(
+                (v) => v.colorway.trim().toLowerCase() === requestedColorway.toLowerCase()
+              )
+            : [];
+        const stockSource =
+          matchingColorVariants.length > 0 ? matchingColorVariants : (prod?.variants ?? []);
+        const stockStatus =
+          stockSource.length > 0
+            ? computeChatStockStatus(
+                stockSource.map((v) => ({
+                  stockAvailable: v.stockAvailable,
+                  lowStockThreshold: v.lowStockThreshold,
+                }))
+              )
+            : "In Stock";
+        const renderedRaw = renderChatAutoReplyTemplate(tplCheck.normalized, {
+          customerName: user?.fullName ?? "Guest",
+          productName: inquiryProductName ?? prod?.name ?? "this sneaker",
+          colorway: requestedColorway ?? prod?.variants[0]?.colorway ?? null,
+          stockStatus,
+        });
+        const rendered =
+          renderedRaw.length > CHAT_AUTO_REPLY_MAX_LENGTH
+            ? renderedRaw.slice(0, CHAT_AUTO_REPLY_MAX_LENGTH)
+            : renderedRaw;
+        mockAutoReplyAtRef.current[dedupKey] = nowMs;
+        return {
+          id: `msg_auto_${generateNonSequentialId(16)}`,
+          senderRole: "auto_reply",
+          senderName: "Auto-Reply",
+          roleLabel: "Automated",
+          isAutoReply: true,
+          at: new Date(nowMs + 1000).toISOString(),
+          text: rendered,
+          productContext: inquiryProductName ?? prod?.name,
+        };
+      };
+
       if (!targetThreadId && productContext?.id) {
         targetThreadId = `cht_mock_${generateNonSequentialId(16)}`;
         setChatThreads((prev) => [
@@ -1527,34 +1605,13 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
           },
           ...prev,
         ]);
-        const prod = products.find((p) => p.id === productContext.id);
-        const tplCheck = validateChatAutoReplyTemplate(DEFAULT_CHAT_AUTO_REPLY_BODY, true);
-        const batch: ChatMessage[] = [msg];
-        if (tplCheck.ok) {
-          const stockStatus = prod
-            ? computeChatStockStatus(
-                prod.variants.map((v) => ({
-                  stockAvailable: v.stockAvailable,
-                  lowStockThreshold: v.lowStockThreshold,
-                }))
-              )
-            : "In Stock";
-          batch.push({
-            id: `msg_auto_${generateNonSequentialId(16)}`,
-            senderRole: "auto_reply",
-            senderName: "Auto-Reply",
-            roleLabel: "Automated",
-            isAutoReply: true,
-            at: new Date(Date.now() + 1000).toISOString(),
-            text: renderChatAutoReplyTemplate(tplCheck.normalized, {
-              customerName: user?.fullName ?? "Guest",
-              productName: productContext.name,
-              colorway: prod?.variants[0]?.colorway ?? null,
-              stockStatus,
-            }),
-            productContext: productContext.name,
-          });
-        }
+        const autoReply = buildMockAutoReply(
+          targetThreadId,
+          productContext.id,
+          productContext.name,
+          productContext.colorway ?? null
+        );
+        const batch: ChatMessage[] = autoReply ? [msg, autoReply] : [msg];
         setActiveChatThreadId(targetThreadId);
         setMockMessagesByThread((prev) => ({ ...prev, [targetThreadId!]: batch }));
         setChatMessages(batch);
@@ -1562,12 +1619,31 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (targetThreadId) {
-        setMockMessagesByThread((prev) => ({
-          ...prev,
-          [targetThreadId!]: [...(prev[targetThreadId!] ?? []), msg],
-        }));
+        const inquiryProductId = productContext?.id ?? currentRow?.productId ?? null;
+        const inquiryProductName = productContext?.name ?? currentRow?.productName ?? null;
+        const autoReply = buildMockAutoReply(
+          targetThreadId,
+          inquiryProductId,
+          inquiryProductName,
+          productContext?.colorway ?? null
+        );
+        const appended: ChatMessage[] = autoReply ? [msg, autoReply] : [msg];
+        setMockMessagesByThread((prev) => {
+          const existing = prev[targetThreadId!] ?? [];
+          const next = [...existing];
+          for (const item of appended) {
+            if (!next.some((m) => m.id === item.id)) next.push(item);
+          }
+          return { ...prev, [targetThreadId!]: next };
+        });
+        setChatMessages((prev) => {
+          const next = [...prev];
+          for (const item of appended) {
+            if (!next.some((m) => m.id === item.id)) next.push(item);
+          }
+          return next;
+        });
       }
-      setChatMessages((prev) => [...prev, msg]);
       setChatDraft("");
     },
     [liveMode, activeChatThreadId, chatThreads, products, user?.fullName]
@@ -1662,6 +1738,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     setUser(null);
     if (!liveMode) {
       writeMockSessionId(null);
+      mockAutoReplyAtRef.current = {};
       setChatThreads(DEFAULT_MOCK_CHAT_THREADS);
       setChatMessages(CUSTOMER_CHAT_MESSAGES);
     }
